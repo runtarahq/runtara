@@ -82,8 +82,6 @@ pub enum Served {
     Connections,
     /// The OAuth redirect a provider sends a user back to.
     OAuthCallbacks,
-    /// A tenant's object model: schemas, instances, and SQL.
-    ObjectModel,
     /// Triggers: registering one may register a webhook at its provider.
     Triggers,
     /// A trigger's HTTP events, each checked against its connection, from
@@ -96,7 +94,6 @@ impl Served {
     pub(crate) const ALL: &'static [Served] = &[
         Served::Connections,
         Served::OAuthCallbacks,
-        Served::ObjectModel,
         Served::Triggers,
         Served::Events,
     ];
@@ -106,7 +103,6 @@ impl Served {
         match self {
             Served::Connections => "connections",
             Served::OAuthCallbacks => "o-auth-callbacks",
-            Served::ObjectModel => "object-model",
             Served::Triggers => "triggers",
             Served::Events => "events",
         }
@@ -117,7 +113,7 @@ impl Served {
     /// provider's redirect, a webhook.
     pub(crate) fn has_a_caller(self) -> bool {
         match self {
-            Served::Connections | Served::ObjectModel | Served::Triggers => true,
+            Served::Connections | Served::Triggers => true,
             Served::OAuthCallbacks | Served::Events => false,
         }
     }
@@ -894,7 +890,6 @@ pub struct LocalEngine {
     /// Connections and their sealed secrets.
     connections: Option<Arc<runtara_connections::ConnectionsFacade>>,
     /// Object-model store manager for tenant external Postgres databases.
-    object_store_manager: Option<Arc<crate::api::repositories::object_model::ObjectStoreManager>>,
     /// Live SSE event bus (optional).
     live_bus: Option<Arc<crate::valkey::live_bus::LiveEventBus>>,
     /// The parts of the API this engine serves, each a router of its own.
@@ -920,7 +915,6 @@ impl LocalEngine {
             agent_testing: None,
             agents: AgentsService::default(),
             connections: None,
-            object_store_manager: None,
             live_bus: None,
             served: std::sync::RwLock::default(),
             runs_elsewhere: None,
@@ -929,16 +923,7 @@ impl LocalEngine {
 
     /// With the tenant object-model store manager.
     #[must_use]
-    pub fn with_object_store_manager(
-        mut self,
-        manager: Arc<crate::api::repositories::object_model::ObjectStoreManager>,
-    ) -> Self {
-        self.object_store_manager = Some(manager);
-        self
-    }
-
     /// Attach the shared live SSE event bus.
-    #[must_use]
     pub fn with_live_bus(mut self, bus: Arc<crate::valkey::live_bus::LiveEventBus>) -> Self {
         self.live_bus = Some(bus);
         self
@@ -2055,68 +2040,6 @@ impl Engine for LocalEngine {
             );
         }
 
-        if let (Some(manager), Some(connections)) = (&self.object_store_manager, &self.connections)
-        {
-            let schema_service = crate::api::services::object_model::SchemaService::new(
-                manager.clone(),
-                connections.clone(),
-            );
-            let stats_by_id = schema_service
-                .list_table_stats(tenant_id, None)
-                .await
-                .unwrap_or_default();
-            match schema_service
-                .list_schemas(tenant_id, 0, i64::MAX, None)
-                .await
-            {
-                Ok((schemas, _)) => {
-                    for s in schemas {
-                        let (placed_space_id, placed_tags) =
-                            placements.get(&s.id).cloned().unwrap_or((None, Vec::new()));
-                        let parsed_updated_at = chrono::DateTime::parse_from_rfc3339(&s.updated_at)
-                            .map(|dt| dt.with_timezone(&chrono::Utc))
-                            .unwrap_or_else(|_| chrono::Utc::now());
-                        let stats = stats_by_id.get(&s.id);
-                        let entry =
-                            tables_by_id
-                                .entry(s.id.clone())
-                                .or_insert_with(|| SpaceTableInfo {
-                                    id: s.id.clone(),
-                                    name: s.name.clone(),
-                                    table_name: s.table_name.clone(),
-                                    space_id: None,
-                                    tags: Vec::new(),
-                                    updated_at: parsed_updated_at,
-                                    rows: 0,
-                                    size_bytes: 0,
-                                    last_written_at: None,
-                                });
-                        entry.name = s.name;
-                        entry.table_name = s.table_name;
-                        entry.updated_at = parsed_updated_at;
-                        if let Some(st) = stats {
-                            entry.rows = st.rows;
-                            entry.size_bytes = st.size_bytes;
-                            entry.last_written_at = st.last_written_at;
-                        }
-                        if placed_space_id.is_some() {
-                            entry.space_id = placed_space_id;
-                        }
-                        if !placed_tags.is_empty() {
-                            entry.tags = placed_tags;
-                        }
-                    }
-                }
-                Err(crate::api::services::object_model::ServiceError::ValidationError(msg))
-                    if msg.contains(
-                        crate::api::repositories::object_model::NO_OBJECT_MODEL_DATABASE,
-                    ) => {}
-                Err(err) => {
-                    tracing::warn!(tenant = %tenant_id, error = %err, "space_tables object store unavailable, falling back to legacy/empty");
-                }
-            }
-        }
-
         let mut out: Vec<SpaceTableInfo> = tables_by_id.into_values().collect();
         out.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
         Ok(out)
@@ -2733,7 +2656,6 @@ mod boundary {
         "api/handlers/events.rs",
         "api/handlers/workflows_sync.rs",
         "api/handlers/triggers.rs",
-        "api/handlers/object_model.rs",
     ];
 
     fn sources(dir: &Path, found: &mut Vec<PathBuf>) {

@@ -36,7 +36,7 @@ runtara-agent-mailgun = { path = "../agents/runtara-agent-mailgun" }
 runtara-agent-jira = { path = "../agents/runtara-agent-jira" }
 runtara-agent-magento = { path = "../agents/runtara-agent-magento" }
 runtara-agent-mcp = { path = "../agents/runtara-agent-mcp" }
-runtara-agent-object-model = { path = "../agents/runtara-agent-object-model" }
+runtara-agent-postgres = { path = "../agents/runtara-agent-postgres" }
 runtara-agent-openai = { path = "../agents/runtara-agent-openai" }
 runtara-agent-paypal = { path = "../agents/runtara-agent-paypal" }
 runtara-agent-pipedrive = { path = "../agents/runtara-agent-pipedrive" }

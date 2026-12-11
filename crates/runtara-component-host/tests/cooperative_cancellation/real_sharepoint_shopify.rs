@@ -626,7 +626,7 @@ async fn every_builtin_uses_shared_callback_export_and_error_contract() -> anyho
         "hubspot",
         "mailgun",
         "mcp",
-        "object-model",
+        "postgres",
         "openai",
         "quickbooks",
         "s3-storage",

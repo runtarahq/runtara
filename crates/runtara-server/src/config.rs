@@ -45,8 +45,8 @@ pub struct Config {
     /// `enforce`/`off`; enforced by default).
     pub database_connection_guard: bool,
     /// The most database pools one tenant's connections may hold open at once
-    /// (`OBJECT_MODEL_TENANT_POOL_MAX`).
-    pub object_model_tenant_pool_max: usize,
+    /// (`DATABASE_TENANT_POOL_MAX`).
+    pub database_tenant_pool_max: usize,
     /// Whether this process shares its Valkey with other tenants' processes,
     /// each confined by Valkey access rules to its own tenants' keys
     /// (`RUNTARA_VALKEY_TENANT_SCOPED`, default false). It then keeps every
@@ -64,28 +64,22 @@ pub struct Config {
     /// console on another origin than `PUBLIC_BASE_URL`, they wait for a
     /// member's confirmation instead.
     pub oauth_browser_binding: bool,
-    /// Maximum pool connections for the object model database.
-    pub object_model_max_connections: u32,
-    /// Whether the object model uses soft delete.
-    pub object_model_soft_delete: bool,
-    /// Maximum number of items accepted per bulk request (create/upsert/update-by-ids).
-    pub object_model_bulk_request_limit: usize,
+    /// Maximum pool connections per tenant database.
+    pub database_max_connections: u32,
     /// Connection-pool tuning for the runtime database the embedded runtime
     /// owns. Parsed here so a malformed value stops the process before it
     /// opens a pool, rather than only disabling workflow execution.
     pub runtime_pool: RuntimePoolConfig,
     /// How long each stage of the shutdown drain waits.
     pub shutdown_grace: ShutdownGrace,
-    /// Guard rails for caller-supplied raw SQL: the workflow query-sql /
-    /// execute-sql capabilities and the runtime/MCP `object-model/sql/*` routes.
-    pub raw_sql_guardrails: runtara_object_store::SqlGuardrails,
-    /// Connection-pool tuning for per-connection object-model PostgreSQL pools
-    /// (the cross-cloud path to customer databases) and the default pool.
-    pub object_model_pool: runtara_object_store::PoolConfig,
-    /// Max number of distinct object-model store pools kept warm (LRU cap).
-    pub object_model_pool_cache_max: u64,
-    /// Idle seconds before an unused object-model store pool is evicted.
-    pub object_model_pool_cache_ttl_secs: u64,
+    /// Guard rails for caller-supplied raw SQL executed through `/v1/database`.
+    pub raw_sql_guardrails: runtara_database::SqlGuardrails,
+    /// Connection-pool tuning for per-connection tenant PostgreSQL pools.
+    pub database_pool: runtara_database::PoolConfig,
+    /// Max number of distinct tenant database pools kept warm (LRU cap).
+    pub database_pool_cache_max: u64,
+    /// Idle seconds before an unused tenant database pool is evicted.
+    pub database_pool_cache_ttl_secs: u64,
     /// Directory containing per-agent WASM components (`runtara_agent_*.wasm`).
     /// When set, `AgentTestingService` routes known agents through the
     /// embedded wasmtime path instead of the legacy dispatcher image.
@@ -179,64 +173,57 @@ impl Config {
                 ));
             }
         };
-        let object_model_tenant_pool_max: usize =
-            parse_usize_or("OBJECT_MODEL_TENANT_POOL_MAX", 16)?;
+        let database_tenant_pool_max: usize = parse_usize_or("DATABASE_TENANT_POOL_MAX", 16)?;
         let valkey_tenant_scoped = parse_bool_or("RUNTARA_VALKEY_TENANT_SCOPED", false)?;
         let oauth_tenantless_callback = parse_bool_or("RUNTARA_OAUTH_TENANTLESS_CALLBACK", true)?;
         let oauth_browser_binding = parse_bool_or("RUNTARA_OAUTH_BROWSER_BINDING", true)?;
-        let object_model_max_connections: u32 = parse_u32_or("OBJECT_MODEL_MAX_CONNECTIONS", 10)?;
-        let object_model_soft_delete: bool = parse_bool_or("OBJECT_MODEL_SOFT_DELETE", true)?;
-        let object_model_bulk_request_limit: usize = parse_usize_or(
-            "OBJECT_MODEL_BULK_REQUEST_LIMIT",
-            runtara_object_store::DEFAULT_BULK_REQUEST_LIMIT,
-        )?;
+        let database_max_connections: u32 = parse_u32_or("DATABASE_MAX_CONNECTIONS", 10)?;
 
-        // Per-connection pool tuning. `max_connections` defaults to the existing
-        // `OBJECT_MODEL_MAX_CONNECTIONS` so the two knobs stay consistent; an idle
+        // Per-connection pool tuning. `max_connections` defaults to
+        // `DATABASE_MAX_CONNECTIONS` so the two knobs stay consistent; an idle
         // timeout / max lifetime of 0 disables that timeout.
-        let object_model_pool = runtara_object_store::PoolConfig {
+        let database_pool = runtara_database::PoolConfig {
             max_connections: parse_u32_or(
-                "OBJECT_MODEL_POOL_MAX_CONNECTIONS",
-                object_model_max_connections,
+                "DATABASE_POOL_MAX_CONNECTIONS",
+                database_max_connections,
             )?,
             min_connections: parse_u32_or(
-                "OBJECT_MODEL_POOL_MIN_CONNECTIONS",
-                runtara_object_store::DEFAULT_POOL_MIN_CONNECTIONS,
+                "DATABASE_POOL_MIN_CONNECTIONS",
+                runtara_database::DEFAULT_POOL_MIN_CONNECTIONS,
             )?,
             acquire_timeout: Duration::from_secs(parse_u64_or(
-                "OBJECT_MODEL_POOL_ACQUIRE_TIMEOUT_SECS",
-                runtara_object_store::DEFAULT_POOL_ACQUIRE_TIMEOUT_SECS,
+                "DATABASE_POOL_ACQUIRE_TIMEOUT_SECS",
+                runtara_database::DEFAULT_POOL_ACQUIRE_TIMEOUT_SECS,
             )?),
             idle_timeout: secs_to_opt_duration(parse_u64_or(
-                "OBJECT_MODEL_POOL_IDLE_TIMEOUT_SECS",
-                runtara_object_store::DEFAULT_POOL_IDLE_TIMEOUT_SECS,
+                "DATABASE_POOL_IDLE_TIMEOUT_SECS",
+                runtara_database::DEFAULT_POOL_IDLE_TIMEOUT_SECS,
             )?),
             max_lifetime: secs_to_opt_duration(parse_u64_or(
-                "OBJECT_MODEL_POOL_MAX_LIFETIME_SECS",
-                runtara_object_store::DEFAULT_POOL_MAX_LIFETIME_SECS,
+                "DATABASE_POOL_MAX_LIFETIME_SECS",
+                runtara_database::DEFAULT_POOL_MAX_LIFETIME_SECS,
             )?),
             test_before_acquire: parse_bool_or(
-                "OBJECT_MODEL_POOL_TEST_BEFORE_ACQUIRE",
-                runtara_object_store::DEFAULT_POOL_TEST_BEFORE_ACQUIRE,
+                "DATABASE_POOL_TEST_BEFORE_ACQUIRE",
+                runtara_database::DEFAULT_POOL_TEST_BEFORE_ACQUIRE,
             )?,
             ping_idle_after: secs_to_opt_duration(parse_u64_or(
-                "OBJECT_MODEL_POOL_PING_IDLE_AFTER_SECS",
-                runtara_object_store::DEFAULT_POOL_PING_IDLE_AFTER_SECS,
+                "DATABASE_POOL_PING_IDLE_AFTER_SECS",
+                runtara_database::DEFAULT_POOL_PING_IDLE_AFTER_SECS,
             )?),
             statement_cache_capacity: parse_usize_or(
-                "OBJECT_MODEL_POOL_STMT_CACHE",
-                runtara_object_store::DEFAULT_POOL_STATEMENT_CACHE_CAPACITY,
+                "DATABASE_POOL_STMT_CACHE",
+                runtara_database::DEFAULT_POOL_STATEMENT_CACHE_CAPACITY,
             )?,
         };
-        let object_model_pool_cache_max: u64 = parse_u64_or("OBJECT_MODEL_POOL_CACHE_MAX", 256)?;
-        let object_model_pool_cache_ttl_secs: u64 =
-            parse_u64_or("OBJECT_MODEL_POOL_CACHE_TTL_SECS", 900)?;
+        let database_pool_cache_max: u64 = parse_u64_or("DATABASE_POOL_CACHE_MAX", 256)?;
+        let database_pool_cache_ttl_secs: u64 = parse_u64_or("DATABASE_POOL_CACHE_TTL_SECS", 900)?;
 
         // Workflow raw-SQL guard rails. Zero/invalid values fail boot
         // (parse_positive_u64_or) — a knob is never "unset means unbounded".
         let instance_timeout_ms =
             u64::from(execution_timeout_policy.default_timeout().as_secs()).saturating_mul(1000);
-        let raw_sql_guardrails = runtara_object_store::SqlGuardrails {
+        let raw_sql_guardrails = runtara_database::SqlGuardrails {
             statement_timeout_ms: clamp_statement_timeout_ms(
                 parse_positive_u64_or("RUNTARA_RAW_SQL_STATEMENT_TIMEOUT_MS", 60_000)?,
                 instance_timeout_ms,
@@ -307,19 +294,17 @@ impl Config {
             max_429_retries,
             max_retry_delay_ms,
             database_connection_guard,
-            object_model_tenant_pool_max,
+            database_tenant_pool_max,
             valkey_tenant_scoped,
             oauth_tenantless_callback,
             oauth_browser_binding,
-            object_model_max_connections,
-            object_model_soft_delete,
-            object_model_bulk_request_limit,
+            database_max_connections,
             runtime_pool,
             shutdown_grace,
             raw_sql_guardrails,
-            object_model_pool,
-            object_model_pool_cache_max,
-            object_model_pool_cache_ttl_secs,
+            database_pool,
+            database_pool_cache_max,
+            database_pool_cache_ttl_secs,
             agent_components_dir,
             direct_wasm_components_dir,
             mcp_allowed_hosts,
@@ -741,8 +726,8 @@ pub fn tenant_status_required() -> bool {
 }
 
 /// The most database pools one tenant's connections may hold open.
-pub fn object_model_tenant_pool_max() -> usize {
-    get().object_model_tenant_pool_max
+pub fn database_tenant_pool_max() -> usize {
+    get().database_tenant_pool_max
 }
 
 /// Get the maximum number of connections for the object model database pool.
@@ -756,45 +741,28 @@ pub fn shutdown_grace() -> ShutdownGrace {
     get().shutdown_grace
 }
 
-pub fn object_model_max_connections() -> u32 {
-    get().object_model_max_connections
+pub fn database_max_connections() -> u32 {
+    get().database_max_connections
 }
 
-/// Connection-pool tuning for per-connection object-model PostgreSQL pools.
-pub fn object_model_pool_config() -> runtara_object_store::PoolConfig {
-    get().object_model_pool.clone()
+/// Connection-pool tuning for per-connection tenant PostgreSQL pools.
+pub fn database_pool_config() -> runtara_database::PoolConfig {
+    get().database_pool.clone()
 }
 
-/// Maximum number of distinct object-model store pools kept warm (LRU cap).
-pub fn object_model_pool_cache_max() -> u64 {
-    get().object_model_pool_cache_max
+/// Maximum number of distinct tenant database pools kept warm (LRU cap).
+pub fn database_pool_cache_max() -> u64 {
+    get().database_pool_cache_max
 }
 
-/// Idle TTL after which an unused object-model store pool is evicted.
-pub fn object_model_pool_cache_ttl() -> std::time::Duration {
-    std::time::Duration::from_secs(get().object_model_pool_cache_ttl_secs)
+/// Idle TTL after which an unused tenant database pool is evicted.
+pub fn database_pool_cache_ttl() -> std::time::Duration {
+    std::time::Duration::from_secs(get().database_pool_cache_ttl_secs)
 }
 
-/// Whether the object model uses soft delete. True (the default) before
-/// config is initialised (unit tests).
-pub fn object_model_soft_delete() -> bool {
-    try_get().is_none_or(|config| config.object_model_soft_delete)
-}
-
-/// Guard rails for caller-supplied raw SQL (workflow capabilities and the
-/// runtime/MCP SQL routes).
-pub fn raw_sql_guardrails() -> runtara_object_store::SqlGuardrails {
+/// Guard rails for caller-supplied raw SQL executed through `/v1/database`.
+pub fn raw_sql_guardrails() -> runtara_database::SqlGuardrails {
     get().raw_sql_guardrails
-}
-
-/// Maximum number of items accepted per bulk request (create/upsert/update-by-ids),
-/// for every tenant (`OBJECT_MODEL_BULK_REQUEST_LIMIT`); a tenant's own limit
-/// ([`crate::limits`]) can only lower it. The store's default before config is
-/// initialised (unit tests).
-pub fn object_model_bulk_request_limit() -> usize {
-    try_get().map_or(runtara_object_store::DEFAULT_BULK_REQUEST_LIMIT, |config| {
-        config.object_model_bulk_request_limit
-    })
 }
 
 /// Directory containing components used by direct WASM static composition.

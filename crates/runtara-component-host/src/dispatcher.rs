@@ -1008,7 +1008,7 @@ mod tests {
             std::fs::write(dir.path().join(file), meta.to_string()).unwrap();
         };
         // A file is named in snake case and its agent in either.
-        describe("runtara_agent_object_model.meta.json", "object_model");
+        describe("runtara_agent_postgres.meta.json", "postgres");
         describe("runtara_agent_crypto.meta.json", "crypto");
         std::fs::write(dir.path().join("runtara_workflow_stdlib.wasm"), b"").unwrap();
         std::fs::write(dir.path().join("notes.json"), b"{}").unwrap();
@@ -1020,7 +1020,7 @@ mod tests {
             .iter()
             .map(|agent| agent.id.as_str())
             .collect();
-        assert_eq!(ids, ["crypto", "object-model"]);
+        assert_eq!(ids, ["crypto", "postgres"]);
         assert!(described.declared_connection_types.is_empty());
 
         // A description that names another agent than its file is refused, as

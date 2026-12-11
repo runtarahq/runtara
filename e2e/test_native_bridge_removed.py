@@ -33,7 +33,7 @@ def main():
     assert status == 200, f"agent catalog returned {status}"
     agents = {agent["id"].replace("_", "-") for agent in catalog["agents"]}
     assert "sftp" not in agents
-    assert {"http", "s3-storage", "azure-blob-storage", "object-model"} <= agents
+    assert {"http", "s3-storage", "azure-blob-storage", "postgres"} <= agents
 
     status, catalog = request(PUBLIC, "/api/runtime/connections/types")
     assert status == 200

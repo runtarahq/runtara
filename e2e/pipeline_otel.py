@@ -102,7 +102,6 @@ def server(disabled=False):
     base = f"postgresql://{ENV['PGUSER']}@{ENV['PGHOST']}:{ENV['PGPORT']}"
     environment.update({
         "RUNTARA_SERVER_DATABASE_URL": f"{base}/{TAG}_server",
-        "OBJECT_MODEL_DATABASE_URL": f"{base}/{TAG}_server",
         "RUNTARA_DATABASE_URL": f"{base}/{TAG}_runtime",
         "TENANT_ID": TAG, "AUTH_PROVIDER": "local", "ENABLE_OPENAPI_DOCS": "true", "SERVER_HOST": "127.0.0.1",
         "SERVER_PORT": str(PUBLIC),

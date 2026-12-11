@@ -154,7 +154,7 @@ mod tests {
         set_if_missing_live_cursor(&mut headers, "000000000000");
         assert_eq!(headers.get(&LIVE_CURSOR_HEADER).unwrap(), "000000000000");
 
-        set_if_missing_live_cursor(&mut headers, "000000000007");
+        set_if_missing_live_cursor(&mut headers, "000000000006");
         assert_eq!(headers.get(&LIVE_CURSOR_HEADER).unwrap(), "000000000000");
 
         set_live_cursor(&mut headers, "000000000007");
@@ -440,7 +440,6 @@ mod tests {
 
         let trigger_routes = make_nested("/api/runtime/triggers", bus.clone());
         let connections_tenant_routes = make_nested("/api/runtime", bus.clone());
-        let object_model_routes = make_nested("/api/runtime/object-model", bus.clone());
         let tenant_routes = Router::new()
             .route(
                 "/api/runtime/spaces/{spaceId}",
@@ -455,7 +454,6 @@ mod tests {
             .merge(tenant_routes)
             .merge(connections_tenant_routes)
             .merge(trigger_routes)
-            .merge(object_model_routes)
             .layer(from_fn(|req: Request, next: Next| async move {
                 let tenant = req
                     .extensions()
@@ -475,7 +473,6 @@ mod tests {
         for (uri, expected_pre) in [
             ("/api/runtime/acme/triggers/trig-1", "000000000001"),
             ("/api/runtime/connections", "000000000002"),
-            ("/api/runtime/acme/object-model/schemas", "000000000003"),
         ] {
             let get_res = app
                 .clone()
@@ -496,48 +493,33 @@ mod tests {
             (
                 Method::POST,
                 "/api/runtime/triggers/trig-1/sample",
-                "000000000005",
+                "000000000004",
             ),
             (
                 Method::POST,
                 "/api/runtime/acme/triggers/trig-1/sample",
-                "000000000006",
+                "000000000005",
             ),
-            (Method::PUT, "/api/runtime/triggers/trig-1", "000000000007"),
+            (Method::PUT, "/api/runtime/triggers/trig-1", "000000000006"),
             (
                 Method::DELETE,
                 "/api/runtime/acme/triggers/trig-1",
-                "000000000008",
+                "000000000007",
             ),
             (
                 Method::POST,
                 "/api/runtime/connections/offer",
-                "000000000009",
+                "000000000008",
             ),
             (
                 Method::PATCH,
                 "/api/runtime/acme/connections/c1",
-                "000000000010",
+                "000000000009",
             ),
             (
                 Method::DELETE,
                 "/api/runtime/connections/c1",
-                "000000000011",
-            ),
-            (
-                Method::POST,
-                "/api/runtime/object-model/schemas/s1/records",
-                "000000000012",
-            ),
-            (
-                Method::PUT,
-                "/api/runtime/acme/object-model/schemas/s1",
-                "000000000013",
-            ),
-            (
-                Method::DELETE,
-                "/api/runtime/object-model/schemas/s1",
-                "000000000014",
+                "000000000010",
             ),
         ];
 
@@ -578,7 +560,7 @@ mod tests {
         assert_eq!(patch_res.status(), StatusCode::ACCEPTED);
         assert_eq!(
             patch_res.headers().get(&LIVE_CURSOR_HEADER).unwrap(),
-            "000000000014"
+            "000000000010"
         );
     }
 }

@@ -41,25 +41,19 @@ pub enum Limit {
     /// Calls runs make per minute that start external work; a run over it
     /// waits rather than fails.
     WorkflowCallsPerMinute,
-    /// Items one object-model bulk request may carry.
-    ObjectModelBulkRequestLimit,
     /// Workflows the tenant may hold.
     MaxWorkflows,
-    /// Object schemas the tenant may hold.
-    MaxObjectSchemas,
     /// API keys the tenant may hold.
     MaxApiKeys,
 }
 
 impl Limit {
-    pub const ALL: [Limit; 8] = [
+    pub const ALL: [Limit; 6] = [
         Limit::MaxConcurrentExecutions,
         Limit::ApiRequestsPerMinute,
         Limit::CompilationsPerHour,
         Limit::WorkflowCallsPerMinute,
-        Limit::ObjectModelBulkRequestLimit,
         Limit::MaxWorkflows,
-        Limit::MaxObjectSchemas,
         Limit::MaxApiKeys,
     ];
 
@@ -70,9 +64,7 @@ impl Limit {
             Limit::ApiRequestsPerMinute => "api_requests_per_minute",
             Limit::CompilationsPerHour => "compilations_per_hour",
             Limit::WorkflowCallsPerMinute => "workflow_calls_per_minute",
-            Limit::ObjectModelBulkRequestLimit => "object_model_bulk_request_limit",
             Limit::MaxWorkflows => "max_workflows",
-            Limit::MaxObjectSchemas => "max_object_schemas",
             Limit::MaxApiKeys => "max_api_keys",
         }
     }
@@ -84,9 +76,7 @@ impl Limit {
             Limit::ApiRequestsPerMinute => "apiRequestsPerMinute",
             Limit::CompilationsPerHour => "compilationsPerHour",
             Limit::WorkflowCallsPerMinute => "workflowCallsPerMinute",
-            Limit::ObjectModelBulkRequestLimit => "objectModelBulkRequestLimit",
             Limit::MaxWorkflows => "maxWorkflows",
-            Limit::MaxObjectSchemas => "maxObjectSchemas",
             Limit::MaxApiKeys => "maxApiKeys",
         }
     }
@@ -105,7 +95,7 @@ impl Limit {
     /// of 0 would refuse everything, while holding 0 of a thing is a limit.
     pub const fn minimum(self) -> u32 {
         match self {
-            Limit::MaxWorkflows | Limit::MaxObjectSchemas | Limit::MaxApiKeys => 0,
+            Limit::MaxWorkflows | Limit::MaxApiKeys => 0,
             _ => 1,
         }
     }
@@ -156,9 +146,7 @@ pub struct TenantLimits {
     pub api_requests_per_minute: Option<u32>,
     pub compilations_per_hour: Option<u32>,
     pub workflow_calls_per_minute: Option<u32>,
-    pub object_model_bulk_request_limit: Option<u32>,
     pub max_workflows: Option<u32>,
-    pub max_object_schemas: Option<u32>,
     pub max_api_keys: Option<u32>,
     /// The platform OAuth apps the tenant may use: `None` for every one.
     pub oauth_apps: Option<Vec<String>>,
@@ -179,9 +167,7 @@ impl TenantLimits {
             Limit::ApiRequestsPerMinute => &self.api_requests_per_minute,
             Limit::CompilationsPerHour => &self.compilations_per_hour,
             Limit::WorkflowCallsPerMinute => &self.workflow_calls_per_minute,
-            Limit::ObjectModelBulkRequestLimit => &self.object_model_bulk_request_limit,
             Limit::MaxWorkflows => &self.max_workflows,
-            Limit::MaxObjectSchemas => &self.max_object_schemas,
             Limit::MaxApiKeys => &self.max_api_keys,
         }
     }
@@ -192,9 +178,7 @@ impl TenantLimits {
             Limit::ApiRequestsPerMinute => &mut self.api_requests_per_minute,
             Limit::CompilationsPerHour => &mut self.compilations_per_hour,
             Limit::WorkflowCallsPerMinute => &mut self.workflow_calls_per_minute,
-            Limit::ObjectModelBulkRequestLimit => &mut self.object_model_bulk_request_limit,
             Limit::MaxWorkflows => &mut self.max_workflows,
-            Limit::MaxObjectSchemas => &mut self.max_object_schemas,
             Limit::MaxApiKeys => &mut self.max_api_keys,
         }
     }
@@ -392,23 +376,6 @@ pub fn count_decision(
     }
 }
 
-/// The bulk-request size limit: `requested` items in one request, refused
-/// when over it.
-pub fn bulk_size_decision(
-    limits: &TenantLimits,
-    requested: usize,
-) -> Result<(), crate::limit_error::Refusal> {
-    match limits.object_model_bulk_request_limit {
-        Some(maximum) if requested > maximum as usize => {
-            Err(crate::limit_error::Refusal::limit_exceeded(
-                Limit::ObjectModelBulkRequestLimit,
-                u64::from(maximum),
-            ))
-        }
-        _ => Ok(()),
-    }
-}
-
 /// The runs-in-flight limit: `in_flight` runs already, against the stricter
 /// of `infra_cap` (`MAX_CONCURRENT_EXECUTIONS`) and the tenant's limit.
 pub fn concurrent_executions_decision(
@@ -461,7 +428,6 @@ mod tests {
     fn a_rate_or_size_is_at_least_one_and_a_count_at_least_zero() {
         assert_eq!(Limit::MaxApiKeys.parse("0"), Ok(0));
         assert!(Limit::ApiRequestsPerMinute.parse("0").is_err());
-        assert!(Limit::ObjectModelBulkRequestLimit.parse("0").is_err());
         assert_eq!(Limit::CompilationsPerHour.parse(" 12 "), Ok(12));
         for bad in ["-1", "many", "", "1.5", "99999999999"] {
             assert!(Limit::MaxWorkflows.parse(bad).is_err(), "{bad}");
@@ -506,7 +472,6 @@ mod tests {
         let acme = cache.get("acme");
         assert_eq!(acme.max_workflows, Some(1), "the row's value");
         assert_eq!(acme.max_api_keys, Some(3), "NULL: the default");
-        assert_eq!(acme.max_object_schemas, None, "no default: unlimited");
         // A tenant without a row has the defaults.
         assert_eq!(*cache.get("other"), defaults);
         // Its row gone, so is its own value.
@@ -566,7 +531,6 @@ mod tests {
     fn count_limits_refuse_at_the_maximum_and_sizes_over_it() {
         let limits = TenantLimits {
             max_api_keys: Some(2),
-            object_model_bulk_request_limit: Some(100),
             ..Default::default()
         };
         assert!(count_decision(&limits, Limit::MaxApiKeys, 1).is_ok());
@@ -574,9 +538,6 @@ mod tests {
         assert_eq!(refused.json_body()["limit"], "maxApiKeys");
         assert_eq!(refused.json_body()["maximum"], 2);
         assert!(count_decision(&limits, Limit::MaxWorkflows, 1_000).is_ok());
-        assert!(bulk_size_decision(&limits, 100).is_ok());
-        assert!(bulk_size_decision(&limits, 101).is_err());
-        assert!(bulk_size_decision(&TenantLimits::default(), 1_000_000).is_ok());
     }
 
     #[test]

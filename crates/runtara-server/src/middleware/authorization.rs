@@ -266,10 +266,9 @@ pub fn require(
 pub fn permission_for(method: &Method, path: &str) -> Option<Permission> {
     use Permission::{
         AnalyticsRead, ConnectionCreate, ConnectionDelete, ConnectionRead, ConnectionUpdate,
-        DatabaseCreate, DatabaseDelete, DatabaseRead, DatabaseUpdate, InvocationHistoryDelete,
-        InvocationHistoryRead, TriggerCreate, TriggerDelete, TriggerRead, TriggerUpdate,
-        UserManagementAccess, WorkflowCreate, WorkflowDelete, WorkflowExecute,
-        WorkflowFolderRename, WorkflowRead, WorkflowUpdate,
+        DatabaseRead, InvocationHistoryDelete, InvocationHistoryRead, TriggerCreate, TriggerDelete,
+        TriggerRead, TriggerUpdate, UserManagementAccess, WorkflowCreate, WorkflowDelete,
+        WorkflowExecute, WorkflowFolderRename, WorkflowRead, WorkflowUpdate,
     };
 
     let m = method.as_str();
@@ -393,31 +392,6 @@ pub fn permission_for(method: &Method, path: &str) -> Option<Permission> {
         ("POST", "/api/runtime/triggers/{id}/sample") => TriggerCreate,
         ("POST", "/api/runtime/triggers/{id}/address") => TriggerUpdate,
         ("POST", "/api/runtime/triggers/{id}/workflow") => WorkflowCreate,
-        // ── Object model (database) ──────────────────────────────────────
-        ("POST", "/api/runtime/object-model/schemas") => DatabaseCreate,
-        ("GET", "/api/runtime/object-model/schemas") => DatabaseRead,
-        ("GET", "/api/runtime/object-model/schemas/{id}") => DatabaseRead,
-        ("GET", "/api/runtime/object-model/schemas/{id}/overview") => DatabaseRead,
-        ("GET", "/api/runtime/object-model/schemas/name/{name}") => DatabaseRead,
-        ("PUT", "/api/runtime/object-model/schemas/{id}") => DatabaseUpdate,
-        ("DELETE", "/api/runtime/object-model/schemas/{id}") => DatabaseDelete,
-        ("GET", "/api/runtime/object-model/instances/schema/{schema_id}") => DatabaseRead,
-        ("GET", "/api/runtime/object-model/instances/schema/name/{schema_name}") => DatabaseRead,
-        ("POST", "/api/runtime/object-model/instances") => DatabaseCreate,
-        ("POST", "/api/runtime/object-model/instances/schema/{name}/filter") => DatabaseRead,
-        ("POST", "/api/runtime/object-model/instances/schema/{name}/aggregate") => DatabaseRead,
-        ("POST", "/api/runtime/object-model/sql/query") => DatabaseRead,
-        ("POST", "/api/runtime/object-model/sql/query-one") => DatabaseRead,
-        ("POST", "/api/runtime/object-model/sql/query-raw") => DatabaseRead,
-        ("POST", "/api/runtime/object-model/sql/execute") => DatabaseDelete,
-        ("GET", "/api/runtime/object-model/instances/{schema_id}/{instance_id}") => DatabaseRead,
-        ("PUT", "/api/runtime/object-model/instances/{schema_id}/{instance_id}") => DatabaseUpdate,
-        ("DELETE", "/api/runtime/object-model/instances/{schema_id}/{instance_id}") => {
-            DatabaseDelete
-        }
-        ("DELETE", "/api/runtime/object-model/instances/{schema_id}/bulk") => DatabaseDelete,
-        ("POST", "/api/runtime/object-model/instances/{schema_id}/bulk") => DatabaseCreate,
-        ("PATCH", "/api/runtime/object-model/instances/{schema_id}/bulk") => DatabaseUpdate,
         // ── Connections (matched on full and nest-relative templates) ────
         ("POST", "/api/runtime/connections") | ("POST", "/connections") => ConnectionCreate,
         // What to seal a save's secrets under: asked by whoever may make the save.
@@ -1054,21 +1028,6 @@ mod tests {
             ),
             (
                 Method::POST,
-                "/api/runtime/object-model/schemas",
-                Permission::DatabaseCreate,
-            ),
-            (
-                Method::DELETE,
-                "/api/runtime/object-model/schemas/{id}",
-                Permission::DatabaseDelete,
-            ),
-            (
-                Method::POST,
-                "/api/runtime/object-model/sql/execute",
-                Permission::DatabaseDelete,
-            ),
-            (
-                Method::POST,
                 "/api/runtime/connections",
                 Permission::ConnectionCreate,
             ),
@@ -1087,18 +1046,18 @@ mod tests {
     fn permission_for_is_method_sensitive_on_shared_paths() {
         // Same path, different verb → different permission. This is the property that lets one
         // table gate combined-method routes that a per-route layer could not.
-        let schema = "/api/runtime/object-model/schemas/{id}";
+        let trigger = "/api/runtime/triggers/{id}";
         assert_eq!(
-            permission_for(&Method::GET, schema),
-            Some(Permission::DatabaseRead)
+            permission_for(&Method::GET, trigger),
+            Some(Permission::TriggerRead)
         );
         assert_eq!(
-            permission_for(&Method::PUT, schema),
-            Some(Permission::DatabaseUpdate)
+            permission_for(&Method::PUT, trigger),
+            Some(Permission::TriggerUpdate)
         );
         assert_eq!(
-            permission_for(&Method::DELETE, schema),
-            Some(Permission::DatabaseDelete)
+            permission_for(&Method::DELETE, trigger),
+            Some(Permission::TriggerDelete)
         );
     }
 
@@ -1794,9 +1753,6 @@ mod tests {
             (Method::POST, "/api/runtime/triggers/{id}/sample"),
             (Method::POST, "/api/runtime/triggers/{id}/address"),
             (Method::POST, "/api/runtime/triggers/{id}/workflow"),
-            (Method::POST, "/api/runtime/object-model/schemas"),
-            (Method::DELETE, "/api/runtime/object-model/schemas/{id}"),
-            (Method::POST, "/api/runtime/object-model/sql/execute"),
             (Method::POST, "/api/runtime/connections"),
             (Method::DELETE, "/api/runtime/connections/{id}"),
             (Method::PATCH, "/api/runtime/workspace"),

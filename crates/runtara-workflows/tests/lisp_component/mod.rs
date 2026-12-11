@@ -4418,7 +4418,7 @@ fn a_child_workflow_is_a_tool_of_the_ai_agent() {
 }
 
 const AI_MEMORY_TEMPLATE: &str = r#"{:connection "openai_api_key:test" :model "model-a" :system "Remember." :user (:prompt data)
-            :memory {:agent-id "object-model" :connection "conn-db"
+            :memory {:agent-id "testkit" :connection "conn-db"
                      :conversation-id (:session data)
                      :compaction COMPACTION}}"#;
 
@@ -4435,14 +4435,26 @@ fn build_ai_memory_dry_run(
     let temp = tempfile::tempdir().expect("tempdir");
     let staged = shared_components_dir();
     let mut catalog_agents = Vec::new();
-    for file in [
-        "runtara_agent_ai_tools.meta.json",
-        "runtara_agent_object_model.meta.json",
-    ] {
-        let info: runtara_dsl::agent_meta::AgentInfo =
-            serde_json::from_slice(&fs::read(staged.join(file)).expect(file)).expect("meta json");
-        catalog_agents.push(info);
+    let ai_tools: runtara_dsl::agent_meta::AgentInfo = serde_json::from_slice(
+        &fs::read(staged.join("runtara_agent_ai_tools.meta.json")).expect("ai_tools meta"),
+    )
+    .expect("meta json");
+    catalog_agents.push(ai_tools);
+    let mut memory_agent: runtara_dsl::agent_meta::AgentInfo = serde_json::from_slice(
+        &fs::read(staged.join("runtara_agent_testkit.meta.json")).expect("testkit meta"),
+    )
+    .expect("meta json");
+    let template_cap = memory_agent.capabilities[0].clone();
+    for (id, side_effects) in [("load-memory", false), ("save-memory", true)] {
+        let mut cap = template_cap.clone();
+        cap.id = id.into();
+        cap.name = id.replace('-', "_");
+        cap.display_name = Some(id.into());
+        cap.has_side_effects = side_effects;
+        cap.inputs = Vec::new();
+        memory_agent.capabilities.push(cap);
     }
+    catalog_agents.push(memory_agent);
     let options = request_options(temp.path());
     let compiled = compile_lisp_workflow_direct(
         LispCompilationInput {

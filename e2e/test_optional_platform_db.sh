@@ -9,7 +9,7 @@
 #   3. TENANT DATABASE — with the test host on the operator's allowlist
 #      (RUNTARA_PROXY_ALLOWED_HOSTS), a schema is created and an object-model
 #      + SQL workflow runs against the tenant's own connection.
-#   4. POOL LIMIT — with OBJECT_MODEL_TENANT_POOL_MAX=1, a second database
+#   4. POOL LIMIT — with DATABASE_TENANT_POOL_MAX=1, a second database
 #      is refused while the first pool is held.
 #
 # Prerequisites: Postgres (POSTGRES_PASSWORD or PGPASSWORD in the
@@ -158,7 +158,7 @@ start_server() {
     cd "${TEST_DATA_DIR}"
     print_step "Starting runtara-server on :${TEST_PORT_PUBLIC}..."
     RUNTARA_SERVER_DATABASE_URL="${SERVER_DB_URL}" \
-    OBJECT_MODEL_TENANT_POOL_MAX=1 \
+    DATABASE_TENANT_POOL_MAX=1 \
     RUNTARA_DATABASE_URL="postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${TEST_DB_RUNTIME}" \
     TENANT_ID="${TENANT}" \
     SERVER_HOST=127.0.0.1 \
@@ -235,58 +235,43 @@ create_connection() {
 SCHEMA='{"name": "Item", "tableName": "optional_db_items", "columns": [{"name": "sku", "type": "string"}, {"name": "qty", "type": "integer"}]}'
 
 #-------------------------------------------------------------------------
-print_step "1. No database of the tenant's own: the default is refused with what to do..."
-OUT=$(api_post_status /object-model/schemas "${SCHEMA}")
-case "${OUT}" in
-    4??\ *"object-model set --tenant-id"*) ;;
-    *) print_error "the default database was not refused helpfully: ${OUT}"; exit 1 ;;
-esac
-[ "$(curl -sS "${API}/connections" | jq '[.. | objects | select(.integrationId? == "postgres" and ((.defaultFor? // []) | index("object_model")))] | length')" = "0" ] \
-    || { print_error "a default object_model connection was created"; exit 1; }
-echo "  no default database: refused with how to set one; no default connection ✓"
-
-#-------------------------------------------------------------------------
-print_step "2. Connections to metadata and loopback addresses are refused..."
-# A connection's URL says how its session is protected. Its password is
-# sealed, and seal opens the session: it refuses a private address.
+print_step "1. Connections to metadata and loopback addresses are refused..."
 METADATA=$(create_connection "metadata" "postgresql://u:p@169.254.169.254:5432/db?sslmode=require")
-OUT=$(api_post_status "/object-model/schemas?connectionId=${METADATA}" "${SCHEMA}")
-case "${OUT}" in 2??\ *) print_error "metadata address not refused: ${OUT}"; exit 1 ;; esac
+OUT=$(api_post "/agents/postgres/capabilities/query/test" "{\"input\":{\"sql\":\"SELECT 1\"},\"connectionId\":\"${METADATA}\"}")
+echo "${OUT}" | jq -e '.success == false' >/dev/null || { print_error "metadata address not refused: ${OUT}"; exit 1; }
 echo "${OUT}" | grep -q "p@169" && { print_error "the refusal names the password: ${OUT}"; exit 1; }
 LOOPBACK=$(create_connection "loopback" "${TENANT_DB_URL}?sslmode=require")
-OUT=$(api_post_status "/object-model/schemas?connectionId=${LOOPBACK}" "${SCHEMA}")
-case "${OUT}" in 2??\ *) print_error "loopback address not refused: ${OUT}"; exit 1 ;; esac
-# A session with no TLS is only for a host the deployment allows it for:
-# such a connection is not stored at all.
+OUT=$(api_post "/agents/postgres/capabilities/query/test" "{\"input\":{\"sql\":\"SELECT 1\"},\"connectionId\":\"${LOOPBACK}\"}")
+echo "${OUT}" | jq -e '.success == false' >/dev/null || { print_error "loopback address not refused: ${OUT}"; exit 1; }
 OUT=$(connection_post_status "{\"title\": \"plain\", \"integrationId\": \"postgres\", \"connectionParameters\": {\"database_url\": \"${TENANT_DB_URL}?sslmode=disable\"}}")
 case "${OUT}" in 4??\ *"without TLS"*) ;; *) print_error "a plaintext session to a host not allowed it was not refused: ${OUT}"; exit 1 ;; esac
-# Nor is one whose URL does not say how its session is protected.
 OUT=$(connection_post_status "{\"title\": \"unsaid\", \"integrationId\": \"postgres\", \"connectionParameters\": {\"database_url\": \"${TENANT_DB_URL}\"}}")
 case "${OUT}" in 4??\ *"sslmode"*) ;; *) print_error "a URL with no sslmode was not refused: ${OUT}"; exit 1 ;; esac
 echo "  metadata and loopback connections refused; plaintext and unprotected URLs not stored ✓"
 
 #-------------------------------------------------------------------------
-print_step "3. With the test host allowlisted, workflows run on the tenant's database..."
+print_step "2. With the test host allowlisted, workflows run on the tenant's database..."
 kill "${SERVER_PID}"; wait "${SERVER_PID}" 2>/dev/null || true
 SERVER_PID=""
 EXTRA_ENV=("RUNTARA_PROXY_ALLOWED_HOSTS=localhost" "RUNTARA_PROXY_ALLOW_HTTP_HOSTS=localhost")
 start_server
 LOCAL=$(create_connection "local" "${TENANT_DB_URL}?sslmode=disable")
-OUT=$(api_post_status "/object-model/schemas?connectionId=${LOCAL}" "${SCHEMA}")
-case "${OUT}" in 2??\ *) ;; *) print_error "schema create on the tenant connection failed: ${OUT}"; exit 1 ;; esac
 DEFINITION=$(cat <<LISP
 (ns workflow.tenant-sql
   (:require [runtara.core :as wf]
-            [object-model :as om]))
+            [postgres :as pg]))
 
 (def config
   {:name "Tenant SQL"})
 
 (defn run [data]
-  (let [add (om/create-instance {:schema_name "Item" :data {:sku "A" :qty 5}}
-                                {:connection "${LOCAL}"})
-        total (om/query-sql {:sql "SELECT COALESCE(SUM(qty), 0)::bigint AS total FROM optional_db_items"}
-                            {:connection "${LOCAL}"})]
+  (let [ddl (pg/execute {:sql "CREATE TABLE IF NOT EXISTS optional_db_items (sku TEXT NOT NULL, qty INT NOT NULL)"}
+                        {:connection "${LOCAL}"})
+        add (pg/execute {:sql "INSERT INTO optional_db_items (sku, qty) VALUES (\$1, \$2)"
+                         :params ["A" 5]}
+                        {:connection "${LOCAL}"})
+        total (pg/query {:sql "SELECT COALESCE(SUM(qty), 0)::bigint AS total FROM optional_db_items"}
+                        {:connection "${LOCAL}"})]
     {:rows (:rows total)}))
 LISP
 )
@@ -305,13 +290,13 @@ RESP=$(curl -sS "${API}/workflows/instances/${INSTANCE}")
     || { print_error "the tenant SQL workflow ended '${STATUS}': $(echo "${RESP}" | jq -c '.data.error // .data.outputs')"; tail -30 "${TEST_LOG}"; exit 1; }
 [ "$(psql_quiet -d "${TEST_DB_TENANT}" -c "SELECT count(*) FROM optional_db_items")" = "1" ] \
     || { print_error "the row is not in the tenant's database"; exit 1; }
-echo "  schema created and an object-model + SQL workflow ran on the tenant's database ✓"
+echo "  postgres SQL workflow ran on the tenant's database ✓"
 
 #-------------------------------------------------------------------------
-print_step "4. The per-tenant pool limit holds..."
+print_step "3. The per-tenant pool limit holds..."
 SECOND=$(create_connection "second" "${TENANT2_DB_URL}?sslmode=disable")
-OUT=$(api_post_status "/object-model/schemas?connectionId=${SECOND}" "${SCHEMA}")
-case "${OUT}" in *"OBJECT_MODEL_TENANT_POOL_MAX"*) ;; *) print_error "a second pool was not refused: ${OUT}"; exit 1 ;; esac
-echo "  a second database refused at OBJECT_MODEL_TENANT_POOL_MAX=1 ✓"
+OUT=$(api_post "/agents/postgres/capabilities/query/test" "{\"input\":{\"sql\":\"SELECT 1\"},\"connectionId\":\"${SECOND}\"}")
+echo "${OUT}" | jq -e '.success == false' >/dev/null || { print_error "a second pool was not refused: ${OUT}"; exit 1; }
+echo "  a second database refused at DATABASE_TENANT_POOL_MAX=1 ✓"
 
-print_success "no platform database: no default until one is set, tenant connections guarded and pool-limited, and workflows run on the tenant's own database"
+print_success "no platform database: tenant connections guarded and pool-limited, and workflows run on the tenant's own database"

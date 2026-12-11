@@ -4943,10 +4943,10 @@ dependencies = [
  "runtara-agent-magento",
  "runtara-agent-mailgun",
  "runtara-agent-mcp",
- "runtara-agent-object-model",
  "runtara-agent-openai",
  "runtara-agent-paypal",
  "runtara-agent-pipedrive",
+ "runtara-agent-postgres",
  "runtara-agent-prestashop",
  "runtara-agent-quickbooks",
  "runtara-agent-s3-storage",
@@ -5214,25 +5214,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "runtara-agent-object-model"
-version = "0.0.0"
-dependencies = [
- "runtara-agent-kit",
- "runtara-agent-macro",
- "runtara-database-contract",
- "runtara-dsl",
- "runtara-object-model-core",
- "runtara-object-store",
- "runtara-workflow-api",
- "runtara-workflow-sdk",
- "serde",
- "serde_json",
- "tokio",
- "uuid",
- "wit-bindgen 0.58.0",
-]
-
-[[package]]
 name = "runtara-agent-openai"
 version = "0.0.0"
 dependencies = [
@@ -5269,6 +5250,22 @@ dependencies = [
  "runtara-http",
  "serde",
  "serde_json",
+ "wit-bindgen 0.58.0",
+]
+
+[[package]]
+name = "runtara-agent-postgres"
+version = "0.0.0"
+dependencies = [
+ "runtara-agent-kit",
+ "runtara-agent-macro",
+ "runtara-database-contract",
+ "runtara-dsl",
+ "runtara-workflow-api",
+ "runtara-workflow-sdk",
+ "serde",
+ "serde_json",
+ "tokio",
  "wit-bindgen 0.58.0",
 ]
 
@@ -5725,11 +5722,11 @@ dependencies = [
  "runtara-compiler",
  "runtara-connections",
  "runtara-control-contract",
+ "runtara-database",
  "runtara-database-contract",
  "runtara-dsl",
  "runtara-durable-keys",
  "runtara-lisp",
- "runtara-object-store",
  "runtara-rt-plain",
  "runtara-tenant-scope",
  "runtara-wit",
@@ -5821,6 +5818,25 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "thiserror 2.0.18",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "runtara-database"
+version = "0.0.0"
+dependencies = [
+ "chrono",
+ "futures-util",
+ "moka",
+ "pgvector",
+ "runtara-database-contract",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "sqlx",
  "thiserror 2.0.18",
  "tokio",
  "tracing",
@@ -6016,36 +6032,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "runtara-object-model-core"
-version = "0.0.0"
-dependencies = [
- "chrono",
- "regex",
- "runtara-database-contract",
- "serde",
- "serde_json",
- "thiserror 2.0.18",
-]
-
-[[package]]
-name = "runtara-object-store"
-version = "0.0.0"
-dependencies = [
- "chrono",
- "futures-util",
- "pgvector",
- "runtara-database-contract",
- "runtara-object-model-core",
- "rust_decimal",
- "serde",
- "serde_json",
- "sqlx",
- "thiserror 2.0.18",
- "tokio",
- "uuid",
-]
-
-[[package]]
 name = "runtara-plug-durable"
 version = "0.0.0"
 source = "git+https://github.com/runtarahq/runtara-compiler?rev=4f457dd063c4a3e291ba2c90669ce29f3b4cd115#4f457dd063c4a3e291ba2c90669ce29f3b4cd115"
@@ -6185,6 +6171,7 @@ dependencies = [
  "runtara-connections",
  "runtara-control-contract",
  "runtara-core",
+ "runtara-database",
  "runtara-database-contract",
  "runtara-dsl",
  "runtara-durable-keys",
@@ -6192,7 +6179,6 @@ dependencies = [
  "runtara-executor",
  "runtara-lisp",
  "runtara-lisp-analysis",
- "runtara-object-store",
  "runtara-runner-executor",
  "runtara-store-postgres",
  "runtara-workflow-api",
