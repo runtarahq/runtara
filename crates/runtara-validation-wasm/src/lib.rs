@@ -19,6 +19,7 @@ use std::{
 };
 use wasm_bindgen::prelude::*;
 
+pub mod expression;
 mod lisp_bindings;
 pub use lisp_bindings::*;
 
@@ -278,6 +279,30 @@ pub fn evaluate_condition_json(condition_json: &str, data_json: &str) -> String 
         Ok(value) => to_json_string(&json!({ "success": true, "value": value })),
         Err(error) => to_json_string(&json!({ "success": false, "error": error })),
     }
+}
+
+/// Compile a pure expression for the console to evaluate
+/// ([`expression`]): `runtime` is the package's `runtara_rt_plain.wasm`,
+/// `names_json` the names the caller binds (a JSON array of strings), `form`
+/// whether free names are a form's fields. The module's bytes, or a JSON
+/// refusal `{"success": false, "reason", "error", "diagnostic"?}` thrown as a
+/// string.
+#[wasm_bindgen(js_name = compileExpression)]
+pub fn compile_expression(
+    runtime: &[u8],
+    source: &str,
+    names_json: &str,
+    form: bool,
+) -> Result<Vec<u8>, JsValue> {
+    let names: Vec<String> = serde_json::from_str(names_json).map_err(|error| {
+        JsValue::from_str(&to_json_string(&expression::refusal(
+            "invalid",
+            format!("names: {error}"),
+            None,
+        )))
+    })?;
+    expression::compile(runtime, source, &names, form)
+        .map_err(|refusal| JsValue::from_str(&to_json_string(&refusal)))
 }
 
 /// Return the runtime variables a workflow may read, as
