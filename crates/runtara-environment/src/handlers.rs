@@ -2822,7 +2822,7 @@ mod tests {
     #[tokio::test]
     async fn waker_stamps_sleep_for_an_on_signal_park() {
         let (persistence, instance_id) =
-            suspended_instance(Some(crate::runner::embedded::WAITING_SIGNAL_TERMINATION)).await;
+            suspended_instance(Some(crate::runner::lifecycle::WAITING_SIGNAL_TERMINATION)).await;
         wake_suspended_on_signal(persistence.as_ref(), &instance_id).await;
 
         let inst = persistence

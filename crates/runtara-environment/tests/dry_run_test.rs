@@ -1,25 +1,26 @@
 // Copyright (C) 2026 SyncMyOrders Sp. z o.o.
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Dry runs on the embedded runner: Lisp workflows compiled as deploy compiles
-//! them, the artifact a real run runs, run through `Runner::test_elsewhere`
-//! with a `DryRunSetup`. The run's host says it is a dry run, and answers each
-//! agent call from its mocks.
+//! Dry runs on a runner: Lisp workflows compiled as deploy compiles them, the
+//! artifact a real run runs, run through `Runner::test_elsewhere` with a
+//! `DryRunSetup` on the provider runner over a real `runtara-executor` and
+//! `runtara-run` (`runtara-test-runner`). The run's host says it is a dry
+//! run, and answers each agent call from its mocks.
 //!
 //! Needs the built components (`scripts/build-agent-components.sh`):
-//! `RUNTARA_AGENT_COMPONENTS_DIR`, else `target/wasm32-wasip2/release`. No
-//! database: the runner's persistence is core's in-memory one, and a dry run
-//! writes nothing to it.
+//! `RUNTARA_AGENT_COMPONENTS_DIR`, else `target/wasm32-wasip2/release`, and
+//! `runtara-run` built beside the test binary (`cargo build -p
+//! runtara-run`). No database: the runner's persistence is core's in-memory
+//! one, and a dry run writes nothing to it.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use runtara_artifact_store::{ArtifactStore, FilesystemArtifactStore};
 use runtara_environment::runner::{
-    DryRunCapability, DryRunSetup, DryRunTraceEntry, EmbeddedWasmRunner, Runner, TestElsewhere,
-    TestedElsewhere, UnmockedMode, WorkflowRunnerConfig,
+    DryRunCapability, DryRunSetup, DryRunTraceEntry, TestElsewhere, TestedElsewhere, UnmockedMode,
 };
+use runtara_test_runner::TestRunner;
 use runtara_workflows::compile_request::{LispCompilationInput, compile_lisp_workflow_direct};
 use serde_json::{Value, json};
 
@@ -32,30 +33,14 @@ fn components_dir() -> PathBuf {
 }
 
 struct Harness {
-    runner: Arc<EmbeddedWasmRunner>,
-    artifacts: Arc<FilesystemArtifactStore>,
+    runner: TestRunner,
     dir: tempfile::TempDir,
 }
 
-fn harness() -> Harness {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let artifacts = Arc::new(FilesystemArtifactStore::new(dir.path().join("artifacts")));
-    let persistence: Arc<dyn runtara_core::persistence::Persistence> =
-        Arc::new(runtara_core::persistence::memory::InMemoryPersistence::new());
-    let runner = EmbeddedWasmRunner::new(
-        WorkflowRunnerConfig {
-            data_dir: dir.path().join("data"),
-            default_timeout: Duration::from_secs(60),
-            skip_cert_verification: false,
-        },
-        persistence,
-        artifacts.clone(),
-    )
-    .expect("embedded runner");
+async fn harness() -> Harness {
     Harness {
-        runner: Arc::new(runner),
-        artifacts,
-        dir,
+        runner: TestRunner::start().await,
+        dir: tempfile::tempdir().expect("tempdir"),
     }
 }
 
@@ -101,10 +86,7 @@ impl Harness {
         built: &runtara_workflows::NativeCompilationResult,
     ) -> runtara_artifact_store::Digest {
         let bytes = std::fs::read(&built.binary_path).expect("the composed workflow");
-        self.artifacts
-            .put(&bytes)
-            .await
-            .expect("store the artifact")
+        self.runner.put(&bytes).await
     }
 
     async fn run(
@@ -114,6 +96,7 @@ impl Harness {
         setup: Option<DryRunSetup>,
     ) -> Result<TestedElsewhere, String> {
         self.runner
+            .runner()
             .test_elsewhere(TestElsewhere {
                 tenant_id: "tenant-dry".into(),
                 artifact,
@@ -125,7 +108,7 @@ impl Harness {
                 dry_run: setup,
             })
             .await
-            .expect("the embedded runner runs calls with no run")
+            .expect("a runner over executors places dry runs")
     }
 }
 
@@ -167,7 +150,7 @@ const HASH_ONE: &str = r#"(ns dry.value
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_value_mock_answers_the_agent_call() {
-    let h = harness();
+    let h = harness().await;
     let artifact = h.build(HASH_ONE).await;
     let tested = h
         .run(
@@ -191,11 +174,11 @@ async fn a_value_mock_answers_the_agent_call() {
     );
 }
 
-/// A workflow that is no dry run runs on the embedded runner: an artifact of
-/// the Runtara Lisp compiler, run unchanged.
+/// A workflow that is no dry run runs on the runner: an artifact of the
+/// Runtara Lisp compiler, run unchanged.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_workflow_compiled_as_deploy_compiles_it_runs_on_the_embedded_runner() {
-    let h = harness();
+async fn a_workflow_compiled_as_deploy_compiles_it_runs_on_the_runner() {
+    let h = harness().await;
     let artifact = h.build(HASH_ONE).await;
     let tested = h.run(artifact, json!({"text": "abc"}), None).await.unwrap();
     let (output, trace) = completed(tested);
@@ -208,7 +191,7 @@ async fn a_workflow_compiled_as_deploy_compiles_it_runs_on_the_embedded_runner()
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_function_mock_answers_each_split_item() {
-    let h = harness();
+    let h = harness().await;
     let artifact = h
         .build(
             r#"(ns dry.split
@@ -246,7 +229,7 @@ async fn a_function_mock_answers_each_split_item() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_error_mock_is_caught_by_wf_try() {
-    let h = harness();
+    let h = harness().await;
     let artifact = h
         .build(
             r#"(ns dry.try
@@ -281,7 +264,7 @@ async fn an_error_mock_is_caught_by_wf_try() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_unmocked_effect_fails_the_run_by_default() {
-    let h = harness();
+    let h = harness().await;
     let artifact = h.build(HASH_ONE).await;
     let tested = h
         .run(artifact, json!({"text": "abc"}), Some(setup(json!({}))))
@@ -296,7 +279,7 @@ async fn an_unmocked_effect_fails_the_run_by_default() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_unmocked_effect_is_synthesized_when_asked() {
-    let h = harness();
+    let h = harness().await;
     let artifact = h.build(HASH_ONE).await;
     let mut setup = setup(json!({}));
     setup.unmocked = UnmockedMode::Synthesize;
@@ -323,7 +306,7 @@ async fn an_unmocked_effect_is_synthesized_when_asked() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_agent_kept_real_runs_for_real() {
-    let h = harness();
+    let h = harness().await;
     let artifact = h.build(HASH_ONE).await;
     let mut setup = setup(json!({}));
     setup.unmocked = UnmockedMode::Real;
@@ -352,7 +335,7 @@ async fn an_agent_kept_real_runs_for_real() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_input_that_breaks_its_schema_is_reported_not_failed() {
-    let h = harness();
+    let h = harness().await;
     let artifact = h.build(HASH_ONE).await;
     let mut setup = setup(json!({"digest": {"hash": 7}}));
     setup.capabilities.insert(
@@ -398,7 +381,7 @@ const JOURNAL: &str = r#"(ns dry.journal
 /// as a real run of the artifact does.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_dry_run_reads_its_clock_and_draws_real_randomness() {
-    let h = harness();
+    let h = harness().await;
     let artifact = h.build(JOURNAL).await;
     let (first, first_trace) = completed(
         h.run(artifact.clone(), json!({}), Some(setup(json!({}))))
@@ -418,7 +401,7 @@ async fn a_dry_run_reads_its_clock_and_draws_real_randomness() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_signal_takes_its_mock_as_the_response() {
-    let h = harness();
+    let h = harness().await;
     let artifact = h
         .build(
             r#"(ns dry.signal
@@ -453,7 +436,7 @@ async fn a_signal_takes_its_mock_as_the_response() {
 /// the run sees `WAIT_TIMEOUT`, so a wait's `:on-timeout` value is what it gives.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_signal_mocked_to_time_out_gives_its_on_timeout_value() {
-    let h = harness();
+    let h = harness().await;
     let artifact = h
         .build(
             r#"(ns dry.timeout
@@ -489,7 +472,7 @@ async fn a_signal_mocked_to_time_out_gives_its_on_timeout_value() {
 /// Any other error is not a way a wait ends: its mock is refused, naming the two it may be.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_signal_mocked_with_another_error_is_refused() {
-    let h = harness();
+    let h = harness().await;
     let artifact = h
         .build(
             r#"(ns dry.badmock
@@ -517,7 +500,7 @@ async fn a_signal_mocked_with_another_error_is_refused() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_wait_for_instances_settles_from_its_mock() {
-    let h = harness();
+    let h = harness().await;
     let artifact = h
         .build(
             r#"(ns dry.instances
@@ -573,7 +556,7 @@ async fn a_wait_for_instances_settles_from_its_mock() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_delay_completes_at_once() {
-    let h = harness();
+    let h = harness().await;
     let artifact = h
         .build(
             r#"(ns dry.delay

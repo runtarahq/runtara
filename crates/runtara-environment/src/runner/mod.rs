@@ -6,14 +6,15 @@
 
 mod common;
 pub mod embedded;
+pub mod lifecycle;
 pub mod mock;
 pub mod provider;
 mod traits;
 
 pub use common::WorkflowRunnerConfig;
-pub use embedded::{
-    EmbeddedWasmRunner, LaunchLifecycle, PersistenceRunState, RootLease, publish_terminal,
-    run_launch_lifecycle,
+pub use embedded::EmbeddedWasmRunner;
+pub use lifecycle::{
+    LaunchLifecycle, PersistenceRunState, RootLease, publish_terminal, run_launch_lifecycle,
 };
 pub use mock::MockRunner;
 pub use provider::{
