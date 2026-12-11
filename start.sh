@@ -1,6 +1,8 @@
 #!/bin/bash
 # Runtara Development Launcher
-# Starts runtara-server, which embeds runtara-environment and runtara-core.
+# Starts runtara-server and its runner, runtara-executor, which runs every
+# workflow, compile and validation the server places, each in a process of
+# its own (sandboxed on Linux; elsewhere plain processes, for development).
 
 set -e
 
@@ -38,13 +40,24 @@ CORE_PORT="${RUNTARA_CORE_HTTP_PORT:-8003}"   # Core: test-only instance API, se
 # Passed through unchanged; the server alone parses and validates it.
 CORE_INSTANCE_API="${RUNTARA_CORE_INSTANCE_API:-false}"
 
+# The runner: where it listens, and the server's run channel it calls.
+EXECUTOR_PORT="${RUNTARA_EXECUTOR_PORT:-7443}"
+RUN_CHANNEL_PORT="${RUNTARA_RUN_CHANNEL_PORT:-7444}"
+PKI_DIR="${DATA_DIR}/pki"
+# The compiler and validator the server places, and the components a
+# workflow is composed from (scripts/build-agent-components.sh).
+COMPONENTS_DIR="${RUNTARA_AGENT_COMPONENTS_DIR:-$(pwd)/target/agent-components}"
+TARGET_DIR="${CARGO_TARGET_DIR:-$(pwd)/target}"
+
 # PID file locations
 PID_DIR="${DATA_DIR}/pids"
 PID_FILE="${PID_DIR}/runtara.pid"
+EXECUTOR_PID_FILE="${PID_DIR}/executor.pid"
 
 # Log file locations
 LOG_DIR="${DATA_DIR}/logs"
 LOG_FILE="${LOG_DIR}/runtara.log"
+EXECUTOR_LOG_FILE="${LOG_DIR}/executor.log"
 
 print_header() {
     echo -e "${BLUE}"
@@ -105,29 +118,66 @@ check_database() {
 }
 
 build_services() {
-    print_status "Building runtara-server..."
-    cargo build -p runtara-server --release 2>&1 | tail -5
+    print_status "Building runtara-server, runtara-executor and runtara-run..."
+    cargo build -p runtara-server -p runtara-executor -p runtara-run --release 2>&1 | tail -5
+    if [ ! -f "${COMPONENTS_DIR}/runtara-compile-guest.wasm" ]; then
+        print_warning "No components at ${COMPONENTS_DIR}: run scripts/build-agent-components.sh"
+        print_warning "(or set RUNTARA_AGENT_COMPONENTS_DIR); nothing compiles without them."
+    fi
     print_status "Build complete"
 }
 
 stop_services() {
     print_status "Stopping existing services..."
 
-    if [ -f "${PID_FILE}" ]; then
-        PID=$(cat "${PID_FILE}")
-        if kill -0 "$PID" 2>/dev/null; then
-            print_status "Stopping runtara (PID: $PID)"
-            kill "$PID" 2>/dev/null || true
-            sleep 1
+    for file in "${PID_FILE}" "${EXECUTOR_PID_FILE}"; do
+        if [ -f "${file}" ]; then
+            PID=$(cat "${file}")
+            if kill -0 "$PID" 2>/dev/null; then
+                print_status "Stopping $(basename "${file}" .pid) (PID: $PID)"
+                kill "$PID" 2>/dev/null || true
+                sleep 1
+            fi
+            rm -f "${file}"
         fi
-        rm -f "${PID_FILE}"
-    fi
+    done
 
     # Also clean up old PID files from previous start.sh version
     rm -f "${PID_DIR}/core.pid" "${PID_DIR}/environment.pid" 2>/dev/null || true
 }
 
+# The deployment's CA and the server's and runner's certificates, made once.
+ensure_pki() {
+    if [ -s "${PKI_DIR}/server/tls.key" ] && [ -s "${PKI_DIR}/executor/tls.key" ]; then
+        return
+    fi
+    print_status "Making the server's and the runner's certificates in ${PKI_DIR}"
+    "${TARGET_DIR}/release/runtara-executor" init-pki \
+        --server-dir "${PKI_DIR}/server" --executor-dir "${PKI_DIR}/executor" --replace
+}
+
+start_executor() {
+    print_status "Starting runtara-executor..."
+    # Only Linux has the sandbox; elsewhere runs are plain processes.
+    local unsandboxed=false
+    if [ "$(uname -s)" != "Linux" ]; then
+        unsandboxed=true
+        print_warning "Not Linux: workflows run in plain processes, without the sandbox"
+    fi
+    RUNTARA_EXECUTOR_LISTEN="127.0.0.1:${EXECUTOR_PORT}" \
+    RUNTARA_EXECUTOR_SERVER_URL="https://127.0.0.1:${RUN_CHANNEL_PORT}" \
+    RUNTARA_EXECUTOR_TLS_DIR="${PKI_DIR}/executor" \
+    RUNTARA_EXECUTOR_STATE_DIR="${DATA_DIR}/executor" \
+    RUNTARA_EXECUTOR_UNSANDBOXED="${unsandboxed}" \
+    RUNTARA_EXECUTOR_RUN_BIN="${TARGET_DIR}/release/runtara-run" \
+    RUST_LOG="${RUST_LOG:-info}" \
+        "${TARGET_DIR}/release/runtara-executor" > "${EXECUTOR_LOG_FILE}" 2>&1 &
+    echo $! > "${EXECUTOR_PID_FILE}"
+    print_status "  Log file: ${EXECUTOR_LOG_FILE}"
+}
+
 start_server() {
+    ensure_pki
     print_status "Starting runtara-server..."
 
     # seal in this process wraps tenants' seal keys with a key of its own.
@@ -149,8 +199,13 @@ start_server() {
     RUNTARA_CORE_HTTP_PORT="${CORE_PORT}" \
     RUNTARA_CORE_INSTANCE_API="${CORE_INSTANCE_API}" \
     DATA_DIR="${DATA_DIR}" \
+    RUNTARA_AGENT_COMPONENTS_DIR="${COMPONENTS_DIR}" \
+    RUNTARA_RUNNER=executor \
+    RUNTARA_EXECUTOR_TLS_DIR="${PKI_DIR}/server" \
+    RUNTARA_RUN_CHANNEL_LISTEN="127.0.0.1:${RUN_CHANNEL_PORT}" \
+    RUNTARA_RUN_CHANNEL_ENDPOINT="https://127.0.0.1:${RUN_CHANNEL_PORT}" \
     RUST_LOG="${RUST_LOG:-runtara_server=info,runtara_environment=info,runtara_core=info}" \
-        cargo run -p runtara-server --release > "${LOG_FILE}" 2>&1 &
+        "${TARGET_DIR}/release/runtara-server" > "${LOG_FILE}" 2>&1 &
 
     PID=$!
     echo $PID > "${PID_FILE}"
@@ -165,6 +220,7 @@ start_server() {
         tail -20 "${LOG_FILE}"
         exit 1
     fi
+    start_executor
 }
 
 show_status() {
@@ -179,6 +235,7 @@ show_status() {
     echo ""
     echo "  Logs:"
     echo "    tail -f ${LOG_FILE}"
+    echo "    tail -f ${EXECUTOR_LOG_FILE}   # the runner"
     echo ""
     echo "  To stop:"
     echo "    ./start.sh stop"
@@ -211,6 +268,9 @@ usage() {
     echo "  RUNTARA_DATABASE_URL         Durable-runtime database (default: postgres://localhost/runtara)"
     echo "  VALKEY_HOST / VALKEY_PORT    Valkey for checkpoint storage (default: 127.0.0.1:6379)"
     echo "  DATA_DIR                     Data directory (default: .data)"
+    echo "  RUNTARA_AGENT_COMPONENTS_DIR Components (default: target/agent-components)"
+    echo "  RUNTARA_EXECUTOR_PORT        The runner's port (default: 7443)"
+    echo "  RUNTARA_RUN_CHANNEL_PORT     The server's run channel port (default: 7444)"
     echo "  RUNTARA_SEAL_WRAPPING_KEY    Key that wraps tenants' seal keys, base64 32 bytes"
     echo "                               (default: generated once into DATA_DIR/seal-wrapping.key)"
     echo "  RUNTARA_CORE_INSTANCE_API    Serve Core's test-only HTTP instance API (default: false)"
@@ -223,16 +283,19 @@ status_command() {
     echo "Service Status:"
     echo ""
 
-    if [ -f "${PID_FILE}" ]; then
-        PID=$(cat "${PID_FILE}")
-        if kill -0 "$PID" 2>/dev/null; then
-            echo -e "  runtara: ${GREEN}Running${NC} (PID: $PID)"
+    for file in "${PID_FILE}" "${EXECUTOR_PID_FILE}"; do
+        name=$(basename "${file}" .pid)
+        if [ -f "${file}" ]; then
+            PID=$(cat "${file}")
+            if kill -0 "$PID" 2>/dev/null; then
+                echo -e "  ${name}: ${GREEN}Running${NC} (PID: $PID)"
+            else
+                echo -e "  ${name}: ${RED}Stopped${NC} (stale PID file)"
+            fi
         else
-            echo -e "  runtara: ${RED}Stopped${NC} (stale PID file)"
+            echo -e "  ${name}: ${YELLOW}Not running${NC}"
         fi
-    else
-        echo -e "  runtara: ${YELLOW}Not running${NC}"
-    fi
+    done
     echo ""
 }
 

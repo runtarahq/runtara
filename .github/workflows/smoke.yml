@@ -72,7 +72,6 @@ jobs:
       VALKEY_PORT: "6379"
       DATA_DIR: ${{ github.workspace }}/.data/smoke
       RUNTARA_DEV_MODE: "true"
-      RUNTARA_SDK_BACKEND: http
       RUNTARA_COMPILE_TARGET: wasm32-wasip2
       RUST_LOG: info
       OTEL_SDK_DISABLED: "true"
@@ -198,7 +197,20 @@ jobs:
           RUNTARA_SEAL_WRAPPING_KEY="$(openssl rand -base64 32)"
           export RUNTARA_SEAL_WRAPPING_KEY
 
-          "$RUNTARA_SERVER_BIN" > "$DATA_DIR/runtara-server.log" 2>&1 &
+          # Workflows run on the bundle's runner, beside the server.
+          runtara-executor init-pki --server-dir "$DATA_DIR/pki/server" --executor-dir "$DATA_DIR/pki/executor"
+          RUNTARA_EXECUTOR_LISTEN=127.0.0.1:7443 \
+          RUNTARA_EXECUTOR_SERVER_URL=https://127.0.0.1:7444 \
+          RUNTARA_EXECUTOR_TLS_DIR="$DATA_DIR/pki/executor" \
+          RUNTARA_EXECUTOR_STATE_DIR="$DATA_DIR/executor" \
+            runtara-executor > "$DATA_DIR/runtara-executor.log" 2>&1 &
+          echo "$!" > "$DATA_DIR/runtara-executor.pid"
+
+          RUNTARA_RUNNER=executor \
+          RUNTARA_EXECUTOR_TLS_DIR="$DATA_DIR/pki/server" \
+          RUNTARA_RUN_CHANNEL_LISTEN=127.0.0.1:7444 \
+          RUNTARA_RUN_CHANNEL_ENDPOINT=https://127.0.0.1:7444 \
+            "$RUNTARA_SERVER_BIN" > "$DATA_DIR/runtara-server.log" 2>&1 &
           echo "$!" > "$DATA_DIR/runtara-server.pid"
 
           for _ in {1..90}; do
@@ -243,6 +255,9 @@ jobs:
       - name: Stop local stack
         if: always()
         run: |
+          if [ -f "$DATA_DIR/runtara-executor.pid" ]; then
+              kill "$(cat "$DATA_DIR/runtara-executor.pid")" 2>/dev/null || true
+          fi
           if [ -f "$DATA_DIR/runtara-server.pid" ]; then
               pid="$(cat "$DATA_DIR/runtara-server.pid")"
               kill "$pid" 2>/dev/null || true
@@ -269,5 +284,6 @@ jobs:
             frontend/e2e-results/
             frontend/e2e-report/
             .data/smoke/runtara-server.log
+            .data/smoke/runtara-executor.log
             .data/smoke/runtara-console.log
           retention-days: 7

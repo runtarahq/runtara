@@ -46,7 +46,7 @@ T0="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 compose() {
     docker compose -p "${COMPOSE_PROJECT}" --project-directory "${PROJECT_ROOT}" \
         -f "${PROJECT_ROOT}/docker-compose.yml" -f "${PROJECT_ROOT}/docker-compose.seal.yml" \
-        -f "${PROJECT_ROOT}/docker-compose.executor.yml" -f "${PROJECT_ROOT}/docker-compose.roles.yml" \
+        -f "${PROJECT_ROOT}/docker-compose.roles.yml" \
         -f "${PROJECT_ROOT}/docker-compose.engines.yml" "$@"
 }
 # A query of the runtime database ($1) or the server database.

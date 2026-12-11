@@ -58,6 +58,8 @@ TENANT="child_fan_out_e2e"
 SLEEP_MS="${SLEEP_MS:-15000}"
 
 RUNTARA_SERVER_BIN="${RUNTARA_SERVER_BIN:-${PROJECT_ROOT}/target/debug/runtara-server}"
+# The server runs workflows on a runner of its own (e2e/lib/runner.sh).
+source "$(dirname "${BASH_SOURCE[0]}")/lib/runner.sh"
 COMPONENTS_DIR="${RUNTARA_AGENT_COMPONENTS_DIR:-${PROJECT_ROOT}/target/wasm32-wasip2/release}"
 SQLX_OFFLINE="${SQLX_OFFLINE:-true}"
 
@@ -269,6 +271,14 @@ COMPLETED=$(echo "${SNAPSHOT}" | jq '[.[] | select(.status == "completed")] | le
     || { print_error "the window must start all twenty children, saw ${TOTAL}: ${SNAPSHOT}"; tail -60 "${TEST_LOG}"; exit 1; }
 [ "${COMPLETED}" = "10" ] \
     || { print_error "ten children must complete while ten sleep, saw ${COMPLETED} completed after ${ELAPSED}s: ${SNAPSHOT}"; tail -60 "${TEST_LOG}"; exit 1; }
+# The parent parks once its own launch has posted that it waits: a moment
+# after its children are under way when it runs on a runner.
+for _ in {1..40}; do
+    [ "${PARENT_STATUS}" = "suspended" ] && break
+    case "${PARENT_STATUS}" in completed|cancelled|finished|failed|crashed|stopped) break ;; esac
+    sleep 0.5
+    PARENT_STATUS=$(curl -sS "${API}/workflows/instances/${PARENT}" | jq -r '.data.status // empty')
+done
 [ "${PARENT_STATUS}" = "suspended" ] \
     || { print_error "the parent must park while its children sleep, it is '${PARENT_STATUS}'"; tail -60 "${TEST_LOG}"; exit 1; }
 echo "  twenty children started in one window; ten completed, ten still sleeping after ${ELAPSED}s ✓"
