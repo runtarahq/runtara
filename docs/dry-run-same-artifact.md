@@ -1,6 +1,6 @@
 # A dry run of the artifact that runs
 
-Status: proposed. A design for review before any code changes.
+Status: accepted. Implemented in the pull request that follows this one.
 
 ## Goal
 
@@ -106,10 +106,16 @@ instead of from observed step events.
 ### 3. Parallel calls stay parallel
 
 The request names its own key, so answers no longer depend on call order.
-`agent!start` stays available in dry runs. A started call's
-`/v1/dry-run/answer` is an ordinary async `wasi:http` request in the
-waitable set. Dropped: the "no `start` in a dry run" rule
-(`lisp_declarations.rs` :145-149, `direct_wasm/compile.rs` :223-224).
+`agent!start` stays available in dry runs. Dropped: the "no `start` in a
+dry run" rule (`lisp_declarations.rs` :145-149, `direct_wasm/compile.rs`
+:223-224).
+
+As built, a started call asks for its answer when it starts, through the
+module's synchronous `runtara:api` import, and a mock's answer is then
+ready at once. A call the host answers `real` is started as in a real run,
+and real calls overlap as they do there. The answers of mocked calls
+arrive in the order the calls start; that order no longer decides which
+mock answers which call.
 
 ### 4. Step events, always
 
@@ -164,8 +170,10 @@ the design.
     placeholders);
   - `RunSpec.dry_run` and `struct DryRun` in `runtara-executor-protocol`,
     and their pass-through in `runtara-executor/src/launcher.rs` :172-174.
-    This is a breaking change to the run spec, so the run protocol number
-    moves.
+    The run protocol number stays: a runner built before this change is
+    sent no `dry_run`, and runs a dry run as any run. Only a dry run sent
+    by a server built before this change is refused by a newer runner, and
+    an older server's dry-run build would not link there anyway.
 - **The mock agent:** the crate `runtara-dry-run-mock`, and its build step
   in `scripts/build-agent-components.sh`.
 - **The compile side:**
@@ -220,7 +228,7 @@ Nothing in a runner is dry-run-specific any more:
 3. In `dry_run_placed`, run the published artifact, or a normal compile of
    inline source, with `DryRunHost`. Drop the dry-run compile.
 4. Remove the dry-run build and the hosts' mocks import, `RunSpec.dry_run`
-   and the seed, and move the run protocol number.
+   and the seed.
 5. In runtara-runner-kvm, drop the refusal.
 
 Each step keeps every test green. runtara's dry-run tests
