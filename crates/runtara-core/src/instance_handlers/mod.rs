@@ -33,8 +33,8 @@ mod types;
 /// the `test-support` feature — chiefly `runtara-server`, whose instance HTTP
 /// router drives these same handlers and needs to test that wiring without a
 /// external service.
-#[cfg(any(test, feature = "test-support"))]
-pub mod mock_persistence;
+#[cfg(test)]
+pub(crate) mod mock_persistence;
 
 pub use self::checkpoint::{
     SLEEP_POLL_INTERVAL, handle_checkpoint, handle_checkpoint_call, handle_checkpoint_lookup,

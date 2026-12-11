@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use runtara_agent_twilio::kit::{self, Body, Request};
+use runtara_agent_twilio::kit::{self};
 use runtara_http::HttpResponse;
 use serde_json::{Value, json};
 
@@ -21,47 +21,6 @@ fn response(status: u16, body: impl Into<Vec<u8>>, headers: &[(&str, &str)]) -> 
         headers: map,
         body: body.into(),
     }
-}
-
-#[test]
-fn form_encoding_handles_scalars_arrays_objects_nulls_and_escaping() {
-    let encoded = kit::encode_form(
-        &json!({
-            "To": "+1 555-867-5310",
-            "Body": "A & B = 100%",
-            "SmartEncoded": true,
-            "ValidityPeriod": 60,
-            "MediaUrl": ["https://a.test/1.png", "https://a.test/2.png"],
-            "ChannelConfiguration": {"from": "a@b.test"},
-            "Clear": null
-        }),
-        "TWILIO",
-    )
-    .unwrap();
-    let text = String::from_utf8(encoded).unwrap();
-    assert!(text.contains("To=%2B1%20555-867-5310"), "{text}");
-    assert!(text.contains("Body=A%20%26%20B%20%3D%20100%25"), "{text}");
-    assert!(text.contains("SmartEncoded=true"), "{text}");
-    assert!(text.contains("ValidityPeriod=60"), "{text}");
-    assert!(
-        text.contains(
-            "MediaUrl=https%3A%2F%2Fa.test%2F1.png&MediaUrl=https%3A%2F%2Fa.test%2F2.png"
-        ),
-        "{text}"
-    );
-    assert!(
-        text.contains("ChannelConfiguration=%7B%22from%22%3A%22a%40b.test%22%7D"),
-        "{text}"
-    );
-    assert!(text.contains("Clear="), "{text}");
-
-    let err = kit::encode_form(&json!(["not-an-object"]), "TWILIO").unwrap_err();
-    assert_eq!(err.code, "TWILIO_INVALID_REQUEST");
-
-    // Empty arrays emit no key-value pair.
-    let empty_arr =
-        kit::encode_form(&json!({"To": "+15005550006", "MediaUrl": []}), "TWILIO").unwrap();
-    assert_eq!(String::from_utf8(empty_arr).unwrap(), "To=%2B15005550006");
 }
 
 #[test]
@@ -269,27 +228,4 @@ fn proxy_errors_are_separated_from_twilio_errors() {
             .code,
         "TWILIO_OUTCOME_UNKNOWN"
     );
-}
-
-#[test]
-fn empty_204_decodes_to_null_and_request_builder_tracks_content_type() {
-    let resp = response(204, b"", &[]);
-    let out: Value = kit::decode(&resp, "DELETE", "/Messages/SM1.json", "TWILIO").unwrap();
-    assert_eq!(out, Value::Null);
-
-    let req = Request::new("POST", "/Messages.json".into())
-        .form_body(Body::new().field("To", &"+15005550006"), "TWILIO")
-        .unwrap();
-    assert_eq!(req.body_form(), Some("To=%2B15005550006"));
-    assert_eq!(req.body_json(), None);
-
-    // Malformed 2xx JSON is permanent INVALID_RESPONSE on GET and OUTCOME_UNKNOWN on POST.
-    let malformed = response(200, b"{not-json", &[("content-type", "application/json")]);
-    let get_err = kit::decode::<Value>(&malformed, "GET", "/Messages.json", "TWILIO").unwrap_err();
-    assert_eq!(get_err.code, "TWILIO_INVALID_RESPONSE");
-    assert_eq!(get_err.category, "permanent");
-    let post_err =
-        kit::decode::<Value>(&malformed, "POST", "/Messages.json", "TWILIO").unwrap_err();
-    assert_eq!(post_err.code, "TWILIO_OUTCOME_UNKNOWN");
-    assert_eq!(post_err.category, "permanent");
 }

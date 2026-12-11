@@ -15,7 +15,6 @@ pub mod compile_sandbox;
 pub mod compiler;
 pub mod config;
 pub mod conn_limit;
-pub mod core_runtime;
 pub mod destroy_seal_keys;
 pub mod dry_run_placed;
 pub mod egress_client;

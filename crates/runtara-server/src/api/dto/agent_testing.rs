@@ -90,13 +90,6 @@ pub enum TestEngine {
     /// Alias for `Auto` — kept for callers that send `?engine=components`
     /// explicitly. Behaves identically.
     Components,
-    /// Alias for `Auto` — preserves backward compatibility with callers
-    /// that explicitly send `?engine=legacy`. Before the components-only
-    /// migration this selected the rustc-compiled dispatcher; that image
-    /// is gone, so the request now silently routes through the component
-    /// host. Kept as a variant rather than rejected so old SDK pins and
-    /// scripted callers don't break with 400 on query deserialization.
-    Legacy,
 }
 
 /// Query string parameters for `test_agent_handler`.
@@ -109,19 +102,6 @@ pub struct TestAgentQuery {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// `?engine=legacy` predates the components-only migration. Callers
-    /// (older SDK pins, hand-rolled scripts) still send it; the server
-    /// must keep parsing the value rather than failing query
-    /// deserialization with a 400. axum's `Query` extractor calls into
-    /// the type's `Deserialize` impl, same impl serde_json drives — so
-    /// covering the string-to-enum path here is sufficient.
-    #[test]
-    fn test_engine_parses_legacy_alias() {
-        let parsed: TestEngine =
-            serde_json::from_str("\"legacy\"").expect("legacy variant must parse");
-        assert_eq!(parsed, TestEngine::Legacy);
-    }
 
     #[test]
     fn test_engine_parses_auto_and_components() {

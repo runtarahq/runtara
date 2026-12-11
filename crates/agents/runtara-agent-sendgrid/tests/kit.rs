@@ -8,7 +8,7 @@
 use serde_json::{Value, json};
 
 use runtara_agent_sendgrid::kit::{
-    decode, decode_error, encode_path, header, is_read, network_error, parse_sendgrid_errors,
+    decode, decode_error, is_read, network_error, parse_sendgrid_errors,
 };
 use runtara_agent_sendgrid::{BounceResponse, DeleteList200Response};
 
@@ -323,19 +323,4 @@ fn decodes_empty_2xx_bodies_for_null_struct_and_vec_outputs() {
 
     let write_err = decode::<Value>(&bad_json, "POST", "/v3/templates", "SENDGRID").unwrap_err();
     assert_eq!(write_err.code, "SENDGRID_OUTCOME_UNKNOWN");
-}
-
-#[test]
-fn encodes_path_segments_and_looks_up_headers_case_insensitively() {
-    assert_eq!(
-        encode_path(&"alice+promo@example.com".to_string()),
-        "alice%2Bpromo%40example.com"
-    );
-    assert_eq!(encode_path(&".".to_string()), "%2E");
-    assert_eq!(encode_path(&"..".to_string()), "%2E%2E");
-    assert_eq!(encode_path(&"d-123_abc.v1~".to_string()), "d-123_abc.v1~");
-
-    let resp = response(202, b"", &[("X-Message-Id", "  abc-123  ")]);
-    assert_eq!(header(&resp.headers, "x-message-id"), Some("abc-123"));
-    assert_eq!(header(&resp.headers, "missing"), None);
 }

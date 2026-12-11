@@ -46,97 +46,6 @@ pub enum MemoryTier {
 }
 
 
-/// Structured warning rule evaluated against action context facts.
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ActionWarningRule {
-    pub fact: String,
-    pub op: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub value: Option<serde_json::Value>,
-    pub text: String,
-}
-
-/// Optional warning banner configuration on a wait-for-signal action.
-///
-/// Accepts either a runtime `MappingValue` (shown when it evaluates to non-empty
-/// text) or a structured rule object (`{ fact, op, value?, text }`).
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
-#[serde(untagged)]
-pub enum ActionWarningConfig {
-    Mapping(MappingValue),
-    Rule(ActionWarningRule),
-}
-
-/// Kind of assignee targeted by a wait-for-signal action.
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
-#[serde(rename_all = "lowercase")]
-pub enum AssigneeKind {
-    Person,
-    Team,
-}
-
-/// Dynamic assignee resolved from a mapping expression at runtime.
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct DynamicAssignee {
-    pub kind: AssigneeKind,
-    pub id: MappingValue,
-}
-
-/// Static person assignee on a wait-for-signal action.
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct PersonAssignee {
-    pub person_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-}
-
-/// Static team assignee on a wait-for-signal action.
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct TeamAssignee {
-    pub team_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub team_name: Option<String>,
-}
-
-/// Static person or team assignee shape (`{ kind: "person", personId, name? }` or `{ kind: "team", teamId, teamName? }`).
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
-#[serde(tag = "kind", rename_all = "lowercase")]
-pub enum StaticAssignee {
-    Person(PersonAssignee),
-    Team(TeamAssignee),
-}
-
-/// Assignee configuration on a wait-for-signal action.
-///
-/// Accepts both dynamic runtime mappings (`{ kind: "person" | "team", id: MappingValue }`)
-/// and static assignee objects (`{ kind: "person", personId, name? }` / `{ kind: "team", teamId, teamName? }`).
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
-#[serde(untagged)]
-pub enum ActionAssigneeConfig {
-    Dynamic(DynamicAssignee),
-    Static(StaticAssignee),
-}
-
 /// Behavior when `WaitForSignalStep.timeoutMs` elapses without a response.
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -151,60 +60,6 @@ pub enum ActionTimeoutBehavior {
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct WaitForSignalActionConfig {
-    /// Stable action key for filtering open actions, e.g. case_review_decision.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub key: Option<String>,
-
-    /// Platform-level correlation fields carried with the open action,
-    /// e.g. {"case_id": {"valueType": "reference", "value": "data.case_id"}}.
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    pub correlation: HashMap<String, MappingValue>,
-
-    /// Optional non-authoritative display/query context.
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    pub context: HashMap<String, MappingValue>,
-
-    /// Optional warning configuration (either a `MappingValue` or a structured rule).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub warning: Option<ActionWarningConfig>,
-
-    /// Optional assignee (person or team; absent means anyone can answer).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub assignee: Option<ActionAssigneeConfig>,
-
-    /// Optional timeout behavior (`fail` | `remind`); defaults to `fail` when omitted.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub on_timeout: Option<ActionTimeoutBehavior>,
-}
-
-/// Conversation memory configuration for the AI Agent step.
-///
-/// Memory allows conversation history to persist across:
-/// - Multiple iterations within one execution
-/// - Multiple AI Agent steps in the same execution (shared by conversation_id)
-/// - Multiple executions (cross-execution memory via an external conversation key)
-///
-/// The actual storage is delegated to a memory provider agent connected via
-/// a "memory" labeled edge. The provider must implement `load_memory` and
-/// `save_memory` capabilities.
-/// A mapping value specifies how to obtain data for a field.
-///
-/// Uses explicit `valueType` discriminator:
-/// - `reference`: Value is a path to data (e.g., "data.name", "steps.step1.outputs.result")
-/// - `immediate`: Value is a literal (string, number, boolean, object, array)
-/// - `composite`: Value is a structured object or array with nested MappingValues
-/// - `template`: Value is a minijinja template rendered against the execution
-///   context (`data`, `variables`, `steps`, ...) into a string
-///
-/// Example reference: `{ "valueType": "reference", "value": "data.user.name" }`
-/// Example immediate: `{ "valueType": "immediate", "value": "Hello World" }`
-/// Example composite: `{ "valueType": "composite", "value": { "name": {...}, "id": {...} } }`
-/// Example template: `{ "valueType": "template", "value": "Order {{ data.orderId }}" }`
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 #[serde(tag = "valueType", rename_all = "lowercase")]
 pub enum MappingValue {
     /// Reference to data at a path (e.g., "data.user.name", "variables.count")
@@ -213,12 +68,7 @@ pub enum MappingValue {
     /// Immediate/literal value (string, number, boolean, object, array)
     Immediate(ImmediateValue),
 
-    /// Composite value - structured object or array with nested MappingValues
-    #[cfg_attr(feature = "utoipa", schema(no_recursion))]
-    Composite(CompositeValue),
 
-    /// Template string rendered with minijinja using the full execution context
-    Template(TemplateValue),
 }
 
 /// A reference to data at a specific path.
@@ -289,78 +139,6 @@ pub struct ImmediateValue {
     pub value: serde_json::Value,
 }
 
-/// A composite value that builds structured objects or arrays from nested MappingValues.
-///
-/// Two forms are supported:
-/// - Object: `{ "valueType": "composite", "value": { "field": {...} } }`
-/// - Array: `{ "valueType": "composite", "value": [{...}, {...}] }`
-///
-/// Example object composite:
-/// ```json
-/// {
-///   "valueType": "composite",
-///   "value": {
-///     "name": {"valueType": "immediate", "value": "John"},
-///     "userId": {"valueType": "reference", "value": "data.user.id"}
-///   }
-/// }
-/// ```
-///
-/// Example array composite:
-/// ```json
-/// {
-///   "valueType": "composite",
-///   "value": [
-///     {"valueType": "reference", "value": "data.firstItem"},
-///     {"valueType": "immediate", "value": "static-value"}
-///   ]
-/// }
-/// ```
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CompositeValue {
-    /// Either an object (HashMap) or array (Vec) of nested MappingValues.
-    #[cfg_attr(feature = "utoipa", schema(no_recursion))]
-    pub value: CompositeInner,
-}
-
-/// Inner value for CompositeValue - either an object or array of MappingValues.
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
-#[serde(untagged)]
-pub enum CompositeInner {
-    /// Object composite: each field maps to a MappingValue
-    #[cfg_attr(feature = "utoipa", schema(no_recursion))]
-    Object(HashMap<String, MappingValue>),
-    /// Array composite: each element is a MappingValue
-    #[cfg_attr(feature = "utoipa", schema(no_recursion))]
-    Array(Vec<MappingValue>),
-}
-
-/// A template value rendered with minijinja using the full execution context.
-///
-/// Templates support full minijinja syntax: variable interpolation, filters, conditionals, loops.
-///
-/// Available context variables (same as reference resolution):
-/// - `data.*` — workflow input data
-/// - `variables.*` — workflow variables
-/// - `steps.<id>.outputs.*` — previous step outputs
-/// - `workflow.inputs.*` — original workflow inputs
-///
-/// Example: `{ "valueType": "template", "value": "Hello {{ data.user.name }}, order {{ steps.fetch.outputs.id }}" }`
-/// With filter: `{ "valueType": "template", "value": "{{ data.name | upper }}" }`
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct TemplateValue {
-    /// Minijinja template string
-    pub value: String,
-}
-
 /// Type hints for reference values.
 /// Used to interpret data from unknown sources (e.g., HTTP responses).
 ///
@@ -400,26 +178,6 @@ pub enum ValueType {
     /// Base64-encoded file data (FileData structure with content, filename, mimeType)
     File,
 }
-
-/// Base64-encoded file data structure.
-/// Used for file inputs/outputs in workflows and operators.
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
-#[serde(rename_all = "camelCase")]
-pub struct FileData {
-    /// Base64-encoded file content
-    pub content: String,
-
-    /// Original filename (optional)
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub filename: Option<String>,
-
-    /// MIME type, e.g., "text/csv", "application/pdf" (optional)
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub mime_type: Option<String>,
-}
-
 
 /// Data types for schema fields.
 /// Used in input/output schema definitions.
@@ -959,134 +717,6 @@ mod connection_field_tests {
         assert!(serialized_min.get("enumOptions").is_none());
     }
 
-    #[test]
-    fn wait_for_signal_action_config_parses_warning_assignee_and_on_timeout() {
-        // Backward compatibility: existing minimal config still parses.
-        let minimal: WaitForSignalActionConfig = serde_json::from_value(serde_json::json!({
-            "key": "review",
-            "correlation": {},
-            "context": {}
-        }))
-        .expect("minimal action parses");
-        assert!(minimal.warning.is_none());
-        assert!(minimal.assignee.is_none());
-        assert!(minimal.on_timeout.is_none());
-
-        // MappingValue warning + dynamic person assignee + onTimeout=remind
-        let dynamic: WaitForSignalActionConfig = serde_json::from_value(serde_json::json!({
-            "key": "review",
-            "warning": { "valueType": "template", "value": "Over {{ data.limit }}" },
-            "assignee": {
-                "kind": "person",
-                "id": { "valueType": "reference", "value": "data.ownerId" }
-            },
-            "onTimeout": "remind"
-        }))
-        .expect("dynamic warning and assignee parse");
-        assert!(matches!(
-            dynamic.warning,
-            Some(ActionWarningConfig::Mapping(_))
-        ));
-        assert!(matches!(
-            dynamic.assignee,
-            Some(ActionAssigneeConfig::Dynamic(DynamicAssignee {
-                kind: AssigneeKind::Person,
-                ..
-            }))
-        ));
-        assert_eq!(dynamic.on_timeout, Some(ActionTimeoutBehavior::Remind));
-
-        // Structured warning rule + static team assignee + onTimeout=fail
-        let static_cfg: WaitForSignalActionConfig = serde_json::from_value(serde_json::json!({
-            "warning": {
-                "fact": "amount",
-                "op": "gt",
-                "value": 1000,
-                "text": "High value order"
-            },
-            "assignee": {
-                "kind": "team",
-                "teamId": "team_finance",
-                "teamName": "Finance"
-            },
-            "onTimeout": "fail"
-        }))
-        .expect("rule warning and static team assignee parse");
-        assert!(matches!(
-            static_cfg.warning,
-            Some(ActionWarningConfig::Rule(_))
-        ));
-        assert!(matches!(
-            static_cfg.assignee,
-            Some(ActionAssigneeConfig::Static(StaticAssignee::Team(_)))
-        ));
-        assert_eq!(static_cfg.on_timeout, Some(ActionTimeoutBehavior::Fail));
-
-        // Null values deserialize to None.
-        let nulls: WaitForSignalActionConfig = serde_json::from_value(serde_json::json!({
-            "warning": null,
-            "assignee": null,
-            "onTimeout": null
-        }))
-        .expect("null fields parse");
-        assert!(nulls.warning.is_none());
-        assert!(nulls.assignee.is_none());
-        assert!(nulls.on_timeout.is_none());
-
-        // Unknown fields remain rejected on config and nested structs.
-        assert!(
-            serde_json::from_value::<WaitForSignalActionConfig>(serde_json::json!({
-                "unknown": true
-            }))
-            .is_err()
-        );
-        assert!(
-            serde_json::from_value::<WaitForSignalActionConfig>(serde_json::json!({
-                "warning": { "fact": "a", "op": "gt", "text": "x", "extra": 1 }
-            }))
-            .is_err()
-        );
-        assert!(
-            serde_json::from_value::<WaitForSignalActionConfig>(serde_json::json!({
-                "assignee": { "kind": "person", "personId": "u1", "extra": 1 }
-            }))
-            .is_err()
-        );
-    }
-}
-
-#[cfg(test)]
-mod note_metadata_tests {
-    use super::*;
-
-    #[test]
-    fn anchor_step_id_round_trips_in_camel_case() {
-        let note: Note = serde_json::from_value(serde_json::json!({
-            "id": "n1",
-            "text": "Why we retry",
-            "position": { "x": 24.0, "y": -96.0 },
-            "metadata": { "width": 240.0, "height": 120.0, "anchorStepId": "fetch" }
-        }))
-        .unwrap();
-        assert_eq!(
-            note.metadata.as_ref().unwrap().anchor_step_id.as_deref(),
-            Some("fetch")
-        );
-        let back = serde_json::to_value(&note).unwrap();
-        assert_eq!(back["metadata"]["anchorStepId"], "fetch");
-    }
-
-    #[test]
-    fn notes_without_an_anchor_still_load_and_omit_it() {
-        let note: Note = serde_json::from_value(serde_json::json!({
-            "id": "n1",
-            "metadata": { "width": 240.0 }
-        }))
-        .unwrap();
-        assert!(note.metadata.as_ref().unwrap().anchor_step_id.is_none());
-        let back = serde_json::to_value(&note).unwrap();
-        assert!(back["metadata"].get("anchorStepId").is_none());
-    }
 }
 
 #[cfg(test)]

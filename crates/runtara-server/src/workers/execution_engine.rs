@@ -1842,15 +1842,8 @@ impl ExecutionEngine {
                 crate::types::ExecutionStatus::Failed | crate::types::ExecutionStatus::Timeout
             ) && instance.failed_step.is_none()
             {
-                instance.failed_step = self
-                    .resolve_failed_step_number(
-                        client,
-                        tenant_id,
-                        &instance.id,
-                        &instance.workflow_id,
-                        instance.used_version,
-                    )
-                    .await;
+                instance.failed_step =
+                    Self::resolve_failed_step_number(client, tenant_id, &instance.id).await;
             }
         }
         let disp = super::runtara_dto::workflow_instance_display_status(instance);
@@ -1861,59 +1854,6 @@ impl ExecutionEngine {
             instance.failed_step,
             instance.retried_from_step,
         );
-    }
-
-    async fn resolve_definition_and_ordered_steps(
-        &self,
-        tenant_id: &str,
-        workflow_id: &str,
-        version: i32,
-    ) -> (
-        Option<Value>,
-        Vec<crate::api::services::spaces::OrderedWorkflowStep>,
-    ) {
-        let mut ver = version;
-        if ver <= 0
-            && let Ok(Some(latest)) = self
-                .workflow_repo
-                .get_latest_version(tenant_id, workflow_id)
-                .await
-        {
-            ver = latest;
-        }
-        if ver <= 0 {
-            return (None, Vec::new());
-        }
-        match self
-            .workflow_repo
-            .get_definition_with_lisp(tenant_id, workflow_id, ver)
-            .await
-        {
-            Ok(Some((def, lisp))) => {
-                let is_lisp = lisp
-                    .as_deref()
-                    .filter(|s| !s.trim().is_empty())
-                    .is_some_and(|s| runtara_dsl::lisp_steps::parse_workflow(s).is_ok());
-                let steps = crate::api::services::spaces::ordered_workflow_steps(
-                    Some(&def),
-                    lisp.as_deref(),
-                );
-                let graph_def = if is_lisp { None } else { Some(def) };
-                (graph_def, steps)
-            }
-            _ => (None, Vec::new()),
-        }
-    }
-
-    async fn resolve_ordered_steps(
-        &self,
-        tenant_id: &str,
-        workflow_id: &str,
-        version: i32,
-    ) -> Vec<crate::api::services::spaces::OrderedWorkflowStep> {
-        self.resolve_definition_and_ordered_steps(tenant_id, workflow_id, version)
-            .await
-            .1
     }
 
     fn summary_step_number(
@@ -2100,21 +2040,12 @@ impl ExecutionEngine {
     }
 
     async fn resolve_failed_step_number(
-        &self,
         client: &RuntimeClient,
         tenant_id: &str,
         instance_id: &str,
-        workflow_id: &str,
-        version: i32,
     ) -> Option<i32> {
-        // A run compiled to a module names its steps as the module does.
-        let ordered = match Self::lisp_module_steps_of_run(client, tenant_id, instance_id).await {
-            Some(steps) => crate::api::services::lisp_module_steps::ordered_module_steps(&steps),
-            None => {
-                self.resolve_ordered_steps(tenant_id, workflow_id, version)
-                    .await
-            }
-        };
+        let steps = Self::lisp_module_steps_of_run(client, tenant_id, instance_id).await?;
+        let ordered = crate::api::services::lisp_module_steps::ordered_module_steps(&steps);
         if ordered.is_empty() {
             return None;
         }
@@ -3256,26 +3187,8 @@ impl ExecutionEngine {
             })?;
         let module = retried_module_of(image.as_ref())?;
 
-        let (parsed_wf_id, parsed_ver) =
-            workflow_info_from_image_name(&info.image_name).unwrap_or_else(|| (String::new(), 0));
-        let workflow_id = if parsed_wf_id.is_empty() {
-            self.workflow_id_for_instance_image(tenant_id, &info.image_name, &info.image_id)
-                .await?
-        } else {
-            parsed_wf_id
-        };
-
-        // A run compiled to a module names its steps as the module does.
-        let (graph_def, ordered_steps) = match &module {
-            Some(module) => (
-                None,
-                crate::api::services::lisp_module_steps::ordered_module_steps(&module.steps),
-            ),
-            None => {
-                self.resolve_definition_and_ordered_steps(tenant_id, &workflow_id, parsed_ver)
-                    .await
-            }
-        };
+        let ordered_steps =
+            crate::api::services::lisp_module_steps::ordered_module_steps(&module.steps);
         let summaries = Self::list_all_step_summaries(client, instance_id)
             .await
             .unwrap_or_default();
@@ -3301,24 +3214,16 @@ impl ExecutionEngine {
         // For a run compiled to a module, what is run again is the outermost
         // step around the one asked for and every step after it, and what is
         // cleared is what its plug recorded of them.
-        let module_retry = match &module {
-            Some(module) => Some(module.retry(from_step).ok_or_else(|| {
-                ExecutionError::InvalidStep(format!(
-                    "Step {from_step} does not exist in the workflow's module"
-                ))
-            })?),
-            None => None,
-        };
+        let module_retry = module.retry(from_step).ok_or_else(|| {
+            ExecutionError::InvalidStep(format!(
+                "Step {from_step} does not exist in the workflow's module"
+            ))
+        })?;
         let (target_steps, target_step_ids) = crate::api::services::spaces::reachable_retry_steps(
-            graph_def.as_ref(),
             &ordered_steps,
-            module_retry
-                .as_ref()
-                .map_or(from_step, |retry| retry.first_step),
+            module_retry.first_step,
         );
-        let record_targets = module_retry
-            .map(|retry| retry.record_targets)
-            .unwrap_or_default();
+        let record_targets = module_retry.record_targets;
         let target_step_scopes = crate::api::services::spaces::retry_step_targets(&target_steps);
 
         // The state writes are found by the store from the records it clears
@@ -3974,18 +3879,17 @@ fn admission_outcome(result: &Result<EnqueuedExecution, ExecutionError>) -> &'st
     }
 }
 
-/// What the image of a run to retry keeps of its module: `None` for a run
-/// compiled the way in use, which is retried by the keys of that way. A run
-/// compiled to a module whose image does not record what a retry clears is
-/// refused (`lisp_module_steps::RETRY_REFUSED`).
+/// What the image of a run to retry keeps of its module. A run whose image
+/// lacks a module record or does not record what a retry clears is refused
+/// (`lisp_module_steps::RETRY_REFUSED`).
 fn retried_module_of(
     image: Option<&crate::runtime_types::ImageSummary>,
-) -> Result<Option<crate::api::services::lisp_module_steps::ModuleRecord>, ExecutionError> {
+) -> Result<crate::api::services::lisp_module_steps::ModuleRecord, ExecutionError> {
     match image.and_then(crate::api::services::lisp_module_steps::record_of_image) {
-        Some(module) if module.sites.is_none() => Err(ExecutionError::InvalidStep(
+        Some(module) if module.sites.is_some() => Ok(module),
+        _ => Err(ExecutionError::InvalidStep(
             crate::api::services::lisp_module_steps::RETRY_REFUSED.to_string(),
         )),
-        module => Ok(module),
     }
 }
 
@@ -4376,7 +4280,6 @@ mod tests {
             connection_id: None,
             root_step_id: id.to_string(),
             loop_path: Vec::new(),
-            graph_scope: Vec::new(),
             named: true,
             continuation_of: None,
         })
@@ -4509,36 +4412,71 @@ mod tests {
         // An image that records the module's effect sites says what a retry
         // clears, and its run is retried by the module's steps.
         let recorded = image(json!({ IMAGE_RECORD: {"steps": viewed_steps(), "sites": []} }));
-        let module = retried_module_of(Some(&recorded)).unwrap().unwrap();
+        let module = retried_module_of(Some(&recorded)).unwrap();
         assert_eq!(module.steps.len(), viewed_steps().len());
-        assert!(
-            retried_module_of(Some(&the_way_in_use(&image)))
-                .unwrap()
-                .is_none()
-        );
+        assert!(retried_module_of(Some(&the_way_in_use(&image))).is_err());
 
-        // An image of the way in use is retried as it was, whatever the
-        // switch says now, and so is a run whose image is gone.
+        // An image without a module record (or a missing image) cannot be retried from a step.
         let the_way_in_use = the_way_in_use(&image);
-        assert!(retry_is_possible_for(Some(&the_way_in_use)).is_ok());
-        assert!(retry_is_possible_for(None).is_ok());
+        assert!(retry_is_possible_for(Some(&the_way_in_use)).is_err());
+        assert!(retry_is_possible_for(None).is_err());
     }
 
     #[test]
     fn failed_step_from_summaries_resolves_lisp_split_and_while_scoped_child() {
-        use crate::api::services::spaces::ordered_workflow_steps;
+        use crate::api::services::spaces::OrderedWorkflowStep;
         use crate::runtime_types::{StepStatus, StepSummary};
 
-        let lisp_src = r#"
-(ns wf.fail-probe
-  (:require [runtara.core :as wf]))
-
-(defn run [data]
-  (do
-    (wf/set-state {:init true} {:id "init_step" :name "Init"})
-    ^{:id "my_while" :name "My While"} (loop [prev nil i 0] (if (and (< i 10) (< i 2)) (recur (wf/set-state {:i i} {:id "inner_set" :name "Inner Set"}) (inc i)) prev))))
-"#;
-        let ordered = ordered_workflow_steps(None, Some(lisp_src));
+        let ordered = vec![
+            OrderedWorkflowStep {
+                step_id: "init_step".into(),
+                number: 1,
+                step_name: "Init".into(),
+                step_type: "SetState".into(),
+                kind_label: "State".into(),
+                connection_id: None,
+                root_step_id: "init_step".into(),
+                loop_path: vec![],
+                named: true,
+                continuation_of: None,
+            },
+            OrderedWorkflowStep {
+                step_id: "my_while".into(),
+                number: 2,
+                step_name: "My While".into(),
+                step_type: "While".into(),
+                kind_label: "Loop".into(),
+                connection_id: None,
+                root_step_id: "my_while".into(),
+                loop_path: vec![],
+                named: true,
+                continuation_of: None,
+            },
+            OrderedWorkflowStep {
+                step_id: "cond_1".into(),
+                number: 3,
+                step_name: "cond_1".into(),
+                step_type: "Conditional".into(),
+                kind_label: "Conditional".into(),
+                connection_id: None,
+                root_step_id: "my_while".into(),
+                loop_path: vec![("While".into(), "my_while".into())],
+                named: false,
+                continuation_of: None,
+            },
+            OrderedWorkflowStep {
+                step_id: "inner_set".into(),
+                number: 4,
+                step_name: "Inner Set".into(),
+                step_type: "SetState".into(),
+                kind_label: "State".into(),
+                connection_id: None,
+                root_step_id: "my_while".into(),
+                loop_path: vec![("While".into(), "my_while".into())],
+                named: true,
+                continuation_of: None,
+            },
+        ];
         // The loop's body is an `if` (continue or end), a Conditional step before the set.
         assert_eq!(ordered.len(), 4);
         assert_eq!(ordered[0].step_id, "init_step");
@@ -4604,230 +4542,5 @@ mod tests {
         assert!(executed.contains(&4));
         assert!(validate_retry_from_step(&ordered, &executed, failed_num, 2).is_ok());
         assert!(validate_retry_from_step(&ordered, &executed, failed_num, 4).is_ok());
-    }
-
-    #[test]
-    fn failed_step_and_retry_across_seven_lisp_patterns() {
-        use crate::api::services::spaces::{ordered_workflow_steps, reachable_retry_steps};
-        use crate::runtime_types::{StepStatus, StepSummary};
-
-        let mk_summary = |step_id: &str, scope_id: Option<&str>, status: StepStatus| StepSummary {
-            step_id: step_id.to_string(),
-            step_name: None,
-            step_type: "SetState".to_string(),
-            scope_id: scope_id.map(str::to_string),
-            parent_scope_id: None,
-            status,
-            started_at: chrono::Utc::now(),
-            completed_at: Some(chrono::Utc::now()),
-            duration_ms: Some(1),
-            inputs: None,
-            outputs: None,
-            error: (status == StepStatus::Failed).then(|| json!("boom")),
-            launched_at_ms: None,
-            settled_at_ms: None,
-        };
-
-        // 1. do_if: cond_2 -> log_3 (true) -> set_state_5 (failed)
-        let do_if = r#"
-(ns wf.do-if (:require [runtara.core :as wf]))
-(defn run [data]
-  (do (if (:flag data) (wf/log :info "a") (wf/log :info "b"))
-      (wf/set-state {:x 1})))
-"#;
-        let ord = ordered_workflow_steps(None, Some(do_if));
-        let (f, ex) = ExecutionEngine::failed_step_from_summaries(
-            &ord,
-            &[
-                mk_summary("cond_2", None, StepStatus::Completed),
-                mk_summary("log_3", None, StepStatus::Completed),
-                mk_summary("set_state_5", None, StepStatus::Failed),
-            ],
-        );
-        assert_eq!(f, Some(4)); // set_state_5 is step 4
-        assert!(validate_retry_from_step(&ord, &ex, f, 4).is_ok());
-        assert!(validate_retry_from_step(&ord, &ex, f, 3).is_err()); // log_4 unreached
-        let (_, target_ids) = reachable_retry_steps(None, &ord, 4);
-        assert_eq!(target_ids, vec!["set_state_5"]);
-
-        // 2. tail_if_pure_then: cond_1 -> set_state_3 (failed)
-        let tail_if_pure = r#"
-(ns wf.tail-if-pure (:require [runtara.core :as wf]))
-(defn run [data] (if (:flag data) {:ok true} (wf/set-state {:branch "else"})))
-"#;
-        let ord = ordered_workflow_steps(None, Some(tail_if_pure));
-        let (f, ex) = ExecutionEngine::failed_step_from_summaries(
-            &ord,
-            &[
-                mk_summary("cond_1", None, StepStatus::Completed),
-                mk_summary("set_state_3", None, StepStatus::Failed),
-            ],
-        );
-        assert_eq!(f, Some(2));
-        assert!(validate_retry_from_step(&ord, &ex, f, 2).is_ok());
-
-        // 3. tail_if_both: cond_1 -> set_state_4 (failed)
-        let tail_if_both = r#"
-(ns wf.tail-if-both (:require [runtara.core :as wf]))
-(defn run [data] (if (:flag data) (wf/log :info "then") (wf/set-state {:branch "else"})))
-"#;
-        let ord = ordered_workflow_steps(None, Some(tail_if_both));
-        let (f, ex) = ExecutionEngine::failed_step_from_summaries(
-            &ord,
-            &[
-                mk_summary("cond_1", None, StepStatus::Completed),
-                mk_summary("set_state_4", None, StepStatus::Failed),
-            ],
-        );
-        assert_eq!(f, Some(3));
-        assert!(validate_retry_from_step(&ord, &ex, f, 3).is_ok());
-
-        // 4. cond_multi: cond_1 -> cond_4 -> set_state_7 (failed)
-        let cond_multi = r#"
-(ns wf.cond-multi (:require [runtara.core :as wf]))
-(defn run [data]
-  (cond (= (:x data) 1) (wf/log :info "1")
-        (= (:x data) 2) (wf/log :info "2")
-        :else (wf/set-state {:branch "else"})))
-"#;
-        let ord = ordered_workflow_steps(None, Some(cond_multi));
-        let (f, ex) = ExecutionEngine::failed_step_from_summaries(
-            &ord,
-            &[
-                mk_summary("cond_1", None, StepStatus::Completed),
-                mk_summary("cond_4", None, StepStatus::Completed),
-                mk_summary("set_state_7", None, StepStatus::Failed),
-            ],
-        );
-        assert_eq!(f, Some(5));
-        assert!(validate_retry_from_step(&ord, &ex, f, 5).is_ok());
-
-        // 5. case_multi: cond_1 -> cond_4 -> set_state_7 (failed)
-        let case_multi = r#"
-(ns wf.case-multi (:require [runtara.core :as wf]))
-(defn run [data]
-  (case (:k data)
-    "a" (wf/log :info "a")
-    "b" (wf/log :info "b")
-    (wf/set-state {:branch "else"})))
-"#;
-        let ord = ordered_workflow_steps(None, Some(case_multi));
-        let (f, ex) = ExecutionEngine::failed_step_from_summaries(
-            &ord,
-            &[
-                mk_summary("cond_1", None, StepStatus::Completed),
-                mk_summary("cond_4", None, StepStatus::Completed),
-                mk_summary("set_state_7", None, StepStatus::Failed),
-            ],
-        );
-        assert_eq!(f, Some(5));
-        assert!(validate_retry_from_step(&ord, &ex, f, 5).is_ok());
-
-        // 6. try_fail: log_3 (failed) -> log_1 (catch)
-        let try_fail = r#"
-(ns wf.try-fail (:require [runtara.core :as wf]))
-(defn run [data]
-  (try (fn [] (wf/log :info "try")) (fn [err] (wf/log :error "caught"))))
-"#;
-        let ord = ordered_workflow_steps(None, Some(try_fail));
-        let (f, ex) = ExecutionEngine::failed_step_from_summaries(
-            &ord,
-            &[
-                mk_summary("log_4", None, StepStatus::Completed),
-                mk_summary("log_2", None, StepStatus::Failed),
-            ],
-        );
-        assert_eq!(f, Some(2));
-        assert!(validate_retry_from_step(&ord, &ex, f, 2).is_ok());
-
-        // 7. split_tail_if: sp -> cond_1 -> set_state_4 (failed in sc_sp_0)
-        let split_tail_if = r#"
-(ns wf.split-tail-if (:require [runtara.core :as wf]))
-(defn run [data]
-  ^{:id "sp"} (mapv (fn [item] (if (:ok item) (wf/log :info "ok") (wf/set-state {:bad item}))) (:items data)))
-"#;
-        let ord = ordered_workflow_steps(None, Some(split_tail_if));
-        let (f, ex) = ExecutionEngine::failed_step_from_summaries(
-            &ord,
-            &[
-                mk_summary("sp", None, StepStatus::Failed),
-                mk_summary("cond_1", Some("sc_sp_0"), StepStatus::Completed),
-                mk_summary("set_state_4", Some("sc_sp_0"), StepStatus::Failed),
-            ],
-        );
-        assert_eq!(f, Some(4));
-        assert!(validate_retry_from_step(&ord, &ex, f, 4).is_ok());
-    }
-
-    #[test]
-    fn failed_step_and_retry_resolve_do_try_catch_continuation_failure() {
-        use crate::api::services::spaces::{ordered_workflow_steps, reachable_retry_steps};
-        use crate::runtime_types::{StepStatus, StepSummary};
-
-        let do_try = r#"
-(ns wf.do-try
-  (:require [runtara.core :as wf]))
-(defn run [data]
-  (do
-    (try
-      (fn [] (wf/log :info "try"))
-      (fn [err] (wf/log :error "catch")))
-    (wf/set-state {:after true})))
-"#;
-        let ord = ordered_workflow_steps(None, Some(do_try));
-        let set_state_5_num = ord
-            .iter()
-            .find(|s| s.step_id == "set_state_6")
-            .expect("set_state_6 must be present in ordered steps")
-            .number;
-        assert_eq!(set_state_5_num, 3);
-
-        let now = chrono::Utc::now();
-        let summaries = vec![
-            StepSummary {
-                step_id: "log_5".to_string(),
-                step_name: None,
-                step_type: "Log".to_string(),
-                scope_id: None,
-                parent_scope_id: None,
-                status: StepStatus::Completed,
-                started_at: now,
-                completed_at: Some(now),
-                duration_ms: Some(1),
-                inputs: None,
-                outputs: Some(json!({"logged": true})),
-                error: None,
-                launched_at_ms: None,
-                settled_at_ms: None,
-            },
-            StepSummary {
-                step_id: "set_state_6".to_string(),
-                step_name: None,
-                step_type: "SetState".to_string(),
-                scope_id: None,
-                parent_scope_id: None,
-                status: StepStatus::Failed,
-                started_at: now,
-                completed_at: Some(now),
-                duration_ms: Some(2),
-                inputs: None,
-                outputs: None,
-                error: Some(json!("catch continuation failed")),
-                launched_at_ms: None,
-                settled_at_ms: None,
-            },
-        ];
-
-        let (failed_num, executed) = ExecutionEngine::failed_step_from_summaries(&ord, &summaries);
-        assert_eq!(failed_num, Some(set_state_5_num));
-        assert!(validate_retry_from_step(&ord, &executed, failed_num, set_state_5_num).is_ok());
-        assert!(validate_retry_from_step(&ord, &executed, failed_num, 2).is_ok());
-        assert!(matches!(
-            validate_retry_from_step(&ord, &executed, failed_num, 4),
-            Err(ExecutionError::InvalidStep(_))
-        ));
-
-        let (_, target_ids) = reachable_retry_steps(None, &ord, set_state_5_num);
-        assert!(target_ids.contains(&"set_state_6".to_string()));
     }
 }

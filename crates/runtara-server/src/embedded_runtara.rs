@@ -11,20 +11,17 @@
 //! Runtara migrations are run automatically via `runtara_environment::migrations::run()`.
 //! This handles both core and environment migrations as a unified set.
 
-use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::config::{RuntimeOverrides, RuntimePoolConfig};
+use crate::config::RuntimePoolConfig;
 use runtara_core::persistence::Persistence;
 use runtara_environment::execution_timeout::ExecutionTimeoutPolicy;
 use runtara_environment::runtime::{DrainReport, EnvironmentRuntime};
 use runtara_store_postgres::PostgresPersistence;
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
-use tracing::{error, info, warn};
-
-use crate::core_runtime::CoreRuntime;
+use tracing::{error, info};
 
 /// Configuration for embedded Runtara servers.
 pub struct EmbeddedRuntaraConfig {
@@ -32,15 +29,6 @@ pub struct EmbeddedRuntaraConfig {
     pub pool: PgPool,
     /// Data directory for images and instance I/O.
     pub data_dir: PathBuf,
-    /// Where to serve runtara-core's HTTP instance API, or `None` to not serve
-    /// it. Workflows never use it: the runner reaches Core in-process. It is a
-    /// test and debugging surface, and an instance registered through it is
-    /// unknown to the Environment, which recovers it as orphaned.
-    pub core_http_bind_addr: Option<SocketAddr>,
-    /// Instance-runtime overrides supplied by the host (concurrency cap and
-    /// shutdown grace). Unset fields preserve the runtime builder's defaults.
-    /// They apply only to the HTTP instance API.
-    pub core_overrides: RuntimeOverrides,
     /// Bounded active-execution timeout policy shared with the server runtime
     /// client and Environment lifecycle handlers.
     pub execution_timeout_policy: ExecutionTimeoutPolicy,
@@ -53,8 +41,6 @@ pub struct EmbeddedRuntaraConfig {
 
 /// Handle to the running embedded Runtara servers.
 pub struct EmbeddedRuntara {
-    /// Core's HTTP instance API, when it was asked for.
-    core: Option<CoreRuntime>,
     environment: EnvironmentRuntime,
     #[allow(dead_code)]
     persistence: Arc<dyn Persistence>,
@@ -91,31 +77,6 @@ impl EmbeddedRuntara {
             PostgresPersistence::new(config.pool.clone())
                 .with_metrics_sink(Arc::new(runtara_environment::metrics::OtlpMetricsSink)),
         );
-
-        // Serve Core's HTTP instance API only when asked. Workflow guests never
-        // connect to it: every runtime call is a host import satisfied
-        // in-process by the runner.
-        let core = match config.core_http_bind_addr {
-            Some(core_http_addr) => {
-                info!(addr = %core_http_addr, "Starting runtara-core instance API...");
-                let mut core_builder = CoreRuntime::builder()
-                    .persistence(persistence.clone())
-                    .bind_addr(core_http_addr)
-                    .apply_overrides(config.core_overrides);
-                if let Some(observer) = event_observer.as_ref() {
-                    core_builder = core_builder.event_observer(Arc::clone(observer));
-                }
-                let core = core_builder.build()?.start().await?;
-                info!("✓ runtara-core instance API started on {}", core_http_addr);
-                Some(core)
-            }
-            None => {
-                info!(
-                    "runtara-core instance API not served (set RUNTARA_CORE_INSTANCE_API=true to serve it)"
-                );
-                None
-            }
-        };
 
         // Create the workflow runner. Workflows are compiled to wasm32-wasip2
         // and executed on the embedded in-process engine; they reach core
@@ -195,7 +156,6 @@ impl EmbeddedRuntara {
         info!("✓ runtara-environment started (in-process)");
 
         Ok(Self {
-            core,
             environment,
             persistence,
             pool,
@@ -225,14 +185,9 @@ impl EmbeddedRuntara {
         self.environment.launch_lifecycle_observers()
     }
 
-    /// Where Core's HTTP instance API is listening, if it is served.
-    pub fn core_addr(&self) -> Option<SocketAddr> {
-        self.core.as_ref().map(CoreRuntime::bind_addr)
-    }
-
     /// Check if the servers that were started are still running.
     pub fn is_running(&self) -> bool {
-        self.core.as_ref().is_none_or(CoreRuntime::is_running) && self.environment.is_running()
+        self.environment.is_running()
     }
 
     /// Checkpoint-aware drain of active runners. Flips the drain flags,
@@ -250,9 +205,6 @@ impl EmbeddedRuntara {
         &self,
         grace: std::time::Duration,
     ) -> Result<DrainReport, Box<dyn std::error::Error + Send + Sync>> {
-        if let Some(core) = &self.core {
-            core.set_draining();
-        }
         self.environment
             .drain(grace)
             .await
@@ -266,13 +218,6 @@ impl EmbeddedRuntara {
         // Shutdown environment first (it depends on core)
         if let Err(e) = self.environment.shutdown().await {
             error!("Error shutting down runtara-environment: {}", e);
-        }
-
-        // Then shutdown core
-        if let Some(core) = self.core
-            && let Err(e) = core.shutdown().await
-        {
-            error!("Error shutting down runtara-core: {}", e);
         }
 
         info!("✓ Embedded Runtara servers shut down");
@@ -347,9 +292,6 @@ pub async fn create_runtara_pool(
 /// Environment variables:
 /// - `RUNTARA_DATABASE_URL` (required) - PostgreSQL connection string for Runtara database
 /// - `RUNTARA_EMBEDDED` (default: true) - Enable embedded server
-/// - `RUNTARA_CORE_INSTANCE_API` (default: false) - Serve core's HTTP instance
-///   API, a test and debugging surface that workflows never use
-/// - `RUNTARA_CORE_HTTP_PORT` (default: 8003) - Loopback port for that API
 /// - `DATA_DIR` (default: .data) - Directory for images and instance I/O
 ///
 /// The server's instance-runtime variables (`RUNTARA_MAX_CONCURRENT_INSTANCES`,
@@ -399,22 +341,6 @@ pub async fn maybe_start_embedded(
         return Ok(None);
     }
 
-    // Read the server's instance-runtime overrides before opening the pool, so
-    // a malformed value is caught before migrations run. It aborts the embedded
-    // start, which the caller reports and survives without workflow execution —
-    // the same treatment every other failure here gets. The pool's own tuning
-    // is not read here at all: it is parsed in `config` at startup, because
-    // "boots fine, executes nothing" is a worse answer to a typo than refusing
-    // to start.
-    let core_overrides = RuntimeOverrides::from_env()?;
-    let core_instance_api = crate::config::core_instance_api_enabled()?;
-    if !core_instance_api && core_overrides != RuntimeOverrides::default() {
-        warn!(
-            "RUNTARA_MAX_CONCURRENT_INSTANCES / RUNTARA_CORE_SHUTDOWN_GRACE_MS only apply to \
-             runtara-core's HTTP instance API, which is not served (RUNTARA_CORE_INSTANCE_API); \
-             they have no effect"
-        );
-    }
     let pool_config = crate::config::runtime_pool_config();
 
     // Create Runtara database pool
@@ -427,12 +353,6 @@ pub async fn maybe_start_embedded(
     run_migrations(&pool).await?;
 
     // Build configuration
-    // HTTP port for runtara-core's instance API, when served (default: 8003).
-    let core_http_port: u16 = std::env::var("RUNTARA_CORE_HTTP_PORT")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(8003);
-
     let data_dir = data_dir();
     info!(
         "Runtara data_dir: {:?} (was raw: {:?})",
@@ -440,14 +360,8 @@ pub async fn maybe_start_embedded(
         std::env::var("DATA_DIR").unwrap_or_else(|_| ".data".to_string())
     );
 
-    // Core's instance API binds loopback only, and only when asked for;
-    // workflow guests run in-process and reach Core through host imports,
-    // never over the network.
     let config = EmbeddedRuntaraConfig {
         pool,
-        core_http_bind_addr: core_instance_api
-            .then(|| SocketAddr::from(([127, 0, 0, 1], core_http_port))),
-        core_overrides,
         execution_timeout_policy,
         artifacts: options.artifacts.unwrap_or_else(|| {
             Arc::new(runtara_environment::image_registry::default_artifact_store(

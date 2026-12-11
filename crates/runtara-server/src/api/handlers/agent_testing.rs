@@ -2,7 +2,7 @@
 //!
 //! HTTP endpoints for testing agents. Routing between the embedded wasmtime
 //! component path and the legacy dispatcher image is decided by the
-//! `?engine=auto|components|legacy` query parameter.
+//! `?engine=auto|components` query parameter.
 
 use axum::{
     Extension,
@@ -24,8 +24,7 @@ use serde_json::json;
 /// Test an agent capability with given input
 ///
 /// This endpoint allows testing agents in isolation. Pass
-/// `?engine=components` to force the embedded wasmtime path or
-/// `?engine=legacy` to force the dispatcher image; the default `auto`
+/// `?engine=components` (or the default `auto`) runs through the component host;
 /// routes to components when a WASM component is loaded for the agent.
 #[utoipa::path(
     post,

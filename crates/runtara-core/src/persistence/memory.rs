@@ -396,6 +396,47 @@ impl InMemoryPersistence {
         Self::default()
     }
 
+    #[cfg(test)]
+    pub(crate) fn seed_instance(&self, instance: InstanceRecord) {
+        self.store
+            .lock()
+            .unwrap()
+            .instances
+            .insert(instance.instance_id.clone(), instance);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seed_checkpoint(&self, checkpoint: CheckpointRecord) {
+        let mut store = self.store.lock().unwrap();
+        store.checkpoints.retain(|c| {
+            !(c.instance_id == checkpoint.instance_id
+                && c.checkpoint_id == checkpoint.checkpoint_id)
+        });
+        store.checkpoints.push(checkpoint);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seed_signal(&self, signal: SignalRecord) {
+        self.store
+            .lock()
+            .unwrap()
+            .signals
+            .insert(signal.instance_id.clone(), signal);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seed_custom_signal(&self, signal: CustomSignalRecord) {
+        self.store.lock().unwrap().custom_signals.insert(
+            (signal.instance_id.clone(), signal.checkpoint_id.clone()),
+            signal,
+        );
+    }
+
+    #[cfg(test)]
+    pub(crate) fn all_events(&self) -> Vec<EventRecord> {
+        self.store.lock().unwrap().events.clone()
+    }
+
     /// Seed initial `carryStateForward` baseline state for an instance that has
     /// not written state yet, recording a non-truncatable baseline write row so
     /// `prepare_retry_from_step` preserves carried keys.
