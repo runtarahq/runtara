@@ -265,7 +265,7 @@ pub fn require(
 /// form the nested router surfaces as the matched path.
 pub fn permission_for(method: &Method, path: &str) -> Option<Permission> {
     use Permission::{
-        AnalyticsRead, ConnectionCreate, ConnectionDelete, ConnectionRead, ConnectionUpdate,
+        ConnectionCreate, ConnectionDelete, ConnectionRead, ConnectionUpdate,
         InvocationHistoryDelete, InvocationHistoryRead, TriggerCreate, TriggerDelete, TriggerRead,
         TriggerUpdate, UserManagementAccess, WorkflowCreate, WorkflowDelete, WorkflowExecute,
         WorkflowFolderRename, WorkflowRead, WorkflowUpdate,
@@ -378,11 +378,6 @@ pub fn permission_for(method: &Method, path: &str) -> Option<Permission> {
         ("GET", "/api/runtime/workflows/{workflowId}/instances/{instanceId}/actions") => {
             InvocationHistoryRead
         }
-        // ── Analytics / metrics ──────────────────────────────────────────
-        ("GET", "/api/runtime/metrics/workflows/{workflow_id}") => AnalyticsRead,
-        ("GET", "/api/runtime/metrics/workflows/{workflow_id}/stats") => AnalyticsRead,
-        ("GET", "/api/runtime/metrics/tenant") => AnalyticsRead,
-        ("GET", "/api/runtime/analytics/system") => AnalyticsRead,
         // ── Triggers ─────────────────────────────────────────────────────
         ("POST", "/api/runtime/triggers") => TriggerCreate,
         ("GET", "/api/runtime/triggers") => TriggerRead,
@@ -434,13 +429,6 @@ pub fn permission_for(method: &Method, path: &str) -> Option<Permission> {
         | ("POST", "/connections/{id}/oauth/reject") => ConnectionUpdate,
         ("GET", "/api/runtime/connections/{id}/oauth/pending")
         | ("GET", "/connections/{id}/oauth/pending") => ConnectionRead,
-        ("GET", "/api/runtime/rate-limits") | ("GET", "/rate-limits") => ConnectionRead,
-        ("GET", "/api/runtime/connections/{id}/rate-limit-status")
-        | ("GET", "/connections/{id}/rate-limit-status") => ConnectionRead,
-        ("GET", "/api/runtime/connections/{id}/rate-limit-history")
-        | ("GET", "/connections/{id}/rate-limit-history") => ConnectionRead,
-        ("GET", "/api/runtime/connections/{id}/rate-limit-timeline")
-        | ("GET", "/connections/{id}/rate-limit-timeline") => ConnectionRead,
         // ── Workspace, spaces, dimensions, people & onboarding ────────────
         ("GET", "/api/runtime/workspace") => WorkflowRead,
         ("PATCH", "/api/runtime/workspace") => UserManagementAccess,
@@ -1007,11 +995,6 @@ mod tests {
                 Method::GET,
                 "/api/runtime/workflows/{id}/instances",
                 Permission::InvocationHistoryRead,
-            ),
-            (
-                Method::GET,
-                "/api/runtime/metrics/tenant",
-                Permission::AnalyticsRead,
             ),
             (
                 Method::POST,

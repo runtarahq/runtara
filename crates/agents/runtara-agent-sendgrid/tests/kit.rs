@@ -12,16 +12,7 @@ use runtara_agent_sendgrid::kit::{
 };
 use runtara_agent_sendgrid::{BounceResponse, DeleteList200Response};
 
-fn response(status: u16, body: &[u8], headers: &[(&str, &str)]) -> runtara_http::HttpResponse {
-    runtara_http::HttpResponse {
-        status,
-        body: body.to_vec(),
-        headers: headers
-            .iter()
-            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
-            .collect(),
-    }
-}
+use runtara_agent_kit::testing::response_bytes as response;
 
 #[test]
 fn read_and_write_paths_are_classified_explicitly() {

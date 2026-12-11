@@ -973,13 +973,6 @@ impl Engine for RemoteEngine {
         .await
     }
 
-    async fn get_tenant_metrics(
-        &self,
-        options: GetTenantMetricsOptions,
-    ) -> Result<TenantMetricsResult, RuntimeError> {
-        self.ask(wire::GetTenantMetrics { options }).await
-    }
-
     async fn operation_requests(
         &self,
         tenant_id: &str,
@@ -1592,7 +1585,6 @@ impl Engine for RemoteEngine {
         capability_id: &str,
         input: Value,
         connection_id: Option<String>,
-        engine: TestEngine,
     ) -> Result<TestResult, AgentTestError> {
         self.ask_within(
             wire::TestAgent {
@@ -1601,7 +1593,6 @@ impl Engine for RemoteEngine {
                 capability_id: capability_id.to_owned(),
                 input,
                 connection_id,
-                engine,
             },
             HELD,
         )
@@ -2474,7 +2465,6 @@ mod tests {
                     "/api/runtime/workflows/{id}/instances/{instanceId}/checkpoints",
                 )],
             ),
-            ("GetTenantMetrics", vec![get("/api/runtime/metrics/tenant")]),
             // Validating is asked by the validate route, and by saving a
             // workflow (the API and MCP's authoring tools).
             (

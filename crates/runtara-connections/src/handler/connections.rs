@@ -509,7 +509,7 @@ pub async fn list_connections_handler(
 
                 let connection_ids: Vec<String> =
                     connections.iter().map(|c| c.id.clone()).collect();
-                let rate_limit_service = RateLimitService::with_db_pool(repository, pool);
+                let rate_limit_service = RateLimitService::with_db_pool(pool);
 
                 match rate_limit_service
                     .get_period_stats_for_connections(&tenant_id, &connection_ids, interval)

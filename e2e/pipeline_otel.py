@@ -197,8 +197,8 @@ def main():
     docs = http("/openapi/docs.json")
     assert "/api/runtime/analytics/pipeline" not in docs["paths"]
     assert "/api/runtime/analytics/pipeline/stream" not in docs["paths"]
-    assert http("/analytics/system")["success"]
-    for path in ("/analytics/pipeline", "/analytics/pipeline/stream"):
+    assert "/api/runtime/analytics/system" not in docs["paths"]
+    for path in ("/analytics/system", "/analytics/pipeline", "/analytics/pipeline/stream"):
         try:
             http(path)
             raise AssertionError("Retired pipeline route still responds")

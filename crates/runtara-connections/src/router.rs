@@ -5,7 +5,7 @@ use axum::{
     routing::{delete, get, post, put},
 };
 
-/// CRUD + type discovery + rate limit analytics router.
+/// CRUD + OAuth + type discovery router.
 /// The host app adds auth middleware and mounts at a chosen prefix.
 pub fn connections_router(config: ConnectionsConfig) -> Router {
     let state = ConnectionsState::from_config(config);
@@ -89,22 +89,6 @@ pub fn connections_router(config: ConnectionsConfig) -> Router {
         .route(
             "/connections/{id}/oauth/reject",
             post(handler::oauth::reject_handler),
-        )
-        .route(
-            "/rate-limits",
-            get(handler::rate_limits::list_rate_limits_handler),
-        )
-        .route(
-            "/connections/{id}/rate-limit-status",
-            get(handler::rate_limits::get_connection_rate_limit_status_handler),
-        )
-        .route(
-            "/connections/{id}/rate-limit-history",
-            get(handler::rate_limits::get_connection_rate_limit_history_handler),
-        )
-        .route(
-            "/connections/{id}/rate-limit-timeline",
-            get(handler::rate_limits::get_connection_rate_limit_timeline_handler),
         )
         .with_state(state)
 }
