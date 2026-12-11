@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use runtara_dsl::agent_meta::{AgentCatalog, AgentInfo, canonical_agent_id};
 use sha2::{Digest, Sha256};
 
-use crate::compile::NativeCompilationResult;
-use crate::direct_wasm::default_lisp_variables;
+use runtara_workflows::compile::NativeCompilationResult;
+use runtara_workflows::direct_wasm::default_lisp_variables;
 
 /// One discovered agent component under a hierarchical agents directory.
 #[derive(Debug, Clone)]
@@ -24,8 +24,6 @@ pub struct DiscoveredLispAgent {
     pub wasm_path: PathBuf,
     /// Path to the sibling `.meta.json` file.
     pub meta_path: PathBuf,
-    /// Parsed agent metadata with `id` normalized to `component_id`.
-    pub component_info: AgentInfo,
     /// Parsed agent metadata with `id` normalized to `namespace`.
     pub namespace_info: AgentInfo,
 }
@@ -43,8 +41,6 @@ pub struct LispCompileOptions {
     pub agents_dirs: Vec<PathBuf>,
     /// Workflow identifier used in artifact metadata.
     pub workflow_id: String,
-    /// Tenant identifier used in build layout.
-    pub tenant_id: String,
     /// Workflow version number.
     pub version: u32,
     /// Enable debug step-event tracking.
@@ -133,8 +129,6 @@ fn walk_agents_dir(
             ));
         }
 
-        let mut component_info = raw_info.clone();
-        component_info.id = component_id.clone();
         let mut namespace_info = raw_info;
         namespace_info.id = namespace.clone();
 
@@ -145,7 +139,6 @@ fn walk_agents_dir(
                 component_id,
                 wasm_path: path,
                 meta_path,
-                component_info,
                 namespace_info,
             },
         );
@@ -197,7 +190,7 @@ fn stage_file(src: &Path, dst: &Path) -> Result<(), String> {
 }
 
 /// Compile a workflow with the Runtara Lisp compiler into a component of the
-/// workflow's world (`crate::lisp_component`), composed as any workflow is and
+/// workflow's world (`runtara_workflows::lisp_component`), composed as any workflow is and
 /// written as the build directory's `workflow.wasm`. What that route cannot
 /// compile yet is refused.
 fn compile_as_component(
@@ -206,7 +199,7 @@ fn compile_as_component(
     discovered: &[DiscoveredLispAgent],
     options: LispCompileOptions,
 ) -> Result<NativeCompilationResult, String> {
-    use crate::lisp_component::{RUNTIME_MODULE_FILE, compile_lisp_component_module};
+    use runtara_workflows::lisp_component::{RUNTIME_MODULE_FILE, compile_lisp_component_module};
 
     let catalog = AgentCatalog::from_agents(
         discovered
@@ -216,7 +209,7 @@ fn compile_as_component(
     );
     // Checked as a workflow compiled the way in use is.
     let root = runtara_lisp::parse_workflow(source).map_err(|d| format!("parse error: {d}"))?;
-    let errors = crate::lisp_check::lisp_workflow_errors(&root, &catalog);
+    let errors = runtara_workflows::lisp_check::lisp_workflow_errors(&root, &catalog);
     if !errors.is_empty() {
         return Err(format!(
             "workflow validation failed:\n{}",
@@ -226,7 +219,7 @@ fn compile_as_component(
     for (child_id, child_source) in child_lisp_sources {
         let child = runtara_lisp::parse_workflow(child_source)
             .map_err(|d| format!("child workflow `{child_id}` parse error: {d}"))?;
-        let errors = crate::lisp_check::lisp_workflow_errors(&child, &catalog);
+        let errors = runtara_workflows::lisp_check::lisp_workflow_errors(&child, &catalog);
         if !errors.is_empty() {
             return Err(format!(
                 "child workflow `{child_id}` validation failed:\n{}",
@@ -246,7 +239,7 @@ fn compile_as_component(
         &catalog,
         &component_ids,
         &runtime_module,
-        crate::lisp_component::ComponentSettings {
+        runtara_workflows::lisp_component::ComponentSettings {
             track_events: options.track_events,
         },
     )
@@ -281,8 +274,8 @@ fn compile_as_component(
         stage_dir
     };
     let description = component.compiled.description.to_string();
-    let composed =
-        crate::direct_wasm::compose_lisp_component(crate::direct_wasm::LispComponentInput {
+    let composed = runtara_workflows::direct_wasm::compose_lisp_component(
+        runtara_workflows::direct_wasm::LispComponentInput {
             core_module: &component.compiled.module,
             description: description.as_bytes(),
             workflow_id: &options.workflow_id,
@@ -295,8 +288,9 @@ fn compile_as_component(
             extra_component_dirs: &options.agents_dirs,
             suspends_at: &component.suspends_at,
             child_workflows: &[],
-        })
-        .map_err(|e| format!("composition failed: {e}"))?;
+        },
+    )
+    .map_err(|e| format!("composition failed: {e}"))?;
     Ok(NativeCompilationResult {
         binary_path: composed.wasm_path,
         binary_size: composed.wasm_size,

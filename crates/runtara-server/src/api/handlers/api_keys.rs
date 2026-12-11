@@ -25,7 +25,6 @@ pub struct ApiKey {
     pub key_prefix: String,
     #[serde(skip_serializing, default)]
     #[sqlx(default)]
-    #[allow(dead_code)]
     #[schema(read_only)]
     pub key_hash: String,
     pub created_by: Option<String>,

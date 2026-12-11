@@ -26,13 +26,25 @@ pub use runtara_agent_kit::{
     default_retry_after_ms as retry_after_ms, encode_form, encode_path, header, is_json, nullable,
     require_connection,
 };
+use runtara_agent_kit::{
+    Empty2xx, ProxyErrorHints, decode_proxy_error, default_decode_error, format_http_message,
+};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+
+const PROXY_HINTS: ProxyErrorHints = ProxyErrorHints {
+    ignore_if_keys: &[],
+    auth_permanent: "Check the Twilio connection's Account SID and Auth Token",
+    auth_transient: "Credentials were unavailable, so nothing was sent to Twilio",
+};
 
 pub struct Twilio;
 pub type Request = runtara_agent_kit::Request<Twilio>;
 
 impl Protocol for Twilio {
+    const EMPTY_2XX: Empty2xx = Empty2xx::NullOrObject;
+    const RESPONSE_TOO_LARGE_HINT: Option<&'static str> = Some("Ask for a smaller `PageSize`");
+
     fn outcome_unknown_hint() -> &'static str {
         "It may have been carried out (a message sent, a call placed, a verification started); check before sending it again"
     }
@@ -41,23 +53,66 @@ impl Protocol for Twilio {
         check_path(method, path, prefix)
     }
 
-    fn can_resend(
-        method: &str,
-        _path: &str,
-        _headers: &[(String, String)],
-        _graphql: Option<runtara_agent_kit::Graphql>,
-    ) -> bool {
-        is_read(method)
+    fn format_error_body(_status: u16, body: &[u8]) -> String {
+        match twilio_error_info(body) {
+            Some(TwilioErrorInfo {
+                code: Some(code),
+                message,
+                ..
+            }) => format!("{message} (Twilio error {code})"),
+            Some(TwilioErrorInfo {
+                code: None,
+                message,
+                ..
+            }) => message,
+            None => String::from_utf8_lossy(body)
+                .chars()
+                .take(ERROR_BODY_LIMIT)
+                .collect(),
+        }
     }
 
-    fn decode<T: DeserializeOwned>(
+    fn decode_error(
         response: &runtara_http::HttpResponse,
         method: &str,
         path: &str,
         prefix: &str,
-        _resendable: bool,
-    ) -> Result<T, AgentError> {
-        decode(response, method, path, prefix)
+        resendable: bool,
+    ) -> AgentError {
+        if let Some(err) = proxy_error(response, path, prefix, resendable) {
+            return err;
+        }
+        let info = twilio_error_info(&response.body);
+        let twilio_code = info.as_ref().and_then(|i| i.code);
+        let status = response.status;
+        let detail = Self::format_error_body(status, &response.body);
+        let message = format_http_message(prefix, status, path, &detail);
+        let mut err = match status {
+            // Twilio Verify uses HTTP 429 for both transient account throttling
+            // (20429) and permanent per-verification attempt lockouts (60202
+            // max check attempts, 60203 max send attempts).
+            429 if matches!(twilio_code, Some(60202 | 60203)) => {
+                AgentError::permanent(format!("{prefix}_VERIFY_MAX_ATTEMPTS"), message)
+                    .with_attr("status_code", status.to_string())
+                    .with_attr("path", path)
+            }
+            403 => AgentError::permanent(format!("{prefix}_FORBIDDEN"), message)
+                .with_attr("status_code", status.to_string())
+                .with_attr("path", path),
+            404 => AgentError::permanent(format!("{prefix}_NOT_FOUND"), message)
+                .with_attr("status_code", status.to_string())
+                .with_attr("path", path),
+            _ => default_decode_error::<Self>(response, method, path, prefix, resendable),
+        };
+        if let Some(info) = info {
+            if let Some(code) = info.code {
+                err = err.with_attr_value("twilio_code", Value::from(code));
+            }
+            if let Some(more_info) = info.more_info {
+                err = err.with_attr("more_info", more_info);
+            }
+        }
+        err
     }
 }
 
@@ -71,84 +126,57 @@ pub fn check_path(method: &str, path: &str, prefix: &str) -> Result<(), AgentErr
 /// A request that got no response (a network error or timeout). Only `GET`
 /// reads are retried automatically; writes may have already been carried out.
 pub fn network_error(method: &str, path: &str, prefix: &str, cause: &str) -> AgentError {
-    let message = format!("{prefix} {method} {path} failed: {cause}");
-    if is_read(method) {
-        AgentError::transient(format!("{prefix}_NETWORK_ERROR"), message)
-    } else {
-        outcome_unknown(prefix, message)
-    }
+    runtara_agent_kit::network_error::<Twilio>(
+        method,
+        path,
+        prefix,
+        cause,
+        method.eq_ignore_ascii_case("GET"),
+    )
 }
 
-fn is_read(method: &str) -> bool {
-    method.eq_ignore_ascii_case("GET")
-}
-
-/// A non-read request that got no response, a 5xx, or an unreadable 2xx body:
-/// Twilio may have already sent the SMS, placed the call, or triggered an OTP.
-/// Permanent, so durable retries never duplicate external messages or charges.
-pub fn outcome_unknown(prefix: &str, message: String) -> AgentError {
-    AgentError::permanent(
-        format!("{prefix}_OUTCOME_UNKNOWN"),
-        format!(
-            "{message}. Twilio may have already carried out the request (e.g. sent a message, \
-             placed a call, or started a verification); inspect existing records before retrying"
-        ),
+/// Turns a response into the capability's output.
+pub fn decode<T: DeserializeOwned>(
+    response: &runtara_http::HttpResponse,
+    method: &str,
+    path: &str,
+    prefix: &str,
+) -> Result<T, AgentError> {
+    Twilio::decode(
+        response,
+        method,
+        path,
+        prefix,
+        method.eq_ignore_ascii_case("GET"),
     )
 }
 
 /// An error answered by the host outbound proxy itself rather than Twilio.
 fn proxy_error(
     response: &runtara_http::HttpResponse,
-    method: &str,
     path: &str,
     prefix: &str,
+    resendable: bool,
 ) -> Option<AgentError> {
+    if let Some(err) =
+        decode_proxy_error::<Twilio>(response, path, prefix, resendable, &PROXY_HINTS)
+    {
+        return Some(err);
+    }
     let body: Value = serde_json::from_slice(&response.body).ok()?;
-    if !body.get("error").is_some_and(Value::is_string) {
+    let said = body.get("error")?.as_str()?;
+    if body.get("code")?.as_str()? != "NAMED_ENDPOINT_REJECTED" {
         return None;
     }
-    let code = body.get("code")?.as_str()?;
     let status = response.status;
-    let said = body["error"].as_str().unwrap_or_default();
-    let message = format!("{prefix} HTTP {status} at {path}: {said}");
-    let err = match code {
-        "CONNECTION_NOT_FOUND" => AgentError::permanent(
-            format!("{prefix}_MISSING_CONNECTION"),
-            format!("{message}. The step's connection does not exist"),
-        ),
-        "CREDENTIAL_RESOLUTION_FAILED" => {
-            if body
-                .get("permanent")
-                .and_then(Value::as_bool)
-                .unwrap_or(true)
-            {
-                AgentError::permanent(
-                    format!("{prefix}_UNAUTHORIZED"),
-                    format!("{message}. Check the Twilio connection's Account SID and Auth Token"),
-                )
-            } else {
-                AgentError::transient(
-                    format!("{prefix}_AUTH_UNAVAILABLE"),
-                    format!(
-                        "{message}. Credentials were unavailable, so nothing was sent to Twilio"
-                    ),
-                )
-            }
-        }
-        "NAMED_ENDPOINT_REJECTED" => AgentError::permanent(
+    let message = format_http_message(prefix, status, path, said);
+    Some(
+        AgentError::permanent(
             format!("{prefix}_ENDPOINT_REJECTED"),
             format!("{message}. Check that the connection is a `twilio_credentials` connection"),
-        ),
-        "RESPONSE_TOO_LARGE" if !is_read(method) => outcome_unknown(prefix, message),
-        "RESPONSE_TOO_LARGE" => AgentError::permanent(
-            format!("{prefix}_RESPONSE_TOO_LARGE"),
-            format!("{message}. Ask for a smaller `PageSize`"),
-        ),
-        _ => return None,
-    };
-    Some(
-        err.with_attr("status_code", status.to_string())
-            .with_attr("path", path),
+        )
+        .with_attr("status_code", status.to_string())
+        .with_attr("path", path),
     )
 }
 
@@ -176,89 +204,4 @@ fn twilio_error_info(body: &[u8]) -> Option<TwilioErrorInfo> {
             .filter(|s| !s.is_empty())
             .map(str::to_owned),
     })
-}
-
-/// Turns a response into the capability's output.
-pub fn decode<T: DeserializeOwned>(
-    response: &runtara_http::HttpResponse,
-    method: &str,
-    path: &str,
-    prefix: &str,
-) -> Result<T, AgentError> {
-    let status = response.status;
-    if !(200..300).contains(&status) {
-        if let Some(err) = proxy_error(response, method, path, prefix) {
-            return Err(err);
-        }
-        let info = twilio_error_info(&response.body);
-        let detail = match &info {
-            Some(TwilioErrorInfo {
-                code: Some(code),
-                message,
-                ..
-            }) => format!("{message} (Twilio error {code})"),
-            Some(TwilioErrorInfo {
-                code: None,
-                message,
-                ..
-            }) => message.clone(),
-            None => String::from_utf8_lossy(&response.body)
-                .chars()
-                .take(ERROR_BODY_LIMIT)
-                .collect(),
-        };
-        let message = format!("{prefix} HTTP {status} at {path}: {detail}");
-        let twilio_code = info.as_ref().and_then(|i| i.code);
-        let err = match status {
-            // Twilio Verify uses HTTP 429 for both transient account throttling
-            // (20429) and permanent per-verification attempt lockouts (60202
-            // max check attempts, 60203 max send attempts).
-            429 if matches!(twilio_code, Some(60202 | 60203)) => {
-                AgentError::permanent(format!("{prefix}_VERIFY_MAX_ATTEMPTS"), message)
-            }
-            429 => AgentError::transient(format!("{prefix}_RATE_LIMITED"), message)
-                .with_retry_after_ms(retry_after_ms(&response.headers)),
-            500..=599 if is_read(method) => {
-                AgentError::transient(format!("{prefix}_UPSTREAM_ERROR"), message)
-            }
-            500..=599 => outcome_unknown(prefix, message),
-            401 => AgentError::permanent(format!("{prefix}_UNAUTHORIZED"), message),
-            403 => AgentError::permanent(format!("{prefix}_FORBIDDEN"), message),
-            404 => AgentError::permanent(format!("{prefix}_NOT_FOUND"), message),
-            _ => AgentError::permanent(format!("{prefix}_REQUEST_FAILED"), message),
-        };
-        let mut err = err
-            .with_attr("status_code", status.to_string())
-            .with_attr("path", path);
-        if let Some(info) = info {
-            if let Some(code) = info.code {
-                err = err.with_attr_value("twilio_code", Value::from(code));
-            }
-            if let Some(more_info) = info.more_info {
-                err = err.with_attr("more_info", more_info);
-            }
-        }
-        return Err(err);
-    }
-
-    let invalid = |e: serde_json::Error| {
-        let message = format!("{prefix} {method} {path}: {e}");
-        if is_read(method) {
-            return AgentError::permanent(format!("{prefix}_INVALID_RESPONSE"), message);
-        }
-        outcome_unknown(prefix, message)
-    };
-    let text = String::from_utf8_lossy(&response.body);
-    if text.trim().is_empty() {
-        return serde_json::from_value(Value::Null)
-            .or_else(|_| serde_json::from_value(Value::Object(Default::default())))
-            .map_err(invalid);
-    }
-    match serde_json::from_slice(&response.body) {
-        Ok(value) => Ok(value),
-        Err(e) if !is_json(&response.headers) => {
-            serde_json::from_value(Value::String(text.into_owned())).map_err(|_| invalid(e))
-        }
-        Err(e) => Err(invalid(e)),
-    }
 }

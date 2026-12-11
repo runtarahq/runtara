@@ -286,7 +286,6 @@ pub struct DeletedWorkflow {
 }
 
 /// Repository for workflow CRUD operations
-#[allow(dead_code)]
 pub struct WorkflowRepository {
     pool: PgPool,
 }
@@ -478,7 +477,6 @@ impl CompilationWriteGuard<'_> {
     }
 }
 
-#[allow(dead_code)]
 impl WorkflowRepository {
     /// Create a new WorkflowRepository
     pub fn new(pool: PgPool) -> Self {

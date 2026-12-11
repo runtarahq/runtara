@@ -25,6 +25,35 @@ pub enum QueryObjectStyle {
     Unindexed,
 }
 
+/// What [`default_decode_success`] accepts for an empty (or whitespace-only)
+/// 2xx response body (e.g. HTTP 204).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Empty2xx {
+    /// Decode empty 2xx as JSON `null` only.
+    NullOnly,
+    /// Try JSON `null`, then `[]` (for list endpoints returning 204).
+    NullOrArray,
+    /// Try JSON `null`, then `{}` (for object outputs returning 204).
+    NullOrObject,
+    /// Try JSON `null`, then `{}`, then `[]`.
+    NullOrObjectOrArray,
+}
+
+/// Connector-specific hints for decoding host outbound-proxy JSON error bodies
+/// via [`decode_proxy_error`].
+#[derive(Debug, Clone, Copy)]
+pub struct ProxyErrorHints {
+    /// Top-level JSON keys that identify an upstream vendor envelope rather
+    /// than a host proxy error (e.g. `&["errors"]`, `&["detail", "title"]`).
+    pub ignore_if_keys: &'static [&'static str],
+    /// Guidance appended when the proxy reports permanent
+    /// `CREDENTIAL_RESOLUTION_FAILED`.
+    pub auth_permanent: &'static str,
+    /// Guidance appended when the proxy reports transient
+    /// `CREDENTIAL_RESOLUTION_FAILED`.
+    pub auth_transient: &'static str,
+}
+
 /// What a GraphQL request needs to read its answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Graphql {
@@ -54,10 +83,22 @@ pub trait Protocol: Sized {
     const EXPLODE_QUERY_LISTS: bool = false;
     /// Whether exploded query lists use PHP indexed keys (`name[0]=a`, `name[1]=b`).
     const INDEXED_QUERY_LISTS: bool = false;
+    /// Fallback decoding shapes for empty 2xx responses in [`default_decode_success`].
+    const EMPTY_2XX: Empty2xx = Empty2xx::NullOnly;
+    /// Optional hint appended to `*_RESPONSE_TOO_LARGE` errors on reads when
+    /// the host rejects a response exceeding its byte budget.
+    const RESPONSE_TOO_LARGE_HINT: Option<&'static str> = None;
 
     /// Vendor-specific guidance appended to `outcome_unknown` messages after
     /// `"{message}. "`.
     fn outcome_unknown_hint() -> &'static str;
+
+    /// Optional `(attribute_name, record_id)` extracted from a raw 2xx write
+    /// response whose typed deserialization failed, attached to the resulting
+    /// `*_OUTCOME_UNKNOWN` error so a workflow can locate the created record.
+    fn write_record_id(_body: &[u8]) -> Option<(&'static str, String)> {
+        None
+    }
 
     /// Initial query parameters added by [`Request::new`] (e.g. Shopware's
     /// `_response=basic` on writes).
@@ -240,17 +281,33 @@ pub fn retry_after_ms_float(headers: &HashMap<String, String>) -> Option<u64> {
         })
 }
 
+/// Formats `"{prefix} HTTP {status} at {path}"`, appending `": {detail}"` only
+/// when `detail` is non-empty after trimming.
+pub fn format_http_message(prefix: &str, status: u16, path: &str, detail: &str) -> String {
+    let detail = detail.trim();
+    if detail.is_empty() {
+        format!("{prefix} HTTP {status} at {path}")
+    } else {
+        format!("{prefix} HTTP {status} at {path}: {detail}")
+    }
+}
+
 /// Standard permanent `*_OUTCOME_UNKNOWN` error for a write whose result cannot
 /// be determined.
 pub fn outcome_unknown<P: Protocol>(prefix: &str, message: String) -> AgentError {
     AgentError::permanent(
         format!("{prefix}_OUTCOME_UNKNOWN"),
-        format!("{message}. {}", P::outcome_unknown_hint()),
+        format!(
+            "{}. {}",
+            message.trim_end_matches('.'),
+            P::outcome_unknown_hint()
+        ),
     )
 }
 
-/// Maps a transport error (network failure / timeout) to a transient
-/// `*_NETWORK_ERROR` when `resendable` or [`outcome_unknown`] otherwise.
+/// Maps a transport error (network failure, timeout, or host `HTTP_TOO_LARGE`)
+/// to a permanent `*_RESPONSE_TOO_LARGE` / transient `*_NETWORK_ERROR` when
+/// `resendable`, or [`outcome_unknown`] otherwise.
 pub fn network_error<P: Protocol>(
     method: &str,
     path: &str,
@@ -259,11 +316,78 @@ pub fn network_error<P: Protocol>(
     resendable: bool,
 ) -> AgentError {
     let message = format!("{prefix} {method} {path} failed: {cause}");
+    if cause.contains("HTTP_TOO_LARGE") {
+        if resendable {
+            let full = match P::RESPONSE_TOO_LARGE_HINT {
+                Some(hint) => format!("{message}. {hint}"),
+                None => message,
+            };
+            return AgentError::permanent(format!("{prefix}_RESPONSE_TOO_LARGE"), full);
+        }
+        return outcome_unknown::<P>(prefix, message);
+    }
     if resendable {
         AgentError::transient(format!("{prefix}_NETWORK_ERROR"), message)
     } else {
         outcome_unknown::<P>(prefix, message)
     }
+}
+
+/// Decodes an error emitted by the host outbound HTTP proxy itself (rather
+/// than the upstream vendor): `CREDENTIAL_RESOLUTION_FAILED`,
+/// `CONNECTION_NOT_FOUND`, and `RESPONSE_TOO_LARGE`.
+pub fn decode_proxy_error<P: Protocol>(
+    response: &runtara_http::HttpResponse,
+    path: &str,
+    prefix: &str,
+    resendable: bool,
+    hints: &ProxyErrorHints,
+) -> Option<AgentError> {
+    let body: Value = serde_json::from_slice(&response.body).ok()?;
+    if hints.ignore_if_keys.iter().any(|k| body.get(*k).is_some())
+        || !body.get("error").is_some_and(Value::is_string)
+    {
+        return None;
+    }
+    let status = response.status;
+    let said = body["error"].as_str().unwrap_or_default().trim();
+    let message = format_http_message(prefix, status, path, said);
+    let err = match body.get("code")?.as_str()? {
+        "CREDENTIAL_RESOLUTION_FAILED" => {
+            if body
+                .get("permanent")
+                .and_then(Value::as_bool)
+                .unwrap_or(true)
+            {
+                AgentError::permanent(
+                    format!("{prefix}_UNAUTHORIZED"),
+                    format!("{message}. {}", hints.auth_permanent),
+                )
+            } else {
+                AgentError::transient(
+                    format!("{prefix}_AUTH_UNAVAILABLE"),
+                    format!("{message}. {}", hints.auth_transient),
+                )
+            }
+        }
+        "CONNECTION_NOT_FOUND" => AgentError::permanent(
+            format!("{prefix}_MISSING_CONNECTION"),
+            format!("{message}. The step's connection does not exist"),
+        ),
+        "RESPONSE_TOO_LARGE" if !resendable => outcome_unknown::<P>(prefix, message),
+        "RESPONSE_TOO_LARGE" => {
+            let full = match P::RESPONSE_TOO_LARGE_HINT {
+                Some(hint) => format!("{message}. {hint}"),
+                None => message,
+            };
+            AgentError::permanent(format!("{prefix}_RESPONSE_TOO_LARGE"), full)
+        }
+        _ => return None,
+    };
+    Some(
+        err.with_attr("status_code", status.to_string())
+            .with_attr("path", path),
+    )
 }
 
 /// Standard non-2xx HTTP response mapping.
@@ -276,7 +400,7 @@ pub fn default_decode_error<P: Protocol>(
 ) -> AgentError {
     let status = response.status;
     let body = P::format_error_body(status, &response.body);
-    let message = format!("{prefix} HTTP {status} at {path}: {body}");
+    let message = format_http_message(prefix, status, path, &body);
     let err = match status {
         429 => AgentError::transient(format!("{prefix}_RATE_LIMITED"), message)
             .with_retry_after_ms(P::retry_after_ms(&response.headers)),
@@ -292,10 +416,11 @@ pub fn default_decode_error<P: Protocol>(
 }
 
 /// Standard 2xx HTTP response decoder:
-/// - empty body -> JSON `null`
+/// - empty body -> configured [`Protocol::EMPTY_2XX`] fallback
 /// - JSON body -> `T`
 /// - non-JSON body -> JSON string of UTF-8 text
-/// - malformed JSON -> `*_INVALID_RESPONSE` if `resendable`, else `*_OUTCOME_UNKNOWN`
+/// - malformed JSON -> `*_INVALID_RESPONSE` if `resendable`, else
+///   `*_OUTCOME_UNKNOWN` (with [`Protocol::write_record_id`] attached if present)
 pub fn default_decode_success<P: Protocol, T: DeserializeOwned>(
     response: &runtara_http::HttpResponse,
     method: &str,
@@ -306,14 +431,28 @@ pub fn default_decode_success<P: Protocol, T: DeserializeOwned>(
     let invalid = |e: serde_json::Error| {
         let message = format!("{prefix} {method} {path}: {e}");
         if resendable {
-            AgentError::permanent(format!("{prefix}_INVALID_RESPONSE"), message)
-        } else {
-            outcome_unknown::<P>(prefix, message)
+            return AgentError::permanent(format!("{prefix}_INVALID_RESPONSE"), message);
+        }
+        let err = outcome_unknown::<P>(prefix, message);
+        match P::write_record_id(&response.body) {
+            Some((attr, id)) => err.with_attr(attr, id),
+            None => err,
         }
     };
     let text = String::from_utf8_lossy(&response.body);
     if text.trim().is_empty() {
-        return serde_json::from_value(Value::Null).map_err(invalid);
+        return match P::EMPTY_2XX {
+            Empty2xx::NullOnly => serde_json::from_value(Value::Null),
+            Empty2xx::NullOrArray => serde_json::from_value(Value::Null)
+                .or_else(|_| serde_json::from_value(Value::Array(Vec::new()))),
+            Empty2xx::NullOrObject => {
+                serde_json::from_value(Value::Null).or_else(|_| serde_json::from_value(json!({})))
+            }
+            Empty2xx::NullOrObjectOrArray => serde_json::from_value(Value::Null)
+                .or_else(|_| serde_json::from_value(json!({})))
+                .or_else(|_| serde_json::from_value(Value::Array(Vec::new()))),
+        }
+        .map_err(invalid);
     }
     match serde_json::from_slice(&response.body) {
         Ok(value) => Ok(value),

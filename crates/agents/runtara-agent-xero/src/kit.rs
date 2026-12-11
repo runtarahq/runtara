@@ -5,9 +5,7 @@
 //!
 //! Requests go through `runtara-http` with the step's connection id, so the
 //! host resolves credentials and the destination; the component never sees a
-//! secret. The error envelope and `RawConnection` mirror the shims hand-written
-//! agents (e.g. `runtara-agent-stripe`) carry. Meant to move into a crate shared
-//! by every generated agent.
+//! secret.
 //!
 //! A request that is not a read is never reported as worth retrying when its
 //! outcome is unknown: Xero's PUT creates and POST updates are not idempotent,
@@ -15,8 +13,9 @@
 //! twice. Xero takes an `Idempotency-Key` on those writes (an optional input of
 //! each), and a workflow that sets one can send the step again safely; the kit
 //! cannot tell whether it did. A write whose answer cannot be read counts as
-//! unknown too, because Xero may have recorded it. See [`outcome_unknown`].
+//! unknown too, because Xero may have recorded it.
 
+use runtara_agent_kit::default_decode_success;
 pub use runtara_agent_kit::{
     AgentError, Body, ERROR_BODY_LIMIT, ParamValue, Protocol, RawConnection, check_path,
     default_retry_after_ms as retry_after_ms, encode_path, header, is_json, nullable,
@@ -37,119 +36,49 @@ impl Protocol for Xero {
         check_path(method, path, prefix)
     }
 
-    fn can_resend(
-        method: &str,
-        _path: &str,
-        _headers: &[(String, String)],
-        _graphql: Option<runtara_agent_kit::Graphql>,
-    ) -> bool {
-        is_read(method)
-    }
-
-    fn decode<T: DeserializeOwned>(
+    fn decode_success<T: DeserializeOwned>(
         response: &runtara_http::HttpResponse,
         method: &str,
         path: &str,
         prefix: &str,
-        _resendable: bool,
+        resendable: bool,
     ) -> Result<T, AgentError> {
-        decode(response, method, path, prefix)
+        if !resendable
+            && let Ok(body) = serde_json::from_slice::<Value>(&response.body)
+            && let Some(err) = refused_records(&body, method, path, prefix)
+        {
+            return Err(err.with_attr("status_code", response.status.to_string()));
+        }
+        default_decode_success::<Self, T>(response, method, path, prefix, resendable)
     }
 }
 
 /// A request that got no response (a network error or the timeout). Only a
 /// read is worth retrying; anything else may have been carried out.
 pub fn network_error(method: &str, path: &str, prefix: &str, cause: &str) -> AgentError {
-    let message = format!("{prefix} {method} {path} failed: {cause}");
-    if is_read(method) {
-        AgentError::transient(format!("{prefix}_NETWORK_ERROR"), message)
-    } else {
-        outcome_unknown(prefix, message)
-    }
-}
-
-fn is_read(method: &str) -> bool {
-    method.eq_ignore_ascii_case("GET")
-}
-
-/// A request that is not a read and got no answer, or a 5xx: Xero may or may
-/// not have carried it out. Permanent, so the step is not sent again; the
-/// workflow decides (look the record up, or resend with the same
-/// `Idempotency-Key`) before retrying.
-pub fn outcome_unknown(prefix: &str, message: String) -> AgentError {
-    AgentError::permanent(
-        format!("{prefix}_OUTCOME_UNKNOWN"),
-        format!(
-            "{message}. It may have been carried out (an invoice, contact or payment recorded); \
-             check before sending it again"
-        ),
+    runtara_agent_kit::network_error::<Xero>(
+        method,
+        path,
+        prefix,
+        cause,
+        method.eq_ignore_ascii_case("GET"),
     )
 }
 
 /// Turns a response into the capability's output.
-///
-/// - A non-2xx status is an error: 429 is transient (Xero refused the request),
-///   a 5xx is transient for a read and [`outcome_unknown`] otherwise, and the
-///   rest are permanent.
-/// - An empty 2xx body (e.g. 204) decodes as JSON `null`, so an operation
-///   without a response body returns `Value::Null`.
-/// - A 2xx body that is not JSON (text, binary) decodes as a JSON string of its
-///   text, which suits operations whose output is `Value`.
-/// - A 2xx answer to a write that marks records as refused is an error: see
-///   [`refused_records`].
 pub fn decode<T: DeserializeOwned>(
     response: &runtara_http::HttpResponse,
     method: &str,
     path: &str,
     prefix: &str,
 ) -> Result<T, AgentError> {
-    let status = response.status;
-    if !(200..300).contains(&status) {
-        let body: String = String::from_utf8_lossy(&response.body)
-            .chars()
-            .take(ERROR_BODY_LIMIT)
-            .collect();
-        let message = format!("{prefix} HTTP {status} at {path}: {body}");
-        let err = match status {
-            429 => AgentError::transient(format!("{prefix}_RATE_LIMITED"), message)
-                .with_retry_after_ms(retry_after_ms(&response.headers)),
-            500..=599 if is_read(method) => {
-                AgentError::transient(format!("{prefix}_UPSTREAM_ERROR"), message)
-            }
-            500..=599 => outcome_unknown(prefix, message),
-            401 | 403 => AgentError::permanent(format!("{prefix}_UNAUTHORIZED"), message),
-            _ => AgentError::permanent(format!("{prefix}_REQUEST_FAILED"), message),
-        };
-        return Err(err
-            .with_attr("status_code", status.to_string())
-            .with_attr("path", path));
-    }
-
-    let invalid = |e: serde_json::Error| {
-        let message = format!("{prefix} {method} {path}: {e}");
-        if is_read(method) {
-            return AgentError::permanent(format!("{prefix}_INVALID_RESPONSE"), message);
-        }
-        outcome_unknown(prefix, message)
-    };
-    if !is_read(method)
-        && let Ok(body) = serde_json::from_slice::<Value>(&response.body)
-        && let Some(err) = refused_records(&body, method, path, prefix)
-    {
-        return Err(err.with_attr("status_code", status.to_string()));
-    }
-
-    let text = String::from_utf8_lossy(&response.body);
-    if text.trim().is_empty() {
-        return serde_json::from_value(Value::Null).map_err(invalid);
-    }
-    match serde_json::from_slice(&response.body) {
-        Ok(value) => Ok(value),
-        Err(e) if !is_json(&response.headers) => {
-            serde_json::from_value(Value::String(text.into_owned())).map_err(|_| invalid(e))
-        }
-        Err(e) => Err(invalid(e)),
-    }
+    Xero::decode(
+        response,
+        method,
+        path,
+        prefix,
+        method.eq_ignore_ascii_case("GET"),
+    )
 }
 
 /// The records a write's answer marks as refused, as an error; `None` when it

@@ -288,7 +288,6 @@ pub struct ScopeAncestorResponse {
 /// Response wrapper for scope ancestors (used for OpenAPI documentation)
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
-#[allow(dead_code)]
 pub struct ScopeAncestorsResponse {
     pub success: bool,
     pub message: String,
@@ -298,7 +297,6 @@ pub struct ScopeAncestorsResponse {
 /// Scope ancestors response data (used for OpenAPI documentation)
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
-#[allow(dead_code)]
 pub struct ScopeAncestorsResponseData {
     pub instance_id: String,
     pub scope_id: String,

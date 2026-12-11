@@ -5,9 +5,7 @@
 //!
 //! Requests go through `runtara-http` with the step's connection id, so the
 //! host resolves credentials and the destination; the component never sees a
-//! secret. The error envelope and `RawConnection` mirror the shims hand-written
-//! agents (e.g. `runtara-agent-stripe`) carry. Meant to move into a crate shared
-//! by every generated agent.
+//! secret.
 //!
 //! Only a request PayPal may receive twice is reported as worth retrying when
 //! its outcome is unknown: a GET, a PUT (which replaces a tracker with what it
@@ -15,13 +13,15 @@
 //! second time with what it did the first (a capture or a refund carried out
 //! once). Any other POST or a PATCH sent again after a timeout or a 5xx may be
 //! carried out twice: a second capture or refund. A write whose answer cannot
-//! be read counts as unknown too, because PayPal may have carried it out. See
-//! [`outcome_unknown`].
+//! be read counts as unknown too, because PayPal may have carried it out.
 
 pub use runtara_agent_kit::{
     AgentError, Body, ERROR_BODY_LIMIT, ParamValue, Protocol, RawConnection, check_path,
     default_retry_after_ms as retry_after_ms, encode_path, header, is_json, nullable,
     require_connection,
+};
+use runtara_agent_kit::{
+    Empty2xx, default_decode_error, default_decode_success, format_http_message,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -39,8 +39,10 @@ pub struct PayPal;
 pub type Request = runtara_agent_kit::Request<PayPal>;
 
 impl Protocol for PayPal {
+    const EMPTY_2XX: Empty2xx = Empty2xx::NullOrObject;
+
     fn outcome_unknown_hint() -> &'static str {
-        "It may have been carried out (an order captured, a refund issued, a subscription changed); check before sending it again"
+        "It may have been carried out (an order, a capture, a refund or a tracker created or changed); check before sending it again, or send it with a PayPal-Request-Id so that PayPal carries it out once"
     }
 
     fn initial_headers(method: &str, path: &str) -> Vec<(String, String)> {
@@ -71,14 +73,83 @@ impl Protocol for PayPal {
             })
     }
 
-    fn decode<T: DeserializeOwned>(
+    fn format_error_body(_status: u16, body: &[u8]) -> String {
+        match serde_json::from_slice::<Value>(body)
+            .ok()
+            .and_then(|v| paypal_error(&v))
+        {
+            Some(described) => described.message,
+            None => String::from_utf8_lossy(body)
+                .chars()
+                .take(ERROR_BODY_LIMIT)
+                .collect(),
+        }
+    }
+
+    fn decode_error(
         response: &runtara_http::HttpResponse,
         method: &str,
         path: &str,
         prefix: &str,
         resendable: bool,
+    ) -> AgentError {
+        let status = response.status;
+        let body: Option<Value> = serde_json::from_slice(&response.body).ok();
+        let described = body.as_ref().and_then(paypal_error);
+        let mut err = if status == 404 {
+            let reason = match &described {
+                Some(described) => described.message.clone(),
+                None => String::from_utf8_lossy(&response.body)
+                    .chars()
+                    .take(ERROR_BODY_LIMIT)
+                    .collect(),
+            };
+            AgentError::permanent(
+                format!("{prefix}_NOT_FOUND"),
+                format_http_message(prefix, status, path, &reason),
+            )
+            .with_attr("status_code", status.to_string())
+            .with_attr("path", path)
+        } else {
+            default_decode_error::<Self>(response, method, path, prefix, resendable)
+        };
+        if let Some(described) = described {
+            for (key, value) in [
+                ("error_name", described.name),
+                ("issue", described.issue),
+                ("debug_id", described.debug_id),
+            ] {
+                if let Some(value) = value {
+                    err = err.with_attr(key, value);
+                }
+            }
+            if let Some(details) = described.details {
+                err = err.with_attr_value("details", details);
+            }
+        }
+        err
+    }
+
+    fn decode_success<T: DeserializeOwned>(
+        response: &runtara_http::HttpResponse,
+        method: &str,
+        path: &str,
+        prefix: &str,
+        _resendable: bool,
     ) -> Result<T, AgentError> {
-        decode_of(response, method, path, prefix, resendable)
+        let is_get = method.eq_ignore_ascii_case("GET");
+        if !is_get
+            && let Ok(body) = serde_json::from_slice::<Value>(&response.body)
+            && let Some(err) = refused_trackers(&body, method, path, prefix)
+                .or_else(|| declined_captures(&body, method, path, prefix))
+                .or_else(|| failed_refund(&body, method, path, prefix))
+        {
+            return Err(err.with_attr("status_code", response.status.to_string()));
+        }
+        // Only GET gets `<PREFIX>_INVALID_RESPONSE` on an unreadable 2xx body;
+        // any write (even a resendable PUT or PayPal-Request-Id POST) may have
+        // been carried out.
+        default_decode_success::<Self, T>(response, method, path, prefix, is_get)
     }
 }
 
@@ -115,34 +186,14 @@ pub fn network_error_of(
     cause: &str,
     resendable: bool,
 ) -> AgentError {
-    let message = format!("{prefix} {method} {path} failed: {cause}");
-    if resendable {
-        AgentError::transient(format!("{prefix}_NETWORK_ERROR"), message)
-    } else {
-        outcome_unknown(prefix, message)
-    }
+    runtara_agent_kit::network_error::<PayPal>(method, path, prefix, cause, resendable)
 }
 
 /// A GET, or a PUT: PayPal's PUTs replace a tracker with the request's
 /// content, so the second of two leaves what the first did. A POST is when it
-/// names a `PayPal-Request-Id` (see [`Request::resendable`]).
+/// names a `PayPal-Request-Id`.
 pub fn can_resend(method: &str) -> bool {
     method.eq_ignore_ascii_case("GET") || method.eq_ignore_ascii_case("PUT")
-}
-
-/// A request that is not safe to send again and got no answer, or a 5xx:
-/// PayPal may or may not have carried it out. Permanent, so the step is not
-/// sent again; the workflow decides (look the order, capture or refund up, or
-/// send it again with a `PayPal-Request-Id`) before retrying.
-pub fn outcome_unknown(prefix: &str, message: String) -> AgentError {
-    AgentError::permanent(
-        format!("{prefix}_OUTCOME_UNKNOWN"),
-        format!(
-            "{message}. It may have been carried out (an order, a capture, a refund or a \
-             tracker created or changed); check before sending it again, or send it with a \
-             PayPal-Request-Id so that PayPal carries it out once"
-        ),
-    )
 }
 
 /// Turns a response into the capability's output, as a request PayPal may not
@@ -157,21 +208,6 @@ pub fn decode<T: DeserializeOwned>(
 }
 
 /// Turns a response into the capability's output.
-///
-/// - A non-2xx status is an error: 429 is transient (PayPal refused the
-///   request), a 5xx is transient for a request PayPal may receive twice and
-///   [`outcome_unknown`] otherwise, and the rest are permanent. PayPal's error
-///   envelope gives the message (see [`paypal_error`]); its `debug_id`, the
-///   `issue` at fault and the `details` are kept as attributes.
-/// - An empty 2xx body decodes as JSON `null`, so an operation without a
-///   response body returns `Value::Null`, or as an empty output when the
-///   output is a type.
-/// - A 2xx body that is not JSON (text, binary) decodes as a JSON string of its
-///   text, which suits operations whose output is `Value`.
-/// - A 2xx answer to a tracker batch that lists errors is an error: see
-///   [`refused_trackers`]. So is a 2xx answer to a capture whose capture PayPal
-///   declined, or to a refund that failed: see [`declined_captures`] and
-///   [`failed_refund`].
 pub fn decode_of<T: DeserializeOwned>(
     response: &runtara_http::HttpResponse,
     method: &str,
@@ -179,78 +215,7 @@ pub fn decode_of<T: DeserializeOwned>(
     prefix: &str,
     resendable: bool,
 ) -> Result<T, AgentError> {
-    let status = response.status;
-    if !(200..300).contains(&status) {
-        let body: Option<Value> = serde_json::from_slice(&response.body).ok();
-        let described = body.as_ref().and_then(paypal_error);
-        let reason = match &described {
-            Some(described) => described.message.clone(),
-            None => String::from_utf8_lossy(&response.body)
-                .chars()
-                .take(ERROR_BODY_LIMIT)
-                .collect(),
-        };
-        let message = format!("{prefix} HTTP {status} at {path}: {reason}");
-        let err = match status {
-            429 => AgentError::transient(format!("{prefix}_RATE_LIMITED"), message)
-                .with_retry_after_ms(retry_after_ms(&response.headers)),
-            500..=599 if resendable => {
-                AgentError::transient(format!("{prefix}_UPSTREAM_ERROR"), message)
-            }
-            500..=599 => outcome_unknown(prefix, message),
-            401 | 403 => AgentError::permanent(format!("{prefix}_UNAUTHORIZED"), message),
-            404 => AgentError::permanent(format!("{prefix}_NOT_FOUND"), message),
-            _ => AgentError::permanent(format!("{prefix}_REQUEST_FAILED"), message),
-        };
-        let mut err = err
-            .with_attr("status_code", status.to_string())
-            .with_attr("path", path);
-        if let Some(described) = described {
-            for (key, value) in [
-                ("error_name", described.name),
-                ("issue", described.issue),
-                ("debug_id", described.debug_id),
-            ] {
-                if let Some(value) = value {
-                    err = err.with_attr(key, value);
-                }
-            }
-            if let Some(details) = described.details {
-                err = err.with_attr_value("details", details);
-            }
-        }
-        return Err(err);
-    }
-
-    let invalid = |e: serde_json::Error| {
-        let message = format!("{prefix} {method} {path}: {e}");
-        if method.eq_ignore_ascii_case("GET") {
-            return AgentError::permanent(format!("{prefix}_INVALID_RESPONSE"), message);
-        }
-        outcome_unknown(prefix, message)
-    };
-    if !method.eq_ignore_ascii_case("GET")
-        && let Ok(body) = serde_json::from_slice::<Value>(&response.body)
-        && let Some(err) = refused_trackers(&body, method, path, prefix)
-            .or_else(|| declined_captures(&body, method, path, prefix))
-            .or_else(|| failed_refund(&body, method, path, prefix))
-    {
-        return Err(err.with_attr("status_code", status.to_string()));
-    }
-
-    let text = String::from_utf8_lossy(&response.body);
-    if text.trim().is_empty() {
-        return serde_json::from_value(Value::Null)
-            .or_else(|_| serde_json::from_value(Value::Object(Default::default())))
-            .map_err(invalid);
-    }
-    match serde_json::from_slice(&response.body) {
-        Ok(value) => Ok(value),
-        Err(e) if !is_json(&response.headers) => {
-            serde_json::from_value(Value::String(text.into_owned())).map_err(|_| invalid(e))
-        }
-        Err(e) => Err(invalid(e)),
-    }
+    PayPal::decode(response, method, path, prefix, resendable)
 }
 
 /// What PayPal's error envelope says.
@@ -336,21 +301,10 @@ fn paypal_error(body: &Value) -> Option<PayPalError> {
 
 /// The captures a capture's answer marks as declined or failed, as an error;
 /// `None` when it marks none.
-///
-/// PayPal can answer an order's or an authorization's capture with 201 while
-/// the capture in it is `DECLINED` (the card issuer refused it) or `FAILED`.
-/// Reported as a success, that would let a workflow mark the order paid, or
-/// ship it, though no money moved. The error is permanent, as sending the
-/// capture again would be declined again; `captures` names each capture, its
-/// status and PayPal's `status_details.reason`. An order's captures are in
-/// its whole answer only, which is why an order capture asks for that one
-/// (see [`is_order_capture`]).
 fn declined_captures(body: &Value, method: &str, path: &str, prefix: &str) -> Option<AgentError> {
     if !method.eq_ignore_ascii_case("POST") || !path.trim_end_matches('/').ends_with("/capture") {
         return None;
     }
-    // An order's captures are in its purchase units; an authorization's
-    // capture is the answer itself.
     let captures: Vec<&Value> = match body.get("purchase_units").and_then(Value::as_array) {
         Some(units) => units
             .iter()
@@ -400,8 +354,7 @@ fn declined_captures(body: &Value, method: &str, path: &str, prefix: &str) -> Op
 }
 
 /// A refund PayPal answered with 201 but did not carry out (`FAILED`, or
-/// `CANCELLED`), as an error; `None` for any other answer. Reported as a
-/// success, it would let a workflow tell the buyer the money is on its way.
+/// `CANCELLED`), as an error; `None` for any other answer.
 fn failed_refund(body: &Value, method: &str, path: &str, prefix: &str) -> Option<AgentError> {
     if !method.eq_ignore_ascii_case("POST") || !path.trim_end_matches('/').ends_with("/refund") {
         return None;
@@ -435,14 +388,6 @@ fn failed_refund(body: &Value, method: &str, path: &str, prefix: &str) -> Option
 
 /// The trackers a batch's answer marks as refused, as an error; `None` when
 /// it marks none.
-///
-/// PayPal answers a tracker batch (`trackers-batch`) with 200 when it added
-/// only some: the ones it added in `tracker_identifiers`, and an `errors`
-/// entry, PayPal's error envelope, for each it refused. Reported as a success,
-/// that would let a workflow go on as if every shipment's tracking were
-/// uploaded, which PayPal needs before it releases the seller's funds. The
-/// error is permanent, as PayPal would refuse the same trackers again; `saved`
-/// names the trackers it added, and `refused` what PayPal said of each other.
 fn refused_trackers(body: &Value, method: &str, path: &str, prefix: &str) -> Option<AgentError> {
     let errors = body.get("errors")?.as_array()?;
     if errors.is_empty() || !path.trim_end_matches('/').ends_with("/trackers-batch") {

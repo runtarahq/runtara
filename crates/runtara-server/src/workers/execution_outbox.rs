@@ -1815,7 +1815,7 @@ impl ExecutionOutbox {
             FROM candidates AS c
             INNER JOIN execution_requests AS r ON r.request_id = c.request_id
             WHERE o.request_id = c.request_id
-            RETURNING o.request_id, r.tenant_id, r.trigger_event, r.deadline_at
+            RETURNING o.request_id, r.tenant_id, r.trigger_event
             "#,
         )
         .bind(worker_id)
@@ -2324,8 +2324,6 @@ struct ClaimedOutbox {
     request_id: Uuid,
     tenant_id: String,
     trigger_event: Value,
-    #[allow(dead_code)]
-    deadline_at: DateTime<Utc>,
 }
 
 #[derive(Debug, FromRow)]

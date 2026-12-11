@@ -851,16 +851,6 @@ fn ai_tool_state_from_row(row: &OnboardingSetupRow) -> AiToolState {
     }
 }
 
-#[allow(dead_code)]
-pub fn error_json(status: StatusCode, code: &str, message: &str) -> (StatusCode, Json<Value>) {
-    (
-        status,
-        serde_json::to_value(ErrorResponse::with_code(code, message))
-            .map(Json)
-            .unwrap_or_else(|_| Json(serde_json::json!({}))),
-    )
-}
-
 /// The app most of a tenant's connections are for, by its display name; ties go to the first
 /// by name. `None` when the tenant has no connection to an app.
 pub(crate) fn most_used_app(integration_ids: &[String]) -> Option<String> {

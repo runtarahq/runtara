@@ -5,9 +5,7 @@
 //!
 //! Requests go through `runtara-http` with the step's connection id, so the
 //! host resolves credentials and the destination; the component never sees a
-//! secret. The error envelope and `RawConnection` mirror the shims hand-written
-//! agents (e.g. `runtara-agent-stripe`) carry. Meant to move into a crate shared
-//! by every generated agent.
+//! secret.
 //!
 //! Only a request eBay may receive twice is reported as worth retrying when its
 //! outcome is unknown: a GET, or a PUT, which replaces an inventory item or an
@@ -15,12 +13,14 @@
 //! publish) or a DELETE sent again after a timeout or a 5xx may be carried out
 //! twice, or answer an error for what the first one did. A write whose answer
 //! cannot be read counts as unknown too, because eBay may have carried it out.
-//! See [`outcome_unknown`].
 
 pub use runtara_agent_kit::{
     AgentError, Body, ERROR_BODY_LIMIT, ParamValue, Protocol, RawConnection, check_path,
     default_retry_after_ms as retry_after_ms, encode_path, header, is_json, nullable,
     require_connection,
+};
+use runtara_agent_kit::{
+    Empty2xx, default_decode_error, default_decode_success, format_http_message,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -29,6 +29,8 @@ pub struct Ebay;
 pub type Request = runtara_agent_kit::Request<Ebay>;
 
 impl Protocol for Ebay {
+    const EMPTY_2XX: Empty2xx = Empty2xx::NullOrObject;
+
     fn outcome_unknown_hint() -> &'static str {
         "It may have been carried out (an offer published, a refund issued, a shipment recorded); check before sending it again"
     }
@@ -46,96 +48,42 @@ impl Protocol for Ebay {
         can_resend(method)
     }
 
-    fn decode<T: DeserializeOwned>(
+    fn format_error_body(_status: u16, body: &[u8]) -> String {
+        match ebay_errors(body).as_ref().and_then(|errors| errors.first()) {
+            Some(first) => describe(first),
+            None => String::from_utf8_lossy(body)
+                .chars()
+                .take(ERROR_BODY_LIMIT)
+                .collect(),
+        }
+    }
+
+    fn decode_error(
         response: &runtara_http::HttpResponse,
         method: &str,
         path: &str,
         prefix: &str,
-        _resendable: bool,
-    ) -> Result<T, AgentError> {
-        decode(response, method, path, prefix)
-    }
-}
-
-/// A request that got no response (a network error or the timeout). Only one
-/// eBay may receive twice is worth retrying; anything else may have been
-/// carried out.
-pub fn network_error(method: &str, path: &str, prefix: &str, cause: &str) -> AgentError {
-    let message = format!("{prefix} {method} {path} failed: {cause}");
-    if can_resend(method) {
-        AgentError::transient(format!("{prefix}_NETWORK_ERROR"), message)
-    } else {
-        outcome_unknown(prefix, message)
-    }
-}
-
-/// A GET, or a PUT: eBay's PUTs replace an inventory item or an offer with
-/// the request's content, so the second of two leaves what the first did.
-fn can_resend(method: &str) -> bool {
-    method.eq_ignore_ascii_case("GET") || method.eq_ignore_ascii_case("PUT")
-}
-
-/// A request that is not safe to send again and got no answer, or a 5xx: eBay
-/// may or may not have carried it out. Permanent, so the step is not sent
-/// again; the workflow decides (look the offer, shipment or refund up) before
-/// retrying.
-pub fn outcome_unknown(prefix: &str, message: String) -> AgentError {
-    AgentError::permanent(
-        format!("{prefix}_OUTCOME_UNKNOWN"),
-        format!(
-            "{message}. It may have been carried out (an offer, a listing, a shipment or a \
-             refund created, changed or deleted); check before sending it again"
-        ),
-    )
-}
-
-/// Turns a response into the capability's output.
-///
-/// - A non-2xx status is an error: 429 is transient (eBay refused the
-///   request), a 5xx is transient for a request [`can_resend`] and
-///   [`outcome_unknown`] otherwise, and the rest are permanent. eBay's error
-///   envelope (`errors`, each with an `errorId` and a `message`) gives the
-///   message, and its errors are kept in `errors`; see [`ebay_errors`].
-/// - An empty 2xx body decodes as JSON `null`, so an operation without a
-///   response body returns `Value::Null`, or as an empty output when the
-///   output is a type. A 201 without a body, which names what it created only
-///   in its `Location` (a shipping fulfillment), decodes as
-///   `{"location": …, "id": …}` when the output takes it.
-/// - A 2xx body that is not JSON (text, binary) decodes as a JSON string of its
-///   text, which suits operations whose output is `Value`.
-/// - A 2xx answer to a bulk write that marks entries as refused is an error:
-///   see [`refused_entries`].
-pub fn decode<T: DeserializeOwned>(
-    response: &runtara_http::HttpResponse,
-    method: &str,
-    path: &str,
-    prefix: &str,
-) -> Result<T, AgentError> {
-    let status = response.status;
-    if !(200..300).contains(&status) {
+        resendable: bool,
+    ) -> AgentError {
+        let status = response.status;
         let errors = ebay_errors(&response.body);
-        let reason = match errors.as_ref().and_then(|errors| errors.first()) {
-            Some(first) => describe(first),
-            None => String::from_utf8_lossy(&response.body)
-                .chars()
-                .take(ERROR_BODY_LIMIT)
-                .collect(),
-        };
-        let message = format!("{prefix} HTTP {status} at {path}: {reason}");
-        let err = match status {
-            429 => AgentError::transient(format!("{prefix}_RATE_LIMITED"), message)
-                .with_retry_after_ms(retry_after_ms(&response.headers)),
-            500..=599 if can_resend(method) => {
-                AgentError::transient(format!("{prefix}_UPSTREAM_ERROR"), message)
-            }
-            500..=599 => outcome_unknown(prefix, message),
-            401 | 403 => AgentError::permanent(format!("{prefix}_UNAUTHORIZED"), message),
-            404 => AgentError::permanent(format!("{prefix}_NOT_FOUND"), message),
-            _ => AgentError::permanent(format!("{prefix}_REQUEST_FAILED"), message),
-        };
-        let mut err = err
+        let mut err = if status == 404 {
+            let reason = match errors.as_ref().and_then(|errors| errors.first()) {
+                Some(first) => describe(first),
+                None => String::from_utf8_lossy(&response.body)
+                    .chars()
+                    .take(ERROR_BODY_LIMIT)
+                    .collect(),
+            };
+            AgentError::permanent(
+                format!("{prefix}_NOT_FOUND"),
+                format_http_message(prefix, status, path, &reason),
+            )
             .with_attr("status_code", status.to_string())
-            .with_attr("path", path);
+            .with_attr("path", path)
+        } else {
+            default_decode_error::<Self>(response, method, path, prefix, resendable)
+        };
         if let Some(errors) = errors {
             // eBay's own value (a number), as in a refused bulk entry.
             if let Some(id) = errors.first().and_then(|first| first.get("errorId")) {
@@ -143,54 +91,70 @@ pub fn decode<T: DeserializeOwned>(
             }
             err = err.with_attr_value("errors", Value::Array(errors));
         }
-        return Err(err);
+        err
     }
 
-    let invalid = |e: serde_json::Error| {
-        let message = format!("{prefix} {method} {path}: {e}");
-        if method.eq_ignore_ascii_case("GET") {
-            return AgentError::permanent(format!("{prefix}_INVALID_RESPONSE"), message);
+    fn decode_success<T: DeserializeOwned>(
+        response: &runtara_http::HttpResponse,
+        method: &str,
+        path: &str,
+        prefix: &str,
+        _resendable: bool,
+    ) -> Result<T, AgentError> {
+        let is_get = method.eq_ignore_ascii_case("GET");
+        if !is_get
+            && let Ok(body) = serde_json::from_slice::<Value>(&response.body)
+            && let Some(err) = refused_entries(&body, method, path, prefix)
+        {
+            return Err(err.with_attr("status_code", response.status.to_string()));
         }
-        outcome_unknown(prefix, message)
-    };
-    if !method.eq_ignore_ascii_case("GET")
-        && let Ok(body) = serde_json::from_slice::<Value>(&response.body)
-        && let Some(err) = refused_entries(&body, method, path, prefix)
-    {
-        return Err(err.with_attr("status_code", status.to_string()));
-    }
 
-    let text = String::from_utf8_lossy(&response.body);
-    let empty = text.trim().is_empty() || text.trim() == "{}";
-    if empty
-        && status == 201
-        && let Some(location) = header(&response.headers, "location")
-    {
-        let id = location
-            .split(['?', '#'])
-            .next()
-            .unwrap_or_default()
-            .trim_end_matches('/')
-            .rsplit('/')
-            .next()
-            .unwrap_or_default();
-        let created = serde_json::json!({ "location": location, "id": id });
-        if let Ok(output) = serde_json::from_value(created) {
-            return Ok(output);
+        let text = String::from_utf8_lossy(&response.body);
+        let empty = text.trim().is_empty() || text.trim() == "{}";
+        if empty
+            && response.status == 201
+            && let Some(location) = header(&response.headers, "location")
+        {
+            let id = location
+                .split(['?', '#'])
+                .next()
+                .unwrap_or_default()
+                .trim_end_matches('/')
+                .rsplit('/')
+                .next()
+                .unwrap_or_default();
+            let created = serde_json::json!({ "location": location, "id": id });
+            if let Ok(output) = serde_json::from_value(created) {
+                return Ok(output);
+            }
         }
+        // Only GET gets `<PREFIX>_INVALID_RESPONSE` on an unreadable 2xx body;
+        // any write (PUT included) may have been carried out.
+        default_decode_success::<Self, T>(response, method, path, prefix, is_get)
     }
-    if text.trim().is_empty() {
-        return serde_json::from_value(Value::Null)
-            .or_else(|_| serde_json::from_value(Value::Object(Default::default())))
-            .map_err(invalid);
-    }
-    match serde_json::from_slice(&response.body) {
-        Ok(value) => Ok(value),
-        Err(e) if !is_json(&response.headers) => {
-            serde_json::from_value(Value::String(text.into_owned())).map_err(|_| invalid(e))
-        }
-        Err(e) => Err(invalid(e)),
-    }
+}
+
+/// A request that got no response (a network error or the timeout). Only one
+/// eBay may receive twice is worth retrying; anything else may have been
+/// carried out.
+pub fn network_error(method: &str, path: &str, prefix: &str, cause: &str) -> AgentError {
+    runtara_agent_kit::network_error::<Ebay>(method, path, prefix, cause, can_resend(method))
+}
+
+/// Turns a response into the capability's output.
+pub fn decode<T: DeserializeOwned>(
+    response: &runtara_http::HttpResponse,
+    method: &str,
+    path: &str,
+    prefix: &str,
+) -> Result<T, AgentError> {
+    Ebay::decode(response, method, path, prefix, can_resend(method))
+}
+
+/// A GET, or a PUT: eBay's PUTs replace an inventory item or an offer with
+/// the request's content, so the second of two leaves what the first did.
+fn can_resend(method: &str) -> bool {
+    method.eq_ignore_ascii_case("GET") || method.eq_ignore_ascii_case("PUT")
 }
 
 /// The `errors` of eBay's error envelope, each with its `errorId`, `domain`,

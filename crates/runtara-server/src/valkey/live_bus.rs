@@ -856,24 +856,6 @@ return {cur or '0', items}
         (current_seq, replay.clone())
     }
 
-    #[allow(dead_code)]
-    async fn load_and_prune_replay(&self, tenant_id: &str, now: i64) -> Vec<StoredLiveEvent> {
-        if let Some(conn) = &self.valkey_conn {
-            let mut c = conn.clone();
-            let rkey = Self::replay_key(tenant_id);
-            let raw_items: Vec<String> = c.zrange(&rkey, 0, -1).await.unwrap_or_default();
-            return self
-                .prune_valkey_replay_items(&rkey, raw_items, now, &mut c)
-                .await;
-        }
-
-        let mem = self.mem_tenant(tenant_id);
-        let mut replay = mem.replay.write().await;
-        replay.retain(|e| now - e.time_ms <= REPLAY_KEEP_MS);
-        replay.sort_by_key(|e| e.seq);
-        replay.clone()
-    }
-
     async fn read_client_record(
         &self,
         tenant_id: &str,

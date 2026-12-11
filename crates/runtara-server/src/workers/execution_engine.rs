@@ -82,7 +82,6 @@ pub struct ExecutionResult {
 /// `ServiceError` in `api/services/executions.rs`, and the `ServiceError`
 /// from `api/services/workflows.rs` that was reused by the sync path.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
-#[allow(dead_code)] // A few variants are reserved for handler migrations.
 pub enum ExecutionError {
     ValidationError(String),
     RunLabelConflict,
@@ -244,7 +243,6 @@ impl ExecutionError {
 /// Trigger source classification used to dispatch to the matching
 /// `TriggerEvent::*` factory.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-#[allow(dead_code)] // Future trigger sources carried for parity with existing factories.
 pub enum TriggerSource {
     HttpApi,
     Session,

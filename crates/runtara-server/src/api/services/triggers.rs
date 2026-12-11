@@ -149,7 +149,6 @@ impl TriggerService {
 
 /// Service-layer errors
 #[derive(Debug)]
-#[allow(dead_code)]
 pub enum ServiceError {
     ValidationError(String),
     NotFound(String),

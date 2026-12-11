@@ -19,6 +19,8 @@ mod outbound_fixture;
 
 #[path = "support/managed_inputs.rs"]
 mod direct_managed_inputs;
+#[path = "support/lisp_compile.rs"]
+mod lisp_compile;
 mod lisp_component;
 #[path = "support/test_components.rs"]
 mod test_components;
@@ -605,15 +607,14 @@ fn direct_wasm_execute_lisp_journal_values_replay_across_a_park() {
         _ (wf/delay 3600000 {:id "pause"})
         later (wf/now)]
     {:t t :id id :die die :later later}))"#;
-    let compiled = runtara_workflows::lisp_compile::compile_lisp_workflow(
+    let compiled = lisp_compile::compile_lisp_workflow(
         source,
         &HashMap::new(),
-        runtara_workflows::lisp_compile::LispCompileOptions {
+        lisp_compile::LispCompileOptions {
             output_dir: temp.path().join("build"),
             runtime_components_dir: components_dir.clone(),
             agents_dirs: Vec::new(),
             workflow_id: "journal-replay".to_string(),
-            tenant_id: "direct-wasm-execute".to_string(),
             version: 1,
             track_events: false,
         },
@@ -703,15 +704,14 @@ fn direct_wasm_execute_lisp_loop_bodies_see_enclosing_bindings() {
                 (let [_ (wf/log :info "tick")]
                   (if (< idx 2) (recur (conj (or prev []) [t label idx]) (inc idx)) prev)))]
     {:t t :each each :loops loops}))"#;
-    let compiled = runtara_workflows::lisp_compile::compile_lisp_workflow(
+    let compiled = lisp_compile::compile_lisp_workflow(
         source,
         &HashMap::new(),
-        runtara_workflows::lisp_compile::LispCompileOptions {
+        lisp_compile::LispCompileOptions {
             output_dir: temp.path().join("build"),
             runtime_components_dir: components_dir.clone(),
             agents_dirs: Vec::new(),
             workflow_id: "captures".to_string(),
-            tenant_id: "direct-wasm-execute".to_string(),
             version: 1,
             track_events: false,
         },
@@ -755,15 +755,14 @@ fn direct_wasm_execute_lisp_wait_on_timeout_gives_its_value() {
                                     :response-schema {:decision {:type :string :required true}}
                                     :on-timeout {:decision "auto" :order (:order data)}})]
     {:answer answer}))"#;
-    let compiled = runtara_workflows::lisp_compile::compile_lisp_workflow(
+    let compiled = lisp_compile::compile_lisp_workflow(
         source,
         &HashMap::new(),
-        runtara_workflows::lisp_compile::LispCompileOptions {
+        lisp_compile::LispCompileOptions {
             output_dir: temp.path().join("build"),
             runtime_components_dir: components_dir.clone(),
             agents_dirs: Vec::new(),
             workflow_id: "on-timeout".to_string(),
-            tenant_id: "direct-wasm-execute".to_string(),
             version: 1,
             track_events: false,
         },
@@ -807,15 +806,14 @@ fn direct_wasm_execute_lisp_math_round_to_places() {
     {:line (math/round (* (:qty data) (:price data)) 2)
      :half (math/round 1.005 2)
      :whole (math/round 2.5)}))"#;
-    let compiled = runtara_workflows::lisp_compile::compile_lisp_workflow(
+    let compiled = lisp_compile::compile_lisp_workflow(
         source,
         &HashMap::new(),
-        runtara_workflows::lisp_compile::LispCompileOptions {
+        lisp_compile::LispCompileOptions {
             output_dir: temp.path().join("build"),
             runtime_components_dir: components_dir.clone(),
             agents_dirs: Vec::new(),
             workflow_id: "round".to_string(),
-            tenant_id: "direct-wasm-execute".to_string(),
             version: 1,
             track_events: false,
         },
