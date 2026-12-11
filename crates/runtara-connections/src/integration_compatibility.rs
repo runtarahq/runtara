@@ -9,7 +9,7 @@
 //! caller is claiming it as default for.
 //!
 //! Resolving the answer requires knowing which `integration_ids` each
-//! "bucket" supports — which used to come from `runtara_agents::registry`
+//! "bucket" supports — which used to come from `crate::registry`
 //! at validation time. That coupled the connection service to the agent
 //! crate. After the runtime-discovery migration, the agent set is loaded
 //! once at server boot into an `AgentCatalog`; this module captures the

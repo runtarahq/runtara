@@ -664,7 +664,7 @@ impl ConnectionsFacade {
         params: &Value,
         error: &crate::auth::token_cache::AuthResolutionError,
     ) {
-        let meta = runtara_agents::registry::find_connection_type(integration_id);
+        let meta = crate::registry::find_connection_type(integration_id);
         let codes = meta
             .and_then(|meta| meta.oauth_config)
             .map(|cfg| cfg.reauth_on_error_codes)
@@ -737,7 +737,7 @@ impl ConnectionsFacade {
         integration_id: &str,
         params: &Value,
     ) {
-        if !provider_auth::is_client_credentials(runtara_agents::registry::find_connection_type(
+        if !provider_auth::is_client_credentials(crate::registry::find_connection_type(
             integration_id,
         )) {
             return;
@@ -923,7 +923,7 @@ fn is_reauth_error(error: &str, codes: &[&str]) -> bool {
 /// params-driven generic types. A fail-open default there would recreate the
 /// silent rotation-loss bug class the QuickBooks P0 work fixed.
 fn rotates_refresh_token(integration_id: &str, params: &serde_json::Value) -> bool {
-    runtara_agents::registry::find_connection_type(integration_id)
+    crate::registry::find_connection_type(integration_id)
         .and_then(|meta| meta.oauth_config)
         .map(|cfg| {
             crate::auth::provider_auth::resolve_effective_oauth_config(cfg, params)

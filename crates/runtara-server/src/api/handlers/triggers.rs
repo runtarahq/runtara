@@ -47,7 +47,7 @@ fn app_matches_connection_dto(app_name: &str, conn: &runtara_connections::Connec
 
 fn resolve_app_integration_id(app_name: &str) -> String {
     let key = normalize_app_key(app_name);
-    for meta in runtara_agents::registry::get_all_connection_types() {
+    for meta in runtara_connections::registry::get_all_connection_types() {
         let id_key = normalize_app_key(meta.integration_id);
         let disp_key = normalize_app_key(meta.display_name);
         if id_key == key || disp_key == key || id_key.starts_with(&format!("{key}_")) {

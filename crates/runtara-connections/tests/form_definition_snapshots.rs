@@ -52,7 +52,8 @@ fn assert_snapshot(relative_path: &str, actual: &str, expected: &str, context: &
 
 #[test]
 fn every_registered_connection_form_matches_the_stable_snapshot() {
-    let mut metadata = runtara_agents::registry::get_all_connection_types().collect::<Vec<_>>();
+    let mut metadata =
+        runtara_connections::registry::get_all_connection_types().collect::<Vec<_>>();
     metadata.sort_by_key(|meta| meta.integration_id);
     let fingerprints = metadata
         .into_iter()
@@ -82,7 +83,8 @@ fn every_registered_connection_form_matches_the_stable_snapshot() {
 /// field added to this list, or one dropped from it, is a choice to review.
 #[test]
 fn every_registered_connections_trimmed_fields_match_the_snapshot() {
-    let mut metadata = runtara_agents::registry::get_all_connection_types().collect::<Vec<_>>();
+    let mut metadata =
+        runtara_connections::registry::get_all_connection_types().collect::<Vec<_>>();
     metadata.sort_by_key(|meta| meta.integration_id);
     let trimmed = metadata
         .into_iter()
@@ -113,7 +115,7 @@ fn every_registered_connections_trimmed_fields_match_the_snapshot() {
 
 #[test]
 fn mcp_condition_heavy_form_has_a_readable_snapshot() {
-    let meta = runtara_agents::registry::find_connection_type("mcp").unwrap();
+    let meta = runtara_connections::registry::find_connection_type("mcp").unwrap();
     let actual = serde_json::to_string_pretty(&normalized_descriptor(meta)).unwrap();
     assert_snapshot(
         "tests/fixtures/connection_form_mcp.json",

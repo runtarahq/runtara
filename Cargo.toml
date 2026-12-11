@@ -11,7 +11,6 @@ members = [
     "crates/runtara-dsl",
     "crates/runtara-workflows",
     "crates/runtara-validation-wasm",
-    "crates/runtara-agents",
     "crates/runtara-ai",
     "crates/runtara-http",
     "crates/runtara-agent-macro",

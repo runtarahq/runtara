@@ -349,7 +349,7 @@ pub fn check_app(app: &NewOAuthApp) -> Result<(), String> {
             "OAuth app '{id}': its parameters are not an object"
         ));
     }
-    let Some(oauth_config) = runtara_agents::registry::find_connection_type(&app.integration_id)
+    let Some(oauth_config) = crate::registry::find_connection_type(&app.integration_id)
         .and_then(|meta| meta.oauth_config)
     else {
         return Err(format!(
@@ -429,7 +429,7 @@ pub fn app_for(
     };
     // A type that takes its endpoints from the connection would send the
     // platform's secret wherever a tenant pointed it.
-    if runtara_agents::registry::find_connection_type(integration_id)
+    if crate::registry::find_connection_type(integration_id)
         .and_then(|meta| meta.oauth_config)
         .is_none_or(|oauth_config| oauth_config.params_driven)
     {

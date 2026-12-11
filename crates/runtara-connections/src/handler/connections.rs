@@ -846,8 +846,8 @@ pub async fn get_connections_by_operator_handler(
 // Connection Types Handlers (Schema Discovery)
 // ============================================================================
 
+use crate::registry::{find_connection_type, get_all_connection_types};
 use crate::util::rate_limit_defaults::get_default_rate_limit_config;
-use runtara_agents::registry::{find_connection_type, get_all_connection_types};
 
 /// Convert ConnectionTypeMeta to ConnectionTypeDto
 fn meta_to_dto(meta: &runtara_dsl::agent_meta::ConnectionTypeMeta) -> ConnectionTypeDto {
@@ -871,7 +871,7 @@ fn meta_to_dto(meta: &runtara_dsl::agent_meta::ConnectionTypeMeta) -> Connection
             default_scopes: c.default_scopes.to_string(),
         }),
         managed_apps: Vec::new(),
-        icon_url: runtara_agents::derived::find(meta.integration_id)
+        icon_url: crate::derived::find(meta.integration_id)
             .and_then(|derived| derived.declaration.icon_url.clone()),
     }
 }

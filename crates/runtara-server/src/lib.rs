@@ -62,9 +62,6 @@ pub mod workflow_agents;
 
 pub use server::{ServerOptions, skip_migrations, start, start_with};
 
-// Link runtara_agents so the static metadata registry is available at runtime.
-extern crate runtara_agents;
-
 // Re-export ObjectStoreManager for use by host applications
 pub use api::repositories::object_model::ObjectStoreManager;
 

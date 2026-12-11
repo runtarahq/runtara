@@ -646,7 +646,7 @@ struct ServedState {
     /// Metadata service for agent listings — pre-built with the component
     /// dispatcher so component-backed agents override the legacy registry.
     /// Shared snapshot of every agent the runtime can route to. Validators
-    /// consume this instead of `runtara_agents::registry` so the
+    /// consume this instead of `runtara_connections::registry` so the
     /// server-side view matches what the dispatcher actually loaded.
     agent_catalog: Arc<runtara_dsl::agent_meta::AgentCatalog>,
     /// Non-blocking sink for product-analytics events. Handlers `emit` onto it; a
@@ -2648,10 +2648,11 @@ async fn start_as_api(pool: PgPool) -> Result<(), Box<dyn std::error::Error>> {
         described.catalog.agents().len(),
         components_dir.display()
     );
-    let agent_catalog = Arc::new(runtara_agents::extractors::augment_catalog(
+    let agent_catalog = Arc::new(runtara_connections::extractors::augment_catalog(
         &described.catalog,
     ));
-    if let Err(error) = runtara_agents::derived::register(described.declared_connection_types) {
+    if let Err(error) = runtara_connections::derived::register(described.declared_connection_types)
+    {
         eprintln!("❌ Connection types declared by agents: {error}");
         std::process::exit(1);
     }
@@ -3173,14 +3174,14 @@ async fn start_as_platform(
     // is what keeps the connection picker, `IntegrationCompatibility`, graph
     // validation and the agents API answering the same question the same way.
     let agent_catalog: Arc<runtara_dsl::agent_meta::AgentCatalog> = Arc::new(
-        runtara_agents::extractors::augment_catalog(&raw_agent_catalog),
+        runtara_connections::extractors::augment_catalog(&raw_agent_catalog),
     );
 
     // Connection types the loaded agents declare (presets of generic types,
     // e.g. a vendor's branded connection over http_basic). Registered before
     // anything lists or resolves connection types; a declaration that does
     // not validate fails boot, as a malformed agent does.
-    match runtara_agents::derived::register(declared_connection_types) {
+    match runtara_connections::derived::register(declared_connection_types) {
         Ok(0) => {}
         Ok(count) => println!("✓ Connection types declared by agents: {count}"),
         Err(error) => {
