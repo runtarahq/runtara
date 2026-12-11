@@ -715,19 +715,6 @@ impl RuntimeHost for PersistenceRuntimeHost {
     ) -> Result<runtara_component_host::runtime_host::RuntimeInputState, String> {
         self.close_managed_input(signal).await
     }
-    async fn poll_custom_signal(&self, checkpoint_id: String) -> Result<Option<Vec<u8>>, String> {
-        self.escalate_if_cancel_ignored().await;
-        let response = handle_poll_signals(
-            &self.state,
-            PollSignalsRequest {
-                instance_id: self.instance_id.clone(),
-                checkpoint_id: Some(checkpoint_id),
-            },
-        )
-        .await
-        .map_err(Self::err)?;
-        Ok(response.custom_signal.map(|signal| signal.payload))
-    }
 
     async fn get_checkpoint(&self, checkpoint_id: String) -> Result<Option<Vec<u8>>, String> {
         self.escalate_if_cancel_ignored().await;
@@ -1244,25 +1231,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn custom_signal_poll_is_idempotent_rereads() {
-        let (p, host, inst_id) = setup().await;
-        assert_eq!(host.poll_custom_signal("sig-1".into()).await.unwrap(), None);
-        p.put_custom_signal(inst_id.as_str(), "sig-1", b"payload-1")
-            .await
-            .unwrap();
-        // Non-destructive read (wait-replay fix): both polls see the payload.
-        assert_eq!(
-            host.poll_custom_signal("sig-1".into()).await.unwrap(),
-            Some(b"payload-1".to_vec())
-        );
-        assert_eq!(
-            host.poll_custom_signal("sig-1".into()).await.unwrap(),
-            Some(b"payload-1".to_vec()),
-            "custom-signal poll must be re-readable across replay"
-        );
-    }
-
-    #[tokio::test]
     async fn complete_persists_output_and_terminal_status() {
         let (p, host, inst_id) = setup().await;
         host.terminal(RunTerminal::Completed(b"{\"result\":1}".to_vec()))
@@ -1366,7 +1334,10 @@ mod tests {
                 signal.command_id
             );
             assert_eq!(
-                host.poll_custom_signal("business".into()).await.unwrap(),
+                p.get_custom_signal(&id, "business")
+                    .await
+                    .unwrap()
+                    .and_then(|r| r.payload),
                 Some(b"application payload".to_vec())
             );
 

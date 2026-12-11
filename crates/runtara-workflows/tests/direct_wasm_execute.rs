@@ -308,9 +308,6 @@ impl runtara_component_host::runtime_host::RuntimeHost for CheckpointingRuntimeH
             .pending_signal
             .load(std::sync::atomic::Ordering::SeqCst))
     }
-    async fn poll_custom_signal(&self, _checkpoint_id: String) -> Result<Option<Vec<u8>>, String> {
-        Err("compiled managed waits must not poll raw signals".into())
-    }
     async fn register_input(
         &self,
         descriptor: Vec<u8>,

@@ -68,22 +68,6 @@ pub(super) async fn get_connection(
     Ok(with_type(descriptor, "application/json", StatusCode::OK))
 }
 
-pub(super) async fn post_resources(
-    State(state): State<WorkflowApiState>,
-    Path(connection_id): Path<String>,
-    request: Request,
-) -> Result<Response, Failure> {
-    let binding = binding_of(&request)?;
-    let body = to_bytes(request.into_body(), state.caps.request_body_bytes)
-        .await
-        .map_err(|_| ApiError::new(ErrorCode::TooLarge, "resource request is over the cap"))?;
-    let resolved = state
-        .backend
-        .resolve_resource(&binding, &connection_id, body.to_vec())
-        .await?;
-    Ok(with_type(resolved, "application/json", StatusCode::OK))
-}
-
 pub(super) async fn post_sql(
     State(state): State<WorkflowApiState>,
     Path((connection_id, operation)): Path<(String, String)>,

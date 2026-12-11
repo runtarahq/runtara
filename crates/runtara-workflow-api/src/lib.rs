@@ -37,9 +37,7 @@ pub use error::{ApiError, ErrorCode};
 pub use keys::{IdempotencyKeyError, validate_idempotency_key, validate_key};
 pub use run::{ErrorInfo, OutcomeKind, PostedOutcome, RunInfo, Suspension};
 pub use signals::{CustomSignalNotice, Event, InputRead, LifecycleNotice};
-pub use tasks::{
-    CancelAnswer, CancelStatus, TaskContext, TaskEntry, TaskOutcome, TaskStart, TaskStarted,
-};
+pub use tasks::{TaskContext, TaskEntry, TaskOutcome, TaskStart, TaskStarted};
 pub use wake::{SignalWait, Wake};
 
 /// Scheme of the workflow API origin. There is no TLS: requests never touch a

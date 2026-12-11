@@ -161,22 +161,6 @@ pub mod dry_run {
 pub mod api {
     pub const VERSION: &str = "1.0.0";
     pub const PACKAGE: &str = "runtara:api@1.0.0";
-    /// Interface-name prefix of every `runtara:api` interface.
-    pub const PREFIX: &str = "runtara:api/";
-    pub const TIME: &str = "runtara:api/time@1.0.0";
-    pub const SIGNALS: &str = "runtara:api/signals@1.0.0";
-    pub const CHECKPOINTS: &str = "runtara:api/checkpoints@1.0.0";
-    pub const EVENTS: &str = "runtara:api/events@1.0.0";
-    pub const INPUTS: &str = "runtara:api/inputs@1.0.0";
-    pub const RUN: &str = "runtara:api/run@1.0.0";
-    pub const DEBUG: &str = "runtara:api/debug@1.0.0";
-    pub const WAITS: &str = "runtara:api/waits@1.0.0";
-    pub const STATE: &str = "runtara:api/state@1.0.0";
-    pub const CONNECTIONS: &str = "runtara:api/connections@1.0.0";
-    pub const OPERATIONS: &str = "runtara:api/operations@1.0.0";
-    pub const TASKS: &str = "runtara:api/tasks@1.0.0";
-    /// The run services workflow logic imports.
-    pub const RUN_SERVICES: [&str; 7] = [RUN, TIME, SIGNALS, CHECKPOINTS, EVENTS, INPUTS, DEBUG];
     pub const WIT: &str = include_str!("../wit-p3/api/runtara-api.wit");
 }
 

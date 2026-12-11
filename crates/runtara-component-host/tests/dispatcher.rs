@@ -306,14 +306,6 @@ async fn dispatcher_mcp_uses_native_metadata_and_host_tenant() -> anyhow::Result
             assert_eq!(connection, "native-mcp");
             Ok(br#"{"integrationId":"mcp","metadata":{"tool_scope":["allowed"]}}"#.to_vec())
         }
-        async fn resolve_resource(
-            &self,
-            _: &str,
-            _: String,
-            _: Vec<u8>,
-        ) -> Result<Vec<u8>, String> {
-            Err("unsupported fixture resource".into())
-        }
     }
     let bundle = tempfile::tempdir()?;
     for extension in ["wasm", "meta.json"] {

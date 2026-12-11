@@ -116,22 +116,6 @@ impl TaskOutcome {
     }
 }
 
-/// The answer to `POST /v1/tasks/{taskId}/cancel`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum CancelStatus {
-    Requested,
-    AlreadyRequested,
-    AlreadyTerminal,
-}
-
-/// `{status}` of a cancel request.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CancelAnswer {
-    pub status: CancelStatus,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -145,13 +129,6 @@ mod tests {
         assert_eq!(start.entry, TaskEntry::Capability("run".into()));
         let workflow: TaskEntry = serde_json::from_str(r#""workflow""#).unwrap();
         assert_eq!(workflow, TaskEntry::Workflow);
-        assert_eq!(
-            serde_json::to_string(&CancelAnswer {
-                status: CancelStatus::AlreadyRequested
-            })
-            .unwrap(),
-            r#"{"status":"already-requested"}"#
-        );
         for outcome in [
             TaskOutcome::Completed(b"42".to_vec()),
             TaskOutcome::Suspended(vec![Wake::At(5)]),

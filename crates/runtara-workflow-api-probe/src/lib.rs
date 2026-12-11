@@ -161,10 +161,6 @@ mod probe {
                     let describe = runtara_workflow_sdk::describe_connection("conn-1")
                         .await
                         .map_err(|_| ())?;
-                    let resource =
-                        runtara_workflow_sdk::resolve_resource("conn-1", &json!({"kind": "list"}))
-                            .await
-                            .map_err(|_| ())?;
                     let rows = runtara_workflow_sdk::sql(
                         "conn-1",
                         SqlOperation::Query,
@@ -230,7 +226,6 @@ mod probe {
                     PostedOutcome::Completed(
                         serde_json::to_vec(&json!({
                             "describe": describe,
-                            "resource": resource,
                             "rows": rows,
                             "refused": refused,
                             "reply": reply,

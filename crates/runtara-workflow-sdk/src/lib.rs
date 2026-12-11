@@ -386,21 +386,15 @@ mod transport {
 mod known {
     use std::collections::BTreeSet;
     use std::sync::Mutex;
-    use std::time::{Duration, Instant};
-
-    /// How long the lifecycle answer of a missed lookup stands for a poll.
-    const SIGNALS_CLEAR_FOR: Duration = Duration::from_millis(250);
 
     struct Known {
         fresh: bool,
         written: BTreeSet<String>,
-        signals_clear: Option<Instant>,
     }
 
     static KNOWN: Mutex<Known> = Mutex::new(Known {
         fresh: false,
         written: BTreeSet::new(),
-        signals_clear: None,
     });
 
     fn with<T>(f: impl FnOnce(&mut Known) -> T) -> T {
@@ -414,10 +408,9 @@ mod known {
 
     /// The server said the run has no checkpoint, and whether no lifecycle
     /// signal was pending.
-    pub(crate) fn told_fresh(signals_clear: bool) {
+    pub(crate) fn told_fresh() {
         with(|known| {
             known.fresh = true;
-            known.signals_clear = signals_clear.then(Instant::now);
         })
     }
 
@@ -427,22 +420,11 @@ mod known {
         })
     }
 
-    /// No lifecycle signal is pending, as told just now; answers once.
-    pub(crate) fn signals_clear() -> bool {
-        with(|known| {
-            known
-                .signals_clear
-                .take()
-                .is_some_and(|at| at.elapsed() < SIGNALS_CLEAR_FOR)
-        })
-    }
-
     /// A call other than a checkpoint write or a lifecycle poll.
     pub(crate) fn forget() {
         with(|known| {
             known.fresh = false;
             known.written.clear();
-            known.signals_clear = None;
         })
     }
 
@@ -488,10 +470,10 @@ pub async fn run_info() -> Result<RunInfo, Error> {
 /// `GET /v1/run/input`: the raw `{data, variables}` input envelope. A fresh
 /// launch is told with it that its run has no checkpoint.
 pub async fn input() -> Result<Vec<u8>, Error> {
-    use runtara_workflow_api::headers::{CHECKPOINTS, LIFECYCLE};
+    use runtara_workflow_api::headers::CHECKPOINTS;
     let response = call("GET", "/v1/run/input", &[], None).await?;
     if response.header(CHECKPOINTS) == Some("none") {
-        known::told_fresh(response.header(LIFECYCLE) == Some("none"));
+        known::told_fresh();
     }
     Ok(response.body)
 }
@@ -529,15 +511,7 @@ pub struct CheckpointWritten {
     /// [`poll_lifecycle_signal`].
     pub pending_signal: Option<runtara_workflow_api::LifecycleNotice>,
     /// A custom signal waiting at this checkpoint; read it with
-    /// [`poll_custom_signal`].
     pub custom_signal: Option<runtara_workflow_api::CustomSignalNotice>,
-}
-
-/// A lifecycle command delivered by [`poll_lifecycle_signal`].
-#[derive(Debug, Clone, PartialEq)]
-pub struct LifecycleSignal {
-    pub notice: runtara_workflow_api::LifecycleNotice,
-    pub payload: Vec<u8>,
 }
 
 /// The path of a durability key under `prefix`: the key as it is, one path
@@ -576,13 +550,13 @@ fn header_json<T: serde::de::DeserializeOwned>(response: &Response, name: &str) 
 /// `GET /v1/checkpoints/{id}`: the committed state, if any. A run the server
 /// said has no checkpoint (a fresh launch) asks only about those it wrote.
 pub async fn get_checkpoint(id: &str) -> Result<Option<Vec<u8>>, Error> {
-    use runtara_workflow_api::headers::{CHECKPOINTS, LIFECYCLE};
+    use runtara_workflow_api::headers::CHECKPOINTS;
     if known::absent(id) {
         return Ok(None);
     }
     let response = transport::raw("GET", &key_path("/v1/checkpoints", id)?, &[], None).await?;
     if response.status == 404 && response.header(CHECKPOINTS) == Some("none") {
-        known::told_fresh(response.header(LIFECYCLE) == Some("none"));
+        known::told_fresh();
     }
     match response.into_result() {
         Ok(response) => Ok(Some(response.body)),
@@ -603,40 +577,6 @@ pub async fn checkpoint(id: &str, state: Vec<u8>) -> Result<CheckpointWritten, E
     })
 }
 
-/// `POST /v1/checkpoints/{id}/retry-attempts`.
-pub async fn record_retry_attempt(
-    id: &str,
-    attempt_number: u32,
-    error_message: Option<&str>,
-) -> Result<(), Error> {
-    let body = serde_json::json!({"attemptNumber": attempt_number, "errorMessage": error_message});
-    call(
-        "POST",
-        &format!("{}/retry-attempts", key_path("/v1/checkpoints", id)?),
-        &[("content-type", "application/json")],
-        Some(body.to_string().into_bytes()),
-    )
-    .await
-    .map(|_| ())
-}
-
-/// `GET /v1/signals/lifecycle`: the pending lifecycle command, unacknowledged.
-pub async fn poll_lifecycle_signal() -> Result<Option<LifecycleSignal>, Error> {
-    if known::signals_clear() {
-        return Ok(None);
-    }
-    let response = call("GET", "/v1/signals/lifecycle", &[], None).await?;
-    if response.status == 204 {
-        return Ok(None);
-    }
-    let notice = header_json(&response, runtara_workflow_api::headers::SIGNAL)
-        .ok_or_else(|| Error::Transport("lifecycle signal without its notice".into()))?;
-    Ok(Some(LifecycleSignal {
-        notice,
-        payload: response.body,
-    }))
-}
-
 /// `POST /v1/signals/lifecycle/{commandId}/ack`: whether it applied.
 pub async fn ack_lifecycle_signal(command_id: &str, signal_type: &str) -> Result<bool, Error> {
     let body = serde_json::json!({"signalType": signal_type});
@@ -650,37 +590,6 @@ pub async fn ack_lifecycle_signal(command_id: &str, signal_type: &str) -> Result
     let applied: serde_json::Value = serde_json::from_slice(&response.body)
         .map_err(|e| Error::Transport(format!("acknowledgement: {e}")))?;
     Ok(applied["applied"].as_bool().unwrap_or(false))
-}
-
-/// `POST /v1/signals/lifecycle/check`: handle the pending lifecycle command;
-/// true when a stop-like command was handled and the run should return.
-pub async fn check_lifecycle_signals() -> Result<bool, Error> {
-    let response = call("POST", "/v1/signals/lifecycle/check", &[], None).await?;
-    let answer: serde_json::Value = serde_json::from_slice(&response.body)
-        .map_err(|e| Error::Transport(format!("signal check: {e}")))?;
-    Ok(answer["stopped"].as_bool().unwrap_or(false))
-}
-
-/// `POST /v1/signals/lifecycle/cancelled`: whether a cancel is pending
-/// (acknowledging it) or was already handled.
-pub async fn lifecycle_cancelled() -> Result<bool, Error> {
-    let response = call("POST", "/v1/signals/lifecycle/cancelled", &[], None).await?;
-    let answer: serde_json::Value = serde_json::from_slice(&response.body)
-        .map_err(|e| Error::Transport(format!("cancel check: {e}")))?;
-    Ok(answer["cancelled"].as_bool().unwrap_or(false))
-}
-
-/// `GET /v1/signals/custom/{checkpointId}`, waiting up to `wait_ms`.
-pub async fn poll_custom_signal(
-    checkpoint_id: &str,
-    wait_ms: u64,
-) -> Result<Option<Vec<u8>>, Error> {
-    let path = format!(
-        "{}?waitMs={wait_ms}",
-        key_path("/v1/signals/custom", checkpoint_id)?
-    );
-    let response = call("GET", &path, &[], None).await?;
-    Ok((response.status == 200).then_some(response.body))
 }
 
 /// `GET /v1/time`: persistence time in ms since the Unix epoch.
@@ -797,13 +706,6 @@ pub async fn register_wait(
     serde_json::from_slice(&response.body).map_err(|e| Error::Transport(format!("wait: {e}")))
 }
 
-/// `GET /v1/waits/{key}`, waiting up to `wait_ms` while it is pending.
-pub async fn poll_wait(key: &str, wait_ms: u64) -> Result<serde_json::Value, Error> {
-    let path = format!("{}?waitMs={wait_ms}", key_path("/v1/waits", key)?);
-    let response = call("GET", &path, &[], None).await?;
-    serde_json::from_slice(&response.body).map_err(|e| Error::Transport(format!("wait: {e}")))
-}
-
 /// `DELETE /v1/waits/{key}`: drop the settled wait once its result is kept.
 pub async fn release_wait(key: &str) -> Result<(), Error> {
     call("DELETE", &key_path("/v1/waits", key)?, &[], None)
@@ -829,21 +731,6 @@ pub async fn set_deadline(abort_after_ms: u64) -> Result<(), Error> {
 pub async fn describe_connection(connection_id: &str) -> Result<serde_json::Value, Error> {
     let response = call("GET", &id_path("/v1/connections", connection_id), &[], None).await?;
     serde_json::from_slice(&response.body).map_err(|e| Error::Transport(format!("connection: {e}")))
-}
-
-/// `POST /v1/connections/{id}/resources`: resolve a resource request.
-pub async fn resolve_resource(
-    connection_id: &str,
-    request: &serde_json::Value,
-) -> Result<serde_json::Value, Error> {
-    let response = call(
-        "POST",
-        &format!("{}/resources", id_path("/v1/connections", connection_id)),
-        &[("content-type", "application/json")],
-        Some(request.to_string().into_bytes()),
-    )
-    .await?;
-    serde_json::from_slice(&response.body).map_err(|e| Error::Transport(format!("resource: {e}")))
 }
 
 /// `POST /v1/connections/{id}/sql/{operation}` with a
@@ -1196,29 +1083,6 @@ pub async fn sleep(ms: u64) {
     }
 }
 
-/// `POST /v1/run/alarm`: arm the run's cleanup alarm. `after_ms` from now the
-/// host aborts the whole execution; dropping the call first disarms it. It
-/// never succeeds: it answers only when the alarm cannot be armed or has
-/// expired.
-pub async fn alarm(after_ms: u64) -> Error {
-    let body = serde_json::json!({"afterMs": after_ms});
-    match call(
-        "POST",
-        "/v1/run/alarm",
-        &[("content-type", "application/json")],
-        Some(body.to_string().into_bytes()),
-    )
-    .await
-    {
-        Ok(_) => Error::Transport("the cleanup alarm answered without expiring".into()),
-        Err(error) => error,
-    }
-}
-
-/// How long one `GET /v1/tasks/{id}/outcome` is held before it answers
-/// `202`; [`task_join`] asks again until the task is terminal.
-const TASK_JOIN_WAIT_MS: u64 = 30_000;
-
 /// `POST /v1/tasks`: start a child run of `start.binding` with `input`; its
 /// task id.
 pub async fn task_start(
@@ -1258,43 +1122,11 @@ pub async fn task_outcome(
         .map_err(Error::Transport)
 }
 
-/// The task's outcome, asking until its execution was destroyed.
-pub async fn task_join(task_id: &str) -> Result<runtara_workflow_api::TaskOutcome, Error> {
-    loop {
-        if let Some(outcome) = task_outcome(task_id, TASK_JOIN_WAIT_MS).await? {
-            return Ok(outcome);
-        }
-    }
-}
-
-/// `POST /v1/tasks/{id}/cancel`.
-pub async fn task_cancel(task_id: &str) -> Result<runtara_workflow_api::CancelStatus, Error> {
-    let path = format!("{}/cancel", id_path("/v1/tasks", task_id));
-    let response = call("POST", &path, &[], None).await?;
-    serde_json::from_slice::<runtara_workflow_api::CancelAnswer>(&response.body)
-        .map(|answer| answer.status)
-        .map_err(|e| Error::Transport(format!("task cancel: {e}")))
-}
-
 /// `DELETE /v1/tasks/{id}`: cancel and reap the task. Idempotent.
 pub async fn task_release(task_id: &str) -> Result<(), Error> {
     call("DELETE", &id_path("/v1/tasks", task_id), &[], None)
         .await
         .map(|_| ())
-}
-
-/// `POST /v1/debug/breakpoint`: wait at a breakpoint for up to `wait_ms`.
-/// True when the run was resumed, false when the wait ran out.
-pub async fn breakpoint(wait_ms: u64) -> Result<bool, Error> {
-    let body = serde_json::json!({"waitMs": wait_ms});
-    let response = call(
-        "POST",
-        "/v1/debug/breakpoint",
-        &[("content-type", "application/json")],
-        Some(body.to_string().into_bytes()),
-    )
-    .await?;
-    Ok(response.status == 200)
 }
 
 #[cfg(test)]
@@ -1324,12 +1156,10 @@ mod known_tests {
     fn a_fresh_run_knows_lookups_miss_until_it_writes_or_calls_otherwise() {
         known::forget();
         assert!(!known::absent("step"));
-        known::told_fresh(true);
+        known::told_fresh();
         assert!(known::absent("step"));
         assert!(known::absent("step_a1"));
         // A poll right after the answer finds none pending, once.
-        assert!(known::signals_clear());
-        assert!(!known::signals_clear());
         // What it wrote, it asks about.
         known::wrote("step");
         assert!(!known::absent("step"));
@@ -1344,8 +1174,7 @@ mod known_tests {
         known::forget();
         assert!(!known::absent("other"));
         // Told no lifecycle answer, a poll asks.
-        known::told_fresh(false);
-        assert!(!known::signals_clear());
+        known::told_fresh();
         known::forget();
     }
 }

@@ -62,9 +62,6 @@ impl ConnectionResolverHost for Backend {
         self.authority(tenant, &connection);
         Ok(serde_json::to_vec(&json!({"connectionId":connection,"integrationId":"postgres","metadata":{"object_model":runtara_object_store::config::ObjectModelLayout::from(self.0.config())}})).unwrap())
     }
-    async fn resolve_resource(&self, _: &str, _: String, _: Vec<u8>) -> Result<Vec<u8>, String> {
-        panic!("unexpected resource lookup")
-    }
 }
 struct Agent {
     engine: Arc<wasmtime::Engine>,

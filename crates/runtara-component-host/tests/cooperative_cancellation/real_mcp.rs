@@ -309,7 +309,4 @@ impl runtara_component_host::ConnectionResolverHost for McpResolver {
         )
         .unwrap())
     }
-    async fn resolve_resource(&self, _: &str, _: String, _: Vec<u8>) -> Result<Vec<u8>, String> {
-        Err("unsupported fixture resource".into())
-    }
 }

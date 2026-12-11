@@ -87,9 +87,6 @@ impl runtara_component_host::ConnectionResolverHost for Resolver {
         assert_eq!(connection, "opaque-connection");
         Ok(br#"{"integrationId":"mcp","metadata":{"tool_scope":["echo"]}}"#.to_vec())
     }
-    async fn resolve_resource(&self, _: &str, _: String, _: Vec<u8>) -> Result<Vec<u8>, String> {
-        Err("unsupported resource".into())
-    }
 }
 
 async fn dispatcher(service: Option<Arc<Service>>) -> anyhow::Result<ComponentDispatcherService> {
