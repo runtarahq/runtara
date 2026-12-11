@@ -1,6 +1,6 @@
 # runtara-workflows
 
-Compiles runtara DSL workflows into WASM components that run in wasmtime.
+Compiles runtara DSL workflows into WASM components that run on runners.
 
 ## What it is
 
@@ -20,9 +20,9 @@ dependencies and expects callers to resolve and pass in child workflows.
 
 - Primary consumer: `runtara-server` — `src/compiler/` and the workflows API (`api/services/compilation.rs`, `api/services/workflows.rs`) drive compilation on workflow create/update.
 - Also consumed by `runtara-connections` for connection-bound workflow compilation paths.
-- Upstream deps: `runtara-dsl` (workflow/Lisp metadata types), `runtara-component-host`, `runtara-ai`.
-- Key integration point: `compile::compile_workflow` — the server calls it after a `ChildWorkflowInput` list is resolved; the result is an artifact path plus metadata the dispatcher registers for execution.
-- This crate is a host-side build tool (runs on native host). The *output* runs as a WASM guest inside wasmtime on the workflow-instance side.
+- Upstream deps: `runtara-dsl` (workflow/Lisp metadata types), `runtara-ai`.
+- Key integration point: `compile::compile_workflow` — the server calls it after a `ChildWorkflowInput` list is resolved; the result is an artifact path plus metadata the server registers as an image.
+- This crate is a build tool. The server places it as a guest on a runner (`runtara-compile-guest`); its *output* runs as a WASM guest on a runner (`runtara-run`).
 
 ## License
 

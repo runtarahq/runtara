@@ -1204,9 +1204,9 @@ impl LaunchDispatcher {
         if image.tenant_id != launch.tenant_id {
             return Err("launch image tenant no longer matches instance".to_string());
         }
-        // The killable precompiler owns all artifact filesystem inspection,
-        // including a missing file. Keeping it out of the dispatcher means a
-        // wedged mount cannot stall queue expiry/recovery on this worker.
+        // The runner owns all artifact inspection, including a missing
+        // artifact. Keeping it out of the dispatcher means a wedged store
+        // cannot stall queue expiry/recovery on this worker.
         Ok(())
     }
 }

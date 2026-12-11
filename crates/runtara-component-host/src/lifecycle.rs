@@ -18,8 +18,8 @@ pub use runtara_wit::workflow::ENTRY as ENTRY_INTERFACE_NAME;
 pub use runtara_wit::workflow::ENTRY_CAPABILITY;
 
 /// Export of a workflow on the workflow API ABI: `run` reads its input and
-/// posts its outcome over `http://api.runtara.internal` instead of taking and
-/// returning them (see `crate::workflow_api`).
+/// posts its outcome over the workflow API instead of taking and returning
+/// them.
 pub const CLI_RUN_EXPORT: &str = "wasi:cli/run@0.3.0";
 
 /// WIT mirror of `runtara:agent/types.error-info`.
@@ -129,9 +129,8 @@ pub enum WorkflowOutcome {
 
 /// The top-level execution export discovered in a workflow component.
 ///
-/// An agent component does not export the workflow entry and remains valid in
-/// the component dispatcher; only launches and registrations of workflows
-/// require [`LifecycleInvoke`](Self::LifecycleInvoke).
+/// An agent component does not export the workflow entry; only launches and
+/// registrations of workflows require one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkflowEntrypoint {
     /// The component exports the workflow entry's `capabilities.invoke`.
@@ -213,18 +212,6 @@ fn require_entry(entrypoint: WorkflowEntrypoint) -> anyhow::Result<()> {
              rebuild or republish this workflow"
         )),
     }
-}
-
-/// True when the compiled component exports the workflow entry. Workflow
-/// preparation refuses a component for which this is false.
-pub fn component_exports_workflow_entry(
-    component: &wasmtime::component::Component,
-    engine: &wasmtime::Engine,
-) -> bool {
-    component
-        .component_type()
-        .exports(engine)
-        .any(|(name, _)| name == ENTRY_INTERFACE_NAME || name == CLI_RUN_EXPORT)
 }
 
 #[cfg(test)]

@@ -552,8 +552,8 @@ impl CompilationService {
     }
 
     /// Plug in the runtime agent catalog. Wired up at server boot from the
-    /// `ComponentDispatcherService` so every compile sees the same agent
-    /// set the dispatcher can route to.
+    /// release's agent descriptions so every compile sees the same agent set
+    /// runs can call.
     pub fn with_agent_catalog(
         mut self,
         catalog: Arc<runtara_dsl::agent_meta::AgentCatalog>,

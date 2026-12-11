@@ -11,6 +11,33 @@ publish = false
 [lib]
 path = "src/lib.rs"
 
+[features]
+# Agents' capabilities on the runner: need the built components and
+# `runtara-run` (`scripts/build-agent-components.sh`, `cargo build -p runtara-run`).
+component-integration-tests = []
+# And a PostgreSQL database (`TEST_DATABASE_URL`).
+db-integration-tests = []
+
+[[test]]
+name = "agents"
+required-features = ["component-integration-tests"]
+
+[[test]]
+name = "control_agent"
+required-features = ["component-integration-tests"]
+
+[[test]]
+name = "attachment_downloads"
+required-features = ["component-integration-tests"]
+
+[[test]]
+name = "outbound_http"
+required-features = ["component-integration-tests"]
+
+[[test]]
+name = "postgres_database"
+required-features = ["component-integration-tests", "db-integration-tests"]
+
 [dependencies]
 runtara-artifact-store = { path = "../runtara-artifact-store" }
 runtara-component-host = { path = "../runtara-component-host" }
@@ -18,9 +45,21 @@ runtara-core = { path = "../runtara-core", features = ["test-support"] }
 runtara-environment = { path = "../runtara-environment" }
 runtara-executor = { path = "../runtara-executor" }
 runtara-runner-executor = { path = "../runtara-runner-executor" }
+# A capability's call is compiled into a workflow of one step (capability.rs).
+runtara-workflows = { path = "../runtara-workflows" }
+serde_json = { workspace = true }
 tempfile = "3"
 tokio = { version = "1", features = ["rt", "time"] }
+# The loopback outbound service tests' runs reach (outbound.rs).
+async-trait = "0.1"
+base64 = { workspace = true }
+reqwest = { version = "0.12", features = ["rustls-tls"], default-features = false }
 
 [dev-dependencies]
-serde_json = { workspace = true }
+anyhow = "1"
+runtara-database = { path = "../runtara-database" }
+runtara-database-contract = { path = "../runtara-database-contract" }
+serde = { workspace = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+url = "2"
+uuid = { version = "1", features = ["v4"] }

@@ -1,7 +1,10 @@
 # Runtara runs workflows only on runners
 
-Status: proposed. A plan for review before any code changes. Written against
-`main` at e812e6e4a.
+Status: steps 1-3 and 5-6 done (step 5 as 5a-5c: the server requires
+runners; the embedded runner went; runtara-component-host keeps only the
+server's side of the workflow API). Step 4 (no expression evaluation in the
+server) is in progress elsewhere; step 7 is Runtara Cloud's. Written against
+`main` at e812e6e4a; "Where it stands" describes that state.
 
 ## Goal
 
@@ -291,15 +294,15 @@ changes.
 
 Each step is a pull request that keeps every test green.
 
-1. **Local runs start a runner.** Compose (base file, bootstrap, dev),
+1. **Local runs start a runner.** *Done.* Compose (base file, bootstrap, dev),
    `start.sh`, `install.sh`, `smoke.yml`, and the e2e helper: every way of
    starting runtara also starts `runtara-executor` and sets
    `RUNTARA_RUNNER=executor`. Nothing is deleted yet; from here on nothing
    local depends on the embedded runner.
-2. **Tests move onto runners.** The shared runner harness; the environment
+2. **Tests move onto runners.** *Done.* The shared runner harness; the environment
    suites; the `runtara-workflows` suites; the lifecycle unit tests move
    with their code into `runner/lifecycle.rs`.
-3. **Placed everything.** Workflow-agent publishing placed; agent metadata
+3. **Placed everything.** *Done.* Workflow-agent publishing placed; agent metadata
    loading split from the dispatcher.
 4. **No expression evaluation in the server.** The evaluator built to wasm
    for the browser, and the console's form conditions and previews on it
@@ -309,9 +312,13 @@ Each step is a pull request that keeps every test green.
    requires runners; the embedded runner, the prepare phase, the in-process
    compile and validation sandboxes and fallbacks, the dispatcher, the
    precompiler and its worker mode, and their settings, builds and tests;
-   the admission default is fixed.
+   the admission default is fixed (twice `RUNTARA_EXECUTOR_RUNNER_LIMIT`).
+   *Done.*
 6. **Shrink runtara-component-host** to the server's workflow-API host,
-   and update the docs.
+   and update the docs. *Done with step 5*: in-process execution, the
+   dispatcher and the wasi:http interception went; the agent tests that
+   covered behaviour that remains run on a runner
+   (`runtara-test-runner/tests`).
 7. **Runtara Cloud:** the operator stops setting `RUNTARA_RUNNER`.
 
 ## Open questions

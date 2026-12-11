@@ -139,7 +139,7 @@ mod tests {
         assert_eq!(SuspendableOutcome::SIZE32, layout::OUTCOME_SIZE as usize);
         assert_eq!(SuspendableOutcome::ALIGN32, layout::OUTCOME_ALIGN);
         assert_eq!(
-            <Result<SuspendableOutcome, crate::ErrorInfo> as ComponentType>::ALIGN32,
+            <Result<SuspendableOutcome, crate::lifecycle::WorkflowErrorInfo> as ComponentType>::ALIGN32,
             layout::INVOKE_RESULT_PAYLOAD_OFFSET
         );
     }

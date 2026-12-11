@@ -1,14 +1,14 @@
 // Copyright (C) 2025 SyncMyOrders Sp. z o.o.
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The workflow API served in process, for runs of this host's executor.
+//! The workflow API the server serves its runs.
 //!
-//! A run on the workflow API ABI (`wasi:cli/run`) reaches its host over
-//! `wasi:http`; the component host routes those requests to the `/v1` router
-//! with the run's binding (see `crate::workflow_api`). This
-//! module is what the router serves them from: [`ApiLaunches`] holds every
-//! launch currently serving the API in this process, registered by its
-//! runtime host when the entry starts and removed when the host takes the
-//! posted outcome back.
+//! A run on the workflow API ABI (`wasi:cli/run`) runs on a runner and
+//! reaches the server's `/v1` router over the run channel, each request with
+//! the run's binding, derived from its launch's credential. This module is
+//! what the router serves them from: [`ApiLaunches`] holds every launch
+//! currently serving the API in this process, registered by its runtime host
+//! when the run is placed and removed when the host takes the posted outcome
+//! back.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
@@ -32,9 +32,8 @@ use crate::runtime_host::{RuntimeHost, WorkflowApiControls};
 use crate::{
     DatabaseHost, InstanceWaitHost, OutboundHttpHost, PresignError, PresignErrorKind, PresignHost,
 };
-use crate::{WorkflowApiFuture, WorkflowApiTransport};
 use async_trait::async_trait;
-use axum::body::{Body, to_bytes};
+use axum::body::to_bytes;
 use bytes::Bytes;
 use runtara_workflow_api::server::OutboundReply;
 use runtara_workflow_api::server::{
@@ -45,7 +44,6 @@ use runtara_workflow_api::{
     ApiError, Binding, Caps, ControlCall, ErrorCode, InputRead, OutboundDestination,
     OutboundFailure, OutboundMeta, PostedOutcome, RunInfo, SqlOperation,
 };
-use tower::ServiceExt;
 
 /// One launch serving the workflow API.
 pub struct LaunchSlot {
@@ -638,15 +636,10 @@ impl ApiLaunches {
             .cloned()
     }
 
-    /// The `/v1` router over these launches, as a component-host transport.
     /// The services themselves, for a caller in this process that holds a
     /// launch's binding: what the HTTP routes are served from.
     pub fn backend(self: &Arc<Self>) -> Arc<dyn runtara_workflow_api::server::WorkflowApiBackend> {
         Arc::new(Backend(Arc::clone(self)))
-    }
-
-    pub fn transport(self: &Arc<Self>) -> Arc<dyn WorkflowApiTransport> {
-        Arc::new(RouterTransport(self.router()))
     }
 
     /// The `/v1` router over these launches, for a host whose guests run
@@ -2320,35 +2313,11 @@ fn lifecycle_signal(signal: crate::runtime_host::RuntimeSignalInfo) -> Lifecycle
     }
 }
 
-/// Serves a request through the router in process.
-struct RouterTransport(axum::Router);
-
-impl WorkflowApiTransport for RouterTransport {
-    fn call(&self, request: http::Request<Bytes>) -> WorkflowApiFuture {
-        let router = self.0.clone();
-        Box::pin(async move {
-            let response = match router.oneshot(request.map(Body::from)).await {
-                Ok(response) => response,
-                Err(never) => match never {},
-            };
-            // Handed on as it arrives: an answer that streams (an outbound
-            // call's, asked to) reaches the guest a piece at a time. The
-            // router caps bodies itself; this bound guards what passes.
-            response.map(|body| {
-                use http_body_util::BodyExt;
-                http_body_util::Limited::new(body, Caps::default().response_body_bytes)
-                    .map_err(|error| {
-                        wasmtime_wasi_http::Error::InternalError(Some(error.to_string()))
-                    })
-                    .boxed_unsync()
-            })
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::body::Body;
+    use tower::ServiceExt;
 
     fn binding(epoch: u64) -> Binding {
         Binding {
@@ -3329,10 +3298,10 @@ mod tests {
             Some(std::time::Duration::ZERO),
             "expired: the runner is told to end the run now"
         );
-        let result = crate::workflow::remote_invoke_result(
+        let result = crate::invoke::remote_invoke_result(
             &launches,
             "launch-1",
-            crate::workflow::RemoteGuestExit::Timeout,
+            crate::invoke::RemoteGuestExit::Timeout,
             std::time::Duration::from_millis(30),
         );
         assert!(

@@ -61,19 +61,16 @@ wasmparser = { version = "0.247", optional = true }
 
 [dev-dependencies]
 runtara-core = { path = "../runtara-core", features = ["test-support"] }
-# The outbound service the component host's tests share (`tests/common/outbound.rs`).
-reqwest = { version = "0.12", features = ["rustls-tls"], default-features = false }
 wat = "1"
 anyhow = "1"
-# A test links a component of every allowlisted import against the agent linker.
-wasmtime = { version = "50", default-features = false, features = ["std", "runtime", "cranelift"] }
 async-trait = "0.1"
 tempfile = "3"
 base64 = { workspace = true }
 wasmparser = "0.247"
 # The hosts tests/direct_wasm_execute.rs answers its runs' workflow API with.
 runtara-component-host = { path = "../runtara-component-host" }
-# tests/direct_wasm_execute.rs runs compiled workflows on a test runner.
+# tests/direct_wasm_execute.rs runs compiled workflows on a test runner,
+# their outbound calls answered by its loopback fixture (`outbound`).
 runtara-test-runner = { path = "../runtara-test-runner" }
 # The template test's in-memory database (`tests/lisp_component/ai_agent_template.rs`).
 runtara-database-contract = { path = "../runtara-database-contract" }

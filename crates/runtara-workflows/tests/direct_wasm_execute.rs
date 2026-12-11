@@ -16,8 +16,7 @@ use std::time::Duration;
 use runtara_workflows::direct_wasm::DIRECT_SHARED_COMPONENT_REQUIREMENTS;
 use serde_json::Value;
 
-#[path = "../../runtara-component-host/tests/common/outbound.rs"]
-mod outbound_fixture;
+use runtara_test_runner::outbound as outbound_fixture;
 
 #[path = "support/managed_inputs.rs"]
 mod direct_managed_inputs;

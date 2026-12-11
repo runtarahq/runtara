@@ -280,7 +280,7 @@ async fn an_mtls_connections_certificates_are_checked_at_save_and_its_key_is_sea
     server.abort();
 }
 
-/// Only the mock provider listens on HTTP. The WASM-to-host boundary is native.
+/// Only the mock provider listens on HTTP. The agent runs on a runner.
 #[cfg(feature = "component-integration-tests")]
 #[tokio::test(flavor = "multi_thread")]
 async fn real_http_component_uses_stored_credentials_without_internal_listener()
@@ -291,9 +291,8 @@ async fn real_http_component_uses_stored_credentials_without_internal_listener()
         http::{HeaderMap, StatusCode},
         routing::post,
     };
-    use runtara_component_host::{
-        ComponentDispatcherService, ResolvedConnection, TestCapabilityRequest,
-    };
+    use runtara_test_runner::capability::{Call, Tested};
+    use runtara_test_runner::{HostServices, Settings, TestRunner};
     use std::sync::atomic::{AtomicUsize, Ordering};
     allow_local_egress_for_this_test_binary();
     init_server_config();
@@ -357,48 +356,56 @@ async fn real_http_component_uses_stored_credentials_without_internal_listener()
         )
         .await
         .expect("create synthetic bearer connection");
+    let facade = Arc::new(facade(pool.clone(), compatibility));
     let outbound = Arc::new(NativeOutboundHttp {
-        facade: Arc::new(facade(pool.clone(), compatibility)),
+        facade: facade.clone(),
         client: runtara_connections::net::build_hardened_client(),
     });
-    let bundle = tempfile::tempdir()?;
+    // The agent runs on a runner, as every agent does: its calls reach the
+    // server's outbound service and connection resolver over the workflow API.
+    let runner = TestRunner::start_with(
+        Settings::default(),
+        HostServices {
+            outbound_http: Some(outbound),
+            connections: Some(Arc::new(
+                runtara_server::api::services::connection_resolver::NativeConnectionResolver(
+                    facade,
+                ),
+            )),
+            ..HostServices::default()
+        },
+        None,
+    )
+    .await;
     let components = std::env::var_os("RUNTARA_AGENT_COMPONENTS_DIR")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| {
             std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("../../target/wasm32-wasip2/release")
         });
-    for extension in ["wasm", "meta.json"] {
-        let name = format!("runtara_agent_http.{extension}");
-        std::fs::copy(components.join(&name), bundle.path().join(name))?;
-    }
-    let dispatcher = ComponentDispatcherService::from_dir(bundle.path()).await?;
-    dispatcher.set_outbound_http(outbound.clone())?;
-    let request = |tenant_id: String| TestCapabilityRequest {
-        tenant_id,
-        agent_id: "http".into(),
-        capability_id: "http-request".into(),
-        input: json!({"url":"/echo", "method":"POST", "body":{"hello":"world"}, "response_type":"binary", "headers":{"authorization":"guest-value", "AUTHORIZATION":"guest-case-variant", "X-Org-Id":tenant, "X-Runtara-Connection-Id":"forged-connection"}}),
-        connection: Some(ResolvedConnection {
-            connection_id: connection_id.clone(),
-            integration_id: "http_bearer".into(),
-            connection_subtype: None,
-            parameters: json!({}),
-            rate_limit_config: None,
-        }),
+    let call = || {
+        Call::new(
+            "http",
+            "http-request",
+            json!({"url":"/echo", "method":"POST", "body":{"hello":"world"}, "response_type":"binary", "headers":{"authorization":"guest-value", "AUTHORIZATION":"guest-case-variant", "X-Org-Id":tenant, "X-Runtara-Connection-Id":"forged-connection"}}),
+        )
+        .with_connection(&connection_id)
     };
-    let result = dispatcher
-        .test_capability(request("different-tenant".into()))
-        .await?;
-    assert_eq!(result.error.unwrap().code, "HTTP_4XX");
+    // Another tenant's connection is not this one's: the call fails, and
+    // never reaches the provider.
+    let other = runner
+        .test_capability(&components, "different-tenant", call())
+        .await;
+    assert!(matches!(other, Tested::Failed { .. }), "{other:?}");
     assert_eq!(
         seen.load(Ordering::SeqCst),
         0,
         "wrong tenant must not reach the provider"
     );
-    let result = dispatcher.test_capability(request(tenant.clone())).await?;
-    assert!(result.success, "{:?}", result.error);
-    let output = result.output.unwrap();
+    let output = runner
+        .test_capability(&components, &tenant, call())
+        .await
+        .output();
     assert_eq!(output["status_code"], 201);
     assert_eq!(output["headers"]["x-provider"], "fixture");
     assert_eq!(output["body"]["base64"], "AP8BgA==");

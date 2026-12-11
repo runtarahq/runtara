@@ -251,8 +251,7 @@ SOURCE=$(jq -nc --arg src "$(cat "${PROJECT_ROOT}/examples/workflows/01-conditio
 
 # --- 0 ------------------------------------------------------------------
 # A workflow is compiled where workflows run: on an executor, by a compiler
-# placed there as a guest (docs/compiler-on-an-executor.md). The server does
-# not compile it itself instead.
+# placed there as a guest. The server does not compile it itself instead.
 print_step "0. With no executor, a workflow is not validated or compiled, in the server or anywhere..."
 grep -q "Workflows are compiled on a runner" "${SERVER_LOG}" \
     && grep -q "Workflows are validated on a runner" "${SERVER_LOG}" \

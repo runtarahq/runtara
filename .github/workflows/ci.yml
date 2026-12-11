@@ -39,7 +39,7 @@ env:
   # Used by the lint and build jobs so `--all-targets` really
   # means all targets. Static value — no workflow-context interpolation.
   GATE_FEATURES: >-
-    runtara-server/db-integration-tests,runtara-server/component-integration-tests,runtara-server/valkey-integration-tests,runtara-server/valkey-tls-integration-tests,runtara-database/db-integration-tests,runtara-environment/db-integration-tests,runtara-environment/composed-workflow-integration-tests,runtara-store-postgres/db-integration-tests,runtara-component-host/component-integration-tests,runtara-component-host/db-integration-tests,runtara-workflows/direct-wasm-integration-tests,runtara-artifact-store/test-support,runtara-artifact-store/object-store-integration-tests,runtara-run/component-integration-tests,runtara-executor/component-integration-tests,runtara-runner-executor/component-integration-tests
+    runtara-server/db-integration-tests,runtara-server/component-integration-tests,runtara-server/valkey-integration-tests,runtara-server/valkey-tls-integration-tests,runtara-database/db-integration-tests,runtara-environment/db-integration-tests,runtara-environment/composed-workflow-integration-tests,runtara-store-postgres/db-integration-tests,runtara-test-runner/component-integration-tests,runtara-test-runner/db-integration-tests,runtara-workflows/direct-wasm-integration-tests,runtara-artifact-store/test-support,runtara-artifact-store/object-store-integration-tests,runtara-run/component-integration-tests,runtara-executor/component-integration-tests,runtara-runner-executor/component-integration-tests
   WASM_PACK_VERSION: "0.13.1"
   WIT_DEPS_VERSION: "0.6.0"
   WASM_TOOLS_VERSION: "1.252.0"
@@ -630,23 +630,26 @@ jobs:
           test "$wasm_count" -eq "$expected"
           test "$meta_count" -eq "$expected"
 
-      - name: Run dispatcher integration tests (incl. full-bundle drift detector)
-        run: cargo test -p runtara-component-host --features component-integration-tests --tests
-
       # The probe workflow in a real `runtara-run`, sandboxed (seccomp and
       # Landlock) as on an executor: alone, behind an executor, and placed
-      # there by the server's runner. docs/executor.md.
+      # there by the server's runner.
       - name: Run workflows in sandboxed processes on an executor
         run: |
           cargo build -p runtara-run
           cargo test -p runtara-run -p runtara-executor-protocol -p runtara-executor -p runtara-runner-executor \
             --features runtara-run/component-integration-tests,runtara-executor/component-integration-tests,runtara-runner-executor/component-integration-tests
 
-      - name: Run Object Model WASM against native PostgreSQL
+      # Agents' capabilities, each compiled into a workflow of one step and
+      # run on a runner as the server tests one: the capability fixtures, the
+      # control agent, outbound HTTP, attachments, and PostgreSQL through the
+      # native database service.
+      - name: Run agents on a runner
         env:
           TEST_DATABASE_URL: postgres://postgres@localhost:5432/composed_runner_test
           RUNTARA_AGENT_COMPONENTS_DIR: ${{ github.workspace }}/target/wasm32-wasip2/release
-        run: cargo test -p runtara-component-host --features component-integration-tests,db-integration-tests --test postgres_database
+        run: |
+          cargo build -p runtara-run
+          cargo test -p runtara-test-runner --features component-integration-tests,db-integration-tests --tests
 
       - name: Run HTTP WASM against the native outbound service
         env:

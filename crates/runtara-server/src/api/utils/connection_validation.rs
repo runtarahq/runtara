@@ -82,7 +82,7 @@ pub fn validate_lisp_connections_with_candidates(
 }
 
 /// Whether `agent_id` requires a connection, per the runtime agent catalog
-/// (`ComponentDispatcherService::catalog()`) — the same source of truth the
+/// (the agents' descriptions, `agent_metadata`) — the same source of truth the
 /// dynamic workflow validator and `GET /api/runtime/agents` use.
 ///
 /// This used to consult the former host capability registry, which only lists agents with

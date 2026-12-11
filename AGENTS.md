@@ -53,7 +53,8 @@ scoped README files, examples.
 - `crates/runtara-wit` holds every runtara WIT contract, grouped into packages
   by who may import them, plus the interface-name constants and the per-agent
   package generator. Do not add WIT anywhere else.
-- `crates/runtara-component-host` loads and invokes WASM components.
+- `crates/runtara-component-host` is the server's side of the workflow API:
+  what runs on runners reach. No guest runs in the server's process.
 - Workflow agents are standalone component crates under
   `crates/agents/runtara-agent-*`. Generate an integration agent from the
   vendor's spec with `scripts/connector_gen` (its `README.md`). Register every
@@ -156,7 +157,7 @@ scoped README files, examples.
 - Code that takes requests (`runtara-server`'s `api/handlers`, `mcp`) reaches
   the engine through `Engine` (`src/engine.rs`) and nothing else: no
   `RuntimeClient`, no `ExecutionEngine`, no connections facade or seal, no
-  component dispatcher, no compile queue. A new operation is a method there,
+  compile queue. A new operation is a method there,
   naming its tenant; a route whose answer uses a connection's credentials is
   served by the engine (`Engine::serve`). Background work is started through
   `roles::Workers`, for the role it belongs to.
@@ -245,7 +246,8 @@ whole workspace.
   `.github/workflows/ci.yml`; integration test targets can be silently omitted
   without their required feature.
 - Component changes: run `scripts/build-agent-components.sh`, then the relevant
-  `runtara-component-host` and `runtara-workflows` integration tests from CI.
+  `runtara-test-runner` (agents on a runner) and `runtara-workflows`
+  integration tests from CI.
 - Validation WASM changes (`runtara-validation-wasm` and the crates it uses):
   build it with `wasm-pack build crates/runtara-validation-wasm --target web`.
 - Database changes: run the owning crate's feature-gated integration tests

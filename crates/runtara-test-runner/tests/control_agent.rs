@@ -1,14 +1,17 @@
-//! The real control agent in the dispatcher, against a fake control service:
-//! the reads map the WIT records to their JSON outputs, errors surface as
-//! `CONTROL_*` codes, a test invocation has the tenant but no calling run,
-//! and a call from any other agent is `denied`. Run `scripts/build-agent-components.sh` first.
+// Copyright (C) 2026 SyncMyOrders Sp. z o.o.
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The real control agent on the runner, against a fake control service: the
+//! reads map the WIT records to their JSON outputs, errors surface as
+//! `CONTROL_*` codes, and a test invocation has the tenant but no calling
+//! run. Needs the components (`scripts/build-agent-components.sh`) and `cargo
+//! build -p runtara-run`.
 
-mod common;
-
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use runtara_component_host::control_host::*;
-use runtara_component_host::{ComponentDispatcherService, TestCapabilityRequest};
+use runtara_test_runner::capability::{Call, Tested};
+use runtara_test_runner::{HostServices, Settings, TestRunner};
 use serde_json::{Value, json};
 
 #[derive(Default)]
@@ -213,51 +216,79 @@ fn command(instance_id: String) -> CommandResult {
 }
 
 struct Harness {
-    dispatcher: ComponentDispatcherService,
+    runner: TestRunner,
     fake: Arc<FakeControl>,
 }
 
-async fn harness() -> Harness {
-    let dir = common::bundle_dir();
-    assert!(
-        dir.join("runtara_agent_control.wasm").exists(),
-        "component-integration-tests requires the control agent; run scripts/build-agent-components.sh"
-    );
-    let dispatcher = ComponentDispatcherService::from_dir(&dir).await.unwrap();
-    let fake = Arc::new(FakeControl::default());
-    dispatcher.set_control_host(fake.clone()).unwrap();
-    Harness { dispatcher, fake }
-}
-
-async fn test(
-    harness: &Harness,
-    capability: &str,
-    input: Value,
-) -> runtara_component_host::TestResult {
-    harness
-        .dispatcher
-        .test_capability(TestCapabilityRequest {
-            tenant_id: "tenant-a".into(),
-            agent_id: "control".into(),
-            capability_id: capability.into(),
-            input,
-            connection: None,
+fn components() -> PathBuf {
+    std::env::var_os("RUNTARA_AGENT_COMPONENTS_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/wasm32-wasip2/release")
         })
-        .await
-        .unwrap()
 }
 
-fn code(result: &runtara_component_host::TestResult) -> &str {
-    &result.error.as_ref().expect("an error").code
+async fn harness() -> Harness {
+    let fake = Arc::new(FakeControl::default());
+    let runner = TestRunner::start_with(
+        Settings::default(),
+        HostServices {
+            control_host: Some(fake.clone()),
+            ..HostServices::default()
+        },
+        None,
+    )
+    .await;
+    Harness { runner, fake }
 }
 
-#[tokio::test(flavor = "multi_thread")]
+/// The outcome of a test of `capability`, as the server runs one of the
+/// control agent: acting for the tenant.
+struct Outcome(Tested);
+
+impl Outcome {
+    fn success(&self) -> bool {
+        matches!(self.0, Tested::Returned(_))
+    }
+    fn output(self) -> Value {
+        self.0.output()
+    }
+}
+
+async fn test(harness: &Harness, capability: &str, input: Value) -> Outcome {
+    Outcome(
+        harness
+            .runner
+            .test_capability(
+                &components(),
+                "tenant-a",
+                Call::new("control", capability, input).acting_for_tenant(),
+            )
+            .await,
+    )
+}
+
+/// The error's code, wherever the failure names it.
+fn code(outcome: &Outcome) -> String {
+    match &outcome.0 {
+        Tested::Failed { code, message } => {
+            let text = format!("{code} {message}");
+            text.split(|c: char| !(c.is_ascii_uppercase() || c == '_'))
+                .find(|word| word.starts_with("CONTROL_"))
+                .unwrap_or(code)
+                .to_owned()
+        }
+        Tested::Returned(output) => panic!("expected an error, got {output}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn reads_map_wit_records_to_json_under_the_tenant_authority() {
     let harness = harness().await;
     let get = test(&harness, "get", json!({"instanceId": "run-7"})).await;
-    assert!(get.success, "{:?}", get.error);
+    assert!(get.success(), "{:?}", get.0);
     assert_eq!(
-        get.output.unwrap(),
+        get.output(),
         json!({
             "instance": {
                 "instanceId": "run-7", "workflowId": "wf-1", "version": 3,
@@ -276,7 +307,7 @@ async fn reads_map_wit_records_to_json_under_the_tenant_authority() {
         json!({"statuses": ["suspended"], "sortBy": "finished_at", "order": "asc", "pageSize": 2}),
     )
     .await;
-    let output = query.output.unwrap();
+    let output = query.output();
     assert_eq!(output["total"], 5);
     assert_eq!(output["nextPageToken"], "2");
     assert_eq!(output["items"][1]["suspensionReason"], "waiting_signal");
@@ -287,7 +318,7 @@ async fn reads_map_wit_records_to_json_under_the_tenant_authority() {
         json!({"workflowId": "wf-1", "signalId": "approve"}),
     )
     .await;
-    let output = signals.output.unwrap();
+    let output = signals.output();
     assert_eq!(output["items"][0]["actionKey"], "finance");
     assert_eq!(
         output["items"][0]["responseSchema"],
@@ -297,8 +328,8 @@ async fn reads_map_wit_records_to_json_under_the_tenant_authority() {
     assert!(output["nextPageToken"].is_null());
 
     let state = test(&harness, "get-state", json!({"instanceId": "run-8"})).await;
-    assert!(state.success, "{:?}", state.error);
-    let output = state.output.unwrap();
+    assert!(state.success(), "{:?}", state.0);
+    let output = state.output();
     assert_eq!(output["instance"]["instanceId"], "run-8");
     assert_eq!(output["instance"]["version"], 3);
     assert_eq!(output["state"], json!({"stage": "approval"}));
@@ -310,8 +341,8 @@ async fn reads_map_wit_records_to_json_under_the_tenant_authority() {
         json!({"state": [{"field": "stage", "op": "eq", "value": "approval"}]}),
     )
     .await;
-    assert!(filtered.success, "{:?}", filtered.error);
-    assert_eq!(filtered.output.unwrap()["total"], 1);
+    assert!(filtered.success(), "{:?}", filtered.0);
+    assert_eq!(filtered.output()["total"], 1);
 
     let calls = harness.fake.calls.lock().unwrap();
     assert_eq!(calls.len(), 5);
@@ -323,7 +354,7 @@ async fn reads_map_wit_records_to_json_under_the_tenant_authority() {
         }));
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn errors_surface_as_control_codes() {
     let harness = harness().await;
     assert_eq!(
@@ -344,29 +375,10 @@ async fn errors_surface_as_control_codes() {
     );
 }
 
-/// Without a control service configured, a test invocation is `denied`.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_dispatcher_without_a_control_service_denies_control() {
-    let dispatcher = ComponentDispatcherService::from_dir(&common::bundle_dir())
-        .await
-        .unwrap();
-    let result = dispatcher
-        .test_capability(TestCapabilityRequest {
-            tenant_id: "tenant-a".into(),
-            agent_id: "control".into(),
-            capability_id: "get".into(),
-            input: json!({"instanceId": "run-7"}),
-            connection: None,
-        })
-        .await
-        .unwrap();
-    assert_eq!(code(&result), "CONTROL_DENIED");
-}
-
 /// The mutations validate their arguments before the host, and reach the
-/// service with the tenant but no calling run or operation in a test
-/// invocation, which the service refuses with `requires-instance`.
-#[tokio::test(flavor = "multi_thread")]
+/// service with the tenant but no calling run in a test invocation, which
+/// the service refuses with `requires-instance`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mutations_validate_then_need_a_run() {
     let harness = harness().await;
     for (capability, input) in [
@@ -410,70 +422,12 @@ async fn mutations_validate_then_need_a_run() {
     let calls = harness.fake.calls.lock().unwrap();
     let names: Vec<_> = calls.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(names, ["send-signal", "cancel", "pause", "resume"]);
-    assert!(calls.iter().all(|(_, authority)| authority
-        == &ControlAuthority {
-            tenant: "tenant-a".into(),
-            caller: None,
-            operation: None,
-        }));
-}
-
-/// On the plain agent linker (every agent but the dispatcher's control agent)
-/// the control agent runs its capability bodies, and every control call they
-/// make is `denied`.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_control_api_is_denied_outside_the_control_linker() {
-    let harness = harness().await;
-    let dir = common::bundle_dir();
-    let engine = runtara_component_host::build_engine(&Default::default()).unwrap();
-    runtara_component_host::spawn_epoch_ticker(engine.clone());
-    let loaded = runtara_component_host::load_agent(
-        &engine,
-        &runtara_component_host::build_linker(&engine).unwrap(),
-        dir.join("runtara_agent_control.wasm"),
-        "control",
-    )
-    .unwrap();
-    let call = |capability: &'static str| {
-        let (engine, loaded) = (engine.clone(), loaded.clone());
-        async move {
-            let (mut store, instance) = runtara_component_host::instantiate(
-                &engine,
-                &loaded.pre,
-                runtara_component_host::HostState::new(Arc::new(
-                    runtara_component_host::CallContext::for_test("tenant-a"),
-                )),
-            )
-            .await
-            .unwrap();
-            let exported = instance
-                .get_export_index(&mut store, None, &loaded.capabilities_iface)
-                .unwrap();
-            let invoke = instance
-                .get_export_index(&mut store, Some(&exported), "invoke")
-                .unwrap();
-            let invoke = instance
-                .get_typed_func::<
-                    (String, Vec<u8>),
-                    (
-                        Result<
-                            runtara_component_host::bindings::exports::runtara::agent::capabilities::Outcome,
-                            runtara_component_host::ErrorInfo,
-                        >,
-                    ),
-                >(&mut store, invoke)
-                .unwrap();
-            let (result,) = invoke
-                .call_async(
-                    &mut store,
-                    (capability.into(), br#"{"instanceId":"a"}"#.to_vec()),
-                )
-                .await
-                .unwrap();
-            result.unwrap_err().code
-        }
-    };
-    assert_eq!(call("get").await, "CONTROL_DENIED");
-    assert_eq!(call("pause").await, "CONTROL_DENIED");
-    assert!(harness.fake.calls.lock().unwrap().is_empty());
+    // A mutation made from a workflow is operation-scoped (its call site's
+    // operation); a test has the tenant and no calling run.
+    assert!(
+        calls
+            .iter()
+            .all(|(_, authority)| authority.tenant == "tenant-a" && authority.caller.is_none()),
+        "{calls:?}"
+    );
 }

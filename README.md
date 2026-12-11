@@ -218,7 +218,7 @@ workflows in `examples/workflows`.
 | `crates/runtara-dsl` | Workflow schema and step metadata |
 | `crates/runtara-workflows` | Workflow validation and compilation |
 | `crates/runtara-lisp-component` | Guest-side workflow runtime module |
-| `crates/runtara-component-host` | Loading and invoking WebAssembly components |
+| `crates/runtara-component-host` | The server's side of the workflow API runs reach |
 | `crates/runtara-wit` | All WIT contracts |
 | `crates/agents/runtara-agent-*` | Workflow agents, one component crate each |
 | `crates/runtara-connections` | Connections, OAuth, sealed credentials, rate limiting |

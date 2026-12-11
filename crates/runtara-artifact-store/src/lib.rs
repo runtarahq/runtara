@@ -156,8 +156,7 @@ pub trait ArtifactStore: Send + Sync {
     /// The artifact's bytes, or `None` when it is not stored.
     async fn get(&self, digest: &Digest) -> Result<Option<Vec<u8>>, ArtifactError>;
 
-    /// A local file holding the artifact, for readers that need a path (the
-    /// embedded runner's precompiler), or `None` when it is not stored. A
+    /// A local file holding the artifact, for readers that need a path, or `None` when it is not stored. A
     /// store that keeps artifacts elsewhere fetches it into a local cache.
     /// The path holds exactly the digest's bytes for as long as the artifact
     /// is stored, so it is safe to cache by.

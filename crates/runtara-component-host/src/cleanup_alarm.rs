@@ -30,6 +30,10 @@ impl std::fmt::Display for CleanupGraceExpired {
 }
 impl std::error::Error for CleanupGraceExpired {}
 
+/// Why an armed alarm's future ended: [`CleanupGraceExpired`], or a grace
+/// too long to be a deadline.
+pub(crate) type AlarmError = Box<dyn std::error::Error + Send + Sync>;
+
 struct Alarm {
     armed: Arc<Mutex<bool>>,
     timer: JoinHandle<()>,
@@ -64,18 +68,16 @@ impl CleanupAlarmState {
     pub(crate) fn arm(
         &self,
         ms: u64,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = wasmtime::Result<()>> + Send>> {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), AlarmError>> + Send>> {
         if ms == 0 {
             self.0.expired.store(true, Ordering::Release);
             self.0.wake.notify_waiters();
-            return Box::pin(async { Err(wasmtime::Error::new(CleanupGraceExpired)) });
+            return Box::pin(async { Err(AlarmError::from(CleanupGraceExpired)) });
         }
         // Begin the clock before returning the host future to the Component
         // Model scheduler. CPU-bound guest work may prevent its next poll.
         let Some(deadline) = Instant::now().checked_add(Duration::from_millis(ms)) else {
-            return Box::pin(async {
-                Err(wasmtime::Error::msg("cleanup alarm deadline overflow"))
-            });
+            return Box::pin(async { Err(AlarmError::from("cleanup alarm deadline overflow")) });
         };
         let armed = Arc::new(Mutex::new(true));
         let timer = tokio::spawn({
@@ -95,7 +97,7 @@ impl CleanupAlarmState {
         Box::pin(async move {
             let _alarm = alarm;
             state.wait().await;
-            Err(wasmtime::Error::new(CleanupGraceExpired))
+            Err(AlarmError::from(CleanupGraceExpired))
         })
     }
 }
