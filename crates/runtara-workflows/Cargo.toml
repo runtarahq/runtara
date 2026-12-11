@@ -71,9 +71,10 @@ async-trait = "0.1"
 tempfile = "3"
 base64 = { workspace = true }
 wasmparser = "0.247"
-# tests/direct_wasm_execute.rs runs compiled workflows in the in-process
-# WorkflowExecutor.
-runtara-component-host = { path = "../runtara-component-host", features = ["test-incremental-cache"] }
+# The hosts tests/direct_wasm_execute.rs answers its runs' workflow API with.
+runtara-component-host = { path = "../runtara-component-host" }
+# tests/direct_wasm_execute.rs runs compiled workflows on a test runner.
+runtara-test-runner = { path = "../runtara-test-runner" }
 # The template test's in-memory database (`tests/lisp_component/ai_agent_template.rs`).
 runtara-database-contract = { path = "../runtara-database-contract" }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "macros"] }

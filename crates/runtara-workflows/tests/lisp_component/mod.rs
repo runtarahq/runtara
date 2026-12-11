@@ -1,16 +1,18 @@
 //! A workflow compiled by the Runtara Lisp compiler into a component of the
-//! workflow's world, run by the executor as any workflow is: the route by
-//! which a real run uses the module lowering (`docs/lisp-module.md`).
+//! workflow's world, run on a runner as any workflow is: the route by which
+//! a real run uses the module lowering (`docs/lisp-module.md`).
 //!
 //! `compile_lisp_workflow` makes the artifact, with the agents it calls
 //! composed into it, and nothing but the ordinary component path runs it.
 //!
 //! Needs the staged components (`scripts/build-agent-components.sh`), which
-//! include the runtime module such a workflow is linked with.
+//! include the runtime module such a workflow is linked with, and
+//! `runtara-run` (`cargo build -p runtara-run`), which runs each launch.
 // The AI agent template (`docs/examples/ai-agent.rt`), run as written.
 mod ai_agent_template;
 
 use super::lisp_compile::{LispCompileOptions, compile_lisp_workflow};
+use super::on_runner::OnRunner;
 use super::*;
 use runtara_component_host::InstanceWaitHost;
 use runtara_component_host::instance_wait_host::{
@@ -22,7 +24,7 @@ use runtara_component_host::lifecycle::WorkflowWake;
 use runtara_component_host::outbound_http::{
     Destination, OutboundContext, OutboundError, OutboundHttpHost, RequestOptions, Response,
 };
-use runtara_component_host::{InvokeExit, InvokeRunResult, WorkflowExecutor, WorkflowRunSpec};
+use runtara_component_host::{InvokeExit, InvokeRunResult};
 use runtara_workflows::compile::NativeCompilationResult;
 use serde_json::json;
 
@@ -303,29 +305,17 @@ fn wrapped_input(data: Value) -> Value {
     json!({"data": data, "variables": {}})
 }
 
-/// An executor of this module's own, with a state service: the run's state
-/// is kept by the executor's, and a test must not read another's.
-fn executor() -> WorkflowExecutor {
+/// A runner of this test's own, with a state service: the run's state is
+/// kept by the runner's, and a test must not read another's.
+fn executor() -> OnRunner {
     executor_keeping_state_in(Arc::new(
         runtara_component_host::run_state_host::EphemeralRunStateHost::new(Default::default()),
     ))
 }
 
 /// [`executor`], with the state service a test gives it.
-fn executor_keeping_state_in(
-    state: Arc<dyn runtara_component_host::RunStateHost>,
-) -> WorkflowExecutor {
-    let engine = runtara_component_host::build_engine(&runtara_component_host::EngineConfig {
-        incremental_cache: true,
-        ..Default::default()
-    })
-    .expect("the engine builds");
-    runtara_component_host::spawn_epoch_ticker(Arc::clone(&engine));
-    let executor = WorkflowExecutor::new(engine).expect("the executor builds");
-    executor
-        .set_run_state_host(state)
-        .expect("the run state host is set once");
-    executor
+fn executor_keeping_state_in(state: Arc<dyn runtara_component_host::RunStateHost>) -> OnRunner {
+    OnRunner::keeping_state_in("lisp-component", state)
 }
 
 /// Compile `source` under the module lowering, as the entry that makes a
@@ -370,10 +360,10 @@ fn refused(source: &str, agents_dirs: Vec<PathBuf>) -> String {
     }
 }
 
-/// One launch through the ordinary component path: the artifact prepared as
-/// a workflow component and run through its entry.
+/// One launch through the ordinary component path: the artifact placed on
+/// the runner as a workflow and run through its entry.
 fn launch(
-    executor: &WorkflowExecutor,
+    executor: &OnRunner,
     built: &Built,
     host: Arc<CheckpointingRuntimeHost>,
     input: Value,
@@ -381,36 +371,19 @@ fn launch(
     run(executor, built, host, input).exit
 }
 
-/// [`launch`], with what the executor reports beside how the run ended.
+/// [`launch`], with what the runner reports beside how the run ended.
 fn run(
-    executor: &WorkflowExecutor,
+    executor: &OnRunner,
     built: &Built,
     host: Arc<CheckpointingRuntimeHost>,
     input: Value,
 ) -> InvokeRunResult {
-    let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
-    runtime.block_on(async {
-        let prepared = executor
-            .prepare_path(&built.compiled.binary_path)
-            .await
-            .expect("the artifact prepares as a workflow component");
-        executor
-            .execute_prepared_invoke(
-                &prepared,
-                WorkflowRunSpec {
-                    trusted_instance: None,
-                    trusted_tenant: Some("lisp-component".into()),
-                    env: HashMap::new(),
-                    stderr: None,
-                    timeout: Duration::from_secs(60),
-                    cancel: None,
-                    limits: Default::default(),
-                    runtime: Some(host),
-                },
-                input.to_string().into_bytes(),
-            )
-            .await
-    })
+    host.keep_state_in(executor.run_state());
+    executor.run_path(
+        &built.compiled.binary_path,
+        host,
+        input.to_string().into_bytes(),
+    )
 }
 
 fn completed(exit: InvokeExit) -> Value {
@@ -784,10 +757,10 @@ impl OutboundHttpHost for Service {
     }
 }
 
-/// A test's executor and what stands behind it: the service its agents'
+/// A test's runner and what stands behind it: the service its agents'
 /// requests reach, and the runs a workflow may wait on.
 struct Harness {
-    executor: WorkflowExecutor,
+    executor: OnRunner,
     service: Arc<Service>,
     other_runs: Arc<OtherRuns>,
     /// The runs a workflow starts as children of its own.
@@ -807,9 +780,9 @@ impl Harness {
         Self::with(executor(), outbound, service)
     }
 
-    /// A harness over an executor a test made.
+    /// A harness over a runner a test made.
     fn with(
-        executor: WorkflowExecutor,
+        executor: OnRunner,
         outbound: Arc<dyn OutboundHttpHost>,
         service: Arc<Service>,
     ) -> Self {
@@ -2605,7 +2578,7 @@ fn the_compile_a_server_makes_goes_the_module_way_under_the_switch() {
     .expect("the artifact precompiles");
     assert!(!precompiled.serialized_component().is_empty());
 
-    // And the ordinary executor runs it.
+    // And a runner runs it, as it runs any workflow.
     let harness = Harness::new();
     let built = Built {
         _temp: temp,
@@ -3308,7 +3281,7 @@ fn a_child_run_there_is_no_room_for_is_started_when_there_is() {
 /// A dry run of `wasm` to its end, as a runner drives one: launched again
 /// after each suspension with the clock moved to when the run would wake.
 fn dry_run(
-    executor: &WorkflowExecutor,
+    executor: &OnRunner,
     wasm: Vec<u8>,
     input: Value,
     setup: runtara_component_host::dry_run::DryRunSetup,
@@ -3319,44 +3292,22 @@ fn dry_run(
         None,
         runtara_component_host::api_launches::StandaloneControl::Denied,
     ));
-    let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
-    let exit = runtime.block_on(async {
-        let prepared = executor
-            .prepare_from_bytes(wasm)
-            .await
-            .expect("the dry run's artifact prepares");
-        for _ in 0..8 {
-            let run = executor
-                .execute_prepared_invoke(
-                    &prepared,
-                    WorkflowRunSpec {
-                        trusted_instance: Some(String::new()),
-                        trusted_tenant: Some("lisp-component".into()),
-                        env: HashMap::new(),
-                        stderr: None,
-                        timeout: Duration::from_secs(60),
-                        cancel: None,
-                        limits: Default::default(),
-                        runtime: Some(host.clone()),
-                    },
-                    input.to_string().into_bytes(),
-                )
-                .await;
-            match run.exit {
-                InvokeExit::Suspended(wakes) if run.instance_waits.is_empty() => {
-                    for wake in wakes {
-                        if let WorkflowWake::At(at) = wake {
-                            host.advance_clock_to(at);
-                        }
+    let artifact = executor.put(&wasm);
+    for _ in 0..8 {
+        let run = executor.run(&artifact, host.clone(), input.to_string().into_bytes());
+        match run.exit {
+            InvokeExit::Suspended(wakes) if run.instance_waits.is_empty() => {
+                for wake in wakes {
+                    if let WorkflowWake::At(at) = wake {
+                        host.advance_clock_to(at);
                     }
-                    host.next_round();
                 }
-                exit => return exit,
+                host.next_round();
             }
+            exit => return (exit, host),
         }
-        panic!("the dry run suspended again and again");
-    });
-    (exit, host)
+    }
+    panic!("the dry run suspended again and again");
 }
 
 /// A dry run of the artifact a real run runs: the run says it is a dry run,

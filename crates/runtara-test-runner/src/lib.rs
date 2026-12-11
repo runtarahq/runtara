@@ -15,12 +15,17 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use runtara_artifact_store::{ArtifactStore, Digest, FilesystemArtifactStore};
+use runtara_artifact_store::{ArtifactStore, FilesystemArtifactStore};
 use runtara_component_host::InvokeRunResult;
 use runtara_component_host::runtime_host::RuntimeHost;
 use runtara_core::persistence::Persistence;
 use runtara_core::persistence::memory::InMemoryPersistence;
-use runtara_environment::runner::{HostServices, HostedRun, Runner, RunnerParts};
+use runtara_environment::runner::{HostedRun, Runner, RunnerParts};
+
+/// What [`TestRunner::put`] gives back and [`TestRunner::run`] takes.
+pub use runtara_artifact_store::Digest;
+/// The native services a [`TestRunner`]'s runs reach.
+pub use runtara_environment::runner::HostServices;
 
 /// `runtara-run`: `RUNTARA_EXECUTOR_RUN_BIN`, else beside the test binary's
 /// directory (`target/<profile>/runtara-run`).
