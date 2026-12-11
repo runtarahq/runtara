@@ -1,9 +1,10 @@
 # Runtara runs workflows only on runners
 
-Status: steps 1-3 and 5-6 done (step 5 as 5a-5c: the server requires
-runners; the embedded runner went; runtara-component-host keeps only the
-server's side of the workflow API). Step 4 (no expression evaluation in the
-server) is in progress elsewhere; step 7 is Runtara Cloud's. Written against
+Status: steps 1-6 done (step 5 as 5a-5c: the server requires runners; the
+embedded runner went; runtara-component-host keeps only the server's side of
+the workflow API. Step 4: the console evaluates expressions in the browser,
+and the server's endpoint and dry-run function mocks went). Step 7 is
+Runtara Cloud's. Written against
 `main` at e812e6e4a; "Where it stands" describes that state.
 
 ## Goal

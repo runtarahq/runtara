@@ -27,7 +27,7 @@ manifest lowering, which is deleted. Read such a sentence as history.
 | Runtime module for a component | `crates/runtara-lisp-component` | The language's runtime, the durable plug over `runtara:api/checkpoints`, step events, the engine's own effects and every agent's call answered inside the module, and the workflow's entry. Staged as `runtara_lisp_component.wasm` |
 | Component | `runtara_workflows::lisp_component`, `direct_wasm::compose_lisp_component` | Compiles against that runtime module, refuses what it cannot do yet, encodes the module as the workflow's logic and composes the artifact with the agents it calls |
 | Where Runtara compiles | `runtara_workflows::compile_request` | `compile_lisp_workflow_direct`, and a request handed to a compiler elsewhere, make that artifact. See "Where Runtara compiles" |
-| Expressions | `runtara_component_host::expression` | Evaluates one pure expression by compiling it and running it with the plain runtime module (`runtara_rt_plain.wasm`, the compiler's `runtara-rt-plain`), under limits. See "An expression outside a run" |
+| Expressions | `runtara_validation_wasm::expression` (`compileExpression`) | Compiles one pure expression against the plain runtime module (`runtara_rt_plain.wasm`, the compiler's `runtara-rt-plain`) into a module that imports nothing; the console runs it. See "An expression outside a run" |
 
 ## Trying it
 
@@ -446,7 +446,7 @@ too: the handler that lists a dry run's effects and where it runs one.
 
 Tested: `a_dry_run_of_the_real_artifact_is_answered_by_mocks` in
 `lisp_component::` (a run answered with the plan's own mocks leaves nothing
-unmocked; value, function and error mocks; a child's step, a mapping form's
+unmocked; value and error mocks; a child's step, a mapping form's
 items started together, a published workflow, a delay, a wait, an agent
 called for real), `runtara-environment`'s `dry_run_test` (14 tests, on a
 runner over a real executor), and `runtara-dsl`'s `dry_run` tests of the plan. Not run:
@@ -454,39 +454,28 @@ a dry run through a server's API.
 
 ### An expression outside a run
 
-A pure expression is evaluated in one place, a compiled module; nothing
-interprets one, and the browser evaluates none.
-`runtara_component_host::expression::Evaluator` lowers the expression with
-the language's `lower_pure_expr`, compiles it with no effects declared
+A pure expression is evaluated in one place, a compiled module, and the
+server evaluates none. The console's package (`runtara-validation-wasm`,
+`compileExpression`) lowers the expression with the language's
+`lower_pure_expr` and compiles it with no effects declared
 (`runtara_compiler::pure::compile`) against the plain runtime module, the
 language's runtime with no plug and no imports (`runtara_rt_plain.wasm`,
-built and staged with its metadata by `scripts/build-agent-components.sh`,
-and so published in the component release). The engine reads it from where
-it compiles workflows: its installed release, unless
-`RUNTARA_DIRECT_WASM_COMPONENTS_DIR` names another directory; a process with
-neither reads the directory the environment names. It runs the module in
-wasmtime with no imports, under a limit on its fuel and on its memory. A
-module is kept for the same expression asked again (256 of them, then the
-cache starts again). It reads:
+shipped in the same package). The result is a core module that imports
+nothing and exports `memory`, `alloc(len) -> ptr` and
+`evaluate(ptr, len) -> record`: its input is the JSON
+`{data, variables, run, bindings}`, and the record is three little-endian
+u32 words (1 when it completed, then where and how long the JSON result, or
+why it failed, is). The console runs it in a Web Worker, stopped past its
+time, and keeps a compiled module per expression. It reads:
 
 | | What a name reads |
 |---|---|
 | In a workflow | `data`, `variables`, `run`, and `bindings`: names bound from outside, which the expression reads as locals (`(let [name (:name bindings)] ..)` around it) |
 | In form mode | A free name is a field of the form (`data`), and `form` is the whole form: a schema field's `:visible-when` and `:required-when` |
 
-Its users:
-
-| | How |
-|---|---|
-| A dry run's function mock | `(fn [input] body)` is the body, compiled once with `input` bound from outside and run on each call (`dry_run::eval_fn_mock`) |
-| `POST /api/runtime/expressions/evaluate` | `Engine::evaluate_expression` (`expression_eval.rs`), `WorkflowRead`: `{source, data, variables, run, bindings}`, or `{source, form}`. 1,000,000,000 fuel (about a second), 64 MiB, a source of 64 KiB, 8 at once in an engine. An expression that does not parse, makes an effect, fails or runs past its limits answers 200 with `success: false`, its `error` and a `reason` (`parse`, `invalid`, `failed`, `limit`) |
-| The MCP tool `evaluate_expression` | That route |
-| The browser package's `evaluateLispExpressionJson` | Answers `success: false` and names the route |
-
-The evaluator finds the runtime module in
-`RUNTARA_DIRECT_WASM_COMPONENTS_DIR`, else `RUNTARA_AGENT_COMPONENTS_DIR`;
-an engine with neither answers 503. `eval_repl` is apart from this: it
-compiles a whole workflow around its source and runs it on the runner.
+A dry run's mocks are fixed values: a function mock (`{"fn": …}`) is
+refused. `eval_repl` is apart from this: it compiles a whole workflow around
+its source and runs it on a runner.
 
 The step rules fold a constant (E147, W074, W077, a literal state value)
 with the language's folder (`runtara_lisp_analysis::fold_constant`): a

@@ -423,24 +423,6 @@ pub fn build_repl_step_context_json(source: &str, node_id: &str) -> String {
     }
 }
 
-/// Expressions are not evaluated in the browser: the server compiles one and
-/// runs it in a sandbox, `POST /api/runtime/expressions/evaluate`, which
-/// takes the same context (`data`, `variables`, `run`, `bindings`, or `form`
-/// for a schema field's condition). Kept so that a caller is told where to
-/// go rather than finding the export gone.
-#[wasm_bindgen(js_name = evaluateLispExpressionJson)]
-pub fn evaluate_lisp_expression_json(_expr_source: &str, _context_json: &str) -> String {
-    to_json_string(&json!({
-        "success": false,
-        "error": EVALUATED_ON_THE_SERVER,
-    }))
-}
-
-/// What [`evaluate_lisp_expression_json`] answers.
-const EVALUATED_ON_THE_SERVER: &str = "expressions are evaluated on the server: \
-     POST /api/runtime/expressions/evaluate with {source, data, variables, run, bindings} \
-     or {source, form}";
-
 /// Extract structured workflow metadata (name, description, schemas, variables,
 /// requires, child workflow references, terminal errors) directly from Lisp source.
 #[wasm_bindgen(js_name = extractLispWorkflowMetadataJson)]
@@ -632,16 +614,7 @@ mod tests {
         assert!(pruned_sidecar["nodes"]["resp"].is_object());
         assert!(pruned_sidecar["nodes"].get("stale_step").is_none());
 
-        // 5. Expressions are evaluated on the server.
-        let eval: Value = serde_json::from_str(&evaluate_lisp_expression_json(
-            r#"(= (:role form) "admin")"#,
-            r#"{"form": {"role": "admin"}}"#,
-        ))
-        .unwrap();
-        assert_eq!(eval["success"], false);
-        assert!(eval["error"].as_str().unwrap().contains("on the server"));
-
-        // 6. Native Lisp metadata extraction
+        // 5. Native Lisp metadata extraction
         let meta: Value =
             serde_json::from_str(&extract_lisp_workflow_metadata_json(SAMPLE_LISP)).unwrap();
         assert_eq!(meta["success"], true, "{meta}");
@@ -649,7 +622,7 @@ mod tests {
         assert_eq!(meta["metadata"]["requiredAgents"], json!(["http"]));
         assert_eq!(meta["metadata"]["inputKeys"], json!(["url"]));
 
-        // 7. A forbidden form returns structured L010 DiagnosticView with SourceSpanView & hint
+        // 6. A forbidden form returns structured L010 DiagnosticView with SourceSpanView & hint
         let bad: Value = serde_json::from_str(&validate_lisp_workflow_json(
             r#"(ns demo.bad) (defn run [data] (atom (:x data)))"#,
             None,

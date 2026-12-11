@@ -11,9 +11,9 @@
 # The runtime module ships as:
 #   target/wasm32-wasip2/release/runtara_lisp_component.wasm
 #   target/wasm32-wasip2/release/runtara_lisp_component.meta.json
-# and the plain runtime module, which expressions are compiled with, as:
+# The plain runtime module (the console compiles expressions with it) is
+# built beside them for runtara-validation-wasm's tests, and not published:
 #   target/wasm32-wasip2/release/runtara_rt_plain.wasm
-#   target/wasm32-wasip2/release/runtara_rt_plain.meta.json
 #
 # Components are built with plain `cargo build --target wasm32-wasip2`:
 # bindings come from each crate's in-source `wit_bindgen::generate!` macro and
@@ -163,23 +163,13 @@ if [ "${RUNTARA_ONLY_WORKFLOW_COMPONENTS:-}" != "1" ]; then
         --bin runtara-compile-guest --bin runtara-validate-placed
 fi
 
-# The plain runtime module: the language's runtime and nothing else. An
-# expression the engine evaluates outside a run (a dry run's function mock,
-# the editor's evaluation) is compiled with it and run with no imports
-# (runtara_component_host::expression).
+# The plain runtime module: the language's runtime and nothing else. The
+# console compiles expressions with it (runtara-validation-wasm's
+# compileExpression, which ships it); built here only for that crate's
+# tests. It is not part of the server's component release.
 echo "==> runtara-rt-plain"
 cargo build --profile lisp-module --target wasm32-unknown-unknown -p runtara-rt-plain
 cp "$target_dir/wasm32-unknown-unknown/lisp-module/runtara_rt_plain.wasm" "$out_dir/runtara_rt_plain.wasm"
-# With its metadata it is published in the server's component release, which
-# is where the engine finds it, as a compile finds the runtime module below.
-# A core module, as that one is.
-emit_workflow_component_meta \
-    "runtara-rt-plain" \
-    "runtara:rt-plain" \
-    "plain-runtime-module" \
-    "evaluate" \
-    "$out_dir/runtara_rt_plain.wasm" \
-    "$out_dir/runtara_rt_plain.meta.json"
 
 # The runtime module of every workflow that runs: the compiler links it into
 # the component of the workflow's world (runtara_workflows::lisp_component).

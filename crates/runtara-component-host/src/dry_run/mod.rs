@@ -74,10 +74,9 @@ pub struct DryRunCapability {
 #[serde(rename_all = "camelCase")]
 pub struct DryRunSetup {
     /// The mock of each effect, by effect key. A JSON value is the answer as
-    /// it is. `{"fn": "(fn [input] …)"}` (an object of that one field) is a
-    /// pure function of the effect's input, evaluated by the DSL's pure
-    /// evaluator. `{"error": {"code", "message", "retryable"?, "category"?,
-    /// "severity"?, "attributes"?}}` is returned as the agent's error.
+    /// it is. `{"error": {"code", "message", "retryable"?, "category"?,
+    /// "severity"?, "attributes"?}}` is returned as the agent's error. A
+    /// mock is a fixed value: `{"fn": …}` is refused ([`codes::BAD_MOCK`]).
     #[serde(default)]
     pub mocks: Map<String, Value>,
     /// Where the virtual clock starts: what `wf/now` answers before any wait.
@@ -179,14 +178,25 @@ pub struct DryRunHost {
 pub mod codes {
     /// An effect had no mock and the unmocked mode is `error`.
     pub const UNMOCKED: &str = "DRY_RUN_UNMOCKED";
-    /// A mock was malformed, or its function failed.
+    /// A mock was malformed: a function mock (`{"fn": …}`), or an error
+    /// mock where none fits.
     pub const BAD_MOCK: &str = "DRY_RUN_BAD_MOCK";
 }
 
 enum Mock<'a> {
     Value(&'a Value),
-    Fn(&'a str),
+    /// `{"fn": "…"}`: refused. A mock is a fixed value; answers made from an
+    /// effect's input come from a workflow that starts dry runs.
+    Fn,
     Error(&'a Map<String, Value>),
+}
+
+/// Why a function mock is refused.
+fn function_mock_refused(key: &str) -> String {
+    format!(
+        "the mock of `{key}` is a function; give the answer as a fixed value \
+         (or {{\"error\": {{…}}}})"
+    )
 }
 
 /// The code a wait fails with when no answer comes by its deadline.
@@ -196,8 +206,8 @@ fn classify(mock: &Value) -> Mock<'_> {
     if let Value::Object(object) = mock
         && object.len() == 1
     {
-        if let Some(Value::String(source)) = object.get("fn") {
-            return Mock::Fn(source);
+        if let Some(Value::String(_)) = object.get("fn") {
+            return Mock::Fn;
         }
         if let Some(Value::Object(error)) = object.get("error") {
             return Mock::Error(error);
@@ -223,57 +233,6 @@ fn mock_error(error: &Map<String, Value>) -> ErrorInfo {
         details: None,
     }
 }
-
-/// Evaluate the function mock `source`, `(fn [input] body)`, on `input`: the
-/// body is compiled with `input` read from outside, and run with the plain
-/// runtime module ([`crate::expression`]). A mock called again is not
-/// compiled again.
-pub fn eval_fn_mock(source: &str, input: &Value) -> Result<Value, String> {
-    use runtara_lisp::sexpr::{SExpr, parse_single_sexpr};
-    let shape = "a function mock is `(fn [input] body)`";
-    let form = parse_single_sexpr(source).map_err(|diagnostic| diagnostic.to_string())?;
-    let SExpr::List(items) = &form.node else {
-        return Err(shape.into());
-    };
-    let [head, params, body] = items.as_slice() else {
-        return Err(shape.into());
-    };
-    if !matches!(&head.node, SExpr::Symbol(symbol) if symbol == "fn") {
-        return Err(shape.into());
-    }
-    let param = match &params.node {
-        SExpr::Vector(params) => match params.as_slice() {
-            [
-                Spanned {
-                    node: SExpr::Symbol(name),
-                    ..
-                },
-            ] => name.clone(),
-            [] => String::new(),
-            _ => return Err(shape.into()),
-        },
-        _ => return Err(shape.into()),
-    };
-    let body_source = source
-        .get(body.span.start..body.span.end)
-        .ok_or_else(|| shape.to_owned())?;
-    let mut bound = crate::expression::ExpressionInput {
-        data: input.clone(),
-        variables: json!({}),
-        run: json!({}),
-        ..Default::default()
-    };
-    if !param.is_empty() && param != "data" {
-        bound.bindings.insert(param, input.clone());
-    }
-    crate::expression::Evaluator::shared()
-        .and_then(|evaluator| {
-            evaluator.evaluate(body_source, &bound, crate::expression::Limits::default())
-        })
-        .map_err(|error| error.to_string())
-}
-
-use runtara_lisp::Spanned;
 
 /// The fields of an agent's input that are the platform's, not the
 /// capability's: left out of the checks, the trace and a function mock's
@@ -549,16 +508,13 @@ impl DryRunHost {
             .unwrap_or_default();
         let (answer, mocked) = match self.setup.mocks.get(&key).map(classify) {
             Some(Mock::Value(value)) => (Answer::Output(value.clone()), "value"),
-            Some(Mock::Fn(source)) => match eval_fn_mock(source, &input) {
-                Ok(value) => (Answer::Output(value), "fn"),
-                Err(error) => {
-                    return Err(Self::fail(
-                        &mut state,
-                        codes::BAD_MOCK,
-                        format!("the mock function of `{key}` failed: {error}"),
-                    ));
-                }
-            },
+            Some(Mock::Fn) => {
+                return Err(Self::fail(
+                    &mut state,
+                    codes::BAD_MOCK,
+                    function_mock_refused(&key),
+                ));
+            }
             Some(Mock::Error(error)) => (Answer::Error(mock_error(error)), "error"),
             None => match self.setup.unmocked {
                 UnmockedMode::Synthesize => {
@@ -640,16 +596,13 @@ impl DryRunHost {
         }
         let (value, mocked) = match self.setup.mocks.get(&signal.key).map(classify) {
             Some(Mock::Value(value)) => (value.clone(), "value"),
-            Some(Mock::Fn(source)) => match eval_fn_mock(source, &signal.request) {
-                Ok(value) => (value, "fn"),
-                Err(error) => {
-                    return Err(Self::fail(
-                        &mut state,
-                        codes::BAD_MOCK,
-                        format!("the mock function of `{}` failed: {error}", signal.key),
-                    ));
-                }
-            },
+            Some(Mock::Fn) => {
+                return Err(Self::fail(
+                    &mut state,
+                    codes::BAD_MOCK,
+                    function_mock_refused(&signal.key),
+                ));
+            }
             // A wait fails one way only: no answer by its deadline. That mock closes it as
             // expired, as the deadline does, and the run sees `WAIT_TIMEOUT`.
             Some(Mock::Error(error))
@@ -905,8 +858,6 @@ impl DryRunHost {
     ///   in order; `status` defaults to `completed`);
     /// - an array: one output per waited-on run, in the request's order;
     /// - any other value: every run completed with that output;
-    /// - `{"fn": "(fn [input] ...)"}`: called with the request
-    ///   (`{instanceIds, mode, deadlineMs}`), its value read as above;
     /// - `{"error": {code, message}}`: the wait fails with that wait error.
     fn instance_wait(
         &self,
@@ -943,15 +894,7 @@ impl DryRunHost {
         };
         let (observed, mocked) = match self.setup.mocks.get(&key).map(classify) {
             Some(Mock::Value(value)) => (value.clone(), "value"),
-            Some(Mock::Fn(source)) => match eval_fn_mock(source, &input) {
-                Ok(value) => (value, "fn"),
-                Err(error) => {
-                    return Err(bad(
-                        &mut state,
-                        format!("the mock function of `{key}` failed: {error}"),
-                    ));
-                }
-            },
+            Some(Mock::Fn) => return Err(bad(&mut state, function_mock_refused(&key))),
             Some(Mock::Error(error)) => {
                 let code = error
                     .get("code")
@@ -1213,23 +1156,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_function_mock_answers_each_item() {
-        if crate::expression::test_evaluator().is_none() {
-            return;
-        }
+    async fn a_function_mock_is_refused() {
         let host = host(
             json!({"fetch": {"fn": "(fn [input] {:total (count (:id input))})"}}),
             UnmockedMode::Error,
         );
-        start(&host, "each", "Split", Value::Null, json!([])).await;
-        start(&host, "fetch", "Agent", json!("each~1"), json!([1])).await;
-        let answer = host
+        start(&host, "fetch", "Agent", Value::Null, json!([])).await;
+        let refused = host
             .dry_run_answer(call(json!({"id": "abc"})))
             .await
-            .unwrap();
-        assert_eq!(answer, Answer::Output(json!({"total": 3})));
-        assert_eq!(host.trace()[0].iteration, Some(1));
-        assert_eq!(host.trace()[0].mocked, "fn");
+            .unwrap_err();
+        assert!(refused.contains("fixed value"), "{refused}");
     }
 
     #[tokio::test]
@@ -1306,18 +1243,5 @@ mod tests {
         assert_eq!(host.now_ms().unwrap(), 1_500);
         host.advance_clock_to(1_200);
         assert_eq!(host.now_ms().unwrap(), 1_500);
-    }
-
-    #[test]
-    fn a_function_mock_must_be_a_function() {
-        if crate::expression::test_evaluator().is_none() {
-            return;
-        }
-        assert_eq!(
-            eval_fn_mock("(fn [x] (+ (:a x) 1))", &json!({"a": 2})).unwrap(),
-            json!(3)
-        );
-        assert!(eval_fn_mock("(+ 1 2)", &Value::Null).is_err());
-        assert!(eval_fn_mock("(fn [x] (wf/now))", &Value::Null).is_err());
     }
 }

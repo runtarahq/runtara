@@ -335,7 +335,6 @@ pub fn permission_for(method: &Method, path: &str) -> Option<Permission> {
         ("POST", "/api/runtime/agents/{name}/capabilities/{capability_id}/test") => WorkflowExecute,
         ("POST", "/api/runtime/repl/eval") => WorkflowExecute,
         // One pure expression, which reaches nothing: an editor's preview.
-        ("POST", "/api/runtime/expressions/evaluate") => WorkflowRead,
         ("POST", "/api/runtime/workflows/dry-run/prepare") => WorkflowRead,
         ("POST", "/api/runtime/workflows/dry-run") => WorkflowExecute,
         // ── Invocation history (runs, steps, events) ─────────────────────

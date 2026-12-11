@@ -32,15 +32,15 @@ class ComponentStagingTests(unittest.TestCase):
     def test_stale_removed_agent_is_excluded_and_source_is_preserved(self):
         module.stage(self.root, self.source, self.destination)
         # The agent and the shared components (the workflow API's and the
-        # runtime modules), each a .wasm and a
-        # .meta.json, and the tools (the compiler and the validator); nothing else.
+        # runtime module), each a .wasm and a .meta.json, and the tools (the
+        # compiler and the validator); nothing else.
         expected = {
             f"{name}.{extension}"
             for name in module.component_names(self.root)
             for extension in ("wasm", "meta.json")
         } | set(module.TOOLS)
         self.assertEqual({path.name for path in self.destination.iterdir()}, expected)
-        self.assertEqual(len(expected), 12)
+        self.assertEqual(len(expected), 8)
         self.assertFalse((self.destination / "runtara_agent_sftp.wasm").exists())
         self.assertTrue((self.source / "runtara_agent_sftp.wasm").exists())
 
@@ -50,16 +50,17 @@ class ComponentStagingTests(unittest.TestCase):
             module.stage(self.root, self.source, self.destination)
         self.assertFalse(self.destination.exists())
 
-    def test_the_runtime_modules_ship_with_their_metadata(self):
+    def test_the_runtime_module_ships_with_its_metadata(self):
         # A file without its .meta.json is not published into a release, and
-        # a server finds both runtime modules in the release it compiles from.
-        for name in ("runtara_lisp_component", "runtara_rt_plain"):
-            self.assertIn(name, module.component_names(self.root))
-            self.assertNotIn(f"{name}.wasm", module.TOOLS)
+        # a server finds the runtime module in the release it compiles from.
+        name = "runtara_lisp_component"
+        self.assertIn(name, module.component_names(self.root))
+        self.assertNotIn(f"{name}.wasm", module.TOOLS)
+        self.assertNotIn("runtara_rt_plain", module.component_names(self.root))
         module.stage(self.root, self.source, self.destination)
-        self.assertTrue((self.destination / "runtara_rt_plain.meta.json").is_file())
-        (self.source / "runtara_rt_plain.meta.json").unlink()
-        with self.assertRaisesRegex(ValueError, "Missing component artifacts: runtara_rt_plain.meta.json"):
+        self.assertTrue((self.destination / f"{name}.meta.json").is_file())
+        (self.source / f"{name}.meta.json").unlink()
+        with self.assertRaisesRegex(ValueError, f"Missing component artifacts: {name}.meta.json"):
             module.stage(self.root, self.source, self.root / "fresh")
 
     def test_the_compiler_ships_with_the_components(self):

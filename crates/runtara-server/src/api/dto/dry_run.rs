@@ -39,8 +39,9 @@ pub struct DryRunRequest {
     /// The run's `data`.
     #[serde(default)]
     pub data: Value,
-    /// Effect key → mock: a JSON value, `{"fn": "(fn [input] ...)"}`, or
-    /// `{"error": {"code", "message", "retryable"?}}`.
+    /// Effect key → mock: a fixed JSON value, or
+    /// `{"error": {"code", "message", "retryable"?}}`. A function mock
+    /// (`{"fn": …}`) is refused.
     #[serde(default)]
     #[schema(value_type = Object)]
     pub mocks: Map<String, Value>,
