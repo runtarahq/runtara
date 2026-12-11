@@ -729,6 +729,22 @@ From the research and the spike (December 2026), for reference.
 - **The spike** (`spikes/ai-agent-workflow/`, with `FINDINGS.md`) passes on
   the lisp-component harness, as described in Phase 2.
 
+## E2E run
+
+The AI-related e2e scripts were run against an isolated server built from
+this branch (throwaway Postgres and Valkey, local auth), and against one
+built from `origin/main` (#527) as a baseline:
+
+| Script | This branch | `origin/main` |
+| --- | --- | --- |
+| `test_mcp_agent.sh` | pass | pass |
+| `test_dsl_p1_fixes.py` | 6 pass; B1 fails | 6 pass; B1 fails |
+| `test_dsl_remaining_fixes.py` | 21/24 | 22/25 (its extra check, B6, is the removed form's) |
+
+The failures are the same on both: B1 (a `fn` in a signal's response
+schema), E149 (handler nesting), C10 and E3 (runtime variables). None is
+about AI; all predate this work.
+
 ## Follow-ups outside this repository
 
 - **runtara-frontend.** Its AI-agent step editor and the `AiAgent` canvas
