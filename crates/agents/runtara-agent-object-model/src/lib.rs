@@ -28,10 +28,6 @@ use std::collections::HashMap;
 // ============================================================================
 
 // ============================================================================
-// RawConnection (local mirror of crates/runtara-agents/src/connections.rs)
-// ============================================================================
-
-// ============================================================================
 
 fn require_connection_id(connection: Option<&RawConnection>) -> Result<&str, AgentError> {
     match connection {

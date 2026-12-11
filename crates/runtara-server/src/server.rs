@@ -1866,7 +1866,7 @@ async fn common_start(pool: &PgPool) -> Result<Common, Box<dyn std::error::Error
     // `<agent>.meta.json` sidecars at boot — the bundle-emit step generates
     // those from the macro derives, so any inconsistency surfaces at build
     // time. The boot-time `validate_agent_metadata_or_panic()` checked
-    // self-consistency of the compile-time aggregator in `runtara-agents`,
+    // self-consistency of the compile-time aggregator in `runtara-connections`,
     // which is now vestigial; the check is removed.
     println!("✓ Configured for tenant: {}", server_config.tenant_id);
     println!("✓ Direct workflow compiler: direct-only");

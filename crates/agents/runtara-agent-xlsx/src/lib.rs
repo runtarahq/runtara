@@ -20,24 +20,6 @@ use serde_json::Value;
 use std::io::Cursor;
 
 // ============================================================================
-// Local AgentError shim
-// ============================================================================
-//
-// The host crate's `runtara_agents::types::AgentError` pulls in `tracing` and
-// other host-only baggage. We only need the on-the-wire JSON shape that the
-// `#[capability]` macro expects (`Into<String>` returning
-// `{"code","message","category","severity",...}`), so we inline a minimal
-// version here. Mirrors the shim in `runtara-agent-mailgun`.
-
-// ============================================================================
-// RawConnection (local mirror of crates/runtara-agents/src/connections.rs)
-// ============================================================================
-//
-// The xlsx agent itself doesn't use connections (`supports_connections: false`),
-// but its input structs retain the optional `_connection` field for schema
-// compatibility. Keep this shape consistent with the other component agents.
-
-// ============================================================================
 // FileData / XlsxDataInput
 // ============================================================================
 //

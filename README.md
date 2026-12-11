@@ -210,7 +210,6 @@ workflows in `examples/workflows`.
 | `crates/runtara-component-host` | Loading and invoking WebAssembly components |
 | `crates/runtara-wit` | All WIT contracts |
 | `crates/agents/runtara-agent-*` | Workflow agents, one component crate each |
-| `crates/runtara-agents` | Host-side agent support (connection extractors) |
 | `crates/runtara-connections` | Connections, OAuth, sealed credentials, rate limiting |
 | `crates/runtara-object-store` | Schema-driven object storage |
 | `crates/runtara-tenant-scope` | Tenant scoping for database work |

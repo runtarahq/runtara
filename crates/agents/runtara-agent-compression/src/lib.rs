@@ -20,29 +20,6 @@ use strum::{Display, EnumString, VariantNames};
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 // ============================================================================
-// Local AgentError shim
-// ============================================================================
-//
-// The host crate's `runtara_agents::types::AgentError` pulls in `tracing` and
-// other host-only baggage. We only need the on-the-wire JSON shape that the
-// `#[capability]` macro expects (`Into<String>` returning
-// `{"code","message","category","severity",...}`), so we inline a minimal
-// version here. Mirrors the shim in `runtara-agent-mailgun` /
-// `runtara-agent-transform`.
-
-// ============================================================================
-// RawConnection (local mirror of crates/runtara-agents/src/connections.rs)
-// ============================================================================
-//
-// The host crate's `RawConnection` lives in `runtara-agents` and isn't a
-// wasm-compatible dependency. We mirror just the struct so the macro-derived
-// executor can deserialize what the wasm Guest::invoke wrapper injects into
-// the input JSON under the `_connection` key. Compression itself does not
-// require a connection (supports_connections=false), but we keep the shape
-// identical to the other migrated agents so the dispatcher contract stays
-// uniform — the native side simply ignores `_connection` for this module.
-
-// ============================================================================
 // Shared types
 // ============================================================================
 //

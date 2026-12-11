@@ -133,11 +133,10 @@ the grouped search, `get_capability` one schema.
   crate owns the instance protocol's HTTP surface in `core_runtime`: a test
   and debugging transport, served on loopback only when
   `RUNTARA_CORE_INSTANCE_API` is enabled. Workflows reach Core in-process.
-- Links `runtara-agents` for host connection support and the static metadata
-  registry. Workflow capabilities execute in standalone WASM components.
-- Pulls in `runtara-dsl`, `runtara-connections`,
-  `runtara-object-store`, `runtara-text-parser`, and `runtara-workflow-stdlib`
-  to expose their functionality over the HTTP API.
+- Pulls in `runtara-dsl`, `runtara-connections` (including connection
+  schemas and registry), and `runtara-object-store` to expose their
+  functionality over the HTTP API. Workflow capabilities execute in standalone
+  WASM components.
 - The main integration point is the external REST + MCP surface: `axum`
   handlers under `src/api/`, MCP transport under `src/mcp/`, and the generated
   OpenAPI document served by `server::start`.

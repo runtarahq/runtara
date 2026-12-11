@@ -101,7 +101,7 @@ pub struct ComponentDispatcherService {
     catalog: Arc<runtara_dsl::agent_meta::AgentCatalog>,
     /// The connection types loaded agents declare in their `meta.json`, as
     /// `(agent id, declaration)`, sorted by agent id. The server registers
-    /// them at boot (`runtara_agents::derived::register`).
+    /// them at boot (`runtara_connections::derived::register`).
     declared_connection_types: Vec<(
         String,
         runtara_dsl::derived_connection::DerivedConnectionType,
@@ -612,7 +612,7 @@ impl ComponentDispatcherService {
     }
 
     /// The connection types the loaded agents declare, as
-    /// `(agent id, declaration)`, for `runtara_agents::derived::register`.
+    /// `(agent id, declaration)`, for `runtara_connections::derived::register`.
     pub fn declared_connection_types(
         &self,
     ) -> &[(

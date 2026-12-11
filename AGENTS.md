@@ -59,10 +59,10 @@ scoped README files, examples.
   vendor's spec with `scripts/connector_gen` (its `README.md`). Register every
   crate under `crates/agents/` in `runtara-agent-bundle-emit` in the same
   change, or the server fails at boot.
-- A connection type is compiled into the host: its `ConnectionParams` struct
-  in `runtara-agents`' `extractors/connection_types.rs`, listed in
+- A connection type is compiled into `runtara-connections`: its `ConnectionParams` struct
+  in `extractors/connection_types.rs`, listed in
   `HTTP_INTEGRATION_IDS` (if HTTP-compatible) and `static_registry.rs`; its base URL and the headers
-  that are no secret in `runtara-connections`' `auth/provider_auth.rs`; each
+  that are no secret in `auth/provider_auth.rs`; each
   secret's one destination in `sealed::policy` (and `SEALABLE_TYPES`); and a
   default in `util/rate_limit_defaults.rs`, or, only where the vendor's
   limits are unknowable, an entry in `RATE_LIMIT_OPT_OUT`. Tests fail for a
@@ -79,9 +79,6 @@ scoped README files, examples.
   intake webhook triggers with declared verification, and
   `control/send-signal`. Do not add a platform's webhook route, verifier or
   reply adapter to the server.
-- `crates/runtara-agents` contains host-only support, including connection
-  extractors. Do not add a
-  normal workflow agent there.
 - `crates/runtara-connections` owns credential storage, OAuth, connection
   schemas, and rate limiting. A connection's secrets are stored and used
   sealed only (its `sealed` module, over
