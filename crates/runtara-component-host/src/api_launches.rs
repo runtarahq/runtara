@@ -272,6 +272,7 @@ impl ApiLaunches {
             attempt: None,
             launch_kind: "standalone".into(),
             debug: false,
+            dry_run: false,
             deadline_ms: None,
             api_version: runtara_workflow_api::api_version(),
             capability_id: None,
@@ -1374,10 +1375,12 @@ impl WorkflowApiBackend for Backend {
     async fn run_info(&self, binding: &Binding) -> Result<RunInfo, ApiError> {
         let slot = self.0.slot(binding).ok_or_else(not_serving)?;
         let mut info = slot.info.clone();
-        // Debug mode, and the instance of a run its host did not bind, are the
-        // run host's to say, asked when the guest asks.
+        // Debug mode, whether it is a dry run, and the instance of a run its
+        // host did not bind, are the run host's to say, asked when the guest
+        // asks.
         if let Some(runtime) = slot.runtime.upgrade() {
             info.debug = runtime.debug_mode_enabled().map_err(host_error)?;
+            info.dry_run = runtime.is_dry_run();
             if info.instance_id.is_empty() {
                 info.instance_id = runtime.instance_id().map_err(host_error)?;
             }
@@ -2377,6 +2380,7 @@ mod tests {
             attempt: None,
             launch_kind: "start".into(),
             debug: false,
+            dry_run: false,
             deadline_ms: None,
             api_version: runtara_workflow_api::api_version(),
             capability_id: None,

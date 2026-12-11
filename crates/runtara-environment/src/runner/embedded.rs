@@ -1927,12 +1927,11 @@ impl Runner for EmbeddedWasmRunner {
         };
 
         if let Some(setup) = test.dry_run {
-            let prepared = match self.executor.prepare_dry_run_from_bytes(bytes).await {
+            // The artifact a real run runs: its host says it is a dry run.
+            let prepared = match self.executor.prepare_from_bytes(bytes).await {
                 Ok(prepared) => prepared,
                 Err(error) => {
-                    return Some(Err(format!(
-                        "prepare dry-run workflow component: {error:#}"
-                    )));
+                    return Some(Err(format!("prepare the dry run's workflow: {error:#}")));
                 }
             };
             let host = Arc::new(runtara_component_host::dry_run::DryRunHost::new(

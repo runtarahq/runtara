@@ -70,6 +70,8 @@ interface run {
         /// `fresh`, `resume`, `recovery`, ...
         launch-kind: string,
         debug: bool,
+        /// A dry run: ask `dry-run-answer` before each agent call.
+        dry-run: bool,
         deadline-ms: option<u64>,
         api-version: string,
         /// Set only for an agent launched as a child run.
@@ -88,6 +90,10 @@ interface run {
     input: async func() -> result<list<u8>, api-error>;
     /// `POST /v1/run/outcome`, exactly once per launch.
     post-outcome: async func(outcome: outcome) -> result<_, api-error>;
+    /// `POST /v1/dry-run/answer`: in a dry run, the answer of one agent
+    /// call. Both are JSON: `{agentId, capabilityId, input, step}`, and
+    /// `{"output": ..}`, `{"error": ..}` or `{"real": true}`.
+    dry-run-answer: async func(call: list<u8>) -> result<list<u8>, api-error>;
 }
 
 /// `/v1/time`.

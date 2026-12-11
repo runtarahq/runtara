@@ -61,6 +61,7 @@ impl WorkflowApiBackend for FakeBackend {
             attempt: None,
             launch_kind: "fresh".into(),
             debug: false,
+            dry_run: false,
             deadline_ms: None,
             api_version: crate::api_version(),
             capability_id: None,

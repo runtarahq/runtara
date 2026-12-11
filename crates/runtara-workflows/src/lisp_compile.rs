@@ -249,7 +249,6 @@ fn compile_as_component(
         crate::lisp_component::ComponentSettings {
             track_events: options.track_events,
         },
-        None,
     )
     .map_err(|e| format!("compilation failed: {e}"))?;
     let build_dir = options.output_dir.join(format!(
@@ -294,7 +293,6 @@ fn compile_as_component(
             agents: &component.agents,
             workflow_agents: &component.workflow_agents,
             extra_component_dirs: &options.agents_dirs,
-            mocked: &component.mocked,
             suspends_at: &component.suspends_at,
             child_workflows: &[],
         })

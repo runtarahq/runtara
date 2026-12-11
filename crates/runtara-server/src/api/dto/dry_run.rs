@@ -47,9 +47,6 @@ pub struct DryRunRequest {
     /// What `wf/now` returns (epoch ms; default: now).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clock: Option<u64>,
-    /// The seed of `wf/rand` and friends (default 0).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub seed: Option<u64>,
     /// Effects no mock answers.
     #[serde(default)]
     pub unmocked: Unmocked,
@@ -100,8 +97,6 @@ pub struct DryRunResponse {
     pub warnings: Vec<String>,
     /// The clock the run used (what `wf/now` returned).
     pub clock: u64,
-    /// The seed it used.
-    pub seed: u64,
     pub compile_ms: f64,
     pub exec_ms: f64,
 }

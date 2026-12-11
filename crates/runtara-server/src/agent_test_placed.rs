@@ -140,7 +140,6 @@ pub async fn test(
         child_workflows: Vec::new(),
         agent_catalog: Some(catalog),
         agent_slug: None,
-        dry_run: None,
     };
     let options = runtara_workflows::DirectWorkflowCompileOptions {
         output_dir: output_dir.clone(),

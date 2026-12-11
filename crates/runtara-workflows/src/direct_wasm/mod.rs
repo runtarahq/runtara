@@ -23,9 +23,8 @@ pub use compile::{
 };
 pub use compile::{
     DIRECT_WORKFLOW_ARTIFACT_METADATA_FILENAME, DIRECT_WORKFLOW_ARTIFACT_METADATA_VERSION,
-    DRY_RUN_MOCK_WASM, DirectArtifactFileMetadata, DirectArtifactMetadata,
-    DirectChildWorkflowDependencyMetadata, DirectComponentDependencyMetadata,
-    DirectComponentSidecarMetadata, DryRunCompile, WorkflowAgentSafetyReport,
+    DirectArtifactFileMetadata, DirectArtifactMetadata, DirectChildWorkflowDependencyMetadata,
+    DirectComponentDependencyMetadata, DirectComponentSidecarMetadata, WorkflowAgentSafetyReport,
     WorkflowAgentSafetyViolation, check_agent_component_imports, set_composition_validated,
 };
 pub use component::{

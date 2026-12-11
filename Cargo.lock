@@ -5714,7 +5714,6 @@ dependencies = [
  "http",
  "http-body",
  "http-body-util",
- "rand_core 0.10.1",
  "reqwest 0.12.28",
  "runtara-agent-compression",
  "runtara-agent-crypto",
@@ -5832,14 +5831,6 @@ version = "0.0.0"
 dependencies = [
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "runtara-dry-run-mock"
-version = "0.0.0"
-dependencies = [
- "runtara-wit",
- "wit-bindgen 0.58.0",
 ]
 
 [[package]]
@@ -6080,7 +6071,6 @@ dependencies = [
  "hyper-util",
  "landlock",
  "libc",
- "rand_core 0.10.1",
  "runtara-workflow-api",
  "seccompiler",
  "serde",

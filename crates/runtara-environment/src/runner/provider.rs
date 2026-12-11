@@ -525,6 +525,7 @@ async fn run_placed(placement: Placement, mut slot: SlotPermit) -> InvokeRunResu
         }
         .into(),
         debug: false,
+        dry_run: false,
         deadline_ms: None,
         api_version: runtara_workflow_api::api_version(),
         capability_id: None,
@@ -1144,8 +1145,7 @@ async fn place_dry_run(
     let mut rounds = crate::runner::DryRunRounds::new(Arc::clone(&host));
     let mut binding = first_binding;
     loop {
-        let mut spec = spec.clone();
-        spec["dry_run"] = json!({ "seed": runtime.random_seed().unwrap_or_default() });
+        let spec = spec.clone();
         launches.begin_test(
             binding.clone(),
             input.clone(),

@@ -664,7 +664,6 @@ async fn a_lisp_repl_workflow_runs_on_the_executor() {
             child_workflows: Vec::new(),
             agent_catalog: Some(Arc::new(catalog)),
             agent_slug: None,
-            dry_run: None,
         },
         runtara_workflows::DirectWorkflowCompileOptions {
             output_dir: temp.path().join("repl"),
@@ -729,16 +728,15 @@ async fn a_lisp_repl_workflow_runs_on_the_executor() {
 
 // ---- A dry run placed on an executor ----
 
-/// A dry run on the executor runner: its mock agent's calls are answered by
-/// the server's dry-run host over the run's workflow API (the mocks never
-/// reach `runtara-run`), its delay ends at once by placing it again on a
-/// moved clock, and the same clock and seed give the same run.
+/// A dry run on the executor runner: the artifact a real run runs, its agent
+/// calls answered by the server's dry-run host over the run's workflow API
+/// (the mocks never reach `runtara-run`), its delay ended at once by placing
+/// it again on a moved clock. The same clock gives the same times; its
+/// randomness is real.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_dry_run_is_answered_from_its_mocks_on_the_executor() {
     use runtara_environment::runner::{DryRunSetup, TestElsewhere, TestedElsewhere, UnmockedMode};
-    use runtara_workflows::compile_request::{
-        DryRunCompile, LispCompilationInput, compile_lisp_workflow_direct,
-    };
+    use runtara_workflows::compile_request::{LispCompilationInput, compile_lisp_workflow_direct};
 
     let deployment = deployment().await;
     let catalog =
@@ -765,7 +763,6 @@ async fn a_dry_run_is_answered_from_its_mocks_on_the_executor() {
             child_workflows: Vec::new(),
             agent_catalog: Some(Arc::new(catalog)),
             agent_slug: None,
-            dry_run: Some(DryRunCompile::default()),
         },
         runtara_workflows::DirectWorkflowCompileOptions {
             output_dir: temp.path().join("dry"),
@@ -774,7 +771,7 @@ async fn a_dry_run_is_answered_from_its_mocks_on_the_executor() {
             source_checksum: None,
         },
     )
-    .expect("the dry-run build compiles");
+    .expect("the workflow compiles");
     let artifact = deployment
         .artifacts
         .put(&std::fs::read(&built.binary_path).unwrap())
@@ -800,7 +797,6 @@ async fn a_dry_run_is_answered_from_its_mocks_on_the_executor() {
                         .cloned()
                         .unwrap(),
                     clock_ms: 1_700_000_000_000,
-                    seed: 9,
                     unmocked: UnmockedMode::Error,
                     capabilities: Default::default(),
                     child_workflows: Default::default(),
@@ -835,7 +831,12 @@ async fn a_dry_run_is_answered_from_its_mocks_on_the_executor() {
     );
     assert!(trace.iter().any(|entry| entry.kind == "delay"), "{trace:?}");
     let (again, _) = dry_run().await;
-    assert_eq!(again, output, "the same clock and seed give the same run");
+    assert_eq!(
+        (&again["hash"], &again["t"], &again["later"]),
+        (&output["hash"], &output["t"], &output["later"]),
+        "the same clock gives the same times"
+    );
+    assert_ne!(again["id"], output["id"], "randomness is real");
     assert!(
         deployment
             .persistence

@@ -1,8 +1,9 @@
 // Copyright (C) 2026 SyncMyOrders Sp. z o.o.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Dry runs on the embedded runner: Lisp workflows compiled as deploy compiles
-//! them, with the mock agent in place of every agent not kept real, run
-//! through `Runner::test_elsewhere` with a `DryRunSetup`.
+//! them, the artifact a real run runs, run through `Runner::test_elsewhere`
+//! with a `DryRunSetup`. The run's host says it is a dry run, and answers each
+//! agent call from its mocks.
 //!
 //! Needs the built components (`scripts/build-agent-components.sh`):
 //! `RUNTARA_AGENT_COMPONENTS_DIR`, else `target/wasm32-wasip2/release`. No
@@ -19,9 +20,7 @@ use runtara_environment::runner::{
     DryRunCapability, DryRunSetup, DryRunTraceEntry, EmbeddedWasmRunner, Runner, TestElsewhere,
     TestedElsewhere, UnmockedMode, WorkflowRunnerConfig,
 };
-use runtara_workflows::compile_request::{
-    DryRunCompile, LispCompilationInput, compile_lisp_workflow_direct,
-};
+use runtara_workflows::compile_request::{LispCompilationInput, compile_lisp_workflow_direct};
 use serde_json::{Value, json};
 
 fn components_dir() -> PathBuf {
@@ -61,31 +60,16 @@ fn harness() -> Harness {
 }
 
 impl Harness {
-    /// Compile `source` for a dry run keeping `real` agents real
-    /// (`docs/lisp-module.md`), and store it. A mock is keyed by the id of the
-    /// step it answers: for a call bound by a `let` or given an `:id`, the
-    /// name it is bound to, or that id.
-    async fn build(&self, source: &str, real: &[&str]) -> runtara_artifact_store::Digest {
-        let dry_run = DryRunCompile {
-            real_agents: real.iter().map(|agent| agent.to_string()).collect(),
-        };
-        let built = self
-            .compile(source, Some(dry_run))
-            .expect("the dry-run build compiles");
+    /// Compile `source` as deploy compiles it, and store it: a dry run runs
+    /// the artifact a real run runs. A mock is keyed by the id of the step it
+    /// answers: for a call bound by a `let` or given an `:id`, the name it is
+    /// bound to, or that id.
+    async fn build(&self, source: &str) -> runtara_artifact_store::Digest {
+        let built = self.compile(source).expect("the workflow compiles");
         self.store(&built).await
     }
 
-    /// Compile `source` as deploy compiles it, and store it.
-    async fn build_for_a_run(&self, source: &str) -> runtara_artifact_store::Digest {
-        let built = self.compile(source, None).expect("the workflow compiles");
-        self.store(&built).await
-    }
-
-    fn compile(
-        &self,
-        source: &str,
-        dry_run: Option<DryRunCompile>,
-    ) -> std::io::Result<runtara_workflows::NativeCompilationResult> {
+    fn compile(&self, source: &str) -> std::io::Result<runtara_workflows::NativeCompilationResult> {
         let components = components_dir();
         let catalog = runtara_dsl::agent_meta::AgentCatalog::from_meta_dir(&components)
             .expect("the built agents' catalog");
@@ -103,7 +87,6 @@ impl Harness {
                 child_workflows: Vec::new(),
                 agent_catalog: Some(Arc::new(catalog)),
                 agent_slug: None,
-                dry_run,
             },
             runtara_workflows::DirectWorkflowCompileOptions {
                 output_dir: output,
@@ -152,7 +135,6 @@ fn setup(mocks: Value) -> DryRunSetup {
     DryRunSetup {
         mocks: mocks.as_object().cloned().unwrap_or_default(),
         clock_ms: 1_700_000_000_000,
-        seed: 42,
         unmocked: UnmockedMode::Error,
         capabilities: BTreeMap::new(),
         child_workflows: BTreeMap::new(),
@@ -188,7 +170,7 @@ const HASH_ONE: &str = r#"(ns dry.value
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_value_mock_answers_the_agent_call() {
     let h = harness();
-    let artifact = h.build(HASH_ONE, &[]).await;
+    let artifact = h.build(HASH_ONE).await;
     let tested = h
         .run(
             artifact,
@@ -216,7 +198,7 @@ async fn a_value_mock_answers_the_agent_call() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_workflow_compiled_as_deploy_compiles_it_runs_on_the_embedded_runner() {
     let h = harness();
-    let artifact = h.build_for_a_run(HASH_ONE).await;
+    let artifact = h.build(HASH_ONE).await;
     let tested = h.run(artifact, json!({"text": "abc"}), None).await.unwrap();
     let (output, trace) = completed(tested);
     assert_eq!(
@@ -224,15 +206,6 @@ async fn a_workflow_compiled_as_deploy_compiles_it_runs_on_the_embedded_runner()
         "{output}"
     );
     assert!(trace.is_empty(), "{trace:?}");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_dry_run_build_does_not_run_as_a_normal_call() {
-    let h = harness();
-    let artifact = h.build(HASH_ONE, &[]).await;
-    let refused = h.run(artifact, json!({"text": "abc"}), None).await;
-    let error = refused.expect_err("only a dry run links the mocks");
-    assert!(error.contains("dry-run"), "{error}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -247,9 +220,7 @@ async fn a_function_mock_answers_each_split_item() {
 (defn run [data]
   (let [hashes ^{:parallelism 4} (mapv (fn [item] (let [h (crypto/hash {:data item :algorithm "md5"})]
                      (:hash h))) (:items data))]
-    {:hashes hashes}))"#,
-            &[],
-        )
+    {:hashes hashes}))"#)
         .await;
     let tested = h
         .run(
@@ -290,7 +261,6 @@ async fn an_error_mock_is_caught_by_wf_try() {
       (let [digest (crypto/hash {:data "x" :algorithm "sha256"})]
         {:ok (:hash digest)}))
     (fn [err] {:caught (:code err) :message (:message err)})))"#,
-            &[],
         )
         .await;
     let tested = h
@@ -314,7 +284,7 @@ async fn an_error_mock_is_caught_by_wf_try() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_unmocked_effect_fails_the_run_by_default() {
     let h = harness();
-    let artifact = h.build(HASH_ONE, &[]).await;
+    let artifact = h.build(HASH_ONE).await;
     let tested = h
         .run(artifact, json!({"text": "abc"}), Some(setup(json!({}))))
         .await
@@ -329,7 +299,7 @@ async fn an_unmocked_effect_fails_the_run_by_default() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_unmocked_effect_is_synthesized_when_asked() {
     let h = harness();
-    let artifact = h.build(HASH_ONE, &[]).await;
+    let artifact = h.build(HASH_ONE).await;
     let mut setup = setup(json!({}));
     setup.unmocked = UnmockedMode::Synthesize;
     setup.capabilities.insert(
@@ -356,9 +326,16 @@ async fn an_unmocked_effect_is_synthesized_when_asked() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_agent_kept_real_runs_for_real() {
     let h = harness();
-    let artifact = h.build(HASH_ONE, &["crypto"]).await;
+    let artifact = h.build(HASH_ONE).await;
     let mut setup = setup(json!({}));
     setup.unmocked = UnmockedMode::Real;
+    setup.capabilities.insert(
+        "crypto/hash".into(),
+        DryRunCapability {
+            has_side_effects: false,
+            ..Default::default()
+        },
+    );
     let tested = h
         .run(artifact, json!({"text": "abc"}), Some(setup))
         .await
@@ -368,13 +345,17 @@ async fn an_agent_kept_real_runs_for_real() {
         output["hash"], "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
         "the real agent hashed it: {output}"
     );
-    assert!(trace.is_empty(), "a real call is not mocked: {trace:?}");
+    assert_eq!(trace.len(), 1, "{trace:?}");
+    assert_eq!(
+        (trace[0].key.as_str(), trace[0].mocked.as_str()),
+        ("digest", "real")
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_input_that_breaks_its_schema_is_reported_not_failed() {
     let h = harness();
-    let artifact = h.build(HASH_ONE, &[]).await;
+    let artifact = h.build(HASH_ONE).await;
     let mut setup = setup(json!({"digest": {"hash": 7}}));
     setup.capabilities.insert(
         "crypto/hash".into(),
@@ -415,30 +396,26 @@ const JOURNAL: &str = r#"(ns dry.journal
         x (wf/rand)]
     {:t t :die die :id id :x x}))"#;
 
+/// A dry run reads the virtual clock it is given, and draws real randomness,
+/// as a real run of the artifact does.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_same_clock_and_seed_give_the_same_run() {
+async fn a_dry_run_reads_its_clock_and_draws_real_randomness() {
     let h = harness();
-    let artifact = h.build(JOURNAL, &[]).await;
+    let artifact = h.build(JOURNAL).await;
     let (first, first_trace) = completed(
         h.run(artifact.clone(), json!({}), Some(setup(json!({}))))
             .await
             .unwrap(),
     );
-    let (second, second_trace) = completed(
-        h.run(artifact.clone(), json!({}), Some(setup(json!({}))))
+    let (second, _) = completed(
+        h.run(artifact, json!({}), Some(setup(json!({}))))
             .await
             .unwrap(),
     );
-    assert_eq!(first, second, "same clock and seed, same values");
-    assert_eq!(first_trace, second_trace);
     assert_eq!(first["t"], 1_700_000_000_000_u64, "{first}");
+    assert_eq!(second["t"], first["t"]);
+    assert_ne!(second["id"], first["id"], "randomness is real");
     assert!(first_trace.iter().any(|entry| entry.kind == "journal"));
-
-    let mut other = setup(json!({}));
-    other.seed = 43;
-    let (third, _) = completed(h.run(artifact, json!({}), Some(other)).await.unwrap());
-    assert_eq!(third["t"], first["t"]);
-    assert_ne!(third["id"], first["id"], "another seed draws otherwise");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -454,7 +431,6 @@ async fn a_signal_takes_its_mock_as_the_response() {
                    {:timeout-ms 86400000
                     :response-schema {:approved {:type :boolean :required true}}})]
     {:approved (:approved decision)}))"#,
-            &[],
         )
         .await;
     let tested = h
@@ -491,7 +467,6 @@ async fn a_signal_mocked_to_time_out_gives_its_on_timeout_value() {
                     :response-schema {:approved {:type :boolean :required true}}
                     :on-timeout {:approved true :auto true}})]
     decision))"#,
-            &[],
         )
         .await;
     let tested = h
@@ -525,7 +500,6 @@ async fn a_signal_mocked_with_another_error_is_refused() {
 (defn run [data]
   (let [decision (wf/wait-for-signal {:timeout-ms 86400000})]
     decision))"#,
-            &[],
         )
         .await;
     let tested = h
@@ -560,7 +534,6 @@ async fn a_wait_for_instances_settles_from_its_mock() {
   (let [settled (wf/wait-for-instances (:ids data) {:mode :all})]
     {:resolution (:resolution settled)
      :outputs (mapv (fn [f] (:output f)) (:finished settled))}))"#,
-            &[],
         )
         .await;
     let ids = json!(["child-a", "child-b"]);
@@ -613,7 +586,6 @@ async fn a_delay_completes_at_once() {
         _ (wf/delay 3600000 {:id "pause"})
         after (wf/now)]
     {:before before :after after}))"#,
-            &[],
         )
         .await;
     let started = Instant::now();

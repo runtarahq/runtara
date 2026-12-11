@@ -381,20 +381,6 @@ pub struct RunSpec {
     pub lifetime_seconds: u64,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
-    /// Set for a dry run: the guest's process links
-    /// `runtara:dry-run/mocks` (answered over the run's workflow API, so the
-    /// mocks never come here) and seeds its randomness. A run without it
-    /// cannot link a dry-run artifact.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dry_run: Option<DryRun>,
-}
-
-/// What a dry run's process is told of it.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DryRun {
-    /// The seed its `wasi:random` draws from.
-    pub seed: u64,
 }
 
 /// Which launch a run is.

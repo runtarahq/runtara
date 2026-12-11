@@ -67,8 +67,6 @@ pub struct DryRunParams {
     pub mocks: Option<Value>,
     #[schemars(description = "What wf/now returns, epoch ms (default: now, reported back)")]
     pub clock: Option<u64>,
-    #[schemars(description = "Seed for wf/rand, wf/rand-int, wf/random-uuid (default 0)")]
-    pub seed: Option<u64>,
     #[schemars(
         description = "Effects no mock answers: 'error' (default, fails there), 'synthesize' (example output, with a warning), or 'real' (runs capabilities without side effects for real; refused for any with side effects)"
     )]
@@ -96,7 +94,6 @@ pub async fn dry_run(
         "version": params.version,
         "source": params.source,
         "clock": params.clock,
-        "seed": params.seed,
         "unmocked": params.unmocked.unwrap_or_else(|| "error".to_string()),
         "timeoutSecs": params.timeout_secs,
     });

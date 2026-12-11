@@ -98,9 +98,6 @@ impl ComponentSettings {
         header: &Header,
     ) -> Option<String> {
         let mut carried = serde_json::Map::new();
-        if self.track_events {
-            carried.insert("trackEvents".into(), true.into());
-        }
         if !suspending.is_empty() {
             carried.insert("suspending".into(), suspending.into());
         }
@@ -189,8 +186,6 @@ pub struct CompiledLispComponent {
     /// The workflows published as agents the workflow calls, by agent id:
     /// each call runs one as a child run, and none is composed in.
     pub workflow_agents: Vec<String>,
-    /// For a dry run, those of [`Self::agents`] the mock agent stands for.
-    pub mocked: std::collections::BTreeSet<String>,
 }
 
 /// Compile `source` against Runtara's runtime module for a component.
@@ -201,12 +196,8 @@ pub struct CompiledLispComponent {
 /// The module exports the workflow's entry, and imports `runtara:api` and the
 /// `invoke` of each agent it calls:
 /// [`crate::direct_wasm::compose_lisp_component`] makes the artifact of it.
-///
-/// With `dry_run` the module is built for a dry run: its steps are reported
-/// as events, the calls of parallel bodies are made in order, and every
-/// agent it calls but those kept real is to be composed as the mock agent
-/// ([`CompiledLispComponent::mocked`]), a workflow published as an agent
-/// among them.
+/// A dry run runs this artifact too: the runtime module asks the run's host
+/// for each agent call's answer.
 pub fn compile_lisp_component_module(
     source: &str,
     children: &HashMap<String, String>,
@@ -214,11 +205,7 @@ pub fn compile_lisp_component_module(
     component_ids: &HashMap<String, String>,
     runtime_module: &[u8],
     settings: ComponentSettings,
-    dry_run: Option<&crate::direct_wasm::DryRunCompile>,
 ) -> Result<CompiledLispComponent, String> {
-    let settings = ComponentSettings {
-        track_events: settings.track_events || dry_run.is_some(),
-    };
     // An agent's `invoke` is imported lowered asynchronously: the runtime
     // module starts a call and waits on those it started together.
     let component_of = |agent: &str| {
@@ -227,16 +214,12 @@ pub fn compile_lisp_component_module(
             .cloned()
             .unwrap_or_else(|| agent.to_string())
     };
-    let declarations = component_effect_declarations(
-        catalog,
-        &|agent| {
-            ImportName::new(
-                &agent_interface(&component_of(agent)),
-                "[async-lower]invoke",
-            )
-        },
-        dry_run.is_some(),
-    );
+    let declarations = component_effect_declarations(catalog, &|agent| {
+        ImportName::new(
+            &agent_interface(&component_of(agent)),
+            "[async-lower]invoke",
+        )
+    });
     let forms = crate::lisp_forms::RuntaraForms {
         catalog,
         effects: &declarations,
@@ -280,7 +263,6 @@ pub fn compile_lisp_component_module(
         }
         if let Some(binding) = catalog
             .capability(agent, capability)
-            .filter(|_| dry_run.is_none())
             .and_then(child_run_binding)
         {
             child_runs.insert(call.effect.to_string(), binding);
@@ -373,36 +355,6 @@ pub fn compile_lisp_component_module(
     suspends_at.sort();
     suspends_at.dedup();
 
-    // A dry run keeps real the agents it is told to, and a workflow published
-    // as an agent is none of them: it would run as a child run, and a dry run
-    // starts none.
-    let mut mocked = std::collections::BTreeSet::new();
-    if let Some(dry_run) = dry_run {
-        let published = |agent: &String| {
-            catalog.agents().iter().any(|info| {
-                component_of(&info.id) == *agent
-                    && info
-                        .capabilities
-                        .iter()
-                        .any(|capability| capability.workflow_run.is_some())
-            })
-        };
-        if let Some(agent) = agents
-            .iter()
-            .find(|agent| dry_run.real_agents.contains(*agent) && published(agent))
-        {
-            return Err(format!(
-                "a dry run cannot keep `{agent}` real: it is a workflow published as an agent, \
-                 which runs as a child run, and a dry run starts no run. Give its call a mock"
-            ));
-        }
-        mocked = agents
-            .iter()
-            .filter(|agent| !dry_run.real_agents.contains(*agent))
-            .cloned()
-            .collect();
-    }
-
     let description = compiled.description.to_json();
     Ok(CompiledLispComponent {
         compiled: CompiledLispModule {
@@ -413,7 +365,6 @@ pub fn compile_lisp_component_module(
         agents,
         suspends_at,
         workflow_agents,
-        mocked,
     })
 }
 

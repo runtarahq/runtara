@@ -480,18 +480,17 @@ pub struct TestElsewhere {
     pub initial_state: Option<serde_json::Map<String, serde_json::Value>>,
     /// Whether to capture `debug_start` / `debug_end` custom events from the guest.
     pub track_events: bool,
-    /// Run it as a dry run ([`DryRunSetup`]): `artifact` must be a dry-run
-    /// build (`LispCompilationInput::dry_run`), whose mock agents only a dry
-    /// run links. Its agent calls, signals and actions are answered from the
-    /// mocks, its waits end at once on a virtual clock, its random draws come
-    /// from the seed, and it is invoked again after each park until it
+    /// Run it as a dry run ([`DryRunSetup`]): `artifact` is the artifact a
+    /// real run runs, and its host says it is a dry run. Its agent calls,
+    /// signals and actions are answered from the mocks, its waits end at once
+    /// on a virtual clock, and it is invoked again after each park until it
     /// completes or fails. `None` for an ordinary test or REPL eval.
     pub dry_run: Option<DryRunSetup>,
 }
 
 /// One capability's schemas and side-effect flag, for a dry run.
 pub use runtara_component_host::dry_run::DryRunCapability;
-/// One dry run: its mocks, clock, seed and what it knows of capabilities.
+/// One dry run: its mocks, clock and what it knows of capabilities.
 pub use runtara_component_host::dry_run::DryRunSetup;
 /// One effect a dry run answered or passed.
 pub use runtara_component_host::dry_run::DryRunTraceEntry;

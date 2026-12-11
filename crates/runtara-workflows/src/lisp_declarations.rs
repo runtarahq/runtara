@@ -141,24 +141,16 @@ pub fn effect_declarations(catalog: &AgentCatalog, overlap: bool) -> EffectDecla
 /// call of it goes to `runtara_effect.child-run`, which the runtime module
 /// answers by running the published workflow as a child run, and is handed
 /// nothing. Such a call may suspend the run.
-///
-/// For a dry run (`dry_run`) no call is started ahead of its turn, so the
-/// calls of parallel bodies are made in order: a dry run answers a call by
-/// the step that started last. And a workflow published as an agent is
-/// called as any agent is, since a dry run starts no run: the mock agent
-/// stands for it.
 pub fn component_effect_declarations(
     catalog: &AgentCatalog,
     invoke_of: &dyn Fn(&str) -> ImportName,
-    dry_run: bool,
 ) -> EffectDeclarations {
     declarations(
         catalog,
         &|effect, agent| {
-            let child_run = !dry_run
-                && catalog
-                    .capability(effect.namespace(), effect.member())
-                    .is_some_and(|capability| capability.workflow_run.is_some());
+            let child_run = catalog
+                .capability(effect.namespace(), effect.member())
+                .is_some_and(|capability| capability.workflow_run.is_some());
             let function = if child_run {
                 CHILD_RUN_CALL
             } else {
@@ -166,8 +158,7 @@ pub fn component_effect_declarations(
             };
             EffectImports {
                 call: ImportName::new(EFFECT_MODULE, function),
-                start: (!dry_run)
-                    .then(|| ImportName::new(EFFECT_MODULE, &format!("{function}!start"))),
+                start: Some(ImportName::new(EFFECT_MODULE, &format!("{function}!start"))),
                 handed: (!child_run).then(|| HandedImport {
                     import: invoke_of(agent),
                     params: vec![CoreType::I32; 5],
@@ -175,7 +166,7 @@ pub fn component_effect_declarations(
                 }),
             }
         },
-        !dry_run,
+        true,
     )
 }
 

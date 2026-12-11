@@ -75,9 +75,7 @@ pub fn compile(engine: &Engine, wasm: &[u8]) -> Result<Vec<u8>, String> {
     if run_export(engine, &component).is_none() {
         return Err("the component does not export wasi:cli/run".to_owned());
     }
-    // A dry run's artifact imports its mocks: it is compiled here as any
-    // other, and links only in a run whose spec names a dry run.
-    linker(engine, true)
+    linker(engine)
         .and_then(|linker| linker.instantiate_pre(&component))
         .map_err(|error| format!("the component cannot be linked: {error:#}"))?;
     component.serialize().map_err(|error| format!("{error:#}"))
@@ -93,9 +91,6 @@ pub struct Limits {
     /// How long the guest may run.
     pub lifetime: Duration,
     pub env: BTreeMap<String, String>,
-    /// A dry run's seed: the run links `runtara:dry-run/mocks` and draws its
-    /// randomness from it. `None` for every other run.
-    pub dry_run_seed: Option<u64>,
 }
 
 /// How the guest's `run` ended. What the run's outcome is, the guest posted
@@ -301,12 +296,6 @@ impl WasiHttpView for State {
 }
 
 impl State {
-    /// The API socket, for a host import that calls the workflow API itself
-    /// (a dry run's mocks).
-    pub(crate) fn api_socket(&self) -> SendRequest<Full<Bytes>> {
-        self.api.socket.clone()
-    }
-
     /// `wasi:http@0.2`. A guest that runs by [`RUN_EXPORT`] is given
     /// `wasi:http@0.3` to the workflow API origin and this is denied to it.
     /// A WASI 0.2 command has only this one, so it is what reaches the same
@@ -326,7 +315,7 @@ impl State {
     }
 }
 
-fn linker(engine: &Engine, dry_run: bool) -> wasmtime::Result<Linker<State>> {
+fn linker(engine: &Engine) -> wasmtime::Result<Linker<State>> {
     let mut linker = Linker::<State>::new(engine);
     wasmtime_wasi::p2::add_to_linker_async(&mut linker)?;
     {
@@ -344,9 +333,6 @@ fn linker(engine: &Engine, dry_run: bool) -> wasmtime::Result<Linker<State>> {
     }
     wasmtime_wasi::p3::add_to_linker(&mut linker)?;
     wasmtime_wasi_http::p3::add_to_linker(&mut linker)?;
-    if dry_run {
-        crate::dry_run::add_mocks(&mut linker)?;
-    }
     Ok(linker)
 }
 
@@ -380,7 +366,7 @@ pub async unsafe fn run(
         Ok(component) => component,
         Err(error) => return Ended::Trapped(reason(error)),
     };
-    let linker = match linker(engine, limits.dry_run_seed.is_some()) {
+    let linker = match linker(engine) {
         Ok(linker) => linker,
         Err(error) => return Ended::Trapped(reason(error)),
     };
@@ -394,9 +380,6 @@ pub async unsafe fn run(
         .stderr(std::io::stderr());
     for (name, value) in &limits.env {
         wasi.env(name, value);
-    }
-    if let Some(seed) = limits.dry_run_seed {
-        crate::dry_run::seed(&mut wasi, seed);
     }
     let state = State {
         wasi: wasi.build(),

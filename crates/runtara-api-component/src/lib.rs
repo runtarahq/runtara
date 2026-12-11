@@ -176,6 +176,7 @@ mod api {
                 attempt: info.attempt,
                 launch_kind: info.launch_kind,
                 debug: info.debug,
+                dry_run: info.dry_run,
                 deadline_ms: info.deadline_ms,
                 api_version: info.api_version,
                 capability_id: info.capability_id,
@@ -184,6 +185,10 @@ mod api {
 
         async fn input() -> Result<Vec<u8>, ApiError> {
             sdk::input().await.map_err(api_error)
+        }
+
+        async fn dry_run_answer(call: Vec<u8>) -> Result<Vec<u8>, ApiError> {
+            sdk::dry_run_answer(call).await.map_err(api_error)
         }
 
         async fn post_outcome(outcome: run::Outcome) -> Result<(), ApiError> {

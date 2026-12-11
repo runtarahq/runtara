@@ -396,9 +396,14 @@ pub trait RuntimeHost: Send + Sync {
         None
     }
 
-    /// Answer one agent call of a dry run's mock agent
-    /// ([`crate::dry_run::DryRunHost`]). Every other run refuses: its
-    /// artifact has no mock agent, and a guest that asks is not a dry run.
+    /// Whether the run is a dry run ([`crate::dry_run::DryRunHost`]): its
+    /// runtime then asks [`Self::dry_run_answer`] before each agent call.
+    fn is_dry_run(&self) -> bool {
+        false
+    }
+
+    /// Answer one agent call of a dry run ([`crate::dry_run::DryRunHost`]).
+    /// Every other run refuses: a guest that asks is not a dry run.
     async fn dry_run_answer(
         &self,
         request: runtara_workflow_api::dry_run::AnswerRequest,
@@ -412,12 +417,6 @@ pub trait RuntimeHost: Send + Sync {
     fn virtual_sleep(&self, ms: u64) -> bool {
         let _ = ms;
         false
-    }
-
-    /// The seed of the run's `wasi:random`, when it draws from a seeded
-    /// generator instead of the host's entropy (a dry run).
-    fn random_seed(&self) -> Option<u64> {
-        None
     }
 }
 
