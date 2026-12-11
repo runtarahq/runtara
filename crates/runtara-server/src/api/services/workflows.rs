@@ -76,11 +76,26 @@ struct SavedLisp {
     checksum: String,
 }
 
+/// What validates a closure for a [`WorkflowService`] with no engine: the
+/// root workflow's id, the closure and the agents there are.
+pub type ClosureValidator = dyn Fn(
+        &str,
+        &runtara_workflows::LispClosureValidationInput,
+        &AgentCatalog,
+    ) -> runtara_workflows::ClosureValidationReport
+    + Send
+    + Sync;
+
 pub struct WorkflowService {
     repository: Arc<WorkflowRepository>,
     /// Asked which connections a tenant has, and to take down the webhooks
     /// of a deleted workflow's triggers. `None` for work that asks neither.
     engine: Option<Arc<dyn Engine>>,
+    /// Validates a workflow's closure when there is no engine to: a caller
+    /// that supplies one ([`Self::validating_with`]). The server's own
+    /// services validate on the engine, which places the validator on a
+    /// runner; without either, a save is refused as not validated.
+    validator: Option<Arc<ClosureValidator>>,
     /// Snapshot of every agent the runtime can route to. Validators read
     /// this instead of the statically-linked `runtara_agents::registry`,
     /// so the service-side view matches what the dispatcher loaded.
@@ -224,6 +239,7 @@ impl WorkflowService {
         Self {
             repository,
             engine: Some(engine),
+            validator: None,
             agent_catalog,
         }
     }
@@ -237,8 +253,16 @@ impl WorkflowService {
         Self {
             repository,
             engine: None,
+            validator: None,
             agent_catalog,
         }
+    }
+
+    /// A service with no engine that validates closures with `validator`
+    /// (tests, which have no runner to place the validator on).
+    pub fn validating_with(mut self, validator: Arc<ClosureValidator>) -> Self {
+        self.validator = Some(validator);
+        self
     }
 
     /// Has the engine forget what a version was compiled to, after its
@@ -758,13 +782,13 @@ impl WorkflowService {
             Some(engine) => engine
                 .validate_closure(tenant_id, workflow_id, lisp_input)
                 .await
-                .unwrap_or_else(crate::validation_sandbox::unavailable),
-            None => crate::validation_sandbox::validate_lisp_workflow_closure(
-                workflow_id,
-                lisp_source,
-                &effective_catalog,
-                &closure_children,
-            ),
+                .unwrap_or_else(crate::validation_placed::unavailable),
+            None => match &self.validator {
+                Some(validator) => validator(workflow_id, &lisp_input, &effective_catalog),
+                None => crate::validation_placed::unavailable(
+                    "no engine to validate the workflow on".to_owned(),
+                ),
+            },
         };
 
         let source_of = |origin: Option<(&str, i32)>| -> &str {

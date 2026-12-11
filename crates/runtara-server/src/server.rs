@@ -2000,8 +2000,8 @@ async fn serve_public(
 
     // The public API server stops accepting as soon as SIGTERM flips
     // `shutdown_signal` (no new external intake). Running guests don't call
-    // this listener: agent calls are in-process host imports and the embedded
-    // core stays up until the drain below finishes.
+    // this listener: they reach the workflow API over the run channel, and
+    // the embedded core stays up until the drain below finishes.
     let public_shutdown = shutdown_signal;
     // A served tenant's path segment is stripped before routing (see
     // `middleware::tenant_path`), so it wraps the finished router. The tenant
@@ -2030,8 +2030,10 @@ async fn serve_public(
 /// How a host composes the server beyond its environment configuration.
 #[derive(Default, Clone)]
 pub struct ServerOptions {
-    /// Builds the workflow runner; `None` runs workflows on the embedded
-    /// in-process engine.
+    /// Builds the workflow runner; `None` is the executors that register
+    /// over the run channel (`RUNTARA_EXECUTOR_TLS_DIR`,
+    /// `RUNTARA_RUN_CHANNEL_ENDPOINT`, ...), without which the server does
+    /// not start. No workflow runs in the server's process either way.
     pub runner_factory: Option<runtara_environment::runner::RunnerFactory>,
     /// Where workflow artifacts are kept; `None` keeps them as files under
     /// `<DATA_DIR>/artifacts`.
@@ -2427,7 +2429,8 @@ async fn start_as_api(pool: PgPool) -> Result<(), Box<dyn std::error::Error>> {
         );
         std::process::exit(1);
     };
-    let described = match runtara_component_host::dispatcher::metadata_from_dir(&components_dir) {
+    let described = match runtara_component_host::agent_metadata::metadata_from_dir(&components_dir)
+    {
         Ok(described) if !described.catalog.agents().is_empty() => described,
         Ok(_) => {
             eprintln!(
@@ -2593,34 +2596,42 @@ async fn start_as_platform(
         );
         std::process::exit(1);
     }
-    // `RUNTARA_RUNNER=executor`: workflows run on an executor, none in this
-    // process, unless the host supplied a runner of its own. A setting that
-    // cannot be honoured stops the server here: it never falls back to
-    // running workflows in process.
-    let runs_on_executors = options.runner_factory.is_none() && {
-        options.runner_factory = runtara_runner_executor::from_env().await?;
-        options.runner_factory.is_some()
-    };
-    // Where workflows are compiled. With executors, on one: the compiler is
-    // placed as a guest there, and this process does not load it
-    // (docs/compiler-on-an-executor.md). There is no compiling anywhere else
-    // instead, so the compiler to place has to be here. A host that set an
-    // executor of its own keeps it.
-    if runs_on_executors && crate::compile_executor::executor().is_none() {
+    // Workflows run on runners, none in this process: the executors that
+    // register over the run channel, unless the host supplied a runner of its
+    // own. Without the settings that say where runners reach this server it
+    // does not start: there is nothing to fall back to.
+    if options.runner_factory.is_none() {
+        match runtara_runner_executor::from_env().await {
+            Ok(factory) => options.runner_factory = Some(factory),
+            Err(error) => {
+                eprintln!(
+                    "❌ No runner to place work on: {error}.\n\
+                     The server runs no workflow, compile, validation or agent test in its own \
+                     process; it places them on runners (runtara-executor). Set {} (the \
+                     server's certificate from `runtara-executor init-pki`, and the https:// \
+                     address runners reach its run channel at) and start a runner beside it, \
+                     as docker-compose.yml and start.sh do.",
+                    runtara_runner_executor::REQUIRED_SETTINGS.join(" and ")
+                );
+                std::process::exit(1);
+            }
+        }
+    }
+    // Workflows are compiled on a runner: the compiler is placed as a guest
+    // there, and this process does not load it. There is no compiling
+    // anywhere else instead, so the compiler to place has to be here. A host
+    // that set a compile executor of its own keeps it.
+    if crate::compile_executor::executor().is_none() {
         match crate::compile_placed::configured().filter(|path| path.is_file()) {
             Some(path) => {
                 crate::compile_executor::set_compile_executor(crate::compile_placed::install());
-                println!(
-                    "✓ Workflows are compiled on an executor ({})",
-                    path.display()
-                );
+                println!("✓ Workflows are compiled on a runner ({})", path.display());
             }
             None => {
                 eprintln!(
-                    "❌ RUNTARA_RUNNER=executor needs the compiler that is placed on an \
-                     executor: {} beside the components (RUNTARA_AGENT_COMPONENTS_DIR), or \
-                     where {} names it. Workflows are compiled where they run, and nowhere \
-                     else instead (docs/compiler-on-an-executor.md)",
+                    "❌ The server needs the compiler that is placed on a runner: {} beside \
+                     the components (RUNTARA_AGENT_COMPONENTS_DIR), or where {} names it. \
+                     Workflows are compiled where they run, and nowhere else instead",
                     crate::compile_placed::COMPILE_GUEST,
                     crate::compile_placed::COMPILE_GUEST_ENV
                 );
@@ -2628,68 +2639,28 @@ async fn start_as_platform(
             }
         }
     }
-    // And where a workflow's closure is validated when it is saved: with
-    // executors, on one too, for the same reason and by the same rule.
-    if runs_on_executors {
-        match crate::validation_placed::configured().filter(|path| path.is_file()) {
-            Some(path) => {
-                crate::validation_placed::install();
-                println!(
-                    "✓ Workflows are validated on an executor ({})",
-                    path.display()
-                );
-            }
-            None => {
-                eprintln!(
-                    "❌ RUNTARA_RUNNER=executor needs the validator that is placed on an \
-                     executor: {} beside the components (RUNTARA_AGENT_COMPONENTS_DIR), or \
-                     where {} names it. Workflows are validated where they run, and nowhere \
-                     else instead (docs/compiler-on-an-executor.md)",
-                    crate::validation_placed::VALIDATE_GUEST,
-                    crate::validation_placed::VALIDATE_GUEST_ENV
-                );
-                std::process::exit(1);
-            }
+    // And where a workflow's closure is validated when it is saved: on a
+    // runner too, for the same reason and by the same rule.
+    match crate::validation_placed::configured().filter(|path| path.is_file()) {
+        Some(path) => {
+            crate::validation_placed::install();
+            println!("✓ Workflows are validated on a runner ({})", path.display());
         }
-    }
-    // And where a test of one agent's capability is run, which runs an
-    // agent's code with input its caller wrote: with executors, on one, as a
-    // guest with no run behind it.
-    if runs_on_executors {
-        crate::agent_test_placed::install();
-    }
-    // Without executors: in a sandbox of the compiler's own in this process,
-    // when one is named. An engine that is a process of its own compiles
-    // nowhere else: a tenant's graph is not parsed where both databases and
-    // the way to seal are.
-    match crate::compile_sandbox::configured() {
-        Some(_) if crate::compile_placed::installed() => {}
-        Some(path) => match crate::compile_sandbox::CompileSandbox::load(&path) {
-            Ok(sandbox) => {
-                crate::compile_executor::set_compile_executor(sandbox.executor());
-                println!("✓ Workflows are compiled in a sandbox ({})", path.display());
-            }
-            Err(error) => {
-                eprintln!(
-                    "❌ {} names a compiler that could not be loaded: {error}",
-                    crate::compile_sandbox::COMPILER_WASM_ENV
-                );
-                std::process::exit(1);
-            }
-        },
-        None if !roles.runs(crate::roles::Role::Api)
-            && crate::compile_executor::executor().is_none() =>
-        {
+        None => {
             eprintln!(
-                "❌ RUNTARA_ROLE=engine needs {}: the compiler's WASI command \
-                 (runtara-compile-sandboxed.wasm), so that workflows are compiled in a \
-                 sandbox and not in the engine's own process (docs/roles.md)",
-                crate::compile_sandbox::COMPILER_WASM_ENV
+                "❌ The server needs the validator that is placed on a runner: {} beside the \
+                 components (RUNTARA_AGENT_COMPONENTS_DIR), or where {} names it. Workflows \
+                 are validated where they run, and nowhere else instead",
+                crate::validation_placed::VALIDATE_GUEST,
+                crate::validation_placed::VALIDATE_GUEST_ENV
             );
             std::process::exit(1);
         }
-        None => {}
     }
+    // And where a test of one agent's capability is run, which runs an
+    // agent's code with input its caller wrote: on a runner, as a guest with
+    // no run behind it.
+    crate::agent_test_placed::install();
     let listen = match crate::roles::engine_listen() {
         Ok(Some(listen)) => Some(listen),
         Ok(None) if roles.runs(crate::roles::Role::Api) => None,
@@ -2817,25 +2788,6 @@ async fn start_as_platform(
         runtara_component_host::expression::install_components_dir(dir);
     }
 
-    // Admission admits work the runner must then execute, and an admitted
-    // request holds its reservation until it terminates or parks. A ceiling
-    // well above the runner's own bound therefore cannot raise throughput --
-    // the surplus only queues, consuming the budget and turning offered load
-    // into 403s that clients wait on. Say so at boot rather than leaving it to
-    // be inferred from a saturated pipeline.
-    let run_capacity = runtara_environment::runner::embedded::max_concurrent_runs();
-    let admission_cap = config::max_concurrent_executions();
-    if admission_cap > run_capacity.saturating_mul(4) {
-        eprintln!(
-            "⚠ MAX_CONCURRENT_EXECUTIONS={admission_cap} is {ratio}x this process's execution \
-             capacity ({run_capacity} concurrent runs). Admission beyond that can only queue, \
-             and queued work holds its slot -- expect 403s while most of the budget waits. \
-             Consider {suggested}.",
-            ratio = admission_cap / run_capacity.max(1),
-            suggested = run_capacity.saturating_mul(2),
-        );
-    }
-
     // Source admission counting moves to Valkey when one is configured and
     // `RUNTARA_VALKEY_ADMISSION` allows it. Installed here, before any worker
     // or route can take a reservation, and seeded from the durable
@@ -2881,97 +2833,55 @@ async fn start_as_platform(
         crate::tenant_quota::WorkflowCallLimiter,
     ));
 
-    // Build the component dispatcher (embedded wasmtime) once at startup and
-    // share its Arc with every service that needs it — the compilation worker
-    // reads its catalog so compiled workflows see the same agent set the
-    // runtime can route to; `AgentTestingService` routes test invocations
-    // through it; `AgentsService` reads its metadata to override the legacy
-    // registry for component-backed agents.
-    let (component_dispatcher, raw_agent_catalog, declared_connection_types) = {
-        use runtara_component_host::ComponentDispatcherService;
+    // The agents of the release, as their manifests describe them: what
+    // workflows are compiled and validated against, and what the agents API
+    // lists. This process never instantiates an agent's component: agents
+    // run on runners.
+    let (raw_agent_catalog, declared_connection_types) = {
         let Some(release) = &release else {
             eprintln!(
                 "❌ RUNTARA_AGENT_COMPONENTS_DIR is not set and the artifact store holds no \
-                 release {release_name} — the server dispatches ONLY WASM agent components \
-                 and has NO runnable agents without them.\n\
+                 release {release_name} — the server has NO runnable agents without one.\n\
                  Set it to a directory of runtara_agent_*.wasm components, or publish \
                  release {release_name} into the store."
             );
             std::process::exit(1);
         };
-        if runs_on_executors {
-            // Workflows and agent tests run on remote executors, so this
-            // process never instantiates agent WASM components. Load only the
-            // release manifests to avoid Cranelift JIT compilation at boot.
-            match runtara_component_host::dispatcher::metadata_from_release(
-                artifacts.as_ref(),
-                release,
-            )
-            .await
-            {
-                Ok(meta) => {
-                    let loaded: Vec<&str> = meta
-                        .catalog
-                        .agents()
-                        .iter()
-                        .map(|a| a.id.as_str())
-                        .collect();
-                    if loaded.is_empty() {
-                        eprintln!(
-                            "❌ Release {release_name} holds 0 agent manifests — the server has NO \
-                             runnable agents.\n\
-                             Rebuild them (scripts/build-agent-components.sh) or point \
-                             RUNTARA_AGENT_COMPONENTS_DIR at a populated bundle."
-                        );
-                        std::process::exit(1);
-                    }
-                    println!(
-                        "✓ Loaded metadata for {} agent(s) from release {release_name} (executor mode; no in-process WASM compilation): {}",
-                        loaded.len(),
-                        loaded.join(", ")
-                    );
-                    (None, meta.catalog, meta.declared_connection_types)
-                }
-                Err(e) => {
+        match runtara_component_host::agent_metadata::metadata_from_release(
+            artifacts.as_ref(),
+            release,
+        )
+        .await
+        {
+            Ok(meta) => {
+                let loaded: Vec<&str> = meta
+                    .catalog
+                    .agents()
+                    .iter()
+                    .map(|a| a.id.as_str())
+                    .collect();
+                if loaded.is_empty() {
                     eprintln!(
-                        "❌ Failed to load agent metadata of release {release_name}: {e:#}\n\
-                         The server has NO runnable agents until this is resolved."
+                        "❌ Release {release_name} holds 0 agent manifests — the server has NO \
+                         runnable agents.\n\
+                         Rebuild them (scripts/build-agent-components.sh) or point \
+                         RUNTARA_AGENT_COMPONENTS_DIR at a populated bundle."
                     );
                     std::process::exit(1);
                 }
+                println!(
+                    "✓ Loaded metadata for {} agent(s) from release {release_name}: {}",
+                    loaded.len(),
+                    loaded.join(", ")
+                );
+                (meta.catalog, meta.declared_connection_types)
             }
-        } else {
-            // Embedded mode: compile and cache agent components in-process for
-            // direct test_capability execution.
-            match ComponentDispatcherService::from_release(artifacts.as_ref(), release).await {
-                Ok(dispatcher) => {
-                    let loaded: Vec<&str> = dispatcher.agent_ids().collect();
-                    if loaded.is_empty() {
-                        eprintln!(
-                            "❌ Component dispatcher loaded 0 agents from release {release_name}.\n\
-                             It holds no runtara_agent_*.wasm components — the server has NO \
-                             runnable agents.\n\
-                             Rebuild them (scripts/build-agent-components.sh) or point \
-                             RUNTARA_AGENT_COMPONENTS_DIR at a populated bundle."
-                        );
-                        std::process::exit(1);
-                    }
-                    println!(
-                        "✓ Component dispatcher loaded {} agent(s) from release {release_name}: {}",
-                        loaded.len(),
-                        loaded.join(", ")
-                    );
-                    let catalog = dispatcher.catalog();
-                    let declared = dispatcher.declared_connection_types().to_vec();
-                    (Some(Arc::new(dispatcher)), catalog, declared)
-                }
-                Err(e) => {
-                    eprintln!(
-                        "❌ Failed to load the agents of release {release_name}: {e:#}\n\
-                         The server has NO runnable agents until this is resolved."
-                    );
-                    std::process::exit(1);
-                }
+            Err(e) => {
+                eprintln!(
+                    "❌ Failed to load agent metadata of release {release_name}: {e:#}\n\
+                     The server has NO runnable agents until this is resolved."
+                );
+                std::process::exit(1);
             }
         }
     };
@@ -3275,7 +3185,7 @@ async fn start_as_platform(
     // =========================================================================
     // Handles durable workflow execution using a dedicated database (RUNTARA_DATABASE_URL):
     // - Management protocol (images, instances) in-process, via runtara-environment's library
-    // - Core functionality (checkpoints, signals) in-process, through the runner's host imports
+    // - Core functionality (checkpoints, signals) in-process, through the workflow API runs reach
     // - Core's HTTP instance API (a test surface) on loopback port 8003 only with
     // Migrations are run automatically via runtara_environment::migrations::run()
 
@@ -3292,17 +3202,9 @@ async fn start_as_platform(
             facade: connections_facade.clone(),
             client: crate::egress_client::build_proxy_client(),
         });
-    if let Some(dispatcher) = &component_dispatcher {
-        dispatcher.set_connection_resolver(connection_resolver.clone())?;
-        dispatcher.set_database(database.clone())?;
-        dispatcher.set_outbound_http(outbound_http.clone())?;
-    }
     let presign_host: Arc<dyn runtara_component_host::PresignHost> = Arc::new(
         api::services::presign::PresignService(connections_facade.clone()),
     );
-    if let Some(dispatcher) = &component_dispatcher {
-        dispatcher.set_presign_host(presign_host.clone())?;
-    }
 
     // The control service behind every run's `/v1/instances` calls and the
     // control agent's test invocations, on every tier (decision D5). It binds
@@ -3311,9 +3213,6 @@ async fn start_as_platform(
         api::services::control::NativeControl::new(Some(tenant_id.clone()))
             .with_audit(pool.clone()),
     );
-    if let Some(dispatcher) = &component_dispatcher {
-        dispatcher.set_control_host(native_control.clone())?;
-    }
 
     // Start embedded Runtara servers (using dedicated database)
     // Every run's durable instance waits; bound to the runtime and the
@@ -3928,34 +3827,15 @@ async fn start_as_platform(
         .unwrap_or(true);
 
     let agent_testing: Option<AgentTestingService> = if enable_operator_testing {
-        if let Some(ref dispatcher) = component_dispatcher {
-            println!("✓ Agent testing wired to embedded component dispatcher");
-            Some(
-                AgentTestingService::new(true)
-                    .with_connections(connections_facade.clone())
-                    .with_agent_catalog(agent_catalog.clone())
-                    .with_component_dispatcher(dispatcher.clone()),
-            )
-        } else if crate::agent_test_placed::installed() {
-            println!("✓ Agent testing wired to remote executor placement");
-            Some(
-                AgentTestingService::new(true)
-                    .with_connections(connections_facade.clone())
-                    .with_agent_catalog(agent_catalog.clone()),
-            )
-        } else {
-            println!("⚠ Agent testing requested but no component dispatcher available");
-            println!("  (no agent .wasm components staged at $RUNTARA_AGENT_COMPONENTS_DIR)");
-            None
-        }
+        println!("✓ Agent tests are placed on runners");
+        Some(AgentTestingService::new(true).with_agent_catalog(agent_catalog.clone()))
     } else {
         println!("Agent testing disabled (ENABLE_OPERATOR_TESTING=false)");
         None
     };
 
     // Build the AgentsService once from the boot-time agent catalog so every
-    // handler reads the same augmented metadata view in both embedded and
-    // executor modes.
+    // handler reads the same augmented metadata view.
     let agents_service = {
         use crate::api::services::operators::AgentsService;
         AgentsService::new().with_agent_catalog(agent_catalog.clone())

@@ -26,11 +26,6 @@ path = "src/bin/dump_openapi.rs"
 
 [features]
 db-integration-tests = []
-# The save-time validator sandbox against a built runtara-validate-guest
-# (RUNTARA_VALIDATOR_WASM).
-validator-sandbox-tests = []
-# The compiler's sandbox against its WASI command (RUNTARA_COMPILER_WASM).
-compiler-sandbox-tests = []
 # The composed control test drives the environment runner with its
 # in-process test precompiler.
 component-integration-tests = ["runtara-environment/db-integration-tests"]
@@ -188,7 +183,7 @@ runtara-lisp-analysis = { workspace = true }
 runtara-core = { path = "../runtara-core" }
 runtara-store-postgres = { path = "../runtara-store-postgres" }
 runtara-environment = { path = "../runtara-environment" }
-# Workflows on an executor, in sandboxed processes of their own (RUNTARA_RUNNER=executor).
+# Workflows on runners (runtara-executor), in sandboxed processes of their own.
 runtara-runner-executor = { path = "../runtara-runner-executor" }
 runtara-executor = { path = "../runtara-executor" }
 # Artifacts can live in S3-compatible storage, Azure Blob or GCS (RUNTARA_ARTIFACT_STORE_URL).
@@ -201,9 +196,6 @@ runtara-connections = { path = "../runtara-connections", features = ["utoipa"] }
 # HTTP client (and no ureq) is linked into the server.
 runtara-ai = { path = "../runtara-ai", default-features = false, features = ["tracing"] }
 runtara-component-host = { path = "../runtara-component-host" }
-# The save-time validator's sandbox (validation_sandbox).
-wasmtime = { version = "50", default-features = false, features = ["std", "runtime", "component-model", "cranelift"] }
-wasmtime-wasi = { version = "50" }
 runtara-workflow-api = { path = "../runtara-workflow-api", features = ["server"] }
 
 # Database

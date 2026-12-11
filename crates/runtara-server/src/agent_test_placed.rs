@@ -1,16 +1,15 @@
 // Copyright (C) 2026 SyncMyOrders Sp. z o.o.
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! A test of one agent's capability, placed where workflows run
-//! (docs/compiler-on-an-executor.md).
+//! A test of one agent's capability, placed where workflows run.
 //!
-//! A test call runs an agent's component with input its caller wrote. With
-//! executors as the runner it is not run in this process: the call is made
-//! into a workflow of one step, compiled where workflows are compiled (on an
-//! executor), and run on an executor as a guest with no run behind it. Nothing of it is an
-//! instance, and nothing of it is kept.
+//! A test call runs an agent's component with input its caller wrote. It is
+//! not run in this process: the call is made into a workflow of one step,
+//! compiled where workflows are compiled (on a runner), and run on a runner
+//! as a guest with no run behind it. Nothing of it is an instance, and
+//! nothing of it is kept.
 //!
-//! There is no running it anywhere else instead: with no executor to take
-//! it, the test fails.
+//! There is no running it anywhere else instead: with no runner to take it,
+//! the test fails.
 
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;

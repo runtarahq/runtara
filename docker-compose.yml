@@ -248,7 +248,6 @@ services:
       # RUNTARA_RUNTIME_POOL_ACQUIRE_TIMEOUT_SECS: "30"
       # RUNTARA_RUNTIME_POOL_IDLE_TIMEOUT_SECS: "600"
       # RUNTARA_RUNTIME_POOL_MAX_LIFETIME_SECS: "1800"
-      RUNTARA_RUNNER: executor
       RUNTARA_EXECUTOR_TLS_DIR: /pki
       # Where executors say they are here, fetch workflows and send their
       # runs' workflow API calls. Mutual TLS, and on the stack's private

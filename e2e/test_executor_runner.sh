@@ -1,9 +1,9 @@
 #!/bin/bash
-# E2E Test: the server runs workflows on an executor (docs/executor.md).
+# E2E Test: the server runs workflows on an executor.
 #
 # Builds `runtara-server`, `runtara-executor` and `runtara-run`, makes the
 # deployment's certificates, starts an executor, and runs the given e2e
-# suites against a server with RUNTARA_RUNNER=executor. The executor tells
+# suites against a server that places them there. The executor tells
 # the server it is here; every workflow of the suites is then compiled by the
 # server, fetched by the executor over mutual TLS and run in a `runtara-run`
 # process of its own (sandboxed on Linux), its workflow API calls coming back
@@ -88,7 +88,6 @@ grep -q " listening" "${EXECUTOR_LOG}" || { cat "${EXECUTOR_LOG}" >&2; echo "the
 WRAPPER="${WORK_DIR}/runtara-server"
 cat > "${WRAPPER}" <<WRAP
 #!/bin/bash
-export RUNTARA_RUNNER=executor
 export RUNTARA_EXECUTOR_TLS_DIR="${WORK_DIR}/pki-server"
 export RUNTARA_RUN_CHANNEL_LISTEN="127.0.0.1:${RUN_CHANNEL_PORT}"
 export RUNTARA_RUN_CHANNEL_ENDPOINT="https://127.0.0.1:${RUN_CHANNEL_PORT}"

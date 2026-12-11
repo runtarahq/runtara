@@ -16,8 +16,8 @@ scoped README files, examples.
 - `crates/runtara-environment` owns image and instance lifecycle, runners, and
   wake scheduling. It is embedded by the server.
 - `crates/runtara-run`, `crates/runtara-executor` and
-  `crates/runtara-runner-executor` run workflows outside the server
-  (`RUNTARA_RUNNER=executor`): one sandboxed process per
+  `crates/runtara-runner-executor` run workflows outside the server, which
+  runs none in its own process: one sandboxed process per
   run, the executor service that starts them, and the server's side of it.
   `runtara-run` holds a guest and nothing else: give it no credential, no
   address and no dependency it does not need.
@@ -182,9 +182,9 @@ scoped README files, examples.
   `scripts/roles/api-database-role.sql`, and a new Valkey key in
   `scripts/roles/api-valkey-user.acl`; `docker-compose.roles.yml` carries a
   copy of both, which a test in `roles.rs` holds to them.
-- A workflow's graph is compiled in a sandbox where one is configured
-  (`compile_sandbox.rs`, `RUNTARA_COMPILER_WASM`), and always in an engine
-  that is a process of its own. What a compile hands back is input: do not
+- A workflow's graph is compiled and validated on a runner, never in the
+  server's process (`compile_placed.rs`, `validation_placed.rs`). What a
+  compile hands back is input: do not
   record or act on a field of a build's output that the engine has not
   checked or derived itself (`api/services/compilation.rs`). Give the
   compiler nothing but the request and the component files.

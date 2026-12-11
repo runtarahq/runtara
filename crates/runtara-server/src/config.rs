@@ -80,9 +80,8 @@ pub struct Config {
     pub database_pool_cache_max: u64,
     /// Idle seconds before an unused tenant database pool is evicted.
     pub database_pool_cache_ttl_secs: u64,
-    /// Directory containing per-agent WASM components (`runtara_agent_*.wasm`).
-    /// When set, `AgentTestingService` routes known agents through the
-    /// embedded wasmtime path instead of the legacy dispatcher image.
+    /// Directory containing per-agent WASM components (`runtara_agent_*.wasm`)
+    /// and their descriptions, published as the server's component release.
     pub agent_components_dir: Option<std::path::PathBuf>,
     /// Directory containing prebuilt direct workflow stdlib/runtime components
     /// plus agent components. Defaults to `agent_components_dir`.
@@ -648,18 +647,22 @@ pub fn max_concurrent_executions() -> usize {
     get().max_concurrent_executions
 }
 
-/// Admission ceiling used when `MAX_CONCURRENT_EXECUTIONS` is unset.
+/// Admission ceiling used when `MAX_CONCURRENT_EXECUTIONS` is unset: twice
+/// the runner limit (`RUNTARA_EXECUTOR_RUNNER_LIMIT`, as the runner reads it,
+/// or its default), so admission is allowed the runs being placed plus a
+/// queue of the same depth.
 ///
-/// Derived from the runner's own bound rather than from the core count
-/// directly, so the two cannot drift apart. Admission is allowed the work the
-/// runner can actually execute plus a queue of the same depth; beyond that a
-/// higher ceiling buys queue, not throughput, because an admitted request
-/// holds its reservation from intake until it terminates or parks. A ceiling
-/// far above the runner's capacity therefore shows up as 403s with most of the
-/// budget sitting in `queued` — observed in production as 78 of 123 held
-/// reservations waiting on a runner that only executes 16 at a time.
+/// What runs at once is the runners' capacity, which the server is not told;
+/// the runner limit is the bound it does set, on runs being placed at once.
+/// Beyond about twice that a higher ceiling buys queue, not throughput,
+/// because an admitted request holds its reservation from intake until it
+/// terminates or parks: a ceiling far above what is placed shows up as 403s
+/// with most of the budget sitting in `queued`. An invalid limit is refused
+/// when the runner is configured; here it counts as the default.
 fn default_max_concurrent_executions() -> usize {
-    runtara_environment::runner::embedded::max_concurrent_runs().saturating_mul(2)
+    runtara_runner_executor::runner_limit_from_env()
+        .unwrap_or(runtara_runner_executor::DEFAULT_RUNNER_LIMIT)
+        .saturating_mul(2)
 }
 
 /// Get checkpoint TTL in hours.
@@ -807,14 +810,15 @@ pub fn valkey_admission_enabled() -> bool {
 mod tests {
     use super::*;
 
-    /// The admission ceiling exists to bound work the runner will execute, so
+    /// The admission ceiling exists to bound work the runner will place, so
     /// it must stay anchored to the runner's own bound. These drifted apart
     /// once -- admission defaulted to `num_cpus * 32` while the runner ran
     /// `num_cpus * 4` -- and the 8x gap surfaced in production as 403s with
     /// most of the budget held by requests that were only queued.
     #[test]
     fn admission_default_tracks_the_runner_bound() {
-        let runs = runtara_environment::runner::embedded::max_concurrent_runs();
+        let runs = runtara_runner_executor::runner_limit_from_env()
+            .unwrap_or(runtara_runner_executor::DEFAULT_RUNNER_LIMIT);
         let admission = default_max_concurrent_executions();
 
         assert_eq!(

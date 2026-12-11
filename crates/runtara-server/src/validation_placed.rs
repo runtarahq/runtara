@@ -1,10 +1,8 @@
 // Copyright (C) 2026 SyncMyOrders Sp. z o.o.
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Save-time validation, placed where workflows run
-//! (docs/compiler-on-an-executor.md).
+//! Save-time validation, placed where workflows run.
 //!
-//! With executors as the runner, a workflow's closure is validated by a
-//! guest placed on one: the validator as a WASI command, in a `runtara-run`
+//! A workflow's closure is validated by a guest placed on a runner: the validator as a WASI command, in a `runtara-run`
 //! that can open no file and make no socket, on a host with no database. It
 //! is given the closure and the agent catalog, and answers its report. This
 //! process does not validate a tenant's graph itself, and does not load the
@@ -19,7 +17,9 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use runtara_environment::runner::{CompileElsewhere, Runner};
-use runtara_workflows::{ClosureValidationReport, ClosureValidationRequest};
+use runtara_workflows::{
+    ClosureValidationReport, ClosureValidationRequest, ValidationError, ValidationResult,
+};
 
 use crate::compile_placed::Places;
 
@@ -28,14 +28,36 @@ pub const VALIDATE_GUEST: &str = "runtara-validate-placed.wasm";
 /// The setting that names it, for a deployment that keeps it elsewhere.
 pub const VALIDATE_GUEST_ENV: &str = "RUNTARA_VALIDATE_GUEST_WASM";
 
-/// The validator's memory: as the sandbox in this process gives it.
+/// The validator's memory.
 const MEMORY_BYTES: u64 = 256 * 1024 * 1024;
-/// How long a validation may run. The sandbox in this process allows ten
-/// seconds of validating; here the guest's start is counted too.
+/// How long a validation may run, the guest's start counted too.
 const TIMEOUT: Duration = Duration::from_secs(20);
 /// How many validations are placed at once: each takes a run's slot on an
 /// executor, so one tenant's many saves cannot take them all.
 const CONCURRENT: usize = 4;
+
+/// What a caller is told when the validator is not there or failed: never
+/// the cause, which names this host's files and internals, and is logged.
+pub const UNAVAILABLE: &str = "the workflow could not be validated right now";
+
+/// A closure that could not be validated where it is to be (on a runner)
+/// because the validator is missing, failed or answered nothing: refused as
+/// a graph the compiler does not support, telling the caller only that it
+/// could not be validated now. `cause` is logged, not told: it can name this
+/// host's files and internals.
+pub fn unavailable(cause: String) -> ClosureValidationReport {
+    tracing::error!(cause = %cause, "A workflow could not be validated: the validator is not available");
+    let mut root = ValidationResult::default();
+    root.errors.push(ValidationError::UnsupportedGraphShape {
+        step_id: None,
+        feature: "validation".into(),
+        reason: UNAVAILABLE.to_owned(),
+    });
+    ClosureValidationReport {
+        root,
+        children: Vec::new(),
+    }
+}
 
 /// Where the validator to place is: what [`VALIDATE_GUEST_ENV`] names, or
 /// [`VALIDATE_GUEST`] in the components directory.
@@ -245,6 +267,15 @@ mod tests {
         let (validator, _) = placed(answered(b"not json"));
         let error = validator.validate("acme", &request()).await.unwrap_err();
         assert!(error.contains("is not one"), "{error}");
+    }
+
+    #[test]
+    fn an_unavailable_validator_is_told_without_its_cause() {
+        let report = unavailable("/opt/runtara/validator.wasm is missing".into());
+        assert!(!report.is_ok());
+        let told = report.root.errors[0].to_string();
+        assert!(told.contains(UNAVAILABLE), "{told}");
+        assert!(!told.contains("/opt/runtara"), "{told}");
     }
 
     #[tokio::test]

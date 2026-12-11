@@ -148,7 +148,7 @@ pub async fn dry_run(
             lisp_source: c.lisp_source.clone(),
         })
         .collect();
-    let report = if crate::validation_placed::installed() {
+    let report = {
         let vreq = runtara_workflows::ClosureValidationRequest {
             root_workflow_id: DRY_RUN_WORKFLOW_ID.to_owned(),
             catalog: (*catalog).clone(),
@@ -160,13 +160,6 @@ pub async fn dry_run(
         crate::validation_placed::validate(tenant_id, &vreq)
             .await
             .map_err(ReplEvalError::ExecutionFailed)?
-    } else {
-        crate::validation_sandbox::validate_lisp_workflow_closure(
-            DRY_RUN_WORKFLOW_ID,
-            &source,
-            &catalog,
-            &closure_children,
-        )
     };
     if !report.is_ok() {
         let summary = report

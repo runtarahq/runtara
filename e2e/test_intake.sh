@@ -84,7 +84,6 @@ RUNTARA_SERVER_BIN="${RUNTARA_SERVER_BIN:-${TARGET_DIR}/debug/runtara-server}"
 source "$(dirname "${BASH_SOURCE[0]}")/lib/runner.sh"
 EXECUTOR_BIN="${TARGET_DIR}/debug/runtara-executor"
 COMPONENTS_DIR="${RUNTARA_AGENT_COMPONENTS_DIR:-${PROJECT_ROOT}/target/wasm32-wasip2/release}"
-COMPILER_WASM="${RUNTARA_COMPILER_WASM:-${COMPONENTS_DIR}/runtara-compile-sandboxed.wasm}"
 SQLX_OFFLINE="${SQLX_OFFLINE:-true}"
 
 WORK_DIR="$(mktemp -d -t runtara_intake_e2e_XXXXXX)"
@@ -206,7 +205,6 @@ start_engine() {
         RUNTARA_ENGINE_LISTEN="127.0.0.1:${ENGINE_PORT}" \
         RUNTARA_ENGINE_TLS_DIR="${WORK_DIR}/pki-engine" \
         RUNTARA_ENGINE_HEALTH_LISTEN="127.0.0.1:${ENGINE_HEALTH_PORT}" \
-        RUNTARA_COMPILER_WASM="${COMPILER_WASM}" \
         RUNTARA_SERVER_DATABASE_URL="$(db_url "${ENGINE_ROLE}" "${TEST_DB_SERVER}")" \
         RUNTARA_DATABASE_URL="$(db_url "${ENGINE_ROLE}" "${TEST_DB_RUNTIME}")" \
         RUNTARA_REQUIRE_ROW_SECURITY=true \
@@ -344,10 +342,6 @@ if [ ! -x "${RUNTARA_SERVER_BIN}" ] || [ ! -x "${EXECUTOR_BIN}" ]; then
 fi
 [ -f "${COMPONENTS_DIR}/runtara_lisp_component.wasm" ] \
     || { print_error "Missing ${COMPONENTS_DIR}/runtara_lisp_component.wasm — run scripts/build-agent-components.sh"; exit 1; }
-if [ ! -f "${COMPILER_WASM}" ]; then
-    print_step "Building the compiler's WASI command..."
-    cargo build -p runtara-compile-guest --bin runtara-compile-sandboxed --release --target wasm32-wasip2 >&2
-fi
 
 print_step "Starting an isolated Valkey, the databases and their roles, and seal..."
 docker info >/dev/null 2>&1 || { print_error "docker is required"; exit 1; }

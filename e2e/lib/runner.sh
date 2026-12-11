@@ -54,7 +54,6 @@ RUNTARA_EXECUTOR_RUN_BIN="${_runner_target}/debug/runtara-run" \\
 RUST_LOG=info \\
     "${_runner_target}/debug/runtara-executor" >>"${_runner_dir}/executor.log" 2>&1 &
 executor=\$!
-RUNTARA_RUNNER=executor \\
 RUNTARA_EXECUTOR_TLS_DIR="${_runner_dir}/pki-server" \\
 RUNTARA_RUN_CHANNEL_LISTEN="127.0.0.1:\${channel}" \\
 RUNTARA_RUN_CHANNEL_ENDPOINT="https://127.0.0.1:\${channel}" \\

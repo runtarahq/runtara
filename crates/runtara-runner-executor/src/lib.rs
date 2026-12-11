@@ -4,7 +4,7 @@
 //! provider-neutral runner ([`ProviderRunner`]) with an executor as its
 //! provider.
 //!
-//! With `RUNTARA_RUNNER=executor` no workflow runs in the server's process.
+//! No workflow runs in the server's process.
 //! Each launch is placed with one of the executors that told this server
 //! they are here ([`registry`]) and serve its tenant: the one with the most
 //! room, and the next if that one is full or cannot be reached. Which
@@ -120,22 +120,52 @@ pub struct GuestChannel {
     pub endpoint: String,
 }
 
+/// What [`Config::runner_limit`] is when `RUNTARA_EXECUTOR_RUNNER_LIMIT` is
+/// unset.
+pub const DEFAULT_RUNNER_LIMIT: usize = 16;
+
+/// The settings a server reads to reach its runners: without them it places
+/// no work, and does not start.
+pub const REQUIRED_SETTINGS: &[&str] =
+    &["RUNTARA_EXECUTOR_TLS_DIR", "RUNTARA_RUN_CHANNEL_ENDPOINT"];
+
+/// `RUNTARA_EXECUTOR_RUNNER_LIMIT` as [`Config::from_env`] reads it:
+/// [`DEFAULT_RUNNER_LIMIT`] when unset, `Err` when it is not 1 to 1024.
+pub fn runner_limit_from_env() -> Result<usize, String> {
+    match std::env::var("RUNTARA_EXECUTOR_RUNNER_LIMIT")
+        .ok()
+        .filter(|value| !value.is_empty())
+    {
+        Some(limit) => limit
+            .parse()
+            .ok()
+            .filter(|limit| (1..=1024).contains(limit))
+            .ok_or_else(|| "RUNTARA_EXECUTOR_RUNNER_LIMIT must be 1 to 1024".to_owned()),
+        None => Ok(DEFAULT_RUNNER_LIMIT),
+    }
+}
+
 impl Config {
-    /// From the environment: `None` unless `RUNTARA_RUNNER=executor`.
-    pub fn from_env() -> Result<Option<Self>, String> {
+    /// From the environment. `Err` names what is missing or wrong: a server
+    /// always places its work on runners, so it has these settings or does
+    /// not start. `RUNTARA_RUNNER`, which once chose between runners and an
+    /// in-process engine, is not read.
+    pub fn from_env() -> Result<Self, String> {
         let var = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
-        match var("RUNTARA_RUNNER").as_deref() {
-            None | Some("embedded") => return Ok(None),
-            Some("executor") => {}
-            Some(other) => {
-                return Err(format!(
-                    "RUNTARA_RUNNER is `{other}`; it is `embedded` or `executor`"
-                ));
-            }
+        let missing: Vec<&str> = REQUIRED_SETTINGS
+            .iter()
+            .copied()
+            .filter(|name| var(name).is_none())
+            .collect();
+        if !missing.is_empty() {
+            return Err(format!(
+                "{} {} not set: workflows run only on runners, and these say where the \
+                 server's runners reach it",
+                missing.join(" and "),
+                if missing.len() == 1 { "is" } else { "are" }
+            ));
         }
-        let required = |name: &str| {
-            var(name).ok_or_else(|| format!("{name} is required with RUNTARA_RUNNER=executor"))
-        };
+        let required = |name: &str| var(name).ok_or_else(|| format!("{name} is required"));
         let https = |name: &str| {
             let url = required(name)?.trim_end_matches('/').to_owned();
             if !url.starts_with("https://") {
@@ -143,21 +173,14 @@ impl Config {
             }
             Ok(url)
         };
-        Ok(Some(Self {
+        Ok(Self {
             tls_dir: required("RUNTARA_EXECUTOR_TLS_DIR")?.into(),
             run_channel_listen: var("RUNTARA_RUN_CHANNEL_LISTEN")
                 .unwrap_or_else(|| "0.0.0.0:7444".to_owned())
                 .parse()
                 .map_err(|_| "RUNTARA_RUN_CHANNEL_LISTEN is not an address".to_owned())?,
             run_channel_endpoint: https("RUNTARA_RUN_CHANNEL_ENDPOINT")?,
-            runner_limit: match var("RUNTARA_EXECUTOR_RUNNER_LIMIT") {
-                Some(limit) => limit
-                    .parse()
-                    .ok()
-                    .filter(|limit| (1..=1024).contains(limit))
-                    .ok_or("RUNTARA_EXECUTOR_RUNNER_LIMIT must be 1 to 1024")?,
-                None => 16,
-            },
+            runner_limit: runner_limit_from_env()?,
             guest: match var("RUNTARA_RUN_CHANNEL_GUEST_LISTEN") {
                 None => None,
                 Some(listen) => Some(GuestChannel {
@@ -192,7 +215,7 @@ impl Config {
                     groups
                 }
             },
-        }))
+        })
     }
 }
 
@@ -769,12 +792,11 @@ pub async fn prepare(config: Config) -> Result<Prepared, String> {
     Ok(Prepared { factory, executors })
 }
 
-/// [`prepare`] from the environment: `None` unless `RUNTARA_RUNNER=executor`.
-pub async fn from_env() -> Result<Option<RunnerFactory>, String> {
-    match Config::from_env()? {
-        Some(config) => prepare(config).await.map(|prepared| Some(prepared.factory)),
-        None => Ok(None),
-    }
+/// [`prepare`] from the environment ([`Config::from_env`]).
+pub async fn from_env() -> Result<RunnerFactory, String> {
+    prepare(Config::from_env()?)
+        .await
+        .map(|prepared| prepared.factory)
 }
 
 #[cfg(test)]

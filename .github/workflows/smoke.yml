@@ -206,7 +206,6 @@ jobs:
             runtara-executor > "$DATA_DIR/runtara-executor.log" 2>&1 &
           echo "$!" > "$DATA_DIR/runtara-executor.pid"
 
-          RUNTARA_RUNNER=executor \
           RUNTARA_EXECUTOR_TLS_DIR="$DATA_DIR/pki/server" \
           RUNTARA_RUN_CHANNEL_LISTEN=127.0.0.1:7444 \
           RUNTARA_RUN_CHANNEL_ENDPOINT=https://127.0.0.1:7444 \

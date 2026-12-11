@@ -251,7 +251,6 @@ $([ -n "$vk_volume" ] && printf '        volumes:\n            - %s\n' "$vk_volu
             TENANT_ID: "${tenant_id}"
             SERVER_PORT: "7001"
             RUST_LOG: "runtara_server=info,runtara_core=info,runtara_environment=info"
-            RUNTARA_RUNNER: executor
             RUNTARA_EXECUTOR_TLS_DIR: /pki
             RUNTARA_RUN_CHANNEL_LISTEN: "0.0.0.0:7444"
             RUNTARA_RUN_CHANNEL_ENDPOINT: "https://runtara:7444"

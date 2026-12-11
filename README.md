@@ -136,7 +136,7 @@ export RUNTARA_DATABASE_URL=postgres://localhost/runtara
 export VALKEY_HOST=localhost
 # Keep this key: secrets sealed under a lost key cannot be recovered.
 export RUNTARA_SEAL_WRAPPING_KEY="$(openssl rand -base64 32)"
-export RUNTARA_RUNNER=executor RUNTARA_EXECUTOR_TLS_DIR=pki/server
+export RUNTARA_EXECUTOR_TLS_DIR=pki/server
 export RUNTARA_RUN_CHANNEL_LISTEN=127.0.0.1:7444 RUNTARA_RUN_CHANNEL_ENDPOINT=https://127.0.0.1:7444
 cargo run -p runtara-server --release
 ```

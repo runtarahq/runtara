@@ -74,9 +74,6 @@ RUNTARA_SERVER_BIN="${RUNTARA_SERVER_BIN:-${TARGET_DIR}/debug/runtara-server}"
 EXECUTOR_BIN="${TARGET_DIR}/debug/runtara-executor"
 COMPONENTS_DIR="${RUNTARA_AGENT_COMPONENTS_DIR:-${PROJECT_ROOT}/target/wasm32-wasip2/release}"
 SQLX_OFFLINE="${SQLX_OFFLINE:-true}"
-# The compiler's WASI command, which an engine that is a process of its own
-# compiles in: RUNTARA_COMPILER_WASM, or built beside the components.
-COMPILER_WASM="${RUNTARA_COMPILER_WASM:-${COMPONENTS_DIR}/runtara-compile-sandboxed.wasm}"
 
 WORK_DIR="$(mktemp -d -t runtara_two_roles_e2e_XXXXXX)"
 # A socket's path is short.
@@ -152,8 +149,6 @@ engine_env() {
     RUNTARA_ROLE=engine \
     RUNTARA_ENGINE_LISTEN="127.0.0.1:${ENGINE_PORT}" \
     RUNTARA_ENGINE_HEALTH_LISTEN="127.0.0.1:${ENGINE_HEALTH_PORT}" \
-    RUNTARA_COMPILER_WASM="${COMPILER_WASM}" \
-    RUNTARA_RUNNER=executor \
     RUNTARA_EXECUTOR_TLS_DIR="${WORK_DIR}/pki-engine" \
     RUNTARA_RUN_CHANNEL_LISTEN="127.0.0.1:${RUN_CHANNEL_PORT}" \
     RUNTARA_RUN_CHANNEL_ENDPOINT="https://127.0.0.1:${RUN_CHANNEL_PORT}" \
@@ -416,10 +411,6 @@ VALKEY_CONTAINER=$(docker run -d --rm -p "${TEST_VALKEY_PORT}:6379" valkey/valke
 for _ in {1..20}; do (echo > "/dev/tcp/127.0.0.1/${TEST_VALKEY_PORT}") 2>/dev/null && break; sleep 0.5; done
 psql_quiet -d postgres -c "CREATE DATABASE ${TEST_DB_SERVER}" >/dev/null
 psql_quiet -d postgres -c "CREATE DATABASE ${TEST_DB_RUNTIME}" >/dev/null
-if [ ! -f "${COMPILER_WASM}" ]; then
-    print_step "Building the compiler's WASI command..."
-    cargo build -p runtara-compile-guest --bin runtara-compile-sandboxed --release --target wasm32-wasip2 >&2
-fi
 start_seal
 
 # --- 1 ------------------------------------------------------------------
@@ -440,25 +431,29 @@ echo "${SAID}" | grep -q "was given RUNTARA_ENGINE_HEALTH_LISTEN" \
 SAID=$(refused_start engine_env env -u RUNTARA_SEAL_MODE -u RUNTARA_SEAL_SOCKET "${RUNTARA_SERVER_BIN}")
 echo "${SAID}" | grep -q "RUNTARA_ROLE=engine needs a seal of its own" \
     || { print_error "an engine with seal in itself did not refuse to start: ${SAID}"; exit 1; }
-# With executors, workflows are compiled on one, and nowhere else instead: an
-# engine that has not the compiler to place there does not start.
+# Work is placed on runners, and done nowhere else instead: an engine that is
+# not told where its runners reach it does not start.
+SAID=$(refused_start engine_env env -u RUNTARA_EXECUTOR_TLS_DIR -u RUNTARA_RUN_CHANNEL_ENDPOINT "${RUNTARA_SERVER_BIN}")
+echo "${SAID}" | grep -q "No runner to place work on: RUNTARA_EXECUTOR_TLS_DIR and RUNTARA_RUN_CHANNEL_ENDPOINT are not set" \
+    || { print_error "an engine with no runner settings did not refuse to start: ${SAID}"; exit 1; }
+# A setting that once chose an in-process engine is not read: it neither
+# starts an engine without runners nor stops one with them.
+SAID=$(refused_start engine_env env -u RUNTARA_EXECUTOR_TLS_DIR RUNTARA_RUNNER=embedded "${RUNTARA_SERVER_BIN}")
+echo "${SAID}" | grep -q "No runner to place work on: RUNTARA_EXECUTOR_TLS_DIR is not set" \
+    || { print_error "RUNTARA_RUNNER=embedded started an engine with no runner: ${SAID}"; exit 1; }
+# Workflows are compiled and validated on runners, and nowhere else instead:
+# an engine that has not the compiler or the validator to place there does
+# not start.
 SAID=$(refused_start engine_env RUNTARA_COMPILE_GUEST_WASM="${WORK_DIR}/not-a-compiler.wasm" "${RUNTARA_SERVER_BIN}")
-echo "${SAID}" | grep -q "RUNTARA_RUNNER=executor needs the compiler that is placed on an executor" \
-    || { print_error "an engine with executors and no compiler to place did not refuse to start: ${SAID}"; exit 1; }
+echo "${SAID}" | grep -q "needs the compiler that is placed on a runner" \
+    || { print_error "an engine with no compiler to place did not refuse to start: ${SAID}"; exit 1; }
 SAID=$(refused_start engine_env RUNTARA_VALIDATE_GUEST_WASM="${WORK_DIR}/not-a-validator.wasm" "${RUNTARA_SERVER_BIN}")
-echo "${SAID}" | grep -q "RUNTARA_RUNNER=executor needs the validator that is placed on an executor" \
-    || { print_error "an engine with executors and no validator to place did not refuse to start: ${SAID}"; exit 1; }
-# Without executors it compiles in a sandbox of the compiler's own, or not at all.
-SAID=$(refused_start engine_env env -u RUNTARA_RUNNER -u RUNTARA_COMPILER_WASM "${RUNTARA_SERVER_BIN}")
-echo "${SAID}" | grep -q "RUNTARA_ROLE=engine needs RUNTARA_COMPILER_WASM" \
-    || { print_error "an engine with no sandbox to compile in did not refuse to start: ${SAID}"; exit 1; }
-SAID=$(refused_start engine_env env -u RUNTARA_RUNNER RUNTARA_COMPILER_WASM="${WORK_DIR}/not-a-compiler.wasm" "${RUNTARA_SERVER_BIN}")
-echo "${SAID}" | grep -q "names a compiler that could not be loaded" \
-    || { print_error "an engine whose compiler is not there did not refuse to start: ${SAID}"; exit 1; }
+echo "${SAID}" | grep -q "needs the validator that is placed on a runner" \
+    || { print_error "an engine with no validator to place did not refuse to start: ${SAID}"; exit 1; }
 SAID=$(refused_start engine_env env -u RUNTARA_ENGINE_LISTEN "${RUNTARA_SERVER_BIN}")
 echo "${SAID}" | grep -q "RUNTARA_ROLE=engine needs RUNTARA_ENGINE_LISTEN" \
     || { print_error "an engine with nowhere to listen did not refuse to start: ${SAID}"; exit 1; }
-print_success "an API refuses the engine's holdings; an engine refuses to be unreachable, to hold seal's keys, or to compile in its own process"
+print_success "an API refuses the engine's holdings; an engine refuses to be unreachable, to hold seal's keys, or to start without runners or what it places on them"
 
 # --- 2 ------------------------------------------------------------------
 print_step "2. Starting the engine, two executors and the API..."
@@ -473,15 +468,12 @@ for name in "${API_ENV[@]}"; do
             print_error "the API is given ${name%%=*}"; exit 1 ;;
     esac
 done
-# The engine places its compiles on an executor, and does not load the
-# compiler itself, though it is given one to compile in.
-grep -q "Workflows are compiled on an executor" "${ENGINE_LOG}" \
-    || { print_error "the engine does not say it compiles on an executor"; exit 1; }
-grep -q "Workflows are validated on an executor" "${ENGINE_LOG}" \
-    || { print_error "the engine does not say it validates on an executor"; exit 1; }
-if grep -q "Workflows are compiled in a sandbox" "${ENGINE_LOG}"; then
-    print_error "an engine with executors loaded the compiler into its own process"; exit 1
-fi
+# The engine places its compiles and validations on a runner, and does not
+# load the compiler or the validator itself.
+grep -q "Workflows are compiled on a runner" "${ENGINE_LOG}" \
+    || { print_error "the engine does not say it compiles on a runner"; exit 1; }
+grep -q "Workflows are validated on a runner" "${ENGINE_LOG}" \
+    || { print_error "the engine does not say it validates on a runner"; exit 1; }
 grep -q "Engine at https://127.0.0.1:${ENGINE_PORT} answers" "${API_LOG}" \
     || { print_error "the API does not say the engine answers"; exit 1; }
 if grep -Eq "Embedded runtara|Component dispatcher loaded|Connection secrets are held by seal|Execution engine initialized" "${API_LOG}"; then

@@ -6195,8 +6195,6 @@ dependencies = [
  "urlencoding",
  "utoipa",
  "uuid",
- "wasmtime",
- "wasmtime-wasi",
  "wiremock",
  "zeroize",
 ]
