@@ -205,9 +205,8 @@ if [[ "${DRY_RUN}" == "true" ]]; then
   seal-sealer bin:      ${sealer_status}
   Docker Postgres:      ${PG_CONTAINER} (image=${RUNTARA_E2E_PG_IMAGE}, bind=127.0.0.1::5432)
   Docker Valkey:        ${VALKEY_CONTAINER} (image=${RUNTARA_E2E_VALKEY_IMAGE}, bind=127.0.0.1::6379)
-  Databases & role:     NOSUPERUSER NOBYPASSRLS role 'runtara_app' owning 'runtara_server', 'runtara', 'runtara_obm_primary', 'runtara_obm_secondary'
-  Extensions:           runtara_server/runtara_obm_*=(uuid-ossp, pg_trgm, vector, fuzzystrmatch), runtara=(uuid-ossp, pg_trgm), enum_eq LEAKPROOF
-  Object model setup:   runtara-server object-model set --tenant-id <tenant> --if-unset (primary -> runtara_obm_primary, secondary -> runtara_obm_secondary)
+  Databases & role:     NOSUPERUSER NOBYPASSRLS role 'runtara_app' owning 'runtara_server', 'runtara'
+  Extensions:           runtara_server=(uuid-ossp, pg_trgm, vector, fuzzystrmatch), runtara=(uuid-ossp, pg_trgm), enum_eq LEAKPROOF
   Server isolation:     empty 0600 .env in mktemp DATA_DIR, env -i, ephemeral loopback ports
   Server settings:      AUTH_PROVIDER=local, RUNTARA_REQUIRE_ROW_SECURITY=true, ENABLE_OPENAPI_DOCS=1
   Tenants:              primary=${TENANT}, secondary=${SECOND_TENANT}
@@ -364,8 +363,6 @@ docker exec -e PGPASSWORD="${PG_SUPER_PASSWORD}" -i "${PG_CONTAINER}" psql -U po
 CREATE ROLE runtara_app LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '${DB_PASSWORD}';
 CREATE DATABASE runtara_server OWNER runtara_app;
 CREATE DATABASE runtara OWNER runtara_app;
-CREATE DATABASE runtara_obm_primary OWNER runtara_app;
-CREATE DATABASE runtara_obm_secondary OWNER runtara_app;
 \c runtara_server
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 CREATE EXTENSION IF NOT EXISTS "pg_trgm";
@@ -375,18 +372,6 @@ ALTER FUNCTION pg_catalog.enum_eq(anyenum, anyenum) LEAKPROOF;
 \c runtara
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 CREATE EXTENSION IF NOT EXISTS "pg_trgm";
-ALTER FUNCTION pg_catalog.enum_eq(anyenum, anyenum) LEAKPROOF;
-\c runtara_obm_primary
-CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
-CREATE EXTENSION IF NOT EXISTS "pg_trgm";
-CREATE EXTENSION IF NOT EXISTS "vector";
-CREATE EXTENSION IF NOT EXISTS "fuzzystrmatch";
-ALTER FUNCTION pg_catalog.enum_eq(anyenum, anyenum) LEAKPROOF;
-\c runtara_obm_secondary
-CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
-CREATE EXTENSION IF NOT EXISTS "pg_trgm";
-CREATE EXTENSION IF NOT EXISTS "vector";
-CREATE EXTENSION IF NOT EXISTS "fuzzystrmatch";
 ALTER FUNCTION pg_catalog.enum_eq(anyenum, anyenum) LEAKPROOF;
 SQL
 
@@ -398,8 +383,6 @@ mkdir -p "${TEST_DATA_DIR}/data"
 
 SERVER_DB_URL="postgresql://runtara_app:${DB_PASSWORD}@127.0.0.1:${PG_PORT}/runtara_server"
 RUNTIME_DB_URL="postgresql://runtara_app:${DB_PASSWORD}@127.0.0.1:${PG_PORT}/runtara"
-OBM_PRIMARY_DB_URL="postgresql://runtara_app:${DB_PASSWORD}@127.0.0.1:${PG_PORT}/runtara_obm_primary?sslmode=disable"
-OBM_SECONDARY_DB_URL="postgresql://runtara_app:${DB_PASSWORD}@127.0.0.1:${PG_PORT}/runtara_obm_secondary?sslmode=disable"
 
 
 print_step "Adding tenants ${TENANT} and ${SECOND_TENANT} to the server's..."

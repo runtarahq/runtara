@@ -2,7 +2,6 @@
 //!
 //! The evaluator is intentionally host-independent so the backend can call it
 //! directly and the browser can call the same implementation through WASM.
-//! Operators that require a server-side query engine are rejected explicitly.
 //!
 //! The comparison leaves ([`values_equal`], [`to_number`], [`ordering`],
 //! [`is_truthy`], [`length`], [`is_empty`], [`contains`], [`value_in`]) are the
@@ -22,7 +21,6 @@ use crate::ConditionOperator as Op;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ConditionEvaluationError {
-    ServerOnly(ConditionOperator),
     ArgCount {
         op: ConditionOperator,
         expected: &'static str,
@@ -33,12 +31,6 @@ pub enum ConditionEvaluationError {
 impl std::fmt::Display for ConditionEvaluationError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::ServerOnly(op) => {
-                write!(
-                    f,
-                    "operator `{op:?}` is server-only and not evaluable client-side"
-                )
-            }
             Self::ArgCount { op, expected, got } => write!(
                 f,
                 "operator `{op:?}` requires {expected} argument(s), got {got}"
@@ -59,14 +51,6 @@ pub fn evaluate_condition(
     Ok(is_truthy(&evaluate_expression(expression, context)?))
 }
 
-/// Whether an operator can be evaluated by this shared in-memory evaluator.
-pub fn is_client_evaluable_operator(operator: &ConditionOperator) -> bool {
-    !matches!(
-        operator,
-        Op::Match | Op::SimilarityGte | Op::CosineDistanceLte | Op::L2DistanceLte
-    )
-}
-
 fn evaluate_expression(
     expression: &ConditionExpression,
     context: &Value,
@@ -81,10 +65,6 @@ fn evaluate_operation(
     operation: &ConditionOperation,
     context: &Value,
 ) -> Result<Value, ConditionEvaluationError> {
-    if !is_client_evaluable_operator(&operation.op) {
-        return Err(ConditionEvaluationError::ServerOnly(operation.op.clone()));
-    }
-
     match &operation.op {
         Op::And => {
             for argument in &operation.arguments {
@@ -156,9 +136,6 @@ fn evaluate_operation(
             } else {
                 empty
             }))
-        }
-        Op::Match | Op::SimilarityGte | Op::CosineDistanceLte | Op::L2DistanceLte => {
-            unreachable!("server-only operators return before dispatch")
         }
     }
 }
@@ -469,40 +446,5 @@ mod tests {
         }));
 
         assert!(evaluate_condition(&expression, &json!({})).unwrap());
-    }
-
-    #[test]
-    fn server_only_operators_are_rejected() {
-        let expression = condition(json!({
-            "type": "operation",
-            "op": "MATCH",
-            "arguments": [
-                { "valueType": "reference", "value": "content" },
-                { "valueType": "immediate", "value": "needle" }
-            ]
-        }));
-
-        assert!(matches!(
-            evaluate_condition(&expression, &json!({})),
-            Err(ConditionEvaluationError::ServerOnly(Op::Match))
-        ));
-    }
-
-    #[test]
-    fn all_operator_classifications_are_explicit() {
-        use ConditionOperator::*;
-
-        let client = [
-            And, Or, Not, Gt, Gte, Lt, Lte, Eq, Ne, StartsWith, EndsWith, Contains, In, NotIn,
-            Length, IsDefined, IsEmpty, IsNotEmpty,
-        ];
-        for operator in client {
-            assert!(is_client_evaluable_operator(&operator), "{operator:?}");
-        }
-
-        let server = [SimilarityGte, Match, CosineDistanceLte, L2DistanceLte];
-        for operator in server {
-            assert!(!is_client_evaluable_operator(&operator), "{operator:?}");
-        }
     }
 }

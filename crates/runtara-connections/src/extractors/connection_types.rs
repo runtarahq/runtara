@@ -2762,6 +2762,101 @@ pub struct FreshdeskApiKeyParams {
 }
 
 // ============================================================================
+// Asana Connection Types (Access Token & OAuth 2.0)
+// ============================================================================
+
+/// Asana REST API origin (`https://app.asana.com`). Generated operation paths
+/// include `/api/1.0/...` from the OpenAPI spec's server entry.
+pub const ASANA_API_BASE_URL: &str = "https://app.asana.com";
+
+/// Least-privilege Asana OAuth2 scopes covering workspaces, users, teams,
+/// projects, sections, tasks, subtasks, stories (comments), and tags.
+pub const ASANA_DEFAULT_SCOPES: &str = "workspaces:read users:read teams:read projects:read projects:write projects:delete tasks:read tasks:write tasks:delete stories:read stories:write tags:read tags:write";
+
+/// Parameters for Asana access-token authentication (Personal Access Token or
+/// Enterprise Service Account Token).
+///
+/// Authentication is attached by `seal` as `Authorization: Bearer <token>` on
+/// allowlisted `/api/1.0/...` routes only.
+#[derive(Debug, Deserialize, ConnectionParams)]
+#[connection(
+    integration_id = "asana_access_token",
+    display_name = "Asana (Access Token)",
+    description = "Connect to Asana using a Personal Access Token or Enterprise Service Account Token",
+    category = "api",
+    auth_type = "api_key"
+)]
+pub struct AsanaAccessTokenParams {
+    /// Asana Personal Access Token or Service Account Token
+    #[field(
+        display_name = "Access Token",
+        description = "Personal Access Token from the Asana Developer Console (app.asana.com/0/my-apps) or an Enterprise Service Account Token",
+        placeholder = "your-asana-access-token",
+        secret,
+        is_required,
+        trim
+    )]
+    pub access_token: String,
+}
+
+/// Parameters for Asana OAuth 2.0 Authorization Code authentication.
+///
+/// Asana issues 1-hour access tokens and long-lived refresh tokens that do not
+/// rotate on refresh. Token exchange authenticates with `client_id` and
+/// `client_secret` in the form-encoded request body (`oauth_token_auth = "form_body"`).
+/// Token revocation (`/-/oauth_revoke`) expects form-encoded parameters rather
+/// than a JSON `{"token": ...}` body, so `oauth_revocation_endpoint` is left unset.
+#[derive(Debug, Deserialize, ConnectionParams)]
+#[connection(
+    integration_id = "asana_oauth",
+    display_name = "Asana (OAuth 2.0)",
+    description = "Connect to Asana with OAuth 2.0 authorization",
+    category = "api",
+    auth_type = "oauth2_authorization_code",
+    oauth_auth_url = "https://app.asana.com/-/oauth_authorize",
+    oauth_token_url = "https://app.asana.com/-/oauth_token",
+    oauth_default_scopes = "workspaces:read users:read teams:read projects:read projects:write projects:delete tasks:read tasks:write tasks:delete stories:read stories:write tags:read tags:write",
+    oauth_token_auth = "form_body",
+    oauth_refresh_rotates = false,
+    oauth_base_url = "https://app.asana.com",
+    oauth_reauth_on_error_codes = "invalid_grant"
+)]
+pub struct AsanaOAuthParams {
+    /// Asana OAuth application Client ID
+    #[field(
+        display_name = "Client ID",
+        description = "Client ID of your Asana OAuth app from the Asana Developer Console (app.asana.com/0/my-apps → OAuth)",
+        requires_reauthorization,
+        trim
+    )]
+    pub client_id: String,
+
+    /// Asana OAuth application Client Secret
+    #[field(
+        display_name = "Client Secret",
+        description = "Client Secret of your Asana OAuth app from the Asana Developer Console",
+        secret,
+        trim,
+        requires_reauthorization
+    )]
+    pub client_secret: String,
+
+    /// OAuth2 scopes (space-separated)
+    #[serde(default = "default_asana_scopes")]
+    #[field(
+        display_name = "Scopes",
+        description = "Space-separated Asana OAuth2 scopes. The default requests least-privilege scopes for workspaces, users, teams, projects, tasks, stories, and tags (enable matching Permission scopes in the Asana Developer Console). For Full permissions apps, set this to `default`.",
+        default = "workspaces:read users:read teams:read projects:read projects:write projects:delete tasks:read tasks:write tasks:delete stories:read stories:write tags:read tags:write",
+        requires_reauthorization
+    )]
+    pub scopes: String,
+}
+
+fn default_asana_scopes() -> String {
+    ASANA_DEFAULT_SCOPES.to_string()
+}
+
+// ============================================================================
 // Zapier Connection Type
 // ============================================================================
 
@@ -3229,6 +3324,20 @@ mod form_condition_tests {
     }
 
     #[test]
+    fn asana_default_scopes_are_written_alike() {
+        let meta = &__CONNECTION_META_AsanaOAuthParams;
+        let scopes = meta
+            .fields
+            .iter()
+            .find(|field| field.name == "scopes")
+            .unwrap();
+        let descriptor = meta.oauth_config.unwrap().default_scopes;
+        assert_eq!(scopes.default_value, Some(descriptor));
+        assert_eq!(default_asana_scopes(), descriptor);
+        assert_eq!(ASANA_DEFAULT_SCOPES, descriptor);
+    }
+
+    #[test]
     fn interactive_oauth_descriptors_mark_authorization_sensitive_fields() {
         for (meta, expected) in [
             (
@@ -3260,6 +3369,10 @@ mod form_condition_tests {
                     "environment",
                     "scopes",
                 ][..],
+            ),
+            (
+                &__CONNECTION_META_AsanaOAuthParams,
+                &["client_id", "client_secret", "scopes"][..],
             ),
             (
                 &__CONNECTION_META_HttpOAuth2AuthorizationCodeParams,

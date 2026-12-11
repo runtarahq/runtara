@@ -306,7 +306,6 @@ pub async fn create_workflow_handler(
                 &workflow_dto.id,
                 None,
                 &[],
-                &[],
             )
             .await;
             if query.view.as_deref() == Some("summary")
@@ -404,12 +403,6 @@ pub async fn update_workflow_handler(
     }
 
     let service = WorkflowService::new(repository.clone(), engine.clone(), agent_catalog.clone());
-    let space_service = crate::api::services::spaces::SpaceService::new(
-        crate::api::repositories::spaces::SpaceRepository::new(pool.clone()),
-    );
-    let (_, _, prev_table_refs) = space_service
-        .workflow_placement_and_table_refs(&tenant_id, &workflow_id)
-        .await;
 
     let memory_mb = crate::types::requested_memory_mb(request.memory_mb, request.memory_tier);
     let lisp_source = match lisp_source_only(&request) {
@@ -511,7 +504,6 @@ pub async fn update_workflow_handler(
         &workflow_id,
         None,
         &[],
-        &prev_table_refs,
     )
     .await;
     (StatusCode::OK, Json(response))
@@ -567,12 +559,6 @@ pub async fn patch_version_graph_handler(
     }
 
     let service = WorkflowService::new(repository, engine.clone(), agent_catalog.clone());
-    let space_service = crate::api::services::spaces::SpaceService::new(
-        crate::api::repositories::spaces::SpaceRepository::new(pool.clone()),
-    );
-    let (_, _, prev_table_refs) = space_service
-        .workflow_placement_and_table_refs(&tenant_id, &workflow_id)
-        .await;
 
     let lisp_source = match lisp_source_only(&request) {
         Ok(source) => source,
@@ -608,7 +594,6 @@ pub async fn patch_version_graph_handler(
         &workflow_id,
         None,
         &[],
-        &prev_table_refs,
     )
     .await;
 
@@ -686,7 +671,6 @@ pub async fn update_workflow_slug_handler(
                 &tenant_id,
                 &workflow_id,
                 None,
-                &[],
                 &[],
             )
             .await;
@@ -821,7 +805,6 @@ pub async fn publish_workflow_agent_handler(
                 &workflow_id,
                 None,
                 &[],
-                &[],
             )
             .await;
             (
@@ -944,7 +927,6 @@ pub async fn unpublish_workflow_agent_handler(
                 &tenant_id,
                 &workflow_id,
                 None,
-                &[],
                 &[],
             )
             .await;
@@ -1263,8 +1245,8 @@ pub async fn delete_workflow_handler(
     let space_service = crate::api::services::spaces::SpaceService::new(
         crate::api::repositories::spaces::SpaceRepository::new(pool.clone()),
     );
-    let (prev_space_id, prev_tags, prev_table_refs) = space_service
-        .workflow_placement_and_table_refs(&tenant_id, &workflow_id)
+    let (prev_space_id, prev_tags) = space_service
+        .workflow_placement(&tenant_id, &workflow_id)
         .await;
 
     // Delegate to service
@@ -1282,7 +1264,6 @@ pub async fn delete_workflow_handler(
                 &tenant_id,
                 prev_space_id.as_deref(),
                 &prev_tags,
-                &prev_table_refs,
             )
             .await;
             let response = json!({
@@ -1352,7 +1333,6 @@ pub async fn clone_workflow_handler(
                 &tenant_id,
                 &new_workflow_id,
                 None,
-                &[],
                 &[],
             )
             .await;
@@ -2839,7 +2819,6 @@ pub async fn set_current_version_handler(
                 &workflow_id,
                 None,
                 &[],
-                &[],
             )
             .await;
             let response = json!({
@@ -3224,7 +3203,6 @@ pub async fn move_workflow_handler(
                 &id,
                 None,
                 &[],
-                &[],
             )
             .await;
             let api_response =
@@ -3291,9 +3269,7 @@ pub async fn update_workflow_placement_handler(
         Ok(pair) => pair,
         Err(err) => return err.into_http_response(),
     };
-    let (prev_space, prev_tags, _) = space_service
-        .workflow_placement_and_table_refs(&tenant_id, &id)
-        .await;
+    let (prev_space, prev_tags) = space_service.workflow_placement(&tenant_id, &id).await;
     let repository = WorkflowRepository::new(pool.clone());
     match repository
         .update_placement(
@@ -3328,7 +3304,6 @@ pub async fn update_workflow_placement_handler(
         &id,
         prev_space.as_deref(),
         &prev_tags,
-        &[],
     )
     .await;
     match space_service
@@ -3429,7 +3404,6 @@ pub async fn rename_folder_handler(
                         &tenant_id,
                         &wf.workflow_id,
                         None,
-                        &[],
                         &[],
                     )
                     .await;

@@ -12,11 +12,8 @@ from ui_contracts.tests._helpers_m3 import (
     build_error_source,
     build_finish_source,
     build_http_conn_source,
-    build_obm_rw_source,
     build_template_d1_choice_decision_source,
     create_compile_execute_workflow,
-    create_obm_row,
-    create_obm_schema,
     create_sealed_http_bearer_connection,
     create_sealed_stripe_connection,
     create_workflow,
@@ -25,7 +22,6 @@ from ui_contracts.tests._helpers_m3 import (
     get_workspace,
     poll_instance_status,
     require_readonly_client,
-    resolve_object_model_connection_id,
     safe_delete_connection,
     safe_delete_trigger,
     safe_delete_workflow,
@@ -580,387 +576,6 @@ def test_f14_t2_06_cross_tenant_isolation(ctx: TestContext) -> None:
 
 
 # ===========================================================================
-# F15 — Tables / Object Model + /object-model/schemas/{id}/overview (6 T1 + 6 T2)
-# ===========================================================================
-
-
-@test(
-    id="F15-T1-01",
-    tier=1,
-    feature="F15",
-    description="Create schema with spaceId/tags + row, query GET /object-model/schemas?view=summary",
-)
-def test_f15_t1_01_create_schema_and_summary(ctx: TestContext) -> None:
-    setup = ensure_org_dimensions_and_spaces(ctx)
-    tags = [setup.tag_space_id] if setup.tag_space_id else []
-    schema_id, schema_name = create_obm_schema(
-        ctx,
-        ctx.client,
-        space_id=setup.primary_space_id,
-        tags=tags,
-    )
-    create_obm_row(ctx.client, schema_id, total=100)
-
-    res = ctx.client.get(
-        ctx.client.runtime_path("/object-model/schemas"),
-        query={"view": "summary", "q": schema_name},
-    )
-    res.assert_live_cursor()
-    page = res.assert_page_shape()
-    matches = [t for t in page["content"] if t.get("id") == schema_id]
-    assert len(matches) == 1, f"Expected schema {schema_id} in summary page: {page['content']!r}"
-    tbl = matches[0]
-    for key in TABLE_SUMMARY_KEYS:
-        assert key in tbl, f"TableSummary missing {key!r}: {tbl!r}"
-    assert tbl["spaceId"] == setup.primary_space_id
-    assert tbl["tags"] == tags
-    assert tbl["rows"] >= 1
-    assert tbl["lastWrittenAt"] is not None
-    assert tbl["unused"] is True
-    assert tbl["writtenByFailing"] is False
-
-
-@test(
-    id="F15-T1-02",
-    tier=1,
-    feature="F15",
-    description="GET /object-model/schemas?view=summary filters by spaceId, deep, and cut",
-)
-def test_f15_t1_02_scope_deep_and_cut_filters(ctx: TestContext) -> None:
-    setup = ensure_org_dimensions_and_spaces(ctx)
-    tags = [setup.tag_space_id] if setup.tag_space_id else []
-    prefix = f"f15sp_{uid()}"
-
-    s_parent, _ = create_obm_schema(
-        ctx,
-        ctx.client,
-        name=f"{prefix}_parent",
-        space_id=setup.primary_space_id,
-        tags=tags,
-    )
-    s_child, _ = create_obm_schema(
-        ctx,
-        ctx.client,
-        name=f"{prefix}_child",
-        space_id=setup.child_space_id,
-        tags=[],
-    )
-
-    shallow = ctx.client.get(
-        ctx.client.runtime_path("/object-model/schemas"),
-        query={"view": "summary", "spaceId": setup.primary_space_id, "deep": False, "q": prefix},
-    ).assert_page_shape()
-    shallow_ids = {t["id"] for t in shallow["content"]}
-    assert s_parent in shallow_ids and s_child not in shallow_ids
-
-    deep = ctx.client.get(
-        ctx.client.runtime_path("/object-model/schemas"),
-        query={"view": "summary", "spaceId": setup.primary_space_id, "deep": True, "q": prefix},
-    ).assert_page_shape()
-    deep_map = {t["id"]: t for t in deep["content"]}
-    assert s_parent in deep_map and s_child in deep_map
-    assert deep_map[s_child]["spacePath"], "Child table must have non-empty spacePath"
-
-    if setup.tag_space_id:
-        cut_page = ctx.client.get(
-            ctx.client.runtime_path("/object-model/schemas"),
-            query={
-                "view": "summary",
-                "spaceId": setup.primary_space_id,
-                "cut": setup.tag_space_id,
-                "q": prefix,
-            },
-        ).assert_page_shape()
-        cut_ids = {t["id"] for t in cut_page["content"]}
-        assert s_parent in cut_ids and s_child not in cut_ids
-
-
-@test(
-    id="F15-T1-03",
-    tier=1,
-    feature="F15",
-    description="GET /object-model/schemas?view=summary supports flag=unused and sort=lastWritten|name",
-)
-def test_f15_t1_03_flag_unused_and_sorting(ctx: TestContext) -> None:
-    setup = ensure_org_dimensions_and_spaces(ctx)
-    prefix = f"f15srt_{uid()}"
-
-    s_alpha, name_alpha = create_obm_schema(
-        ctx, ctx.client, name=f"{prefix}_alpha", space_id=setup.primary_space_id
-    )
-    s_zeta, _ = create_obm_schema(
-        ctx, ctx.client, name=f"{prefix}_zeta", space_id=setup.primary_space_id
-    )
-
-    # Link alpha to a compiled workflow so alpha is used while zeta stays unused
-    pg_conn_id = resolve_object_model_connection_id(ctx.client)
-    wf = create_workflow(ctx, ctx.client, name=f"wf-use-{uid()}", space_id=setup.primary_space_id)
-    update_and_compile_workflow(
-        ctx.client,
-        str(wf["id"]),
-        build_obm_rw_source(wf["name"], name_alpha, connection_id=pg_conn_id),
-    )
-
-    # Write a row to zeta so zeta has a newer lastWrittenAt than alpha (which has null)
-    create_obm_row(ctx.client, s_zeta, total=7)
-
-    unused_page = ctx.client.get(
-        ctx.client.runtime_path("/object-model/schemas"),
-        query={
-            "view": "summary",
-            "spaceId": setup.primary_space_id,
-            "flag": "unused",
-            "q": prefix,
-        },
-    ).assert_page_shape()
-    unused_ids = {t["id"] for t in unused_page["content"]}
-    assert s_zeta in unused_ids and s_alpha not in unused_ids
-
-    by_name = ctx.client.get(
-        ctx.client.runtime_path("/object-model/schemas"),
-        query={"view": "summary", "spaceId": setup.primary_space_id, "q": prefix, "sort": "name"},
-    ).assert_page_shape()
-    assert [t["id"] for t in by_name["content"]][:2] == [s_alpha, s_zeta]
-
-    by_written = ctx.client.get(
-        ctx.client.runtime_path("/object-model/schemas"),
-        query={
-            "view": "summary",
-            "spaceId": setup.primary_space_id,
-            "q": prefix,
-            "sort": "lastWritten",
-        },
-    ).assert_page_shape()
-    assert [t["id"] for t in by_written["content"]][:2] == [s_zeta, s_alpha]
-
-
-@test(
-    id="F15-T1-04",
-    tier=1,
-    feature="F15",
-    description="GET /object-model/schemas/{id} includes writtenBy and readBy workflow summaries",
-)
-def test_f15_t1_04_get_schema_includes_written_and_read_by(ctx: TestContext) -> None:
-    setup = ensure_org_dimensions_and_spaces(ctx)
-    pg_conn_id = resolve_object_model_connection_id(ctx.client)
-    schema_id, schema_name = create_obm_schema(ctx, ctx.client, space_id=setup.primary_space_id)
-    wf = create_workflow(ctx, ctx.client, name=f"wf-rw-{uid()}", space_id=setup.primary_space_id)
-    wf_id = str(wf["id"])
-    update_and_compile_workflow(
-        ctx.client,
-        wf_id,
-        build_obm_rw_source(wf["name"], schema_name, connection_id=pg_conn_id),
-    )
-
-    res = ctx.client.get(ctx.client.runtime_path(f"/object-model/schemas/{schema_id}"))
-    res.assert_status(200)
-    res.assert_live_cursor()
-    body = res.json_body or {}
-    obj = (
-        body.get("data")
-        if isinstance(body.get("data"), dict)
-        else (body if ("writtenBy" in body or "readBy" in body) else body.get("schema", body))
-    )
-    written_by = obj.get("writtenBy") or []
-    read_by = obj.get("readBy") or []
-    assert any(w.get("id") == wf_id for w in written_by), f"Expected {wf_id} in writtenBy: {written_by!r}"
-    assert any(w.get("id") == wf_id for w in read_by), f"Expected {wf_id} in readBy: {read_by!r}"
-    assert int(obj.get("usedBy", 0)) >= 1
-    assert obj.get("unused") is False
-
-
-@test(
-    id="F15-T1-05",
-    tier=1,
-    feature="F15",
-    description="GET /object-model/schemas/{id}/overview compat route returns TableOverview",
-)
-def test_f15_t1_05_schema_overview_compat(ctx: TestContext) -> None:
-    setup = ensure_org_dimensions_and_spaces(ctx)
-    pg_conn_id = resolve_object_model_connection_id(ctx.client)
-    schema_id, schema_name = create_obm_schema(ctx, ctx.client, space_id=setup.primary_space_id)
-    wf = create_workflow(ctx, ctx.client, name=f"wf-tov-{uid()}", space_id=setup.primary_space_id)
-    wf_id = str(wf["id"])
-    update_and_compile_workflow(
-        ctx.client,
-        wf_id,
-        build_obm_rw_source(wf["name"], schema_name, connection_id=pg_conn_id),
-    )
-
-    res = ctx.client.get(ctx.client.runtime_path(f"/object-model/schemas/{schema_id}/overview"))
-    res.assert_live_cursor()
-    data = res.assert_envelope_ok(200)
-    assert isinstance(data, dict)
-    tbl = data.get("table")
-    assert isinstance(tbl, dict) and tbl.get("id") == schema_id
-    for key in TABLE_SUMMARY_KEYS:
-        assert key in tbl, f"TableSummary missing {key!r}: {tbl!r}"
-    assert any(w.get("id") == wf_id for w in (data.get("writtenBy") or []))
-    assert any(w.get("id") == wf_id for w in (data.get("readBy") or []))
-
-
-@test(
-    id="F15-T1-06",
-    tier=1,
-    feature="F15",
-    description="Legacy GET /object-model/schemas without view=summary preserves plain {schemas, totalCount} shape",
-)
-def test_f15_t1_06_legacy_schemas_list_preserved(ctx: TestContext) -> None:
-    schema_id, _ = create_obm_schema(ctx, ctx.client)
-    res = ctx.client.get(
-        ctx.client.runtime_path("/object-model/schemas"),
-        query={"offset": 0, "limit": 50},
-    )
-    res.assert_status(200)
-    body = res.json_body
-    assert isinstance(body, dict)
-    assert body.get("success") is True
-    assert isinstance(body.get("schemas"), list)
-    assert isinstance(body.get("totalCount"), int)
-    assert "offset" in body and "limit" in body
-    assert any(s.get("id") == schema_id for s in body["schemas"])
-
-
-@test(
-    id="F15-T2-01",
-    tier=2,
-    feature="F15",
-    description="GET /object-model/schemas?view=summary&size=1000 clamps size to 200",
-)
-def test_f15_t2_01_size_1000_clamped_to_200(ctx: TestContext) -> None:
-    res = ctx.client.get(
-        ctx.client.runtime_path("/object-model/schemas"),
-        query={"view": "summary", "size": 1000},
-    )
-    res.assert_live_cursor()
-    page = res.assert_page_shape(max_size=200)
-    assert page["size"] == 200
-
-
-@test(
-    id="F15-T2-02",
-    tier=2,
-    feature="F15",
-    description="TableSummary.writtenByFailing flips True when writer workflow fails and False on subsequent success",
-)
-def test_f15_t2_02_written_by_failing_flag(ctx: TestContext) -> None:
-    setup = ensure_org_dimensions_and_spaces(ctx)
-    pg_conn_id = resolve_object_model_connection_id(ctx.client)
-    schema_id, schema_name = create_obm_schema(ctx, ctx.client, space_id=setup.primary_space_id)
-    wf_id, _, _, _ = create_compile_execute_workflow(
-        ctx,
-        ctx.client,
-        name=f"wf-obm-fail-{uid()}",
-        source=build_obm_rw_source(
-            f"wf-obm-fail-{uid()}",
-            schema_name,
-            connection_id=pg_conn_id,
-            fail_after_write=True,
-        ),
-        space_id=setup.primary_space_id,
-        inputs_data={"succeed": False},
-        wait_for_status="failed",
-    )
-
-    ov_fail = ctx.client.get(
-        ctx.client.runtime_path(f"/object-model/schemas/{schema_id}/overview")
-    ).assert_envelope_ok(200)
-    assert ov_fail["table"]["writtenByFailing"] is True
-
-    # Recover with a successful run on the same writer workflow
-    run2_id, _ = execute_workflow(ctx, ctx.client, wf_id, inputs_data={"succeed": True})
-    poll_instance_status(ctx.client, run2_id, "completed")
-
-    ov_ok = ctx.client.get(
-        ctx.client.runtime_path(f"/object-model/schemas/{schema_id}/overview")
-    ).assert_envelope_ok(200)
-    assert ov_ok["table"]["writtenByFailing"] is False
-
-
-@test(
-    id="F15-T2-03",
-    tier=2,
-    feature="F15",
-    description="Missing schema ID returns 404 not_found on GET /schemas/{id} and /overview",
-)
-def test_f15_t2_03_missing_schema_404(ctx: TestContext) -> None:
-    missing = str(uuid.uuid4())
-    for path in (f"/object-model/schemas/{missing}", f"/object-model/schemas/{missing}/overview"):
-        res = ctx.client.get(ctx.client.runtime_path(path))
-        res.assert_error_shape(404, expected_code="not_found", enveloped=False)
-
-
-@test(
-    id="F15-T2-04",
-    tier=2,
-    feature="F15",
-    description="Invalid spaceId or cut on GET /object-model/schemas?view=summary never 500s",
-)
-def test_f15_t2_04_invalid_space_or_cut(ctx: TestContext) -> None:
-    res = ctx.client.get(
-        ctx.client.runtime_path("/object-model/schemas"),
-        query={"view": "summary", "spaceId": f"nonexistent-{uid()}"},
-    )
-    assert res.status != 500, f"Unexpected 500 for unknown spaceId: {res.text[:300]}"
-    if res.status == 200:
-        page = res.assert_page_shape()
-        assert page["content"] == []
-    else:
-        res.assert_error_shape((400, 404), enveloped=False)
-
-
-@test(
-    id="F15-T2-05",
-    tier=2,
-    feature="F15",
-    description="read_only API key is denied schema create/delete (403 API_KEY_SCOPE_DENIED) and allowed summary GET",
-)
-def test_f15_t2_05_readonly_key_scope_enforced(ctx: TestContext) -> None:
-    ro = require_readonly_client(ctx)
-    schema_id, _ = create_obm_schema(ctx, ctx.client)
-
-    ro.get(ro.runtime_path("/object-model/schemas"), query={"view": "summary"}).assert_status(200)
-    ro.get(ro.runtime_path(f"/object-model/schemas/{schema_id}/overview")).assert_status(200)
-
-    r_create = ro.post(
-        ro.runtime_path("/object-model/schemas"),
-        json_body={
-            "name": f"ro_{uid()}",
-            "tableName": f"ro_{uid()}",
-            "columns": [{"name": "sku", "type": "string", "nullable": False, "unique": True}],
-        },
-    )
-    assert_scope_denied(r_create)
-
-    r_del = ro.delete(ro.runtime_path(f"/object-model/schemas/{schema_id}"))
-    assert_scope_denied(r_del)
-
-
-@test(
-    id="F15-T2-06",
-    tier=2,
-    feature="F15",
-    description="Cross-tenant isolation hides primary object-model schemas from other_tenant_client",
-)
-def test_f15_t2_06_cross_tenant_isolation(ctx: TestContext) -> None:
-    schema_id, schema_name = create_obm_schema(ctx, ctx.client)
-    other = ctx.other_tenant_client
-
-    page = other.get(
-        other.runtime_path("/object-model/schemas"),
-        query={"view": "summary", "q": schema_name},
-    ).assert_page_shape()
-    assert not any(t.get("id") == schema_id for t in page["content"])
-
-    for path in (
-        f"/object-model/schemas/{schema_id}",
-        f"/object-model/schemas/{schema_id}/overview",
-    ):
-        other.get(other.runtime_path(path)).assert_status((403, 404))
-    other.delete(other.runtime_path(f"/object-model/schemas/{schema_id}")).assert_status((403, 404))
-
-
-# ===========================================================================
 # F16 — Workflows + /workflows/{id}/overview compat (6 T1 + 6 T2)
 # ===========================================================================
 
@@ -1140,30 +755,22 @@ def test_f16_t1_03_status_precedence_and_attention_flag(ctx: TestContext) -> Non
     id="F16-T1-04",
     tier=1,
     feature="F16",
-    description="GET /workflows/{id}/overview compat route returns steps, connections, reads, writes, attention",
+    description="GET /workflows/{id}/overview compat route returns steps, connections, attention",
 )
 def test_f16_t1_04_workflow_overview_compat(ctx: TestContext) -> None:
     setup = ensure_org_dimensions_and_spaces(ctx)
     conn_id, _ = create_sealed_http_bearer_connection(ctx, space_id=setup.primary_space_id)
-    pg_conn_id = resolve_object_model_connection_id(ctx.client)
-    schema_id, schema_name = create_obm_schema(ctx, ctx.client, space_id=setup.primary_space_id)
 
     wf_name = f"wf-ov-full-{uid()}"
     conn = edn(str(conn_id))
-    pg_conn = edn(str(pg_conn_id))
-    table = edn(schema_name)
     source = workflow_source(
         wf_name,
         f"""(let [call_api (http/http-request {{:url "https://api.example.com/ok" :method "GET"}}
                                    {{:connection {conn} :name "Fetch Supplier"}})
-        write_tbl (om/create-instance {{:schema_name {table} :data {{:sku {edn(f"S-{uid()}")} :total 1}}}}
-                                      {{:connection {pg_conn} :name "Save Order"}})
-        read_tbl (om/query-instances {{:schema_name {table}}}
-                                     {{:connection {pg_conn} :name "Read Orders"}})
         done (wf/set-state {{:ok true}} {{:name "Done"}})]
     {{:ok true}})""",
         config=":state {:ok {:type :boolean}}",
-        requires=("http :as http", "object_model :as om"),
+        requires=("http :as http",),
     )
     wf = create_workflow(ctx, ctx.client, name=wf_name, space_id=setup.primary_space_id)
     wf_id = str(wf["id"])
@@ -1179,18 +786,14 @@ def test_f16_t1_04_workflow_overview_compat(ctx: TestContext) -> None:
         "steps",
         "attention",
         "connections",
-        "reads",
-        "writes",
         "handsWorkTo",
         "startedFrom",
     ):
         assert key in data, f"WorkflowOverview missing {key!r}: {data!r}"
     assert data["workflow"]["id"] == wf_id
     assert data["version"] == version
-    assert len(data["steps"]) == 4
+    assert len(data["steps"]) == 2
     assert any(c.get("id") == conn_id for c in data["connections"])
-    assert any(t.get("id") == schema_id for t in data["reads"])
-    assert any(t.get("id") == schema_id for t in data["writes"])
 
 
 @test(

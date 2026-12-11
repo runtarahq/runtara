@@ -599,31 +599,6 @@ impl SpaceRepository {
         ))
     }
 
-    pub async fn delete_spaces_by_ids(
-        &self,
-        org_id: &str,
-        ids: &[String],
-    ) -> Result<(), sqlx::Error> {
-        if ids.is_empty() {
-            return Ok(());
-        }
-        sqlx::query("DELETE FROM spaces WHERE org_id = $1 AND id = ANY($2)")
-            .bind(org_id)
-            .bind(ids)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
-    }
-
-    pub async fn delete_dimension_by_id(&self, org_id: &str, id: &str) -> Result<(), sqlx::Error> {
-        sqlx::query("DELETE FROM dimensions WHERE org_id = $1 AND id = $2")
-            .bind(org_id)
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
-    }
-
     pub async fn list_members(&self, org_id: &str) -> Result<Vec<MemberRow>, sqlx::Error> {
         let rows: Vec<MemberTuple> = sqlx::query_as(
             "SELECT org_id, user_id, email, name, role, space_ids, joined_at, updated_at \
@@ -851,32 +826,6 @@ impl SpaceRepository {
         Ok(())
     }
 
-    pub async fn is_grouping_dismissed(
-        &self,
-        org_id: &str,
-        space_id: &str,
-    ) -> Result<bool, sqlx::Error> {
-        sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM space_grouping_dismissals WHERE org_id = $1 AND space_id = $2)",
-        )
-        .bind(org_id)
-        .bind(space_id)
-        .fetch_one(&self.pool)
-        .await
-    }
-
-    pub async fn dismiss_grouping(&self, org_id: &str, space_id: &str) -> Result<(), sqlx::Error> {
-        sqlx::query(
-            "INSERT INTO space_grouping_dismissals (org_id, space_id) \
-             VALUES ($1, $2) ON CONFLICT (org_id, space_id) DO NOTHING",
-        )
-        .bind(org_id)
-        .bind(space_id)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
-    }
-
     pub async fn list_workflow_records(
         &self,
         tenant_id: &str,
@@ -920,42 +869,6 @@ impl SpaceRepository {
                 version: r.9,
             })
             .collect())
-    }
-
-    pub async fn upsert_object_schema_placement(
-        &self,
-        tenant_id: &str,
-        schema_id: &str,
-        space_id: Option<&str>,
-        tags: &[String],
-    ) -> Result<(), sqlx::Error> {
-        let tags_json = serde_json::to_value(tags).unwrap_or_else(|_| serde_json::json!([]));
-        sqlx::query(
-            "INSERT INTO object_schema_placements (tenant_id, schema_id, space_id, tags, updated_at) \
-             VALUES ($1, $2, $3, $4, NOW()) \
-             ON CONFLICT (tenant_id, schema_id) DO UPDATE \
-             SET space_id = EXCLUDED.space_id, tags = EXCLUDED.tags, updated_at = NOW()",
-        )
-        .bind(tenant_id)
-        .bind(schema_id)
-        .bind(space_id)
-        .bind(tags_json)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
-    }
-
-    pub async fn delete_object_schema_placement(
-        &self,
-        tenant_id: &str,
-        schema_id: &str,
-    ) -> Result<(), sqlx::Error> {
-        sqlx::query("DELETE FROM object_schema_placements WHERE tenant_id = $1 AND schema_id = $2")
-            .bind(tenant_id)
-            .bind(schema_id)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
     }
 
     pub async fn list_workflow_triggers(

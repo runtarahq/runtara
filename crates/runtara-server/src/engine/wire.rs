@@ -438,10 +438,6 @@ operations! {
         .list_checkpoints(&op.tenant_id, &op.instance_id, op.limit, op.offset)
         .await;
 
-    GetTenantMetrics { options: GetTenantMetricsOptions } -> Result<TenantMetricsResult, RuntimeError>,
-    needs [AnalyticsRead],
-    |engine, op| for Some(&op.options.tenant_id) => engine.get_tenant_metrics(op.options).await;
-
     OperationRequests {
         tenant_id: String,
         workflow_id: String,
@@ -647,10 +643,6 @@ operations! {
     needs [WorkflowRead, WorkflowFolderRename],
     |engine, op| for Some(&op.tenant_id) => engine.space_connections(&op.tenant_id).await;
 
-    SpaceTables { tenant_id: String } -> Result<Vec<SpaceTableInfo>, String>,
-    needs [WorkflowRead, DatabaseRead, WorkflowFolderRename],
-    |engine, op| for Some(&op.tenant_id) => engine.space_tables(&op.tenant_id).await;
-
     SpaceRuntimeTelemetry {
         tenant_id: String,
         window_start_utc: chrono::DateTime<chrono::Utc>,
@@ -659,22 +651,6 @@ operations! {
     needs [WorkflowRead, WorkflowFolderRename],
     |engine, op| for Some(&op.tenant_id) => engine
         .space_runtime_telemetry(&op.tenant_id, op.window_start_utc, op.hour_buckets_utc)
-        .await;
-
-    AssignTablesSpace {
-        tenant_id: String,
-        expected_source_space_id: String,
-        top_space_id: String,
-        assignments: Vec<TableSpaceGroupAssignment>,
-    } -> Result<usize, TableAssignmentError>,
-    needs [WorkflowFolderRename],
-    |engine, op| for Some(&op.tenant_id) => engine
-        .assign_tables_space(
-            &op.tenant_id,
-            &op.expected_source_space_id,
-            &op.top_space_id,
-            op.assignments,
-        )
         .await;
 
     // Removing a space: what the engine keeps placed in it moves out first.
@@ -865,7 +841,6 @@ operations! {
         capability_id: String,
         input: Value,
         connection_id: Option<String>,
-        engine: TestEngine,
     } -> Result<TestResult, AgentTestError>,
     needs [WorkflowExecute],
     |engine, op| for Some(&op.tenant_id) => engine
@@ -875,7 +850,6 @@ operations! {
             &op.capability_id,
             op.input,
             op.connection_id,
-            op.engine,
         )
         .await;
 

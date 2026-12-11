@@ -1,10 +1,11 @@
 use crate::extractors::connection_types::{
-    ANTHROPIC_API_BASE_URL, ANTHROPIC_API_VERSION, GEMINI_API_BASE_URL, MISTRAL_API_BASE_URL,
-    PRESTASHOP_DEFAULT_SCOPE, SHIPPO_API_BASE_URL, SHIPPO_API_VERSION, ZAPIER_BASE_URL,
-    ZAPIER_TOKEN_URL, ZENDESK_DEFAULT_SCOPE, bigcommerce_base_url, braintree_base_url,
-    connection_environment, freshbooks_account_id, freshdesk_base_url, jira_base_url,
-    magento_base_url, paypal_base_url, prestashop_base_url, sendgrid_base_url, sendgrid_region,
-    shopware_base_url, twilio_base_url, ups_base_url, woocommerce_base_url, zendesk_base_url,
+    ANTHROPIC_API_BASE_URL, ANTHROPIC_API_VERSION, ASANA_API_BASE_URL, GEMINI_API_BASE_URL,
+    MISTRAL_API_BASE_URL, PRESTASHOP_DEFAULT_SCOPE, SHIPPO_API_BASE_URL, SHIPPO_API_VERSION,
+    ZAPIER_BASE_URL, ZAPIER_TOKEN_URL, ZENDESK_DEFAULT_SCOPE, bigcommerce_base_url,
+    braintree_base_url, connection_environment, freshbooks_account_id, freshdesk_base_url,
+    jira_base_url, magento_base_url, paypal_base_url, prestashop_base_url, sendgrid_base_url,
+    sendgrid_region, shopware_base_url, twilio_base_url, ups_base_url, woocommerce_base_url,
+    zendesk_base_url,
 };
 use crate::registry::find_connection_type;
 use runtara_dsl::agent_meta::{OAuthConfig, TokenEndpointAuth};
@@ -214,6 +215,7 @@ pub(crate) fn describe_connection_auth(
         | "zoho_crm_oauth"
         | "ebay_oauth"
         | "dropbox_oauth"
+        | "asana_oauth"
         | "http_oauth2_authorization_code" => describe_oauth_authcode_auth(integration_id, params),
         // One Xero token reaches every organisation its user authorized; each
         // request names the one this connection was authorized for. Without it
@@ -271,6 +273,12 @@ pub(crate) fn describe_connection_auth(
         }
         "pipedrive_api_token" => ConnectionAuthDescriptor {
             base_url: Some("https://api.pipedrive.com".into()),
+            aws_signing: None,
+            azure_signing: None,
+            deferred_auth: None,
+        },
+        "asana_access_token" => ConnectionAuthDescriptor {
+            base_url: Some(ASANA_API_BASE_URL.into()),
             aws_signing: None,
             azure_signing: None,
             deferred_auth: None,
@@ -3216,5 +3224,52 @@ mod tests {
         let mut headers = HashMap::new();
         let _ = describe_connection_auth("c", "mcp", &params, &mut headers);
         assert!(headers.is_empty(), "{headers:?}");
+    }
+
+    #[test]
+    fn asana_access_token_pins_api_origin_and_leaves_auth_to_seal() {
+        for params in [
+            json!({ "access_token": "sample-asana-token" }),
+            json!({ "access_token": { "$sealed": "blob" } }),
+        ] {
+            let mut headers = HashMap::new();
+            let descriptor =
+                describe_connection_auth("c", "asana_access_token", &params, &mut headers);
+            assert_eq!(
+                descriptor.base_url.as_deref(),
+                Some("https://app.asana.com")
+            );
+            assert!(headers.is_empty(), "{headers:?}");
+            assert!(descriptor.deferred_auth.is_none());
+            assert!(descriptor.aws_signing.is_none());
+            assert!(descriptor.azure_signing.is_none());
+        }
+    }
+
+    #[test]
+    fn asana_oauth_pins_api_origin_and_leaves_auth_to_seal() {
+        for params in [
+            json!({
+                "client_id": "120001",
+                "client_secret": "sample-client-secret",
+                "access_token": "sample-access-token"
+            }),
+            json!({
+                "client_id": "120001",
+                "client_secret": { "$sealed": "blob" },
+                "access_token": { "$sealed": "blob" }
+            }),
+        ] {
+            let mut headers = HashMap::new();
+            let descriptor = describe_connection_auth("c", "asana_oauth", &params, &mut headers);
+            assert_eq!(
+                descriptor.base_url.as_deref(),
+                Some("https://app.asana.com")
+            );
+            assert!(headers.is_empty(), "{headers:?}");
+            assert!(descriptor.deferred_auth.is_none());
+            assert!(descriptor.aws_signing.is_none());
+            assert!(descriptor.azure_signing.is_none());
+        }
     }
 }

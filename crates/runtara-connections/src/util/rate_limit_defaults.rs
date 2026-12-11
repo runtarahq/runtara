@@ -388,6 +388,18 @@ pub fn get_default_rate_limit_config(integration_id: &str) -> Option<RateLimitCo
             max_retries: 3,
             max_wait_ms: 60000,
         }),
+        // Asana enforces per-token minute limits: 150 req/min on Free workspaces
+        // (1,500 req/min on paid plans), with a tighter 60 req/min cap on search.
+        // 2 req/s with burst 5 allows at most 125 requests in any minute, staying
+        // under the Free tier cap while retrying any 429 with Retry-After. Both
+        // credential flows hit the same Asana API.
+        "asana_access_token" | "asana_oauth" => Some(RateLimitConfigDto {
+            requests_per_second: 2,
+            burst_size: 5,
+            retry_on_limit: true,
+            max_retries: 3,
+            max_wait_ms: 60000,
+        }),
         _ => None,
     }
 }
@@ -625,6 +637,10 @@ mod tests {
             get_default_rate_limit_config("hubspot_access_token"),
             get_default_rate_limit_config("hubspot_private_app"),
         );
+        assert_eq!(
+            get_default_rate_limit_config("asana_access_token"),
+            get_default_rate_limit_config("asana_oauth"),
+        );
     }
 
     #[test]
@@ -663,6 +679,14 @@ mod tests {
         let cfg = get_default_rate_limit_config("freshdesk_api_key").unwrap();
         assert_eq!(cfg.requests_per_second, 1);
         assert_eq!(cfg.burst_size, 5);
+        assert!(cfg.retry_on_limit);
+    }
+
+    #[test]
+    fn test_asana_defaults_stay_under_the_free_tier_minute_limit() {
+        let cfg = get_default_rate_limit_config("asana_access_token").unwrap();
+        // At most burst + rate × 60 requests in any minute; Free workspaces allow 150.
+        assert!(cfg.burst_size + cfg.requests_per_second * 60 <= 150);
         assert!(cfg.retry_on_limit);
     }
 

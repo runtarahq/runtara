@@ -6,6 +6,18 @@
     "fnv1a64": "c32c6d90d122d5fd"
   },
   {
+    "integrationId": "asana_access_token",
+    "fieldCount": 1,
+    "serializedBytes": 562,
+    "fnv1a64": "1496650998c88dca"
+  },
+  {
+    "integrationId": "asana_oauth",
+    "fieldCount": 3,
+    "serializedBytes": 1481,
+    "fnv1a64": "aa4bef5502ff4847"
+  },
+  {
     "integrationId": "aws_credentials",
     "fieldCount": 5,
     "serializedBytes": 1725,

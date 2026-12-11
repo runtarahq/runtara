@@ -32,7 +32,6 @@ use runtara_core::persistence::inputs::{InputError, InputReceipt, InputResult};
 use runtara_store_postgres::tenant_scope::scoped;
 use serde_json::Value;
 
-use crate::api::dto::agent_testing::TestEngine;
 use crate::api::dto::executions::{ExecutionFilters, ExecutionSummary};
 use crate::api::dto::operations::{
     AnswerManyResultDto, DecisionDto, DecisionQuestionsResponseDto, DecisionsResponseDto,
@@ -57,9 +56,7 @@ use crate::api::services::workflow_runtime::{
 };
 use crate::api::utils::connection_validation::ConnectionRef;
 use crate::product_events::ProductEvent;
-use crate::runtime_client::{
-    GetTenantMetricsOptions, InstanceInfo, RuntimeClient, RuntimeError, TenantMetricsResult,
-};
+use crate::runtime_client::{InstanceInfo, RuntimeClient, RuntimeError};
 use crate::runtime_types::{
     ImageSummary, ListCheckpointsResult, ListEventsOptions, ListEventsResult, ListInstancesOptions,
     ListStepSummariesOptions, ListStepSummariesResult, ScopeInfo,
@@ -283,11 +280,6 @@ pub trait Engine: Send + Sync {
     ) -> Result<ListCheckpointsResult, RuntimeError>;
 
     /// A tenant's runs over time. `options` names the tenant.
-    async fn get_tenant_metrics(
-        &self,
-        options: GetTenantMetricsOptions,
-    ) -> Result<TenantMetricsResult, RuntimeError>;
-
     async fn operation_requests(
         &self,
         tenant_id: &str,
@@ -591,9 +583,6 @@ pub trait Engine: Send + Sync {
     /// Connection summaries for SpaceOverview/Rollup/Groups (no credentials).
     async fn space_connections(&self, tenant_id: &str) -> Result<Vec<SpaceConnectionInfo>, String>;
 
-    /// Object-model table summaries + space placements for SpaceOverview/Rollup/Groups.
-    async fn space_tables(&self, tenant_id: &str) -> Result<Vec<SpaceTableInfo>, String>;
-
     /// Per-workflow runtime telemetry for SpaceOverview/Rollup/Groups/GettingStarted.
     async fn space_runtime_telemetry(
         &self,
@@ -601,15 +590,6 @@ pub trait Engine: Send + Sync {
         window_start_utc: chrono::DateTime<chrono::Utc>,
         hour_buckets_utc: Vec<chrono::DateTime<chrono::Utc>>,
     ) -> Result<runtara_environment::operations::SpaceRuntimeTelemetry, String>;
-
-    /// Assigns object-model tables to spaces atomically in `object_schema_placements`.
-    async fn assign_tables_space(
-        &self,
-        tenant_id: &str,
-        expected_source_space_id: &str,
-        top_space_id: &str,
-        assignments: Vec<TableSpaceGroupAssignment>,
-    ) -> Result<usize, TableAssignmentError>;
 
     /// Moves what the engine keeps out of a space that is being removed:
     /// connections, object-model tables and triggers whose home is `space_id`
@@ -688,7 +668,6 @@ pub trait Engine: Send + Sync {
         capability_id: &str,
         input: Value,
         connection_id: Option<String>,
-        engine: TestEngine,
     ) -> Result<TestResult, AgentTestError>;
 
     /// Evaluates one Runtara Lisp REPL snippet / inline workflow inside an
@@ -823,31 +802,6 @@ pub struct SpaceConnectionInfo {
     pub valid_until: Option<chrono::DateTime<chrono::Utc>>,
 }
 
-/// Object-model table metadata + placement returned by `Engine::space_tables`.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct SpaceTableInfo {
-    pub id: String,
-    pub name: String,
-    pub table_name: String,
-    pub space_id: Option<String>,
-    pub tags: Vec<String>,
-    pub updated_at: chrono::DateTime<chrono::Utc>,
-    #[serde(default)]
-    pub rows: i64,
-    #[serde(default)]
-    pub size_bytes: i64,
-    #[serde(default)]
-    pub last_written_at: Option<chrono::DateTime<chrono::Utc>>,
-}
-
-/// One group's table-to-space move instruction for `Engine::assign_tables_space`.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct TableSpaceGroupAssignment {
-    pub group_name: String,
-    pub target_space_id: String,
-    pub table_ids: Vec<String>,
-}
-
 /// An item placed in spaces: its home and tags, as they were.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Placed {
@@ -862,16 +816,7 @@ pub struct Placed {
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SpaceVacated {
     pub connections: Vec<Placed>,
-    pub tables: Vec<Placed>,
     pub triggers: i64,
-}
-
-/// Error from `Engine::assign_tables_space`.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub enum TableAssignmentError {
-    EmptyGroup(String),
-    NotFound(String),
-    Database(String),
 }
 
 /// The engine in this process.
@@ -1273,13 +1218,6 @@ impl Engine for LocalEngine {
             runtime.list_checkpoints(instance_id, limit, offset),
         )
         .await
-    }
-
-    async fn get_tenant_metrics(
-        &self,
-        options: GetTenantMetricsOptions,
-    ) -> Result<TenantMetricsResult, RuntimeError> {
-        self.runtime()?.get_tenant_metrics(options).await
     }
 
     async fn operation_requests(
@@ -1977,74 +1915,6 @@ impl Engine for LocalEngine {
             .collect())
     }
 
-    async fn space_tables(&self, tenant_id: &str) -> Result<Vec<SpaceTableInfo>, String> {
-        use std::collections::HashMap;
-
-        let placement_rows: Vec<(String, Option<String>, Value, chrono::DateTime<chrono::Utc>)> =
-            sqlx::query_as(
-                "SELECT schema_id, space_id, COALESCE(tags, '[]'::jsonb), updated_at \
-                 FROM object_schema_placements \
-                 WHERE tenant_id = $1",
-            )
-            .bind(tenant_id)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(|e| e.to_string())?;
-
-        let mut placements: HashMap<String, (Option<String>, Vec<String>)> = HashMap::new();
-        for (schema_id, space_id, tags_val, _) in placement_rows {
-            let tags = serde_json::from_value::<Vec<String>>(tags_val).unwrap_or_default();
-            placements.insert(schema_id, (space_id, tags));
-        }
-
-        let legacy_rows: Vec<(
-            String,
-            String,
-            String,
-            Option<String>,
-            Value,
-            chrono::DateTime<chrono::Utc>,
-        )> = sqlx::query_as(
-            "SELECT id, name, table_name, space_id, COALESCE(tags, '[]'::jsonb), updated_at \
-             FROM object_schema \
-             WHERE tenant_id = $1 \
-             ORDER BY name ASC, id ASC",
-        )
-        .bind(tenant_id)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|e| e.to_string())?;
-
-        let mut tables_by_id: HashMap<String, SpaceTableInfo> = HashMap::new();
-        for (id, name, table_name, legacy_space_id, tags_val, updated_at) in legacy_rows {
-            let legacy_tags = serde_json::from_value::<Vec<String>>(tags_val).unwrap_or_default();
-            let (placed_space_id, placed_tags) =
-                placements.get(&id).cloned().unwrap_or((None, Vec::new()));
-            tables_by_id.insert(
-                id.clone(),
-                SpaceTableInfo {
-                    id,
-                    name,
-                    table_name,
-                    space_id: placed_space_id.or(legacy_space_id),
-                    tags: if placed_tags.is_empty() {
-                        legacy_tags
-                    } else {
-                        placed_tags
-                    },
-                    updated_at,
-                    rows: 0,
-                    size_bytes: 0,
-                    last_written_at: None,
-                },
-            );
-        }
-
-        let mut out: Vec<SpaceTableInfo> = tables_by_id.into_values().collect();
-        out.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
-        Ok(out)
-    }
-
     async fn space_runtime_telemetry(
         &self,
         tenant_id: &str,
@@ -2058,103 +1928,6 @@ impl Engine for LocalEngine {
             .space_runtime_telemetry(tenant_id, window_start_utc, &hour_buckets_utc)
             .await
             .map_err(|e| e.to_string())
-    }
-
-    async fn assign_tables_space(
-        &self,
-        tenant_id: &str,
-        expected_source_space_id: &str,
-        top_space_id: &str,
-        assignments: Vec<TableSpaceGroupAssignment>,
-    ) -> Result<usize, TableAssignmentError> {
-        if assignments.is_empty() {
-            return Ok(0);
-        }
-        let known_tables = self
-            .space_tables(tenant_id)
-            .await
-            .map_err(TableAssignmentError::Database)?;
-        let table_space_map: std::collections::HashMap<&str, &str> = known_tables
-            .iter()
-            .map(|t| (t.id.as_str(), t.space_id.as_deref().unwrap_or(top_space_id)))
-            .collect();
-
-        let mut validated: Vec<(&str, &str)> = Vec::new();
-        for group in &assignments {
-            let mut group_valid = 0usize;
-            for table_id in &group.table_ids {
-                if let Some(&current_space) = table_space_map.get(table_id.as_str())
-                    && current_space == expected_source_space_id
-                {
-                    validated.push((table_id.as_str(), group.target_space_id.as_str()));
-                    group_valid += 1;
-                }
-            }
-            if group_valid == 0 {
-                return Err(TableAssignmentError::EmptyGroup(format!(
-                    "{} has no tables.",
-                    group.group_name
-                )));
-            }
-        }
-
-        let mut tx = self
-            .pool
-            .begin()
-            .await
-            .map_err(|e| TableAssignmentError::Database(e.to_string()))?;
-        for (table_id, target_space_id) in &validated {
-            sqlx::query(
-                "UPDATE object_schema SET space_id = $3 \
-                 WHERE tenant_id = $1 AND id = $2",
-            )
-            .bind(tenant_id)
-            .bind(*table_id)
-            .bind(*target_space_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| TableAssignmentError::Database(e.to_string()))?;
-
-            sqlx::query(
-                "INSERT INTO object_schema_placements (tenant_id, schema_id, space_id, updated_at) \
-                 VALUES ($1, $2, $3, NOW()) \
-                 ON CONFLICT (tenant_id, schema_id) \
-                 DO UPDATE SET space_id = EXCLUDED.space_id, updated_at = NOW()",
-            )
-            .bind(tenant_id)
-            .bind(*table_id)
-            .bind(*target_space_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| TableAssignmentError::Database(e.to_string()))?;
-        }
-        tx.commit()
-            .await
-            .map_err(|e| TableAssignmentError::Database(e.to_string()))?;
-        if let Some(bus) = &self.live_bus {
-            let mut prev_tags_by_id: std::collections::HashMap<&str, Vec<String>> =
-                std::collections::HashMap::new();
-            for t in &known_tables {
-                prev_tags_by_id.insert(t.id.as_str(), t.tags.clone());
-            }
-            for (table_id, _) in &validated {
-                let prev_tags = prev_tags_by_id
-                    .get(table_id)
-                    .map(Vec::as_slice)
-                    .unwrap_or(&[]);
-                crate::api::services::live_events::publish_table_changed(
-                    &self.pool,
-                    self,
-                    bus,
-                    tenant_id,
-                    table_id,
-                    Some(expected_source_space_id),
-                    prev_tags,
-                )
-                .await;
-            }
-        }
-        Ok(validated.len())
     }
 
     async fn vacate_space(
@@ -2186,22 +1959,6 @@ impl Engine for LocalEngine {
         .fetch_all(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;
-        // A table may have a row in `object_schema` and a placement; the
-        // placement is what it is shown by, so it wins.
-        let tables: Vec<Row> = sqlx::query_as(&format!(
-            "SELECT DISTINCT ON (id) id, space_id, tags FROM ( \
-                SELECT schema_id AS id, space_id, COALESCE(tags, '[]'::jsonb) AS tags, 0 AS rank \
-                  FROM object_schema_placements WHERE tenant_id = $1 AND {NAMES} \
-                UNION ALL \
-                SELECT id, space_id, COALESCE(tags, '[]'::jsonb), 1 \
-                  FROM object_schema WHERE tenant_id = $1 AND {NAMES}) moved \
-             ORDER BY id, rank"
-        ))
-        .bind(tenant_id)
-        .bind(space_id)
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?;
         let triggers: i64 = sqlx::query_scalar(&format!(
             "SELECT count(*) FROM invocation_trigger WHERE tenant_id = $1 AND {NAMES}"
         ))
@@ -2212,19 +1969,13 @@ impl Engine for LocalEngine {
         .map_err(|e| e.to_string())?;
         let vacated = SpaceVacated {
             connections: placed(connections),
-            tables: placed(tables),
             triggers,
         };
         if dry_run {
             return Ok(vacated);
         }
 
-        for table in [
-            "connection_data_entity",
-            "object_schema",
-            "object_schema_placements",
-            "invocation_trigger",
-        ] {
+        for table in ["connection_data_entity", "invocation_trigger"] {
             let sql =
                 format!("UPDATE {table} SET {VACATE_SPACE_SET} WHERE tenant_id = $1 AND {NAMES}");
             sqlx::query(&sql)
@@ -2361,20 +2112,12 @@ impl Engine for LocalEngine {
         capability_id: &str,
         input: Value,
         connection_id: Option<String>,
-        engine: TestEngine,
     ) -> Result<TestResult, AgentTestError> {
         let Some(service) = &self.agent_testing else {
             return Err(AgentTestError::NotEnabled);
         };
         service
-            .test_agent(
-                tenant_id,
-                agent_name,
-                capability_id,
-                input,
-                connection_id,
-                engine,
-            )
+            .test_agent(tenant_id, agent_name, capability_id, input, connection_id)
             .await
     }
 

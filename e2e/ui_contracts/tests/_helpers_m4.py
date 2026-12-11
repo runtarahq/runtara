@@ -13,7 +13,6 @@ from ui_contracts.runner import TestContext
 from ui_contracts.sse import SseClient, SseEvent
 from ui_contracts.tests._helpers_m2 import (
     create_space,
-    create_temp_schemas,
     mcp_call,
     mcp_initialize,
     parse_mcp_payload,
@@ -31,7 +30,6 @@ from ui_contracts.tests._helpers_m3 import (
     build_error_source,
     build_finish_source,
     build_http_conn_source,
-    build_obm_rw_source,
     build_template_a_multistep_source,
     build_template_b1_delay_source,
     build_template_b2_inflight_http_source,
@@ -39,8 +37,6 @@ from ui_contracts.tests._helpers_m3 import (
     build_template_d1_choice_decision_source,
     build_template_d2_form_decision_source,
     create_compile_execute_workflow,
-    create_obm_row,
-    create_obm_schema,
     create_sealed_http_bearer_connection,
     create_sealed_stripe_connection,
     create_workflow,
@@ -52,9 +48,7 @@ from ui_contracts.tests._helpers_m3 import (
     poll_instance,
     poll_instance_status,
     require_readonly_client,
-    resolve_object_model_connection_id,
     safe_delete_connection,
-    safe_delete_schema,
     safe_delete_trigger,
     safe_delete_workflow,
     safe_stop_instance,
@@ -71,8 +65,6 @@ __all__ = [
     "build_error_source",
     "build_finish_source",
     "build_http_conn_source",
-    "build_obm_rw_source",
-    "build_obm_rw_input_source",
     "build_template_a_multistep_source",
     "build_template_b1_delay_source",
     "build_template_b2_inflight_http_source",
@@ -84,13 +76,10 @@ __all__ = [
     "create_app_workflow_needing_connection",
     "create_child_space",
     "create_compile_execute_workflow",
-    "create_obm_row",
-    "create_obm_schema",
     "create_pending_start",
     "create_sealed_http_bearer_connection",
     "create_sealed_stripe_connection",
     "create_space",
-    "create_temp_schemas",
     "create_workflow",
     "ensure_org_dimensions_and_spaces",
     "ev_cursor",
@@ -107,9 +96,7 @@ __all__ = [
     "poll_instance",
     "poll_instance_status",
     "require_readonly_client",
-    "resolve_object_model_connection_id",
     "safe_delete_connection",
-    "safe_delete_schema",
     "safe_delete_trigger",
     "safe_delete_workflow",
     "safe_stop_instance",
@@ -319,27 +306,6 @@ def submit_decision(
     assert isinstance(data, dict), f"Expected submit receipt dict, got {data!r}"
     return data, res
 
-
-def build_obm_rw_input_source(
-    name: str,
-    schema_name: str,
-    connection_id: str,
-    *,
-    fail_after_write: bool = True,
-) -> WorkflowSource:
-    """Build an object-model writer workflow whose `sku` comes from workflow input `:sku`.
-
-    Unlike `build_obm_rw_source` (which embeds a static literal `sku`), this builder allows
-    multiple runs of the same compiled workflow to insert distinct `sku` values against
-    `create_obm_schema`'s `unique: True` partial unique index.
-    """
-    return build_obm_rw_source(
-        name,
-        schema_name,
-        connection_id,
-        fail_after_write=fail_after_write,
-        sku_from_input=True,
-    )
 
 
 def build_embed_handoff_source(

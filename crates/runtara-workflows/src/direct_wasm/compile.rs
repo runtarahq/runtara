@@ -212,7 +212,9 @@ pub fn direct_lowering_tag() -> String {
     // where the store drops it.
     // `v9`: the runtime module reports every step, and in a dry run asks its
     // host for each agent call's answer.
-    format!("abi=invoke-v{DIRECT_WORKFLOW_INVOKE_ABI_VERSION},lisp-lowering=module-v9")
+    // `v10`: the runtime module sends a run's events together, timed by the
+    // guest's monotonic clock from one reading of the host's.
+    format!("abi=invoke-v{DIRECT_WORKFLOW_INVOKE_ABI_VERSION},lisp-lowering=module-v10")
 }
 
 fn append_component_custom_section(bytes: &mut Vec<u8>, name: &str, data: &[u8]) {

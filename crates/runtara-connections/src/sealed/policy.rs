@@ -10,8 +10,8 @@
 use std::collections::BTreeMap;
 
 use crate::extractors::connection_types::{
-    ANTHROPIC_API_BASE_URL, GEMINI_API_BASE_URL, MISTRAL_API_BASE_URL, SHIPPO_API_BASE_URL,
-    twilio_basic_username,
+    ANTHROPIC_API_BASE_URL, ASANA_API_BASE_URL, GEMINI_API_BASE_URL, MISTRAL_API_BASE_URL,
+    SHIPPO_API_BASE_URL, twilio_basic_username,
 };
 use crate::registry::find_connection_type;
 use seal_format::Policy;
@@ -982,6 +982,10 @@ pub fn authorized_tokens(integration_id: &str, params: &Value) -> Option<Authori
         return None;
     }
     let mut api = match (integration_id, config.hosts) {
+        // Asana serves admin/export/webhook/batch routes on app.asana.com
+        // alongside /api/1.0/tasks, /projects, etc. Pin OAuth access tokens to
+        // the exact operational prefixes under /api/1.0.
+        ("asana_oauth", _) => asana_api_targets(ASANA_API_BASE_URL),
         // Zoho binds a token to an organisation in one environment, which
         // the connection learns only after the code exchange, from the
         // production host. The token is sealed for the data centre's API
@@ -1116,7 +1120,11 @@ pub fn shared_client_policy(
     }
     let mut tokens = authorized_tokens(integration_id, params)?;
     if let Some(api_base) = allowances.api_bases.get(integration_id) {
-        tokens.api = vec![(api_base.clone(), true)];
+        tokens.api = if integration_id == "asana_oauth" {
+            asana_api_targets(api_base)
+        } else {
+            vec![(api_base.clone(), true)]
+        };
     }
     let client = client_inject(integration_id, params)?;
     authorized_client_policy(&tokens, &client, true, allowances)
@@ -1454,6 +1462,212 @@ fn freshdesk_request_allowed(method: &str, path: &str) -> bool {
     }
 }
 
+/// Asana API v1 operational path prefixes under `https://app.asana.com`.
+///
+/// `app.asana.com` hosts both web/OAuth endpoints and high-privilege API
+/// routes (`/api/1.0/batch` request multiplexing, `/api/1.0/organization_exports`,
+/// `/api/1.0/exports`, `/api/1.0/webhooks`, `/api/1.0/access_requests`,
+/// `/api/1.0/roles`, `/api/1.0/workspace_memberships`, `/api/1.0/team_memberships`,
+/// `/api/1.0/workspaces/{gid}/audit_log_events`, and `addUser`/`removeUser`).
+/// `seal` enforces host and segment-boundary prefix matching here;
+/// [`check_request`] additionally enforces the exact `(method, path-shape)`
+/// allowlist to exclude admin/membership mutations under `/workspaces`,
+/// `/teams`, `/users`, and `/projects`.
+/// Operational Asana API v1 path prefixes and the minimal HTTP methods each
+/// prefix may carry at the `seal` broker boundary.
+///
+/// Deliberately excludes `/api/1.0/batch`, `/api/1.0/organization_exports`,
+/// `/api/1.0/exports`, `/api/1.0/webhooks`, `/api/1.0/access_requests`,
+/// `/api/1.0/roles`, `/api/1.0/memberships`, `/api/1.0/teams`, and `/-/oauth_*`
+/// so neither PAT nor OAuth credentials can be attached to batch smuggling,
+/// bulk exports, webhook/team-membership administration, or OAuth routes.
+const ASANA_ALLOWED_TARGETS: &[(&str, &[Method])] = &[
+    (
+        "/api/1.0/tasks",
+        &[Method::Get, Method::Post, Method::Put, Method::Delete],
+    ),
+    (
+        "/api/1.0/projects",
+        &[Method::Get, Method::Post, Method::Put, Method::Delete],
+    ),
+    (
+        "/api/1.0/sections",
+        &[Method::Get, Method::Post, Method::Put, Method::Delete],
+    ),
+    (
+        "/api/1.0/stories",
+        &[Method::Get, Method::Put, Method::Delete],
+    ),
+    (
+        "/api/1.0/tags",
+        &[Method::Get, Method::Post, Method::Put, Method::Delete],
+    ),
+    ("/api/1.0/workspaces", &[Method::Get, Method::Post]),
+    ("/api/1.0/users", &[Method::Get]),
+];
+
+fn asana_api_targets(base: &str) -> Vec<(String, bool)> {
+    let base = base.trim_end_matches('/');
+    ASANA_ALLOWED_TARGETS
+        .iter()
+        .map(|(path, _)| (format!("{base}{path}"), false))
+        .collect()
+}
+
+fn asana_access_token_secrets(api_base: Option<&str>) -> Option<Vec<Secret>> {
+    let base_url = api_base
+        .map(|stand_in| stand_in.trim_end_matches('/'))
+        .unwrap_or(ASANA_API_BASE_URL);
+    let targets = ASANA_ALLOWED_TARGETS
+        .iter()
+        .map(|(path, methods)| Target {
+            base_url: format!("{base_url}{path}"),
+            inject: bearer(),
+            exact_path: false,
+            methods: Some(methods.to_vec()),
+            plain: Vec::new(),
+        })
+        .collect();
+    Some(vec![Secret {
+        field: "access_token",
+        usage: Usage::Targets(targets),
+    }])
+}
+
+/// Validates an Asana opaque resource GID path segment (never allows dots,
+/// semicolons, percent-encoding, slashes, or control characters).
+fn is_asana_gid_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+/// Validates an Asana `/api/1.0/users/{user_gid}` segment: `"me"`, an opaque
+/// GID, or a user email address (plain or with `%40` / `%2B` percent-encoding).
+/// Rejects dot traversal, semicolon path parameters, double-encoding (`%25`),
+/// and encoded delimiters or control bytes (`%2e`, `%2f`, `%5c`, `%3b`, `%3f`,
+/// `%23`, `%00`–`%1f`).
+fn is_asana_user_segment(segment: &str) -> bool {
+    if segment.is_empty()
+        || matches!(segment, "." | "..")
+        || segment.starts_with('.')
+        || segment.ends_with('.')
+        || segment.contains("..")
+    {
+        return false;
+    }
+    let bytes = segment.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'%' {
+            if i + 2 >= bytes.len() {
+                return false;
+            }
+            let hex = &segment[i + 1..i + 3];
+            let Ok(decoded) = u8::from_str_radix(hex, 16) else {
+                return false;
+            };
+            if !matches!(decoded, b'@' | b'+') {
+                return false;
+            }
+            i += 3;
+            continue;
+        }
+        if !(b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'@' | b'+')) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn asana_request_allowed(method: &str, path: &str) -> bool {
+    let Some(rest) = path.strip_prefix('/') else {
+        return false;
+    };
+    let segments: Vec<&str> = rest.split('/').collect();
+    match (method, segments.as_slice()) {
+        // Workspaces — read-only metadata, lists, paid task search, and tag creation.
+        // Excludes PUT /workspaces/{gid}, addUser, removeUser, audit_log_events, events.
+        ("GET", ["api", "1.0", "workspaces"]) => true,
+        ("GET", ["api", "1.0", "workspaces", id]) if is_asana_gid_segment(id) => true,
+        (
+            "GET",
+            [
+                "api",
+                "1.0",
+                "workspaces",
+                id,
+                "users" | "teams" | "projects" | "tags",
+            ],
+        ) if is_asana_gid_segment(id) => true,
+        ("POST", ["api", "1.0", "workspaces", id, "tags"]) if is_asana_gid_segment(id) => true,
+        ("GET", ["api", "1.0", "workspaces", id, "tasks", "search"])
+            if is_asana_gid_segment(id) =>
+        {
+            true
+        }
+        // Users — read-only (supports "me", email, or opaque GID).
+        // Excludes PUT /users/{gid} and notification mutations.
+        ("GET", ["api", "1.0", "users"]) => true,
+        ("GET", ["api", "1.0", "users", id]) if is_asana_user_segment(id) => true,
+        // Projects — CRUD, sections, and task lists.
+        // Excludes addMembers, removeMembers, addFollowers, removeFollowers, saveAsTemplate.
+        ("GET" | "POST", ["api", "1.0", "projects"]) => true,
+        ("GET" | "PUT" | "DELETE", ["api", "1.0", "projects", id]) if is_asana_gid_segment(id) => {
+            true
+        }
+        ("GET" | "POST", ["api", "1.0", "projects", id, "sections"])
+            if is_asana_gid_segment(id) =>
+        {
+            true
+        }
+        ("GET", ["api", "1.0", "projects", id, "tasks" | "task_counts"])
+            if is_asana_gid_segment(id) =>
+        {
+            true
+        }
+        // Sections — CRUD, tasks listing, and adding a task to a section.
+        ("GET" | "PUT" | "DELETE", ["api", "1.0", "sections", id]) if is_asana_gid_segment(id) => {
+            true
+        }
+        ("GET", ["api", "1.0", "sections", id, "tasks"]) if is_asana_gid_segment(id) => true,
+        ("POST", ["api", "1.0", "sections", id, "addTask"]) if is_asana_gid_segment(id) => true,
+        // Tasks — CRUD, subtasks, stories (comments), project/tag/parent associations.
+        ("GET" | "POST", ["api", "1.0", "tasks"]) => true,
+        ("GET" | "PUT" | "DELETE", ["api", "1.0", "tasks", id]) if is_asana_gid_segment(id) => true,
+        ("GET" | "POST", ["api", "1.0", "tasks", id, "subtasks" | "stories"])
+            if is_asana_gid_segment(id) =>
+        {
+            true
+        }
+        ("GET", ["api", "1.0", "tasks", id, "projects" | "tags"]) if is_asana_gid_segment(id) => {
+            true
+        }
+        (
+            "POST",
+            [
+                "api",
+                "1.0",
+                "tasks",
+                id,
+                "addProject" | "removeProject" | "addTag" | "removeTag" | "setParent",
+            ],
+        ) if is_asana_gid_segment(id) => true,
+        // Stories (comments) — read, update, delete.
+        ("GET" | "PUT" | "DELETE", ["api", "1.0", "stories", id]) if is_asana_gid_segment(id) => {
+            true
+        }
+        // Tags — CRUD and tasks listing.
+        ("GET" | "POST", ["api", "1.0", "tags"]) => true,
+        ("GET" | "PUT" | "DELETE", ["api", "1.0", "tags", id]) if is_asana_gid_segment(id) => true,
+        ("GET", ["api", "1.0", "tags", id, "tasks"]) if is_asana_gid_segment(id) => true,
+        _ => false,
+    }
+}
+
 /// Checks per-integration route and HTTP method restrictions that `seal`'s
 /// `path`/`path_prefix` rules cannot express alone (such as excluding
 /// `PUT /api/v2/contacts/{id}/make_agent` under `/api/v2/contacts` and
@@ -1464,7 +1678,10 @@ pub(super) fn check_request(
     raw_url: &str,
     written_path: &str,
 ) -> Result<(), RequestRefusal> {
-    if integration_id != "freshdesk_api_key" {
+    if !matches!(
+        integration_id,
+        "freshdesk_api_key" | "asana_access_token" | "asana_oauth"
+    ) {
         return Ok(());
     }
     let parsed = url::Url::parse(raw_url).map_err(|_| RequestRefusal::BadRequest("invalid URL"))?;
@@ -1478,12 +1695,19 @@ pub(super) fn check_request(
             "URL path would change when normalised",
         ));
     }
-    if !freshdesk_request_allowed(method, written_path) {
-        return Err(RequestRefusal::PolicyDenied(
-            "request method or path is not allowed by the freshdesk_api_key policy",
-        ));
+    match integration_id {
+        "freshdesk_api_key" if !freshdesk_request_allowed(method, written_path) => {
+            Err(RequestRefusal::PolicyDenied(
+                "request method or path is not allowed by the freshdesk_api_key policy",
+            ))
+        }
+        "asana_access_token" | "asana_oauth" if !asana_request_allowed(method, written_path) => {
+            Err(RequestRefusal::PolicyDenied(
+                "request method or path is not allowed by the Asana policy",
+            ))
+        }
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 /// Server-managed companion secrets `(field_name, trigger_field, literal_value)`
@@ -1787,6 +2011,7 @@ fn secrets_for(
         }
         "sendgrid_api_key" => sendgrid_secrets(params, api_base),
         "freshdesk_api_key" => freshdesk_secrets(params, api_base),
+        "asana_access_token" => asana_access_token_secrets(api_base),
         "mcp" => mcp_secrets(params),
         // The private key of a client certificate. The certificate, and any
         // CA the server is checked with, are public: they are part of the
@@ -2244,6 +2469,7 @@ pub const SEALABLE_TYPES: &[&str] = &[
     "mailgun",
     "sendgrid_api_key",
     "freshdesk_api_key",
+    "asana_access_token",
     "mcp",
     "aws_credentials",
     "s3_compatible",
@@ -2266,6 +2492,7 @@ pub const SEALABLE_TYPES: &[&str] = &[
     "zoho_crm_oauth",
     "ebay_oauth",
     "dropbox_oauth",
+    "asana_oauth",
     "http_oauth2_authorization_code",
     "postgres",
     "http_bearer",
@@ -2410,14 +2637,22 @@ pub fn policies(
             Usage::Token(role, tokens) => {
                 let mut tokens = tokens.clone();
                 if let Some(api_base) = allowances.api_bases.get(integration_id) {
-                    tokens.api = vec![(api_base.clone(), true)];
+                    tokens.api = if integration_id == "asana_oauth" {
+                        asana_api_targets(api_base)
+                    } else {
+                        vec![(api_base.clone(), true)]
+                    };
                 }
                 token_policy(*role, &tokens, allowances)?
             }
             Usage::AuthorizedClient(tokens, client) => {
                 let mut tokens = tokens.clone();
                 if let Some(api_base) = allowances.api_bases.get(integration_id) {
-                    tokens.api = vec![(api_base.clone(), true)];
+                    tokens.api = if integration_id == "asana_oauth" {
+                        asana_api_targets(api_base)
+                    } else {
+                        vec![(api_base.clone(), true)]
+                    };
                 }
                 authorized_client_policy(&tokens, client, on_platform_app(params), allowances)?
             }
@@ -3051,6 +3286,8 @@ mod tests {
             ("woocommerce_api_key", vec!["consumer_secret"]),
             ("jira_api_token", vec!["api_token"]),
             ("freshdesk_api_key", vec!["api_key"]),
+            ("asana_access_token", vec!["access_token"]),
+            ("asana_oauth", vec!["client_secret"]),
             ("http_bearer", vec!["token"]),
             ("http_basic", vec![]),
             ("postgres", vec![]),
@@ -5277,6 +5514,310 @@ mod tests {
                 )
                 .is_none()
             );
+        }
+    }
+
+    #[test]
+    fn asana_tokens_are_scoped_to_operational_paths_and_guard_admin_routes() {
+        fn expected_rules(
+            scheme: &str,
+            host: &str,
+            port: Option<u16>,
+            local: bool,
+            with_methods: bool,
+        ) -> Value {
+            Value::Array(
+                ASANA_ALLOWED_TARGETS
+                    .iter()
+                    .map(|(prefix, methods)| {
+                        let mut dest = json!({
+                            "scheme": scheme,
+                            "host": host,
+                            "path_prefix": prefix,
+                        });
+                        if let Some(port) = port {
+                            dest["port"] = json!(port);
+                        }
+                        let mut rule = json!({
+                            "destination": dest,
+                            "inject": {"header": {"name": "Authorization", "format": "Bearer {}"}},
+                        });
+                        if with_methods {
+                            rule["methods"] = json!(methods);
+                        }
+                        if local {
+                            rule["allow_private_destination"] = json!(true);
+                            rule["allow_plain_http"] = json!(true);
+                        }
+                        rule
+                    })
+                    .collect(),
+            )
+        }
+
+        let pat = policies(
+            "asana_access_token",
+            &json!({"access_token": "s"}),
+            &Allowances::default(),
+        )
+        .expect("asana_access_token is sealed");
+        assert_eq!(
+            canonical(&pat["access_token"])["rules"],
+            expected_rules("https", "app.asana.com", None, false, true)
+        );
+        assert_eq!(
+            injected_headers("asana_access_token", &json!({})),
+            ["Authorization"]
+        );
+        assert_eq!(
+            request_fields("asana_access_token", &json!({})),
+            ["access_token"]
+        );
+
+        let oauth = policies(
+            "asana_oauth",
+            &json!({"client_id": "cid", "client_secret": "s"}),
+            &Allowances::default(),
+        )
+        .expect("asana_oauth is sealed");
+        let oauth_api_rules = expected_rules("https", "app.asana.com", None, false, false);
+        assert_eq!(canonical(&oauth["access_token"])["rules"], oauth_api_rules);
+        assert_eq!(
+            canonical(&oauth["client_secret"])["definitions"]["api"]["rules"],
+            oauth_api_rules
+        );
+        assert_eq!(
+            canonical(&oauth["refresh_token"])["definitions"]["api"]["rules"],
+            oauth_api_rules
+        );
+        assert_eq!(
+            canonical(&oauth["client_secret"])["rules"][0]["destination"],
+            json!({
+                "scheme": "https",
+                "host": "app.asana.com",
+                "path": "/-/oauth_token",
+            })
+        );
+        assert_eq!(
+            canonical(&oauth["client_secret"])["rules"][0]["inject"],
+            json!({"form_field": {"name": "client_secret"}})
+        );
+
+        // Platform OAuth app (`shared_client_policy`) uses the same scoped API rules.
+        let on_platform_app = json!({
+            crate::oauth_apps::OAUTH_APP_PARAM: "asana-platform-app",
+            "client_id": "cid",
+        });
+        assert!(
+            shared_client_policy(
+                "asana_oauth",
+                &json!({"client_id": "cid"}),
+                &Allowances::default()
+            )
+            .is_none()
+        );
+        let shared_default =
+            shared_client_policy("asana_oauth", &on_platform_app, &Allowances::default())
+                .expect("asana_oauth shared client policy builds");
+        assert_eq!(
+            canonical(&shared_default)["definitions"]["api"]["rules"],
+            oauth_api_rules
+        );
+
+        // Stand-in api_bases preserve every path prefix (and PAT methods) for both Asana types
+        // and for platform OAuth apps.
+        let stand_in_allowances = Allowances {
+            private_hosts: vec!["127.0.0.1:9999".to_owned()],
+            plain_http_hosts: vec!["127.0.0.1".to_owned()],
+            api_bases: [
+                (
+                    "asana_access_token".to_owned(),
+                    "http://127.0.0.1:9999".to_owned(),
+                ),
+                ("asana_oauth".to_owned(), "http://127.0.0.1:9999".to_owned()),
+            ]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        };
+        let pat_stand_in = policies(
+            "asana_access_token",
+            &json!({"access_token": "s"}),
+            &stand_in_allowances,
+        )
+        .expect("stand-in PAT policy builds");
+        assert_eq!(
+            canonical(&pat_stand_in["access_token"])["rules"],
+            expected_rules("http", "127.0.0.1", Some(9999), true, true)
+        );
+        let oauth_stand_in = policies(
+            "asana_oauth",
+            &json!({"client_id": "cid", "client_secret": "s"}),
+            &stand_in_allowances,
+        )
+        .expect("stand-in OAuth policy builds");
+        let stand_in_oauth_rules = expected_rules("http", "127.0.0.1", Some(9999), true, false);
+        assert_eq!(
+            canonical(&oauth_stand_in["access_token"])["rules"],
+            stand_in_oauth_rules
+        );
+        assert_eq!(
+            canonical(&oauth_stand_in["client_secret"])["definitions"]["api"]["rules"],
+            stand_in_oauth_rules
+        );
+        assert_eq!(
+            canonical(&oauth_stand_in["refresh_token"])["definitions"]["api"]["rules"],
+            stand_in_oauth_rules
+        );
+        let shared_stand_in =
+            shared_client_policy("asana_oauth", &on_platform_app, &stand_in_allowances)
+                .expect("stand-in shared client policy builds");
+        assert_eq!(
+            canonical(&shared_stand_in)["definitions"]["api"]["rules"],
+            stand_in_oauth_rules
+        );
+
+        // check_request allows operational routes and blocks admin/export/smuggling routes.
+        for integration_id in ["asana_access_token", "asana_oauth"] {
+            for (method, path) in [
+                ("GET", "/api/1.0/workspaces"),
+                ("GET", "/api/1.0/workspaces/120001"),
+                ("GET", "/api/1.0/workspaces/120001/users"),
+                ("GET", "/api/1.0/workspaces/120001/teams"),
+                ("GET", "/api/1.0/workspaces/120001/projects"),
+                ("GET", "/api/1.0/workspaces/120001/tags"),
+                ("POST", "/api/1.0/workspaces/120001/tags"),
+                ("GET", "/api/1.0/workspaces/120001/tasks/search"),
+                ("GET", "/api/1.0/users/me"),
+                ("GET", "/api/1.0/users/120009"),
+                ("GET", "/api/1.0/users/alice@example.com"),
+                ("GET", "/api/1.0/users/alice%40example.com"),
+                ("GET", "/api/1.0/users/alice.bob%2Btag%40example.com"),
+                ("GET", "/api/1.0/projects"),
+                ("POST", "/api/1.0/projects"),
+                ("PUT", "/api/1.0/projects/120002"),
+                ("DELETE", "/api/1.0/projects/120002"),
+                ("GET", "/api/1.0/projects/120002/sections"),
+                ("POST", "/api/1.0/projects/120002/sections"),
+                ("GET", "/api/1.0/projects/120002/tasks"),
+                ("POST", "/api/1.0/sections/120003/addTask"),
+                ("GET", "/api/1.0/tasks"),
+                ("POST", "/api/1.0/tasks"),
+                ("GET", "/api/1.0/tasks/120004"),
+                ("PUT", "/api/1.0/tasks/120004"),
+                ("DELETE", "/api/1.0/tasks/120004"),
+                ("GET", "/api/1.0/tasks/120004/subtasks"),
+                ("POST", "/api/1.0/tasks/120004/subtasks"),
+                ("POST", "/api/1.0/tasks/120004/addProject"),
+                ("POST", "/api/1.0/tasks/120004/removeProject"),
+                ("POST", "/api/1.0/tasks/120004/addTag"),
+                ("POST", "/api/1.0/tasks/120004/removeTag"),
+                ("GET", "/api/1.0/tasks/120004/stories"),
+                ("POST", "/api/1.0/tasks/120004/stories"),
+            ] {
+                let url = format!("https://app.asana.com{path}");
+                assert!(
+                    check_request(integration_id, method, &url, path).is_ok(),
+                    "{integration_id} {method} {path}"
+                );
+            }
+
+            for (case, method, path) in [
+                ("batch_smuggling", "POST", "/api/1.0/batch"),
+                ("org_exports", "POST", "/api/1.0/organization_exports"),
+                ("webhooks", "POST", "/api/1.0/webhooks"),
+                ("access_requests", "POST", "/api/1.0/access_requests"),
+                ("workspace_update", "PUT", "/api/1.0/workspaces/120001"),
+                (
+                    "workspace_add_user",
+                    "POST",
+                    "/api/1.0/workspaces/120001/addUser",
+                ),
+                (
+                    "workspace_remove_user",
+                    "POST",
+                    "/api/1.0/workspaces/120001/removeUser",
+                ),
+                (
+                    "workspace_audit_logs",
+                    "GET",
+                    "/api/1.0/workspaces/120001/audit_log_events",
+                ),
+                (
+                    "workspace_user_update",
+                    "PUT",
+                    "/api/1.0/workspaces/120001/users/120009",
+                ),
+                ("team_get", "GET", "/api/1.0/teams/120005"),
+                ("team_create", "POST", "/api/1.0/teams"),
+                ("team_add_user", "POST", "/api/1.0/teams/120005/addUser"),
+                (
+                    "team_remove_user",
+                    "POST",
+                    "/api/1.0/teams/120005/removeUser",
+                ),
+                ("user_update", "PUT", "/api/1.0/users/me"),
+                (
+                    "project_add_members",
+                    "POST",
+                    "/api/1.0/projects/120002/addMembers",
+                ),
+                (
+                    "project_remove_members",
+                    "POST",
+                    "/api/1.0/projects/120002/removeMembers",
+                ),
+                ("oauth_token_route", "POST", "/-/oauth_token"),
+                ("prefix_lookalike", "GET", "/api/1.0/tasks_admin"),
+                (
+                    "encoded_dot_segment",
+                    "GET",
+                    "/api/1.0/tasks/%2e%2e/webhooks",
+                ),
+                ("gid_semicolon_dotdot", "GET", "/api/1.0/tasks/..;"),
+                ("gid_semicolon_param", "GET", "/api/1.0/tasks/120001;foo"),
+                ("gid_encoded_semicolon", "GET", "/api/1.0/tasks/120001%3b"),
+                (
+                    "gid_double_encoded_slash",
+                    "POST",
+                    "/api/1.0/workspaces/120001%252faddUser/tags",
+                ),
+                ("gid_double_encoded_dot", "GET", "/api/1.0/tasks/%252e%252e"),
+                (
+                    "gid_double_encoded_backslash",
+                    "GET",
+                    "/api/1.0/tasks/120001%255cfoo",
+                ),
+                ("gid_encoded_query", "GET", "/api/1.0/tasks/120001%3ffoo"),
+                ("gid_encoded_hash", "GET", "/api/1.0/tasks/120001%23foo"),
+                ("gid_encoded_nul", "GET", "/api/1.0/tasks/120001%00"),
+                ("gid_encoded_lf", "GET", "/api/1.0/tasks/120001%0a"),
+                ("gid_encoded_cr", "GET", "/api/1.0/tasks/120001%0d"),
+                ("user_semicolon_dotdot", "GET", "/api/1.0/users/..;"),
+                ("user_encoded_semicolon", "GET", "/api/1.0/users/alice%3b"),
+                (
+                    "user_double_encoded_dot",
+                    "GET",
+                    "/api/1.0/users/%252e%252e",
+                ),
+                (
+                    "user_double_encoded_slash",
+                    "GET",
+                    "/api/1.0/users/alice%252fadmin",
+                ),
+                ("user_encoded_query", "GET", "/api/1.0/users/alice%3fadmin"),
+                ("user_encoded_hash", "GET", "/api/1.0/users/alice%23admin"),
+                ("user_encoded_nul", "GET", "/api/1.0/users/alice%00"),
+                ("user_encoded_lf", "GET", "/api/1.0/users/alice%0a"),
+                ("user_encoded_cr", "GET", "/api/1.0/users/alice%0d"),
+                ("user_embedded_dotdot", "GET", "/api/1.0/users/a..b"),
+            ] {
+                let url = format!("https://app.asana.com{path}");
+                assert!(
+                    check_request(integration_id, method, &url, path).is_err(),
+                    "{integration_id}: {case}"
+                );
+            }
         }
     }
 }

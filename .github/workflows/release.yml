@@ -289,8 +289,11 @@ jobs:
           ls -lh
 
       # Signed by this workflow's identity: what a release promotes is
-      # checked to be what was built here (gh attestation verify).
+      # checked to be what was built here (gh attestation verify). Not
+      # blocking for now: Sigstore's transparency log has been failing writes
+      # (500), and nothing verifies runtara's bundle at deploy.
       - name: Attest the build's files
+        continue-on-error: true
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: |

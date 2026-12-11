@@ -327,12 +327,6 @@ impl From<Away> for ReplEvalError {
     }
 }
 
-impl From<Away> for TableAssignmentError {
-    fn from(away: Away) -> Self {
-        Self::Database(away.to_string())
-    }
-}
-
 impl From<Away> for String {
     fn from(away: Away) -> Self {
         away.to_string()
@@ -979,13 +973,6 @@ impl Engine for RemoteEngine {
         .await
     }
 
-    async fn get_tenant_metrics(
-        &self,
-        options: GetTenantMetricsOptions,
-    ) -> Result<TenantMetricsResult, RuntimeError> {
-        self.ask(wire::GetTenantMetrics { options }).await
-    }
-
     async fn operation_requests(
         &self,
         tenant_id: &str,
@@ -1476,13 +1463,6 @@ impl Engine for RemoteEngine {
         .await
     }
 
-    async fn space_tables(&self, tenant_id: &str) -> Result<Vec<SpaceTableInfo>, String> {
-        self.ask(wire::SpaceTables {
-            tenant_id: tenant_id.to_owned(),
-        })
-        .await
-    }
-
     async fn space_runtime_telemetry(
         &self,
         tenant_id: &str,
@@ -1493,22 +1473,6 @@ impl Engine for RemoteEngine {
             tenant_id: tenant_id.to_owned(),
             window_start_utc,
             hour_buckets_utc,
-        })
-        .await
-    }
-
-    async fn assign_tables_space(
-        &self,
-        tenant_id: &str,
-        expected_source_space_id: &str,
-        top_space_id: &str,
-        assignments: Vec<TableSpaceGroupAssignment>,
-    ) -> Result<usize, TableAssignmentError> {
-        self.ask(wire::AssignTablesSpace {
-            tenant_id: tenant_id.to_owned(),
-            expected_source_space_id: expected_source_space_id.to_owned(),
-            top_space_id: top_space_id.to_owned(),
-            assignments,
         })
         .await
     }
@@ -1621,7 +1585,6 @@ impl Engine for RemoteEngine {
         capability_id: &str,
         input: Value,
         connection_id: Option<String>,
-        engine: TestEngine,
     ) -> Result<TestResult, AgentTestError> {
         self.ask_within(
             wire::TestAgent {
@@ -1630,7 +1593,6 @@ impl Engine for RemoteEngine {
                 capability_id: capability_id.to_owned(),
                 input,
                 connection_id,
-                engine,
             },
             HELD,
         )
@@ -2395,7 +2357,6 @@ mod tests {
                 post("/api/runtime/spaces:batch"),
                 patch("/api/runtime/spaces/{spaceId}"),
                 delete("/api/runtime/spaces/{spaceId}"),
-                post("/api/runtime/spaces/{spaceId}/grouping:apply"),
             ]
         };
         // Each operation, and the routes whose handlers ask it.
@@ -2504,7 +2465,6 @@ mod tests {
                     "/api/runtime/workflows/{id}/instances/{instanceId}/checkpoints",
                 )],
             ),
-            ("GetTenantMetrics", vec![get("/api/runtime/metrics/tenant")]),
             // Validating is asked by the validate route, and by saving a
             // workflow (the API and MCP's authoring tools).
             (
@@ -2603,19 +2563,6 @@ mod tests {
                 .concat(),
             ),
             (
-                "SpaceTables",
-                [
-                    vec![
-                        get("/api/runtime/spaces/{spaceId}/overview"),
-                        get("/api/runtime/spaces/{spaceId}/rollup"),
-                        get("/api/runtime/spaces/{spaceId}/groups"),
-                        get("/api/runtime/spaces/{spaceId}/grouping-suggestion"),
-                    ],
-                    changing_spaces(),
-                ]
-                .concat(),
-            ),
-            (
                 "SpaceRuntimeTelemetry",
                 [
                     vec![
@@ -2626,10 +2573,6 @@ mod tests {
                     changing_spaces(),
                 ]
                 .concat(),
-            ),
-            (
-                "AssignTablesSpace",
-                vec![post("/api/runtime/spaces/{spaceId}/grouping:apply")],
             ),
             ("VacateSpace", vec![delete("/api/runtime/spaces/{spaceId}")]),
         ];

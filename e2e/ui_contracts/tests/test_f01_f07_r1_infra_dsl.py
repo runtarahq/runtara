@@ -571,7 +571,6 @@ def test_f03_t1_01_live_cursor_on_runtime_gets(ctx: TestContext) -> None:
         "/workflows",
         "/executions",
         "/connections",
-        "/object-model/schemas",
         "/triggers",
         "/runs/state",
         "/operations/queues",

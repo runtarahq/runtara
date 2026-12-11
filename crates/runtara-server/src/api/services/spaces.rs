@@ -1,4 +1,4 @@
-//! Workspace, Spaces, Dimensions, Cuts, Rollups, Overviews, Groups, and Table Auto-Grouping Service.
+//! Workspace, Spaces, Dimensions, Cuts, Rollups, Overviews, and Groups Service.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::OnceLock;
@@ -6,7 +6,6 @@ use std::sync::OnceLock;
 use axum::http::StatusCode;
 use axum::response::Json;
 use chrono::{DateTime, Duration, TimeZone, Utc};
-use futures::future::BoxFuture;
 use regex::Regex;
 use serde_json::Value;
 use unicode_normalization::UnicodeNormalization;
@@ -21,9 +20,7 @@ use crate::api::repositories::spaces::{
 };
 use crate::auth::AuthContext;
 use crate::authz::Role;
-use crate::engine::{
-    Engine, SpaceConnectionInfo, SpaceTableInfo, TableAssignmentError, TableSpaceGroupAssignment,
-};
+use crate::engine::{Engine, SpaceConnectionInfo};
 
 #[derive(Debug, Clone)]
 pub enum SpaceError {
@@ -113,18 +110,17 @@ pub struct RunScopeData {
 
 pub use crate::engine::Placed;
 
-/// The workflows, connections and tables placed in, or tagged with, some
+/// The workflows and connections placed in, or tagged with, some
 /// spaces.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PlacedItems {
     pub workflows: Vec<Placed>,
     pub connections: Vec<Placed>,
-    pub tables: Vec<Placed>,
 }
 
 impl PlacedItems {
     pub fn len(&self) -> usize {
-        self.workflows.len() + self.connections.len() + self.tables.len()
+        self.workflows.len() + self.connections.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -669,20 +665,6 @@ pub fn format_connection_display_name(raw: &str) -> String {
         .join(" ")
 }
 
-pub fn format_table_size(rows: i64, size_bytes: i64) -> String {
-    let rows_nonneg = rows.max(0);
-    let row_word = if rows_nonneg == 1 { "row" } else { "rows" };
-    let size_nonneg = size_bytes.max(0);
-    let size_str = if size_nonneg >= 1024 * 1024 {
-        format!("{:.1} MB", size_nonneg as f64 / (1024.0 * 1024.0))
-    } else if size_nonneg == 0 {
-        "0 KB".to_string()
-    } else {
-        format!("{} KB", (size_nonneg + 1023) / 1024)
-    };
-    format!("{rows_nonneg} {row_word} · {size_str}")
-}
-
 pub fn compute_timezone_window(
     time_zone: &str,
     now: DateTime<Utc>,
@@ -814,109 +796,7 @@ pub fn derive_me_display(auth: &AuthContext) -> (String, String, String, MemberR
     (name, initials, email, role)
 }
 
-pub fn compute_grouping_suggestion(
-    space_id: &str,
-    top_space_id: &str,
-    tables: &[SpaceTableInfo],
-    dismissed: bool,
-) -> Option<GroupingSuggestion> {
-    if dismissed {
-        return None;
-    }
-    let direct: Vec<&SpaceTableInfo> = tables
-        .iter()
-        .filter(|t| t.space_id.as_deref().unwrap_or(top_space_id) == space_id)
-        .collect();
-    if direct.len() < 20 {
-        return None;
-    }
-
-    let mut by_prefix: BTreeMap<String, Vec<GroupingTableRef>> = BTreeMap::new();
-    for tb in &direct {
-        let key = extract_table_group_key(&tb.name, &tb.table_name);
-        by_prefix.entry(key).or_default().push(GroupingTableRef {
-            id: tb.id.clone(),
-            name: tb.name.clone(),
-        });
-    }
-
-    let mut groups: Vec<GroupingGroup> = Vec::new();
-    let mut other: Vec<GroupingTableRef> = Vec::new();
-    for (key, mut members) in by_prefix {
-        members.sort_by(|a, b| a.name.cmp(&b.name));
-        if members.len() >= 2 {
-            groups.push(GroupingGroup {
-                name: title_case(&key),
-                count: members.len(),
-                tables: members,
-            });
-        } else {
-            other.extend(members);
-        }
-    }
-    if other.len() >= 2 {
-        other.sort_by(|a, b| a.name.cmp(&b.name));
-        groups.push(GroupingGroup {
-            name: "Other".to_string(),
-            count: other.len(),
-            tables: other,
-        });
-    }
-    groups.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
-
-    Some(GroupingSuggestion {
-        space_id: space_id.to_string(),
-        kind: "tables".to_string(),
-        direct_count: direct.len(),
-        groups,
-    })
-}
-
-fn extract_table_group_key(name: &str, table_name: &str) -> String {
-    let source = if !name.trim().is_empty() {
-        name.trim()
-    } else {
-        table_name.trim()
-    };
-    let first_token = split_identifier_tokens(source)
-        .into_iter()
-        .next()
-        .unwrap_or_else(|| "other".to_string());
-    if first_token.len() > 3 && first_token.ends_with('s') {
-        first_token
-    } else if first_token.len() > 3 {
-        format!("{first_token}s")
-    } else {
-        first_token
-    }
-}
-
-fn split_identifier_tokens(s: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
-    let mut cur = String::new();
-    let mut prev_lower = false;
-    for c in s.chars() {
-        if !c.is_alphanumeric() {
-            if !cur.is_empty() {
-                tokens.push(cur.to_lowercase());
-                cur.clear();
-            }
-            prev_lower = false;
-        } else {
-            if prev_lower && c.is_uppercase() && !cur.is_empty() {
-                tokens.push(cur.to_lowercase());
-                cur.clear();
-            }
-            cur.push(c);
-            prev_lower = c.is_lowercase();
-        }
-    }
-    if !cur.is_empty() {
-        tokens.push(cur.to_lowercase());
-    }
-    tokens
-}
-
+#[cfg(test)]
 fn title_case(s: &str) -> String {
     let mut chars = s.chars();
     match chars.next() {
@@ -1432,22 +1312,9 @@ impl SpaceService {
                 tags: c.tags,
             })
             .collect();
-        let tables = engine
-            .space_tables(tenant_id)
-            .await
-            .map_err(SpaceError::Internal)?
-            .into_iter()
-            .filter(|t| names(&t.space_id, &t.tags))
-            .map(|t| Placed {
-                id: t.id,
-                space_id: t.space_id,
-                tags: t.tags,
-            })
-            .collect();
         Ok(PlacedItems {
             workflows,
             connections,
-            tables,
         })
     }
 
@@ -1528,7 +1395,6 @@ impl SpaceService {
                             .map(|(id, space_id, tags)| Placed { id, space_id, tags })
                             .collect(),
                         connections: vacated.connections.clone(),
-                        tables: vacated.tables.clone(),
                     };
                 }
                 Ok(None) => return Err(SpaceError::NotFound("No such space.".to_string())),
@@ -1553,7 +1419,6 @@ impl SpaceService {
                 workflows: held.workflows,
                 triggers: vacated.triggers,
                 connections: vacated.connections.len() as i64,
-                tables: vacated.tables.len() as i64,
                 members: held.members,
             },
             parent_ancestors,
@@ -1836,13 +1701,6 @@ impl SpaceService {
             .map(|c| build_connection_summary(&data, c, &scope))
             .collect();
 
-        let tables = data
-            .tables
-            .iter()
-            .filter(|t| direct(&t.effective_space_id, &t.tags))
-            .map(|t| build_table_summary(&data, t, &scope))
-            .collect();
-
         Ok(SpaceOverview {
             scope,
             rollup,
@@ -1850,7 +1708,6 @@ impl SpaceService {
             attention,
             workflows,
             connections,
-            tables,
         })
     }
 
@@ -2001,55 +1858,6 @@ impl SpaceService {
         });
 
         Ok(GroupsResponse { dimension, rows })
-    }
-
-    pub async fn grouping_suggestion(
-        &self,
-        tenant_id: &str,
-        engine: &dyn Engine,
-        space_id: &str,
-    ) -> Result<Option<GroupingSuggestion>, SpaceError> {
-        let tree = self.load_tree(tenant_id).await?;
-        if tree.get(space_id).is_none() {
-            return Err(SpaceError::NotFound("No such space.".to_string()));
-        }
-        let dismissed = self.repo.is_grouping_dismissed(tenant_id, space_id).await?;
-        if dismissed {
-            return Ok(None);
-        }
-        let tables = engine
-            .space_tables(tenant_id)
-            .await
-            .map_err(SpaceError::Internal)?;
-        Ok(compute_grouping_suggestion(
-            space_id,
-            &tree.top.id,
-            &tables,
-            dismissed,
-        ))
-    }
-
-    pub async fn apply_grouping(
-        &self,
-        tenant_id: &str,
-        engine: &dyn Engine,
-        space_id: &str,
-        req: ApplyGroupingRequest,
-    ) -> Result<ApplyGroupingResponse, SpaceError> {
-        apply_grouping_with_store(&self.repo, tenant_id, engine, space_id, req).await
-    }
-
-    pub async fn dismiss_grouping(
-        &self,
-        tenant_id: &str,
-        space_id: &str,
-    ) -> Result<(), SpaceError> {
-        let tree = self.load_tree(tenant_id).await?;
-        if tree.get(space_id).is_none() {
-            return Err(SpaceError::NotFound("No such space.".to_string()));
-        }
-        self.repo.dismiss_grouping(tenant_id, space_id).await?;
-        Ok(())
     }
 
     pub(crate) async fn validate_space_and_tags(
@@ -2353,18 +2161,6 @@ impl SpaceService {
             .filter(|c| workflow_uses_connection(&data, wf, &c.info.id))
             .map(|c| build_connection_summary(&data, c, &scope))
             .collect();
-        let reads: Vec<TableSummary> = data
-            .tables
-            .iter()
-            .filter(|t| wf.reads_tables.iter().any(|r| table_matches_ref(t, r)))
-            .map(|t| build_table_summary(&data, t, &scope))
-            .collect();
-        let writes: Vec<TableSummary> = data
-            .tables
-            .iter()
-            .filter(|t| wf.writes_tables.iter().any(|r| table_matches_ref(t, r)))
-            .map(|t| build_table_summary(&data, t, &scope))
-            .collect();
         let hands_work_to = wf
             .hands_work_to
             .iter()
@@ -2388,8 +2184,6 @@ impl SpaceService {
                 .unwrap_or_else(|| wf.steps.clone()),
             attention,
             connections,
-            reads,
-            writes,
             hands_work_to,
             started_from,
         }))
@@ -2423,18 +2217,13 @@ impl SpaceService {
         let (today_start_utc, hour_buckets_utc) =
             compute_timezone_window(&ws.time_zone, Utc::now());
 
-        let (raw_conns, raw_tables, runtime_telemetry) = tokio::join!(
+        let (raw_conns, runtime_telemetry) = tokio::join!(
             engine.space_connections(tenant_id),
-            engine.space_tables(tenant_id),
             engine.space_runtime_telemetry(tenant_id, today_start_utc, hour_buckets_utc)
         );
 
         let raw_conns = raw_conns.unwrap_or_else(|e| {
             tracing::warn!(tenant = %tenant_id, error = %e, "space_connections unavailable");
-            Vec::new()
-        });
-        let raw_tables = raw_tables.unwrap_or_else(|e| {
-            tracing::warn!(tenant = %tenant_id, error = %e, "space_tables unavailable");
             Vec::new()
         });
         let telemetry = runtime_telemetry.unwrap_or_else(|e| {
@@ -2505,8 +2294,6 @@ impl SpaceService {
                     step_count: inspected.step_count,
                     steps: inspected.steps,
                     referenced_connections: inspected.referenced_connections,
-                    reads_tables: inspected.reads,
-                    writes_tables: inspected.writes,
                     hands_work_to: inspected.hands_work_to,
                     embed_steps: inspected.embed_steps,
                     app_triggers: app_trigger_names,
@@ -2533,22 +2320,6 @@ impl SpaceService {
             })
             .collect();
 
-        let tables: Vec<TableContext> = raw_tables
-            .into_iter()
-            .map(|t| {
-                let effective_space_id = t
-                    .space_id
-                    .clone()
-                    .filter(|s| tree.get(s).is_some())
-                    .unwrap_or_else(|| tree.top.id.clone());
-                TableContext {
-                    effective_space_id,
-                    tags: t.tags.clone(),
-                    info: t,
-                }
-            })
-            .collect();
-
         let member_names: HashMap<String, String> = members
             .into_iter()
             .map(|m| {
@@ -2568,7 +2339,6 @@ impl SpaceService {
             workflows,
             workflow_by_id,
             connections,
-            tables,
             telemetry,
             member_names,
         })
@@ -2596,7 +2366,6 @@ impl SpaceService {
         workflow_id: &str,
         prev_space_id: Option<&str>,
         prev_tags: &[String],
-        extra_table_refs: &[String],
         cut_scopes: &[Scope],
     ) -> Result<Option<WorkflowLiveBundle>, SpaceError> {
         let ws = self.repo.ensure_workspace_and_top_space(tenant_id).await?;
@@ -2621,44 +2390,11 @@ impl SpaceService {
             placements.push((ps.to_string(), prev_tags.to_vec()));
         }
 
-        let mut table_refs: Vec<String> = wf
-            .writes_tables
-            .iter()
-            .chain(wf.reads_tables.iter())
-            .chain(extra_table_refs.iter())
-            .cloned()
-            .collect();
-        table_refs.sort();
-        table_refs.dedup();
-
-        let top_scope = Scope {
-            space_id: data.tree.top.id.clone(),
-            cut: None,
-        };
-        let mut affected_tables = Vec::new();
-        for t in &data.tables {
-            if table_refs.iter().any(|r| table_matches_ref(t, r)) {
-                let (t_ctx, t_paths) = build_scope_match_and_paths(
-                    &data.tree,
-                    &t.effective_space_id,
-                    &t.tags,
-                    None,
-                    &[],
-                );
-                affected_tables.push(TableLivePayload {
-                    table: build_table_summary(&data, t, &top_scope),
-                    space_paths: t_paths,
-                    scope_ctx: t_ctx,
-                });
-            }
-        }
-
         let rollups = collect_affected_rollups(&data, &placements, cut_scopes);
         Ok(Some(WorkflowLiveBundle {
             workflow: summary,
             space_paths,
             scope_ctx,
-            affected_tables,
             rollups,
         }))
     }
@@ -2734,92 +2470,6 @@ impl SpaceService {
             affected_workflows,
             rollups,
         }))
-    }
-
-    pub(crate) async fn project_table_live_bundle(
-        &self,
-        tenant_id: &str,
-        engine: &dyn Engine,
-        table_id_or_name: &str,
-        prev_space_id: Option<&str>,
-        prev_tags: &[String],
-        cut_scopes: &[Scope],
-    ) -> Result<Option<TableLiveBundle>, SpaceError> {
-        let ws = self.repo.ensure_workspace_and_top_space(tenant_id).await?;
-        let data = self
-            .load_telemetry_context(tenant_id, engine, &ws.top_space_id, None)
-            .await?;
-        let Some(table) = data
-            .tables
-            .iter()
-            .find(|t| table_matches_ref(t, table_id_or_name))
-        else {
-            return Ok(None);
-        };
-        let top_scope = Scope {
-            space_id: data.tree.top.id.clone(),
-            cut: None,
-        };
-        let summary = build_table_summary(&data, table, &top_scope);
-        let (scope_ctx, space_paths) = build_scope_match_and_paths(
-            &data.tree,
-            &table.effective_space_id,
-            &table.tags,
-            prev_space_id,
-            prev_tags,
-        );
-        let mut placements = vec![(table.effective_space_id.clone(), table.tags.clone())];
-        if let Some(ps) = prev_space_id {
-            placements.push((ps.to_string(), prev_tags.to_vec()));
-        }
-        let rollups = collect_affected_rollups(&data, &placements, cut_scopes);
-        Ok(Some(TableLiveBundle {
-            table: TableLivePayload {
-                table: summary,
-                space_paths,
-                scope_ctx,
-            },
-            rollups,
-        }))
-    }
-
-    pub(crate) async fn project_tables_and_rollups_bundle(
-        &self,
-        tenant_id: &str,
-        engine: &dyn Engine,
-        table_refs: &[String],
-        extra_placements: &[(String, Vec<String>)],
-        cut_scopes: &[Scope],
-    ) -> Result<(Vec<TableLivePayload>, Vec<Rollup>), SpaceError> {
-        let ws = self.repo.ensure_workspace_and_top_space(tenant_id).await?;
-        let data = self
-            .load_telemetry_context(tenant_id, engine, &ws.top_space_id, None)
-            .await?;
-        let top_scope = Scope {
-            space_id: data.tree.top.id.clone(),
-            cut: None,
-        };
-        let mut tables = Vec::new();
-        let mut placements: Vec<(String, Vec<String>)> = extra_placements.to_vec();
-        for t in &data.tables {
-            if table_refs.iter().any(|r| table_matches_ref(t, r)) {
-                let (scope_ctx, space_paths) = build_scope_match_and_paths(
-                    &data.tree,
-                    &t.effective_space_id,
-                    &t.tags,
-                    None,
-                    &[],
-                );
-                tables.push(TableLivePayload {
-                    table: build_table_summary(&data, t, &top_scope),
-                    space_paths,
-                    scope_ctx,
-                });
-                placements.push((t.effective_space_id.clone(), t.tags.clone()));
-            }
-        }
-        let rollups = collect_affected_rollups(&data, &placements, cut_scopes);
-        Ok((tables, rollups))
     }
 
     /// The live events for items moved between spaces, or whose shown paths
@@ -2905,57 +2555,24 @@ impl SpaceService {
             was.push(placed_in(before, item));
             now.push((conn.effective_space_id.clone(), conn.tags.clone()));
         }
-        for item in &items.tables {
-            let Some(table) = data.tables.iter().find(|t| t.info.id == item.id) else {
-                continue;
-            };
-            let (scope_ctx, space_paths) = scope_since(
-                &data.tree,
-                &table.effective_space_id,
-                &table.tags,
-                before,
-                item,
-            );
-            bundle.tables.push(TableLivePayload {
-                table: build_table_summary(&data, table, &top_scope),
-                space_paths,
-                scope_ctx,
-            });
-            was.push(placed_in(before, item));
-            now.push((table.effective_space_id.clone(), table.tags.clone()));
-        }
 
         bundle.rollups = collect_rollups_since(&data, before, &was, &now, cut_scopes);
         Ok(bundle)
     }
 
-    pub(crate) async fn workflow_placement_and_table_refs(
+    pub(crate) async fn workflow_placement(
         &self,
         tenant_id: &str,
         workflow_id: &str,
-    ) -> (Option<String>, Vec<String>, Vec<String>) {
+    ) -> (Option<String>, Vec<String>) {
         let Ok(records) = self.repo.list_workflow_records(tenant_id).await else {
-            return (None, Vec::new(), Vec::new());
+            return (None, Vec::new());
         };
         let Some(wf) = records.into_iter().find(|r| r.workflow_id == workflow_id) else {
-            return (None, Vec::new(), Vec::new());
+            return (None, Vec::new());
         };
-        let inspected = inspect_workflow_full(wf.definition.as_ref(), wf.lisp_source.as_deref());
-        let mut refs: Vec<String> = inspected
-            .reads
-            .into_iter()
-            .chain(inspected.writes)
-            .collect();
-        refs.sort();
-        refs.dedup();
-        (wf.space_id, wf.tags, refs)
+        (wf.space_id, wf.tags)
     }
-}
-
-pub(crate) struct TableLivePayload {
-    pub table: TableSummary,
-    pub space_paths: std::collections::BTreeMap<String, String>,
-    pub scope_ctx: crate::valkey::live_bus::ScopeMatchInfo,
 }
 
 pub(crate) struct ConnectionLivePayload {
@@ -2974,12 +2591,6 @@ pub(crate) struct PlacementsLiveBundle {
         crate::valkey::live_bus::ScopeMatchInfo,
     )>,
     pub connections: Vec<ConnectionLivePayload>,
-    pub tables: Vec<TableLivePayload>,
-    pub rollups: Vec<Rollup>,
-}
-
-pub(crate) struct TableLiveBundle {
-    pub table: TableLivePayload,
     pub rollups: Vec<Rollup>,
 }
 
@@ -2987,7 +2598,6 @@ pub(crate) struct WorkflowLiveBundle {
     pub workflow: WorkflowSummary,
     pub space_paths: std::collections::BTreeMap<String, String>,
     pub scope_ctx: crate::valkey::live_bus::ScopeMatchInfo,
-    pub affected_tables: Vec<TableLivePayload>,
     pub rollups: Vec<Rollup>,
 }
 
@@ -3225,8 +2835,6 @@ struct WorkflowContext {
     step_count: i64,
     steps: Vec<WorkflowStepSummary>,
     referenced_connections: Vec<String>,
-    reads_tables: Vec<String>,
-    writes_tables: Vec<String>,
     hands_work_to: Vec<String>,
     embed_steps: HashMap<String, String>,
     app_triggers: Vec<String>,
@@ -3241,18 +2849,11 @@ struct ConnectionContext {
     tags: Vec<String>,
 }
 
-struct TableContext {
-    info: SpaceTableInfo,
-    effective_space_id: String,
-    tags: Vec<String>,
-}
-
 struct TelemetryContext {
     tree: SpaceTree,
     workflows: Vec<WorkflowContext>,
     workflow_by_id: HashMap<String, usize>,
     connections: Vec<ConnectionContext>,
-    tables: Vec<TableContext>,
     telemetry: runtara_environment::operations::SpaceRuntimeTelemetry,
     member_names: HashMap<String, String>,
 }
@@ -3377,11 +2978,6 @@ fn compute_rollup_for_scope(
         .iter()
         .filter(|c| is_member(&c.effective_space_id, &c.tags))
         .count() as i64;
-    let tables_count = data
-        .tables
-        .iter()
-        .filter(|t| is_member(&t.effective_space_id, &t.tags))
-        .count() as i64;
     let workflows_count = matching_wfs.len() as i64;
     let spaces_count = if scope.cut.is_some() || no_value_of.is_some() {
         0
@@ -3398,7 +2994,6 @@ fn compute_rollup_for_scope(
         handoffs_today,
         workflows: workflows_count,
         connections: connections_count,
-        tables: tables_count,
         spaces: spaces_count,
         series24h,
         hands_work_to,
@@ -3603,53 +3198,6 @@ fn build_connection_summary(
     }
 }
 
-fn build_table_summary(
-    data: &TelemetryContext,
-    table: &TableContext,
-    scope: &Scope,
-) -> TableSummary {
-    let mut used_by = 0i64;
-    let mut any_usage = false;
-    let mut written_by_failing = false;
-
-    for wf in &data.workflows {
-        let reads = wf.reads_tables.iter().any(|r| table_matches_ref(table, r));
-        let writes = wf.writes_tables.iter().any(|r| table_matches_ref(table, r));
-        if reads || writes {
-            any_usage = true;
-            if data.tree.in_scope(&wf.effective_space_id, &wf.tags, scope) {
-                used_by += 1;
-            }
-            if writes
-                && data
-                    .telemetry
-                    .latest_failed_workflows
-                    .contains(&wf.record.workflow_id)
-            {
-                written_by_failing = true;
-            }
-        }
-    }
-
-    TableSummary {
-        id: table.info.id.clone(),
-        name: table.info.name.clone(),
-        space_id: table.effective_space_id.clone(),
-        space_path: data
-            .tree
-            .path_below(&table.effective_space_id, &scope.space_id),
-        tags: table.tags.clone(),
-        shares: Vec::new(),
-        owner: None,
-        used_by,
-        rows: table.info.rows,
-        size: format_table_size(table.info.rows, table.info.size_bytes),
-        last_written_at: table.info.last_written_at,
-        unused: !any_usage,
-        written_by_failing,
-    }
-}
-
 fn item_matches_scope(
     tree: &SpaceTree,
     space_id: &str,
@@ -3719,23 +3267,11 @@ fn workflow_uses_connection(
     false
 }
 
-fn table_matches_ref(table: &TableContext, reference: &str) -> bool {
-    let r = reference.trim();
-    if r.is_empty() {
-        return false;
-    }
-    table.info.id.eq_ignore_ascii_case(r)
-        || table.info.name.eq_ignore_ascii_case(r)
-        || table.info.table_name.eq_ignore_ascii_case(r)
-}
-
 #[derive(Debug, Default)]
 struct InspectedWorkflow {
     step_count: i64,
     steps: Vec<WorkflowStepSummary>,
     referenced_connections: Vec<String>,
-    reads: Vec<String>,
-    writes: Vec<String>,
     hands_work_to: Vec<String>,
     embed_steps: HashMap<String, String>,
 }
@@ -4246,256 +3782,6 @@ pub(crate) fn retry_step_targets(
         .collect()
 }
 
-trait GroupingStore: Send + Sync {
-    fn load_tree<'a>(&'a self, tenant_id: &'a str) -> BoxFuture<'a, Result<SpaceTree, SpaceError>>;
-
-    fn commit_grouping_records<'a>(
-        &'a self,
-        created_dim: Option<&'a DimensionRow>,
-        spaces: &'a [SpaceRowRecord],
-    ) -> BoxFuture<'a, Result<(), SpaceError>>;
-
-    fn rollback_grouping_records<'a>(
-        &'a self,
-        tenant_id: &'a str,
-        created_space_ids: &'a [String],
-        created_dim_id: Option<&'a str>,
-    ) -> BoxFuture<'a, ()>;
-
-    fn dismiss_grouping<'a>(
-        &'a self,
-        tenant_id: &'a str,
-        space_id: &'a str,
-    ) -> BoxFuture<'a, Result<(), SpaceError>>;
-}
-
-impl GroupingStore for SpaceRepository {
-    fn load_tree<'a>(&'a self, tenant_id: &'a str) -> BoxFuture<'a, Result<SpaceTree, SpaceError>> {
-        Box::pin(async move {
-            let _ws = self.ensure_workspace_and_top_space(tenant_id).await?;
-            let spaces = self.list_spaces(tenant_id).await?;
-            let dims = self.list_dimensions(tenant_id).await?;
-            SpaceTree::from_records(&spaces, &dims)
-        })
-    }
-
-    fn commit_grouping_records<'a>(
-        &'a self,
-        created_dim: Option<&'a DimensionRow>,
-        spaces: &'a [SpaceRowRecord],
-    ) -> BoxFuture<'a, Result<(), SpaceError>> {
-        Box::pin(async move {
-            let mut tx = self.pool().begin().await?;
-            if let Some(dim) = created_dim {
-                self.insert_dimension_tx(&mut tx, dim).await?;
-            }
-            for rec in spaces {
-                self.insert_space_tx(&mut tx, rec).await?;
-            }
-            tx.commit().await?;
-            Ok(())
-        })
-    }
-
-    fn rollback_grouping_records<'a>(
-        &'a self,
-        tenant_id: &'a str,
-        created_space_ids: &'a [String],
-        created_dim_id: Option<&'a str>,
-    ) -> BoxFuture<'a, ()> {
-        Box::pin(async move {
-            if let Err(cleanup_err) = self
-                .delete_spaces_by_ids(tenant_id, created_space_ids)
-                .await
-            {
-                tracing::error!(error = %cleanup_err, "failed to clean up spaces after grouping failure");
-            }
-            if let Some(dim_id) = created_dim_id
-                && let Err(cleanup_err) = self.delete_dimension_by_id(tenant_id, dim_id).await
-            {
-                tracing::error!(error = %cleanup_err, "failed to clean up dimension after grouping failure");
-            }
-        })
-    }
-
-    fn dismiss_grouping<'a>(
-        &'a self,
-        tenant_id: &'a str,
-        space_id: &'a str,
-    ) -> BoxFuture<'a, Result<(), SpaceError>> {
-        Box::pin(async move {
-            self.dismiss_grouping(tenant_id, space_id).await?;
-            Ok(())
-        })
-    }
-}
-
-async fn apply_grouping_with_store(
-    store: &impl GroupingStore,
-    tenant_id: &str,
-    engine: &dyn Engine,
-    space_id: &str,
-    req: ApplyGroupingRequest,
-) -> Result<ApplyGroupingResponse, SpaceError> {
-    let mut tree = store.load_tree(tenant_id).await?;
-    let parent = tree
-        .get(space_id)
-        .ok_or_else(|| SpaceError::NotFound("No such space.".to_string()))?
-        .clone();
-
-    if req.groups.is_empty() {
-        return Err(SpaceError::Validation {
-            code: "nothing_chosen",
-            message: "Choose at least one group.".to_string(),
-        });
-    }
-
-    let mut seen_names = HashSet::new();
-    let mut prepared_groups = Vec::new();
-    for g in req.groups {
-        let name = g.name.trim().to_string();
-        if name.is_empty() || name.chars().count() > 60 {
-            return Err(SpaceError::Validation {
-                code: "invalid_name",
-                message: "Give each space a name.".to_string(),
-            });
-        }
-        if g.table_ids.is_empty() {
-            return Err(SpaceError::Validation {
-                code: "empty_group",
-                message: format!("{name} has no tables."),
-            });
-        }
-        let lower = name.to_lowercase();
-        if !seen_names.insert(lower) {
-            return Err(SpaceError::Conflict {
-                code: "duplicate_name",
-                message: format!("{name} is there twice."),
-            });
-        }
-        prepared_groups.push((name, g.table_ids));
-    }
-
-    let mut created_dim: Option<DimensionRow> = None;
-    let target_dim_id = if let Some(dim) = parent.dimension_id.clone() {
-        dim
-    } else if let Some(first) = tree.first_dimension() {
-        first.id.clone()
-    } else {
-        let dim = DimensionRow {
-            id: format!("dim_{}", Uuid::new_v4().simple()),
-            org_id: tenant_id.to_string(),
-            key: "function".to_string(),
-            name: "Function".to_string(),
-            noun: "team".to_string(),
-            none_label: "No function".to_string(),
-            position: 0,
-            created_at: Utc::now(),
-        };
-        created_dim = Some(dim.clone());
-        dim.id
-    };
-
-    if created_dim.is_none() {
-        for (name, _) in &prepared_groups {
-            check_space_name(&tree, name, &parent.id, &target_dim_id)?;
-        }
-    }
-
-    let mut created_records = Vec::with_capacity(prepared_groups.len());
-    let mut created_ids = Vec::with_capacity(prepared_groups.len());
-    let mut assignments = Vec::with_capacity(prepared_groups.len());
-    for (name, table_ids) in prepared_groups {
-        let sibling_slugs: Vec<&str> = tree
-            .children_of(&parent.id)
-            .iter()
-            .map(|s| s.slug.as_str())
-            .collect();
-        let slug = unique_slug(&slugify(&name), &sibling_slugs);
-        let now = Utc::now();
-        let id = format!("sp_{}", Uuid::new_v4().simple());
-
-        let rec = SpaceRowRecord {
-            id: id.clone(),
-            org_id: tenant_id.to_string(),
-            name: name.clone(),
-            slug: slug.clone(),
-            parent_id: Some(parent.id.clone()),
-            dimension_id: Some(target_dim_id.clone()),
-            icon: None,
-            created_at: now,
-        };
-        created_records.push(rec);
-
-        let mut path = parent.path.clone();
-        path.push(SpaceRef {
-            id: parent.id.clone(),
-            name: parent.name.clone(),
-            slug: parent.slug.clone(),
-        });
-        let space_dto = Space {
-            id: id.clone(),
-            name: name.clone(),
-            slug,
-            parent_id: Some(parent.id.clone()),
-            dimension_id: Some(target_dim_id.clone()),
-            path,
-            icon: None,
-            created_at: now,
-        };
-        tree.by_id.insert(id.clone(), space_dto.clone());
-        tree.children
-            .entry(parent.id.clone())
-            .or_default()
-            .push(space_dto.clone());
-        tree.spaces.push(space_dto);
-
-        created_ids.push(id.clone());
-        assignments.push(TableSpaceGroupAssignment {
-            group_name: name,
-            target_space_id: id,
-            table_ids,
-        });
-    }
-
-    store
-        .commit_grouping_records(created_dim.as_ref(), &created_records)
-        .await?;
-
-    let moved = match engine
-        .assign_tables_space(tenant_id, &parent.id, &tree.top.id, assignments)
-        .await
-    {
-        Ok(moved) => moved,
-        Err(err) => {
-            store
-                .rollback_grouping_records(
-                    tenant_id,
-                    &created_ids,
-                    created_dim.as_ref().map(|d| d.id.as_str()),
-                )
-                .await;
-            return Err(match err {
-                TableAssignmentError::EmptyGroup(msg) => SpaceError::Validation {
-                    code: "empty_group",
-                    message: msg,
-                },
-                TableAssignmentError::NotFound(msg) => SpaceError::NotFound(msg),
-                TableAssignmentError::Database(msg) => SpaceError::Internal(msg),
-            });
-        }
-    };
-
-    store.dismiss_grouping(tenant_id, space_id).await?;
-    let final_tree = store.load_tree(tenant_id).await?;
-    let spaces = created_ids
-        .into_iter()
-        .filter_map(|id| final_tree.get(&id).cloned())
-        .collect();
-
-    Ok(ApplyGroupingResponse { spaces, moved })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4921,58 +4207,6 @@ mod tests {
     }
 
     #[test]
-    fn grouping_suggestion_triggers_at_20_direct_tables_and_clusters_by_prefix() {
-        let mut tables = Vec::new();
-        for i in 0..19 {
-            tables.push(SpaceTableInfo {
-                id: format!("t_{i}"),
-                name: format!("orders_item_{i}"),
-                table_name: format!("orders_item_{i}"),
-                space_id: Some("top".to_string()),
-                tags: vec![],
-                updated_at: Utc::now(),
-                rows: 0,
-                size_bytes: 0,
-                last_written_at: None,
-            });
-        }
-        assert!(compute_grouping_suggestion("top", "top", &tables, false).is_none());
-
-        tables.push(SpaceTableInfo {
-            id: "t_19".to_string(),
-            name: "customers_main".to_string(),
-            table_name: "customers_main".to_string(),
-            space_id: None, // defaults to top space
-            tags: vec![],
-            updated_at: Utc::now(),
-            rows: 0,
-            size_bytes: 0,
-            last_written_at: None,
-        });
-        tables.push(SpaceTableInfo {
-            id: "t_20".to_string(),
-            name: "customer_addresses".to_string(),
-            table_name: "customer_addresses".to_string(),
-            space_id: Some("top".to_string()),
-            tags: vec![],
-            updated_at: Utc::now(),
-            rows: 0,
-            size_bytes: 0,
-            last_written_at: None,
-        });
-        let sug = compute_grouping_suggestion("top", "top", &tables, false).unwrap();
-        assert_eq!(sug.direct_count, 21);
-        assert_eq!(sug.kind, "tables");
-        assert_eq!(sug.groups.len(), 2);
-        assert_eq!(sug.groups[0].name, "Orders");
-        assert_eq!(sug.groups[0].count, 19);
-        assert_eq!(sug.groups[1].name, "Customers");
-        assert_eq!(sug.groups[1].count, 2);
-
-        assert!(compute_grouping_suggestion("top", "top", &tables, true).is_none());
-    }
-
-    #[test]
     fn timezone_window_me_display_and_workflow_inspection() {
         let now = chrono::DateTime::parse_from_rfc3339("2026-11-29T14:35:00Z")
             .unwrap()
@@ -5043,11 +4277,7 @@ mod tests {
     }
 
     #[test]
-    fn format_table_size_and_connection_display_name() {
-        assert_eq!(format_table_size(0, 0), "0 rows · 0 KB");
-        assert_eq!(format_table_size(1, 512), "1 row · 1 KB");
-        assert_eq!(format_table_size(5, 2048), "5 rows · 2 KB");
-        assert_eq!(format_table_size(10, 3 * 1024 * 1024), "10 rows · 3.0 MB");
+    fn format_connection_display_name_formats_known_ids() {
         assert_eq!(format_connection_display_name("stripe"), "Stripe");
         assert_eq!(
             format_connection_display_name("google-sheets"),
@@ -5074,101 +4304,6 @@ mod tests {
         assert!(!lisp_inspected.steps.is_empty());
     }
 
-    #[tokio::test]
-    async fn apply_grouping_cleans_up_auto_created_dimension_and_spaces_on_assign_failure() {
-        use std::sync::Mutex;
-
-        struct MockGroupingStore {
-            dims: Mutex<Vec<DimensionRow>>,
-            spaces: Mutex<Vec<SpaceRowRecord>>,
-        }
-
-        impl GroupingStore for MockGroupingStore {
-            fn load_tree<'a>(
-                &'a self,
-                _tenant_id: &'a str,
-            ) -> BoxFuture<'a, Result<SpaceTree, SpaceError>> {
-                Box::pin(async move {
-                    let spaces = self.spaces.lock().unwrap().clone();
-                    let dims = self.dims.lock().unwrap().clone();
-                    SpaceTree::from_records(&spaces, &dims)
-                })
-            }
-
-            fn commit_grouping_records<'a>(
-                &'a self,
-                created_dim: Option<&'a DimensionRow>,
-                spaces: &'a [SpaceRowRecord],
-            ) -> BoxFuture<'a, Result<(), SpaceError>> {
-                let created_dim = created_dim.cloned();
-                let spaces = spaces.to_vec();
-                Box::pin(async move {
-                    if let Some(dim) = created_dim {
-                        self.dims.lock().unwrap().push(dim);
-                    }
-                    self.spaces.lock().unwrap().extend(spaces);
-                    Ok(())
-                })
-            }
-
-            fn rollback_grouping_records<'a>(
-                &'a self,
-                _tenant_id: &'a str,
-                created_space_ids: &'a [String],
-                created_dim_id: Option<&'a str>,
-            ) -> BoxFuture<'a, ()> {
-                let created_space_ids = created_space_ids.to_vec();
-                let created_dim_id = created_dim_id.map(str::to_owned);
-                Box::pin(async move {
-                    self.spaces
-                        .lock()
-                        .unwrap()
-                        .retain(|s| !created_space_ids.contains(&s.id));
-                    if let Some(dim_id) = created_dim_id {
-                        self.dims.lock().unwrap().retain(|d| d.id != dim_id);
-                    }
-                })
-            }
-
-            fn dismiss_grouping<'a>(
-                &'a self,
-                _tenant_id: &'a str,
-                _space_id: &'a str,
-            ) -> BoxFuture<'a, Result<(), SpaceError>> {
-                Box::pin(async { Ok(()) })
-            }
-        }
-
-        let store = MockGroupingStore {
-            dims: Mutex::new(vec![]),
-            spaces: Mutex::new(vec![mk_space("top", "Acme", None, None)]),
-        };
-        let engine = crate::engine::without_runtime();
-        let err = apply_grouping_with_store(
-            &store,
-            "acme",
-            engine.as_ref(),
-            "top",
-            ApplyGroupingRequest {
-                groups: vec![ApplyGroupingGroupRequest {
-                    name: "Invoices".to_string(),
-                    table_ids: vec!["tbl_missing".to_string()],
-                }],
-            },
-        )
-        .await
-        .expect_err("without_runtime assign_tables_space must fail");
-
-        assert!(matches!(err, SpaceError::Internal(_)));
-        assert!(
-            store.dims.lock().unwrap().is_empty(),
-            "auto-created dimension must be deleted in compensating cleanup"
-        );
-        let remaining_spaces = store.spaces.lock().unwrap();
-        assert_eq!(remaining_spaces.len(), 1);
-        assert_eq!(remaining_spaces[0].id, "top");
-    }
-
     #[test]
     fn connection_summary_formats_app_display_name_and_custom_fallback() {
         let tree = SpaceTree::from_records(&[mk_space("top", "Acme", None, None)], &[]).unwrap();
@@ -5177,7 +4312,6 @@ mod tests {
             workflows: vec![],
             workflow_by_id: HashMap::new(),
             connections: vec![],
-            tables: vec![],
             telemetry: Default::default(),
             member_names: HashMap::new(),
         };
@@ -5220,26 +4354,20 @@ mod tests {
     }
 
     #[test]
-    fn table_summary_respects_cut_in_used_by_and_workflow_overview_attention_is_array() {
-        let dims = vec![
-            mk_dim("d_fn", "function", "team", 0),
-            mk_dim("d_reg", "region", "region", 1),
-        ];
+    fn workflow_overview_attention_is_array() {
+        let dims = vec![mk_dim("d_fn", "function", "team", 0)];
         let spaces = vec![
             mk_space("top", "Acme", None, None),
             mk_space("s_sales", "Sales", Some("top"), Some("d_fn")),
-            mk_space("s_eu", "EU", Some("top"), Some("d_reg")),
-            mk_space("s_us", "US", Some("top"), Some("d_reg")),
         ];
         let tree = SpaceTree::from_records(&spaces, &dims).unwrap();
         let now = Utc::now();
-
-        let wf_eu = WorkflowContext {
+        let wf = WorkflowContext {
             record: WorkflowRecord {
                 workflow_id: "wf_eu".to_string(),
                 name: "EU Orders".to_string(),
                 space_id: Some("s_sales".to_string()),
-                tags: vec!["s_eu".to_string()],
+                tags: vec![],
                 created_by: None,
                 created_at: now,
                 updated_at: now,
@@ -5248,12 +4376,10 @@ mod tests {
                 version: 1,
             },
             effective_space_id: "s_sales".to_string(),
-            tags: vec!["s_eu".to_string()],
+            tags: vec![],
             step_count: 1,
             steps: vec![],
             referenced_connections: vec![],
-            reads_tables: vec!["orders".to_string()],
-            writes_tables: vec![],
             hands_work_to: vec![],
             embed_steps: HashMap::new(),
             app_triggers: vec![],
@@ -5261,73 +4387,14 @@ mod tests {
             start: None,
             samples_received: 0,
         };
-        let wf_us = WorkflowContext {
-            record: WorkflowRecord {
-                workflow_id: "wf_us".to_string(),
-                name: "US Orders".to_string(),
-                space_id: Some("s_sales".to_string()),
-                tags: vec!["s_us".to_string()],
-                created_by: None,
-                created_at: now,
-                updated_at: now,
-                definition: None,
-                lisp_source: None,
-                version: 1,
-            },
-            effective_space_id: "s_sales".to_string(),
-            tags: vec!["s_us".to_string()],
-            step_count: 1,
-            steps: vec![],
-            referenced_connections: vec![],
-            reads_tables: vec!["orders".to_string()],
-            writes_tables: vec![],
-            hands_work_to: vec![],
-            embed_steps: HashMap::new(),
-            app_triggers: vec![],
-            needs_connection: None,
-            start: None,
-            samples_received: 0,
-        };
-        let table = TableContext {
-            info: SpaceTableInfo {
-                id: "tbl_orders".to_string(),
-                name: "orders".to_string(),
-                table_name: "orders".to_string(),
-                space_id: Some("s_sales".to_string()),
-                tags: vec!["s_eu".to_string(), "s_us".to_string()],
-                updated_at: now,
-                rows: 42,
-                size_bytes: 2048,
-                last_written_at: None,
-            },
-            effective_space_id: "s_sales".to_string(),
-            tags: vec!["s_eu".to_string(), "s_us".to_string()],
-        };
-
         let data = TelemetryContext {
             tree,
-            workflows: vec![wf_eu, wf_us],
-            workflow_by_id: HashMap::from([("wf_eu".to_string(), 0), ("wf_us".to_string(), 1)]),
+            workflows: vec![wf],
+            workflow_by_id: HashMap::from([("wf_eu".to_string(), 0)]),
             connections: vec![],
-            tables: vec![table],
             telemetry: Default::default(),
             member_names: HashMap::new(),
         };
-
-        let cut_scope = Scope {
-            space_id: "s_sales".to_string(),
-            cut: Some("s_eu".to_string()),
-        };
-        let cut_summary = build_table_summary(&data, &data.tables[0], &cut_scope);
-        assert_eq!(cut_summary.used_by, 1);
-
-        let full_scope = Scope {
-            space_id: "s_sales".to_string(),
-            cut: None,
-        };
-        let full_summary = build_table_summary(&data, &data.tables[0], &full_scope);
-        assert_eq!(full_summary.used_by, 2);
-
         let wf_summary = build_workflow_summary(&data, &data.workflows[0], "top");
         let ov = WorkflowOverviewData {
             workflow: wf_summary,
@@ -5335,8 +4402,6 @@ mod tests {
             steps: vec![],
             attention: vec![],
             connections: vec![],
-            reads: vec![],
-            writes: vec![],
             hands_work_to: None,
             started_from: vec![],
         };
@@ -5391,8 +4456,6 @@ mod tests {
             step_count: inspected_parent.step_count,
             steps: inspected_parent.steps,
             referenced_connections: vec![],
-            reads_tables: vec![],
-            writes_tables: vec![],
             hands_work_to: inspected_parent.hands_work_to,
             embed_steps: inspected_parent.embed_steps,
             app_triggers: vec![],
@@ -5418,8 +4481,6 @@ mod tests {
             step_count: 1,
             steps: vec![],
             referenced_connections: vec![],
-            reads_tables: vec![],
-            writes_tables: vec![],
             hands_work_to: vec![],
             embed_steps: HashMap::new(),
             app_triggers: vec![],
@@ -5445,7 +4506,6 @@ mod tests {
                 ("wf_child".to_string(), 1),
             ]),
             connections: vec![],
-            tables: vec![],
             telemetry,
             member_names: HashMap::new(),
         };

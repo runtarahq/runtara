@@ -1,19 +1,15 @@
 //! Agent Testing Handler
 //!
-//! HTTP endpoints for testing agents. Routing between the embedded wasmtime
-//! component path and the legacy dispatcher image is decided by the
-//! `?engine=auto|components` query parameter.
+//! HTTP endpoints for testing agents in isolation.
 
 use axum::{
     Extension,
-    extract::{Path, Query, State},
+    extract::{Path, State},
     http::StatusCode,
     response::{IntoResponse, Json, Response},
 };
 
-use crate::api::dto::agent_testing::{
-    TestAgentErrorResponse, TestAgentQuery, TestAgentRequest, TestAgentResponse,
-};
+use crate::api::dto::agent_testing::{TestAgentErrorResponse, TestAgentRequest, TestAgentResponse};
 use crate::api::services::agent_testing::ServiceError;
 use crate::auth::AuthContext;
 use crate::engine::Engine;
@@ -23,9 +19,7 @@ use serde_json::json;
 
 /// Test an agent capability with given input
 ///
-/// This endpoint allows testing agents in isolation. Pass
-/// `?engine=components` (or the default `auto`) runs through the component host;
-/// routes to components when a WASM component is loaded for the agent.
+/// Runs a single agent capability in isolation against the loaded WASM component or executor.
 #[utoipa::path(
     post,
     path = "/api/runtime/agents/{name}/capabilities/{capability_id}/test",
@@ -33,7 +27,6 @@ use serde_json::json;
     params(
         ("name" = String, Path, description = "Agent name (e.g., 'utils', 'transform', 'csv')"),
         ("capability_id" = String, Path, description = "Capability ID (e.g., 'http-request', 'extract')"),
-        ("engine" = Option<String>, Query, description = "Engine: auto | components | legacy (default: auto)"),
     ),
     responses(
         (status = 200, description = "Agent executed successfully", body = TestAgentResponse),
@@ -53,7 +46,6 @@ pub async fn test_agent_handler(
     Extension(ctx): Extension<AuthContext>,
     Source(source): Source,
     Path((agent_name, capability_id)): Path<(String, String)>,
-    Query(query): Query<TestAgentQuery>,
     Json(request): Json<TestAgentRequest>,
 ) -> Result<Json<TestAgentResponse>, Response> {
     // Fold the path segment to the canonical kebab id once, so snake_case or
@@ -83,7 +75,6 @@ pub async fn test_agent_handler(
             &capability_id,
             request.input,
             request.connection_id,
-            query.engine,
         )
         .await
     {
