@@ -146,19 +146,6 @@ fn only_a_read_is_worth_sending_again() {
 }
 
 #[test]
-fn a_refused_rate_is_retried_after_the_wait_whatever_the_method() {
-    let err = decode::<Value>(
-        "POST",
-        "/api/product",
-        response(429, "", &[("Retry-After", "3")]),
-    )
-    .unwrap_err();
-    assert_eq!(err.code, "SHOPWARE_RATE_LIMITED");
-    assert_eq!(err.category, "transient");
-    assert_eq!(err.retry_after_ms, Some(3000));
-}
-
-#[test]
 fn only_a_write_to_a_record_asks_for_the_record() {
     for (method, path, asks) in [
         ("POST", "/api/product", true),
@@ -206,12 +193,6 @@ fn a_write_whose_answer_cannot_be_read_is_unknown_and_names_the_record() {
         decode::<CreateProduct200Response>("POST", "/api/search/product", response(200, body, &[]))
             .unwrap_err();
     assert_eq!(err.code, "SHOPWARE_INVALID_RESPONSE");
-}
-
-#[test]
-fn a_delete_answers_nothing() {
-    let value: Value = decode("DELETE", "/api/product/1", response(204, "", &[])).unwrap();
-    assert_eq!(value, Value::Null);
 }
 
 #[test]

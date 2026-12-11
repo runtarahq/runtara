@@ -28,16 +28,6 @@ fn empty_success_body_decodes_as_null() {
 }
 
 #[test]
-fn invalid_json_is_a_permanent_error() {
-    let err =
-        decode::<Value>(response(200, "{", &[("content-type", "application/json")])).unwrap_err();
-    assert_eq!(
-        (err.code.as_str(), err.category),
-        ("PAYPAL_INVALID_RESPONSE", "permanent")
-    );
-}
-
-#[test]
 fn paypals_error_envelope_gives_the_issue_and_debug_id() {
     let body = json!({
         "name": "UNPROCESSABLE_ENTITY",
@@ -198,26 +188,6 @@ fn a_post_with_a_request_id_may_be_sent_again() {
     // A GET and a PUT always may.
     assert!(kit::Request::new("GET", ORDER.into()).resendable());
     assert!(kit::Request::new("PUT", "/v1/shipping/trackers/1-2".into()).resendable());
-}
-
-#[test]
-fn a_write_whose_answer_cannot_be_read_may_have_been_carried_out() {
-    #[derive(Debug, serde::Deserialize)]
-    struct Strict {
-        #[allow(dead_code)]
-        count: u32,
-    }
-    let json = [("content-type", "application/json")];
-    for body in [r#"{"other": []}"#, "{"] {
-        let err = kit::decode::<Strict>(
-            &response(200, body, &json),
-            "POST",
-            "/v2/payments/captures/1/refund",
-            "PAYPAL",
-        )
-        .unwrap_err();
-        assert_eq!(err.code, "PAYPAL_OUTCOME_UNKNOWN", "{body}");
-    }
 }
 
 #[test]
@@ -417,20 +387,6 @@ fn a_batch_without_errors_or_another_answer_is_its_output() {
     )
     .unwrap();
     assert_eq!(output, other);
-}
-
-#[test]
-fn retry_hint_prefers_the_hosts_milliseconds() {
-    let both = response(429, "", &[("retry-after-ms", "1500"), ("retry-after", "1")]);
-    assert_eq!(
-        decode::<Value>(both).unwrap_err().retry_after_ms,
-        Some(1500)
-    );
-    let huge = response(429, "", &[("Retry-After", "18446744073709551615")]);
-    assert_eq!(
-        decode::<Value>(huge).unwrap_err().retry_after_ms,
-        Some(u64::MAX)
-    );
 }
 
 #[test]

@@ -86,31 +86,6 @@ fn a_refused_token_says_where_to_look() {
 }
 
 #[test]
-fn only_a_read_is_retried() {
-    let err = decode::<Value>("GET", response(503, "", &[])).unwrap_err();
-    assert_eq!(err.code, "MAGENTO_UPSTREAM_ERROR");
-    assert_eq!(err.category, "transient");
-    // An update is no safer than a create: it adds images or options without
-    // an id again, and after a rename it no longer finds the product.
-    for method in ["POST", "PUT", "DELETE"] {
-        let err = decode::<Value>(method, response(503, "", &[])).unwrap_err();
-        assert_eq!(err.code, "MAGENTO_OUTCOME_UNKNOWN", "{method}");
-        assert_eq!(err.category, "permanent", "{method}");
-    }
-    let err = kit::network_error("GET", "/rest/all/V1/orders/3", "MAGENTO", "timed out");
-    assert_eq!(err.code, "MAGENTO_NETWORK_ERROR");
-    assert_eq!(err.category, "transient");
-    for (method, path) in [
-        ("POST", "/rest/all/V1/order/3/invoice"),
-        ("PUT", "/rest/all/V1/products/MH01"),
-    ] {
-        let err = kit::network_error(method, path, "MAGENTO", "timed out");
-        assert_eq!(err.code, "MAGENTO_OUTCOME_UNKNOWN", "{method}");
-        assert_eq!(err.category, "permanent", "{method}");
-    }
-}
-
-#[test]
 fn a_list_in_the_query_is_one_indexed_key_per_item() {
     // PHP reads `storeCodes=default,fr` as one string, and Magento refuses it
     // where it takes `string[]`.
@@ -131,13 +106,6 @@ fn a_list_in_the_query_is_one_indexed_key_per_item() {
             ("ids[1]".to_string(), "5".to_string()),
         ]
     );
-}
-
-#[test]
-fn a_rate_limit_waits_as_told() {
-    let err = decode::<Value>("GET", response(429, "", &[("Retry-After", "7")])).unwrap_err();
-    assert_eq!(err.code, "MAGENTO_RATE_LIMITED");
-    assert_eq!(err.retry_after_ms, Some(7000));
 }
 
 #[test]
@@ -166,14 +134,6 @@ fn a_new_records_id_sent_as_a_string_reads_as_its_number() {
     assert_eq!(
         decode::<String>("GET", response(200, r#""6""#, &[])).unwrap(),
         "6"
-    );
-}
-
-#[test]
-fn a_saved_source_item_list_answers_an_empty_list() {
-    assert_eq!(
-        decode::<Value>("POST", response(200, "[]", &[])).unwrap(),
-        json!([])
     );
 }
 

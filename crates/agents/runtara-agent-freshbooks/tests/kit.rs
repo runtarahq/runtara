@@ -136,21 +136,6 @@ fn a_body_that_is_no_freshbooks_error_is_shown_as_it_is() {
 }
 
 #[test]
-fn a_5xx_on_a_write_is_an_unknown_outcome() {
-    let err = decode::<Value>("POST", response(500, "{}", &[])).unwrap_err();
-    assert_eq!(err.code, "FRESHBOOKS_OUTCOME_UNKNOWN");
-    assert_eq!(err.category, "permanent");
-}
-
-#[test]
-fn a_rate_limited_request_is_retried_after_freshbooks_says() {
-    let err = decode::<Value>("POST", response(429, "", &[("Retry-After", "31")])).unwrap_err();
-    assert_eq!(err.code, "FRESHBOOKS_RATE_LIMITED");
-    assert_eq!(err.category, "transient");
-    assert_eq!(err.retry_after_ms, Some(31_000));
-}
-
-#[test]
 fn retry_after_on_a_success_is_ignored() {
     // FreshBooks sends its rate-limit window's reset as Retry-After on every
     // answer, 200s included.

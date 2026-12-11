@@ -146,39 +146,6 @@ fn separates_401_unauthorized_from_403_forbidden_and_omits_colon_on_empty_body()
 }
 
 #[test]
-fn rate_limits_parse_retry_after_headers_with_overflow_saturation() {
-    let seconds = decode::<Value>(
-        "GET",
-        "/admin-api/products",
-        response(429, "", &[("Retry-After", "12")]),
-    )
-    .unwrap_err();
-    assert_eq!(seconds.code, "PRESTASHOP_RATE_LIMITED");
-    assert_eq!(seconds.category, "transient");
-    assert_eq!(seconds.retry_after_ms, Some(12_000));
-
-    let ms = decode::<Value>(
-        "GET",
-        "/admin-api/products",
-        response(
-            429,
-            "",
-            &[("Retry-After-Ms", "2500"), ("Retry-After", "12")],
-        ),
-    )
-    .unwrap_err();
-    assert_eq!(ms.retry_after_ms, Some(2_500));
-
-    let overflow = decode::<Value>(
-        "GET",
-        "/admin-api/products",
-        response(429, "", &[("Retry-After", "18446744073709551615")]),
-    )
-    .unwrap_err();
-    assert_eq!(overflow.retry_after_ms, Some(u64::MAX));
-}
-
-#[test]
 fn only_reads_retry_on_5xx_network_or_decode_errors() {
     let read_503 = decode::<Value>(
         "GET",

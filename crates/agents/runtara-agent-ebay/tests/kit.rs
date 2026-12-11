@@ -32,31 +32,9 @@ fn bulk(status: u16, body: Value) -> Result<BulkPriceQuantityResponse, kit::Agen
 }
 
 #[test]
-fn empty_success_body_decodes_as_null() {
-    assert_eq!(
-        decode::<Value>(response(204, "", &[])).unwrap(),
-        Value::Null
-    );
-}
-
-#[test]
 fn an_empty_answer_is_an_empty_output() {
     let items: InventoryItems = decode(response(204, "", &[])).unwrap();
     assert_eq!(serde_json::to_value(&items).unwrap(), json!({}));
-}
-
-#[test]
-fn non_json_success_body_decodes_as_text() {
-    let text = response(200, "ok", &[("content-type", "text/plain")]);
-    assert_eq!(decode::<Value>(text).unwrap(), json!("ok"));
-}
-
-#[test]
-fn invalid_json_is_a_permanent_error() {
-    let err =
-        decode::<Value>(response(200, "{", &[("content-type", "application/json")])).unwrap_err();
-    assert_eq!(err.code, "EBAY_INVALID_RESPONSE");
-    assert_eq!(err.category, "permanent");
 }
 
 #[test]
@@ -129,40 +107,6 @@ fn status_codes_map_to_error_categories() {
 }
 
 #[test]
-fn a_post_or_delete_whose_outcome_is_unknown_is_not_retried() {
-    // An offer, a shipment or a refund sent again could be created twice.
-    for (method, status) in [("POST", 503), ("DELETE", 502)] {
-        let err = kit::decode::<Value>(
-            &response(status, "busy", &[]),
-            method,
-            "/sell/inventory/v1/offer",
-            "EBAY",
-        )
-        .unwrap_err();
-        assert_eq!(
-            (err.code.as_str(), err.category),
-            ("EBAY_OUTCOME_UNKNOWN", "permanent"),
-            "{method} {status}"
-        );
-        assert!(
-            err.message.contains("check before sending it again"),
-            "{}",
-            err.message
-        );
-    }
-    let err = kit::network_error(
-        "POST",
-        "/sell/fulfillment/v1/order/1/issue_refund",
-        "EBAY",
-        "timed out",
-    );
-    assert_eq!(
-        (err.code.as_str(), err.category),
-        ("EBAY_OUTCOME_UNKNOWN", "permanent")
-    );
-}
-
-#[test]
 fn a_put_replaces_and_may_be_sent_again() {
     // createOrReplaceInventoryItem and updateOffer replace what they name.
     let err = kit::network_error(
@@ -186,51 +130,6 @@ fn a_put_replaces_and_may_be_sent_again() {
         (err.code.as_str(), err.category),
         ("EBAY_UPSTREAM_ERROR", "transient")
     );
-}
-
-#[test]
-fn reads_and_refused_writes_are_still_retried() {
-    let err = kit::network_error("GET", "/sell/fulfillment/v1/order", "EBAY", "timed out");
-    assert_eq!(
-        (err.code.as_str(), err.category),
-        ("EBAY_NETWORK_ERROR", "transient")
-    );
-    // A 429 means eBay refused the request, so nothing was carried out.
-    let err = kit::decode::<Value>(
-        &response(429, "", &[]),
-        "POST",
-        "/sell/inventory/v1/offer",
-        "EBAY",
-    )
-    .unwrap_err();
-    assert_eq!(
-        (err.code.as_str(), err.category),
-        ("EBAY_RATE_LIMITED", "transient")
-    );
-}
-
-#[test]
-fn a_write_whose_answer_cannot_be_read_may_have_been_carried_out() {
-    #[derive(Debug, serde::Deserialize)]
-    struct Strict {
-        #[allow(dead_code)]
-        count: u32,
-    }
-    let json = [("content-type", "application/json")];
-    for body in [r#"{"other": []}"#, "{"] {
-        let err = kit::decode::<Strict>(
-            &response(200, body, &json),
-            "POST",
-            "/sell/inventory/v1/offer",
-            "EBAY",
-        )
-        .unwrap_err();
-        assert_eq!(
-            (err.code.as_str(), err.category),
-            ("EBAY_OUTCOME_UNKNOWN", "permanent"),
-            "{body}"
-        );
-    }
 }
 
 #[test]
@@ -397,34 +296,6 @@ fn a_bulk_update_without_refused_entries_is_its_output() {
         decode::<Value>(response(200, &listed.to_string(), &[])).unwrap(),
         listed
     );
-}
-
-#[test]
-fn retry_hint_prefers_the_hosts_milliseconds() {
-    let both = response(429, "", &[("retry-after-ms", "1500"), ("retry-after", "1")]);
-    assert_eq!(
-        decode::<Value>(both).unwrap_err().retry_after_ms,
-        Some(1500)
-    );
-    let seconds = response(429, "", &[("Retry-After", "2")]);
-    assert_eq!(
-        decode::<Value>(seconds).unwrap_err().retry_after_ms,
-        Some(2000)
-    );
-    // A wait too long to count in milliseconds is the longest there is.
-    let huge = response(429, "", &[("Retry-After", "18446744073709551615")]);
-    assert_eq!(
-        decode::<Value>(huge).unwrap_err().retry_after_ms,
-        Some(u64::MAX)
-    );
-}
-
-#[test]
-fn path_segments_cannot_climb() {
-    assert_eq!(kit::encode_path(&".."), "%2E%2E");
-    assert_eq!(kit::encode_path(&"."), "%2E");
-    assert_eq!(kit::encode_path(&"a/b c"), "a%2Fb%20c");
-    assert_eq!(kit::encode_path(&"v1.2"), "v1.2");
 }
 
 #[test]

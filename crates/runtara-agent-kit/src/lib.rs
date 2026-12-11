@@ -175,6 +175,74 @@ mod tests {
         assert_eq!(err.code, "TWILIO_INVALID_REQUEST");
     }
 
+    #[test]
+    fn encode_path_escapes_reserved_uri_chars() {
+        assert_eq!(encode_path("a/b c?d#e"), "a%2Fb%20c%3Fd%23e");
+        assert_eq!(
+            encode_path("alice+promo@example.com"),
+            "alice%2Bpromo%40example.com"
+        );
+    }
+
+    #[test]
+    fn check_path_handles_mixed_dot_encodings_and_valid_dots() {
+        for bad in ["/v1/.%2E/items", "/v1/%2E%2e/items"] {
+            let err = check_path("GET", bad, "TEST").unwrap_err();
+            assert_eq!(err.code, "TEST_INVALID_INPUT", "path={bad}");
+            assert_eq!(err.category, "permanent", "path={bad}");
+            assert_eq!(err.attributes.get("path"), Some(&json!(bad)));
+        }
+        for ok in [
+            "/v1/.../items",
+            "/v1/INV.0001",
+            "/v1/v1.2",
+            "/v1/%2B14155552671",
+        ] {
+            assert!(check_path("GET", ok, "TEST").is_ok(), "path={ok}");
+        }
+        let err = check_path_with_suffix("GET", "/Messages/..json", "TEST", ".json").unwrap_err();
+        assert_eq!(err.code, "TEST_INVALID_INPUT");
+        assert_eq!(err.category, "permanent");
+    }
+
+    #[test]
+    fn encode_form_handles_scalars_empty_arrays_nulls_and_escaping() {
+        let encoded = encode_form(
+            &json!({
+                "Note": "A & B = 100%",
+                "Active": true,
+                "Timeout": 60,
+                "Clear": null,
+                "MediaUrl": [],
+            }),
+            "TEST",
+        )
+        .unwrap();
+        let text = String::from_utf8(encoded).unwrap();
+        let pairs: Vec<&str> = text.split('&').collect();
+        assert!(pairs.contains(&"Note=A%20%26%20B%20%3D%20100%25"), "{text}");
+        assert!(pairs.contains(&"Active=true"), "{text}");
+        assert!(pairs.contains(&"Timeout=60"), "{text}");
+        assert!(pairs.contains(&"Clear="), "{text}");
+        assert!(!text.contains("MediaUrl"), "{text}");
+    }
+
+    #[test]
+    fn body_envelope_preserves_explicit_nulls_and_handles_empty() {
+        let absent: Option<Option<String>> = None;
+        let cleared: Option<Option<String>> = Some(None);
+        let built = Body::new()
+            .field_opt("omitted", &absent)
+            .field_opt("cleared", &cleared)
+            .envelope("data")
+            .build("TEST")
+            .unwrap();
+        assert_eq!(built, json!({"data": {"cleared": null}}));
+
+        let empty = Body::new().envelope("data").build("TEST").unwrap();
+        assert_eq!(empty, json!({"data": {}}));
+    }
+
     #[cfg(feature = "http")]
     mod http_tests {
         use super::*;
@@ -316,6 +384,288 @@ mod tests {
                 .unwrap();
             assert_eq!(form_req.body_form(), Some("To=%2B15005550006"));
             assert_eq!(form_req.body_json(), None);
+        }
+
+        struct ExplodedLike;
+        impl Protocol for ExplodedLike {
+            const EXPLODE_QUERY_LISTS: bool = true;
+            fn outcome_unknown_hint() -> &'static str {
+                "Check before retrying"
+            }
+        }
+
+        struct PhpIndexedLike;
+        impl Protocol for PhpIndexedLike {
+            const EXPLODE_QUERY_LISTS: bool = true;
+            const INDEXED_QUERY_LISTS: bool = true;
+            fn outcome_unknown_hint() -> &'static str {
+                "Check before retrying"
+            }
+        }
+
+        struct IndexedOnlyLike;
+        impl Protocol for IndexedOnlyLike {
+            const EXPLODE_QUERY_LISTS: bool = false;
+            const INDEXED_QUERY_LISTS: bool = true;
+            fn outcome_unknown_hint() -> &'static str {
+                "Check before retrying"
+            }
+        }
+
+        struct PatchResendable;
+        impl Protocol for PatchResendable {
+            fn outcome_unknown_hint() -> &'static str {
+                "Check the portal before retrying"
+            }
+            fn can_resend(
+                method: &str,
+                _path: &str,
+                _headers: &[(String, String)],
+                _graphql: Option<Graphql>,
+            ) -> bool {
+                method.eq_ignore_ascii_case("GET") || method.eq_ignore_ascii_case("PATCH")
+            }
+        }
+
+        #[test]
+        fn header_lookup_is_case_insensitive_and_trims_whitespace() {
+            let resp = testing::response(200, "", &[("X-Message-Id", "  abc-123  ")]);
+            assert_eq!(header(&resp.headers, "x-message-id"), Some("abc-123"));
+            assert_eq!(header(&resp.headers, "X-Missing"), None);
+        }
+
+        #[test]
+        fn retry_after_handles_overflow_invalid_values_and_429_propagation() {
+            let overflow =
+                testing::response(429, "slow", &[("Retry-After", &u64::MAX.to_string())]);
+            assert_eq!(default_retry_after_ms(&overflow.headers), Some(u64::MAX));
+
+            let http_date = testing::response(
+                429,
+                "slow",
+                &[("Retry-After", "Wed, 21 Oct 2026 07:28:00 GMT")],
+            );
+            assert_eq!(default_retry_after_ms(&http_date.headers), None);
+
+            for bad in ["-1.0", "NaN", "inf"] {
+                let r = testing::response(429, "slow", &[("Retry-After", bad)]);
+                assert_eq!(retry_after_ms_float(&r.headers), None, "bad={bad}");
+            }
+            let huge = testing::response(429, "slow", &[("Retry-After", "1e30")]);
+            assert_eq!(retry_after_ms_float(&huge.headers), Some(u64::MAX));
+
+            let with_hint = testing::response(
+                429,
+                "slow",
+                &[("Retry-After-Ms", "1500"), ("Retry-After", "9")],
+            );
+            let err =
+                Demo::decode::<Value>(&with_hint, "POST", "/orders", "DEMO", false).unwrap_err();
+            assert_eq!(err.code, "DEMO_RATE_LIMITED");
+            assert_eq!(err.retry_after_ms, Some(1500));
+        }
+
+        #[test]
+        fn query_list_and_object_styles_cover_all_protocol_flags() {
+            let comma = Request::<Demo>::new("GET", "/items".into())
+                .query("tags", &vec!["a", "b"])
+                .query_each_opt("skip", &Option::<Vec<String>>::None);
+            assert_eq!(comma.query_pairs(), &[("tags".into(), "a,b".into())]);
+
+            let exploded =
+                Request::<ExplodedLike>::new("GET", "/items".into()).query("tags", &vec!["a", "b"]);
+            assert_eq!(
+                exploded.query_pairs(),
+                &[("tags".into(), "a".into()), ("tags".into(), "b".into())]
+            );
+
+            let php = Request::<PhpIndexedLike>::new("GET", "/items".into())
+                .query_opt("tags", &Some(vec!["a", "b"]))
+                .query_each("ids", &[10, 20]);
+            assert_eq!(
+                php.query_pairs(),
+                &[
+                    ("tags[0]".into(), "a".into()),
+                    ("tags[1]".into(), "b".into()),
+                    ("ids[0]".into(), "10".into()),
+                    ("ids[1]".into(), "20".into()),
+                ]
+            );
+
+            let indexed_only = Request::<IndexedOnlyLike>::new("GET", "/items".into())
+                .query_each("ids", &["x", "y"]);
+            assert_eq!(
+                indexed_only.query_pairs(),
+                &[("ids[0]".into(), "x".into()), ("ids[1]".into(), "y".into())]
+            );
+
+            let nested_indexed = Request::<Demo>::new("GET", "/items".into()).query_object(
+                "filter",
+                &json!({
+                    "active": true,
+                    "limit": 5,
+                    "ignored": null,
+                    "tags": ["a", "b"]
+                }),
+            );
+            assert!(
+                nested_indexed
+                    .query_pairs()
+                    .contains(&("filter[active]".into(), "true".into()))
+            );
+            assert!(
+                nested_indexed
+                    .query_pairs()
+                    .contains(&("filter[limit]".into(), "5".into()))
+            );
+            assert!(
+                nested_indexed
+                    .query_pairs()
+                    .contains(&("filter[tags][0]".into(), "a".into()))
+            );
+            assert!(
+                nested_indexed
+                    .query_pairs()
+                    .contains(&("filter[tags][1]".into(), "b".into()))
+            );
+            assert!(
+                !nested_indexed
+                    .query_pairs()
+                    .iter()
+                    .any(|(k, _)| k.contains("ignored"))
+            );
+
+            let magento_deep = Request::<MagentoLike>::new("GET", "/orders".into())
+                .query_object(
+                    "searchCriteria",
+                    &json!({"filterGroups": [{"filters": [{"field": "sku"}]}]}),
+                )
+                .query_object("emptyArr", &json!({"filterGroups": []}))
+                .query_object("allNull", &json!({"pageSize": null}))
+                .query_object_opt("absent", &Option::<Value>::None);
+            assert!(magento_deep.query_pairs().contains(&(
+                "searchCriteria[filterGroups][0][filters][0][field]".into(),
+                "sku".into()
+            )));
+            assert!(
+                magento_deep
+                    .query_pairs()
+                    .contains(&("emptyArr".into(), String::new()))
+            );
+            assert!(
+                magento_deep
+                    .query_pairs()
+                    .contains(&("allNull".into(), String::new()))
+            );
+            assert!(
+                !magento_deep
+                    .query_pairs()
+                    .iter()
+                    .any(|(k, _)| k.starts_with("absent"))
+            );
+
+            let json_req = Request::<Demo>::new("POST", "/items".into())
+                .json_body(Body::new().field("name", &"widget"), "DEMO")
+                .unwrap();
+            assert!(json_req.body_json().is_some());
+            assert_eq!(json_req.body_form(), None);
+        }
+
+        #[test]
+        fn default_decode_success_handles_uppercase_json_wrong_shape_and_whitespace() {
+            #[derive(Deserialize, Debug)]
+            struct Strict {
+                #[allow(dead_code)]
+                count: u32,
+            }
+
+            let upper_bad =
+                testing::response(200, "{broken", &[("Content-Type", "APPLICATION/JSON")]);
+            let err = Demo::decode::<Value>(&upper_bad, "GET", "/x", "DEMO", true).unwrap_err();
+            assert_eq!(err.code, "DEMO_INVALID_RESPONSE");
+
+            let wrong_shape = testing::response(
+                200,
+                r#"{"count":"nope"}"#,
+                &[("content-type", "application/json")],
+            );
+            let read_err =
+                Demo::decode::<Strict>(&wrong_shape, "GET", "/x", "DEMO", true).unwrap_err();
+            assert_eq!(read_err.code, "DEMO_INVALID_RESPONSE");
+            let write_err =
+                Demo::decode::<Strict>(&wrong_shape, "POST", "/x", "DEMO", false).unwrap_err();
+            assert_eq!(write_err.code, "DEMO_OUTCOME_UNKNOWN");
+            assert!(write_err.message.contains(Demo::outcome_unknown_hint()));
+
+            let ws = testing::response(200, "   ", &[]);
+            assert_eq!(
+                Demo::decode::<Value>(&ws, "GET", "/x", "DEMO", true).unwrap(),
+                Value::Null
+            );
+
+            let empty_list = testing::response(200, "[]", &[("content-type", "application/json")]);
+            assert!(
+                Demo::decode::<Vec<Strict>>(&empty_list, "GET", "/x", "DEMO", true)
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+
+        #[test]
+        fn outcome_unknown_includes_protocol_hint_and_send_respects_can_resend() {
+            let err_500 = Demo::decode::<Value>(
+                &testing::response(500, "boom", &[]),
+                "POST",
+                "/orders",
+                "DEMO",
+                false,
+            )
+            .unwrap_err();
+            assert!(err_500.message.contains(Demo::outcome_unknown_hint()));
+
+            let err_net =
+                network_error::<PatchResendable>("POST", "/orders", "DEMO", "timed out", false);
+            assert!(err_net.message.contains("Check the portal before retrying"));
+
+            // Poll Request::send outside a host so runtara_http fails with a transport error,
+            // exercising Protocol::can_resend end to end.
+            fn poll_once<F: std::future::Future>(fut: F) -> F::Output {
+                let waker = std::task::Waker::noop();
+                let mut cx = std::task::Context::from_waker(waker);
+                let mut pinned = std::pin::pin!(fut);
+                match pinned.as_mut().poll(&mut cx) {
+                    std::task::Poll::Ready(out) => out,
+                    std::task::Poll::Pending => panic!("expected immediate error outside host"),
+                }
+            }
+            let conn = RawConnection {
+                connection_id: "c1".into(),
+                connection_subtype: None,
+                integration_id: "demo".into(),
+                parameters: json!({}),
+                metadata: None,
+                rate_limit_config: None,
+            };
+            let patch_err = poll_once(
+                Request::<PatchResendable>::new("PATCH", "/items/1".into())
+                    .send::<Value>(&conn, "DEMO"),
+            )
+            .unwrap_err();
+            assert_eq!(patch_err.code, "DEMO_NETWORK_ERROR");
+            assert_eq!(patch_err.category, "transient");
+
+            let post_err = poll_once(
+                Request::<PatchResendable>::new("POST", "/items".into())
+                    .send::<Value>(&conn, "DEMO"),
+            )
+            .unwrap_err();
+            assert_eq!(post_err.code, "DEMO_OUTCOME_UNKNOWN");
+            assert_eq!(post_err.category, "permanent");
+            assert!(
+                post_err
+                    .message
+                    .contains("Check the portal before retrying")
+            );
         }
     }
 }
