@@ -1692,7 +1692,6 @@ pub struct CompilationResultDto {
 
 /// Service-level errors for compilation operations
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
-#[allow(dead_code)]
 pub enum ServiceError {
     NotFound(String),
     DatabaseError(String),

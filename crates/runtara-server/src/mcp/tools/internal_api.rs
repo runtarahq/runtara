@@ -474,7 +474,6 @@ pub async fn api_patch(
 }
 
 /// Make an in-process DELETE request via the internal router.
-#[allow(dead_code)]
 pub async fn api_delete(
     server: &SmoMcpServer,
     path: &str,

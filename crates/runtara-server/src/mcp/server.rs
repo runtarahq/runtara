@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use axum::Router;
-use dashmap::DashMap;
 use rmcp::handler::server::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
@@ -17,7 +16,6 @@ use super::tools;
 
 /// MCP server state — holds references to runtara-server internals.
 #[derive(Clone)]
-#[allow(dead_code)]
 pub struct SmoMcpServer {
     tool_router: ToolRouter<Self>,
     pub(crate) pool: PgPool,
@@ -27,8 +25,6 @@ pub struct SmoMcpServer {
     /// Internal router for in-process API calls (no network hop).
     /// MCP tools call this via Router::oneshot() with AuthContext pre-injected.
     pub(crate) internal_router: axum::Router,
-    /// Serializes MCP graph read-modify-write mutations per tenant/workflow.
-    pub(crate) workflow_mutation_locks: Arc<DashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// How MCP callers are authenticated, for what a tool call verifies
     /// itself (`list_workspaces`, a workspace named per call). `None` outside
     /// the HTTP transport.
@@ -146,7 +142,6 @@ impl SmoMcpServer {
             engine,
             tenant_id,
             internal_router,
-            workflow_mutation_locks: Arc::new(DashMap::new()),
             mcp_auth_state: None,
             live_bus: None,
         }

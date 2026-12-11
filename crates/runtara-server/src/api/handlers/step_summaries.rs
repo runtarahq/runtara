@@ -43,7 +43,6 @@ pub struct StepSummariesQuery {
 /// Response wrapper for step summaries (used for OpenAPI documentation)
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
-#[allow(dead_code)]
 pub struct StepSummariesResponse {
     pub success: bool,
     pub message: String,
@@ -53,7 +52,6 @@ pub struct StepSummariesResponse {
 /// Step summaries response data with pagination info (used for OpenAPI documentation)
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
-#[allow(dead_code)]
 pub struct StepSummariesResponseData {
     pub workflow_id: String,
     pub instance_id: String,

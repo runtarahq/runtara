@@ -1167,7 +1167,6 @@ fn bulk_create_options_from_request(
 }
 
 #[derive(Debug)]
-#[allow(dead_code)]
 pub enum ServiceError {
     ValidationError(String),
     NotFound(String),

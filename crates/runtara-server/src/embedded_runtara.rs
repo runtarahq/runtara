@@ -42,8 +42,6 @@ pub struct EmbeddedRuntaraConfig {
 /// Handle to the running embedded Runtara servers.
 pub struct EmbeddedRuntara {
     environment: EnvironmentRuntime,
-    #[allow(dead_code)]
-    persistence: Arc<dyn Persistence>,
     /// The runtime database, which this process alone is given.
     pool: PgPool,
 }
@@ -155,11 +153,7 @@ impl EmbeddedRuntara {
 
         info!("✓ runtara-environment started (in-process)");
 
-        Ok(Self {
-            environment,
-            persistence,
-            pool,
-        })
+        Ok(Self { environment, pool })
     }
 
     /// The runtime database's pool, for what the engine keeps there itself.

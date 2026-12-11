@@ -190,7 +190,6 @@ pub fn source_excerpt(
 // ============================================================================
 
 /// Visual note/annotation for workflow canvas
-#[allow(dead_code)]
 #[derive(Debug, Serialize, Deserialize, ToSchema, Clone)]
 pub struct Note {
     /// Unique identifier (UUID, client-generated or server-generated if missing)
@@ -237,7 +236,6 @@ impl Note {
     }
 }
 
-#[allow(dead_code)]
 #[derive(Serialize, Deserialize, ToSchema, Clone)]
 pub struct WorkflowDto {
     pub id: String,
@@ -320,7 +318,6 @@ fn default_path() -> String {
     "/".to_string()
 }
 
-#[allow(dead_code)]
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct WorkflowVersionInfoDto {
     #[serde(rename = "workflowId")]
@@ -382,7 +379,6 @@ pub struct WorkflowVersionInfoDto {
 // Workflow Instance DTOs
 // ============================================================================
 
-#[allow(dead_code)]
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct WorkflowInstanceDto {
     /// Optional immutable label supplied when the execution starts.
@@ -553,7 +549,6 @@ pub struct RetryInstanceRequest {
     pub from_step: i32,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Serialize, Deserialize, ToSchema, Clone)]
 pub struct InstanceInputs {
     #[serde(default)]
@@ -562,18 +557,6 @@ pub struct InstanceInputs {
     pub variables: Value,
 }
 
-#[allow(dead_code)]
-impl InstanceInputs {
-    /// Create from flat JSON object (split or keep as data)
-    pub fn from_value(value: Value) -> Self {
-        Self {
-            data: value,
-            variables: Value::Object(serde_json::Map::new()),
-        }
-    }
-}
-
-#[allow(dead_code)]
 #[derive(Debug, Serialize, Deserialize, ToSchema, Clone)]
 pub struct WorkflowStepDto {
     pub id: String,
@@ -629,7 +612,6 @@ pub struct WorkflowStepDto {
 // ============================================================================
 
 /// One row of a checkpoint page.
-#[allow(dead_code)]
 #[derive(Serialize, Deserialize, ToSchema, Clone)]
 pub struct CheckpointMetadataDto {
     /// Position in the full ordered list, not within this page: with
@@ -651,7 +633,6 @@ pub struct CheckpointMetadataDto {
     pub result_size: u64,
 }
 
-#[allow(dead_code)]
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct ListCheckpointsResponse {
     pub success: bool,
@@ -718,7 +699,6 @@ impl PageWorkflowDto {
     }
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct LegacyWorkflowInstanceDto {
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "runLabel")]
@@ -813,7 +793,6 @@ pub struct LegacyWorkflowInstanceDto {
     pub guest_output: Option<String>,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct PageWorkflowInstanceHistoryDto {
     #[schema(value_type = Vec<LegacyWorkflowInstanceDto>)]
@@ -834,7 +813,6 @@ pub struct PageWorkflowInstanceHistoryDto {
 // Compilation DTOs
 // ============================================================================
 
-#[allow(dead_code)]
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct CompileWorkflowResponse {
     pub success: bool,
@@ -879,7 +857,6 @@ impl RunLabelQuery {
     }
 }
 
-#[allow(dead_code)]
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct ExecuteWorkflowRequest {
     /// Immutable optional execution reference, validated at start.
@@ -894,7 +871,6 @@ pub struct ExecuteWorkflowRequest {
     pub debug: Option<bool>,
 }
 
-#[allow(dead_code)]
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct UpdateTrackEventsRequest {
     /// Enable or disable step-event tracking for this workflow version
@@ -902,7 +878,6 @@ pub struct UpdateTrackEventsRequest {
     pub track_events: bool,
 }
 
-#[allow(dead_code)]
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct ExecuteWorkflowResponse {
     #[serde(rename = "instanceId")]
@@ -934,7 +909,6 @@ pub struct InstanceCommandOutcomeDto {
     pub outcome: InstanceCommandEffect,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct ListInstancesQuery {
     #[serde(default)]
@@ -943,7 +917,6 @@ pub struct ListInstancesQuery {
     pub size: Option<i32>,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct ListCheckpointsQuery {
     #[serde(default)]
@@ -957,7 +930,6 @@ pub struct ListCheckpointsQuery {
 // ============================================================================
 
 /// Workflow dependency record
-#[allow(dead_code)]
 #[derive(Debug, Serialize, Deserialize, ToSchema, Clone)]
 pub struct WorkflowDependency {
     #[serde(rename = "parentVersion")]
@@ -973,7 +945,6 @@ pub struct WorkflowDependency {
 }
 
 /// Workflow dependent record (parent that depends on this workflow)
-#[allow(dead_code)]
 #[derive(Debug, Serialize, Deserialize, ToSchema, Clone)]
 pub struct WorkflowDependent {
     #[serde(rename = "parentWorkflowId")]
@@ -987,7 +958,6 @@ pub struct WorkflowDependent {
 }
 
 /// Response for get dependencies endpoint
-#[allow(dead_code)]
 #[derive(Debug, Serialize, ToSchema)]
 pub struct GetDependenciesResponse {
     pub success: bool,
@@ -995,7 +965,6 @@ pub struct GetDependenciesResponse {
 }
 
 /// Response for get dependents endpoint
-#[allow(dead_code)]
 #[derive(Debug, Serialize, ToSchema)]
 pub struct GetDependentsResponse {
     pub success: bool,

@@ -1570,7 +1570,6 @@ fn map_slug_db_error(error: sqlx::Error) -> ServiceError {
 }
 
 #[derive(Debug)]
-#[allow(dead_code)]
 pub enum ServiceError {
     ValidationError(String),
     /// A source write's `base` is not the stored source: the version it was
