@@ -237,6 +237,22 @@ connection users would pick, plus the edge cases.
   `:1651`, embeddings at `:2117`, and the Claude check at `:2315`.
 - **The matrix is exposed in the agent's metadata**, so the console and the
   authoring schema can say which connections a capability takes.
+- **Done.** `runtara-ai/src/features.rs`: one table of AI integration ×
+  feature (`Chat`, `VisionToText`, `Embeddings`, `ImageGeneration`,
+  `ImageEditing`), per model where Bedrock needs it. Inference-profile ids
+  such as `us.anthropic.claude-…` count as Claude. Every `ai-tools`
+  capability calls `require_feature` before any provider is asked. The old
+  Bedrock checks (vision and embeddings, `AI_TOOLS_UNSUPPORTED_MODEL`) are
+  folded in and now answer `AI_TOOLS_UNSUPPORTED_FEATURE`. Each connection
+  has its own default embedding model (`default_embedding_model`): Mistral
+  uses `mistral-embed`, and `openai_compatible` must name one. The catalog
+  gives each capability a `connection:<integration>` tag per connection it
+  takes, and the known error `AI_TOOLS_UNSUPPORTED_FEATURE`.
+  - **Deviation:** a generic `openai_compatible` API is ruled out of
+    nothing, since only its operator knows what it offers; it answers for
+    itself (a refusal is `Rejected`, a permanent error). The unsupported
+    cases are unit-tested in `features.rs` and `ai-tools` rather than as a
+    conformance case, because they never reach a provider's wire.
 - **Acceptance:** the conformance case "unsupported feature" passes for every
   provider and feature that is not supported.
 

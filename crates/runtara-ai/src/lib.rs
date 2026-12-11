@@ -14,6 +14,7 @@ pub mod completion;
 #[cfg(all(test, feature = "completion"))]
 mod conformance;
 pub mod defaults;
+pub mod features;
 pub mod message;
 pub mod one_or_many;
 pub mod orchestration;

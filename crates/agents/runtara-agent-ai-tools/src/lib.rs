@@ -38,6 +38,7 @@ const PROVIDER_OPENAI: &str = runtara_ai::provider::PROVIDER_OPENAI;
 const PROVIDER_BEDROCK: &str = runtara_ai::provider::PROVIDER_BEDROCK;
 const PROVIDER_GEMINI: &str = runtara_ai::provider::PROVIDER_GEMINI;
 const PROVIDER_ANTHROPIC: &str = runtara_ai::provider::PROVIDER_ANTHROPIC;
+use runtara_ai::features::Feature;
 const DEFAULT_OPENAI_MODEL: &str = runtara_ai::defaults::DEFAULT_OPENAI_MODEL;
 const DEFAULT_OPENAI_MINI_MODEL: &str = runtara_ai::defaults::DEFAULT_OPENAI_MINI_MODEL;
 const DEFAULT_BEDROCK_MODEL: &str = runtara_ai::defaults::DEFAULT_BEDROCK_MODEL;
@@ -116,15 +117,66 @@ fn openai_family_model(
     }
 }
 
-/// What a provider cannot do: the same error whichever provider and feature.
-/// Nothing is emulated.
-fn unsupported_feature(provider: &str, feature: &str) -> AgentError {
-    AgentError::permanent(
+/// The embedding model a call uses: the one it names, else the connection's
+/// default embedding model.
+fn embedding_model(
+    model: Option<&String>,
+    connection: &RawConnection,
+) -> Result<String, AgentError> {
+    if let Some(model) = model {
+        return Ok(model.clone());
+    }
+    runtara_ai::features::default_embedding_model(&connection.integration_id)
+        .map(str::to_string)
+        .ok_or_else(|| {
+            AgentError::permanent(
+                "AI_TOOLS_MISSING_MODEL",
+                format!(
+                    "a '{}' connection has no default embedding model: name one in `model`",
+                    connection.integration_id
+                ),
+            )
+        })
+}
+
+/// What a connection cannot do: the same error whichever provider and
+/// feature. Nothing is emulated.
+fn unsupported_feature(integration_id: &str, feature: Feature, model: Option<&str>) -> AgentError {
+    let provider =
+        runtara_ai::provider::provider_for_integration(integration_id).unwrap_or(integration_id);
+    let what = match model {
+        Some(model) => format!("model '{model}' of a '{integration_id}' connection"),
+        None => format!("a '{integration_id}' connection"),
+    };
+    let mut error = AgentError::permanent(
         "AI_TOOLS_UNSUPPORTED_FEATURE",
-        format!("{feature} is not supported by the {provider} provider"),
+        format!("{} is not supported by {what}", feature.name()),
     )
     .with_attr("provider", provider)
-    .with_attr("feature", feature)
+    .with_attr("integration_id", integration_id)
+    .with_attr("feature", feature.name());
+    if let Some(model) = model {
+        error = error.with_attr("model", model);
+    }
+    error
+}
+
+/// Refuse a call the connection (and model) cannot make, before any provider
+/// is asked: see `runtara_ai::features`.
+fn require_feature(
+    connection: &RawConnection,
+    feature: Feature,
+    model: Option<&str>,
+) -> Result<(), AgentError> {
+    if runtara_ai::features::supports(&connection.integration_id, feature, model) {
+        Ok(())
+    } else {
+        Err(unsupported_feature(
+            &connection.integration_id,
+            feature,
+            model,
+        ))
+    }
 }
 
 fn unsupported_provider(provider: &str) -> AgentError {
@@ -410,6 +462,7 @@ pub async fn text_completion(
     input: TextCompletionInput,
 ) -> Result<TextCompletionOutput, AgentError> {
     let connection = require_connection(input._connection.as_ref())?;
+    require_feature(connection, Feature::Chat, input.model.as_deref())?;
     match require_provider(&input.provider)? {
         PROVIDER_OPENAI => text_completion_openai(&input, connection).await,
         PROVIDER_BEDROCK => text_completion_bedrock(&input, connection).await,
@@ -748,6 +801,7 @@ pub async fn chat_completion(
     input: ChatCompletionInput,
 ) -> Result<ChatCompletionOutput, AgentError> {
     let connection = require_connection(input._connection.as_ref())?;
+    require_feature(connection, Feature::Chat, input.model.as_deref())?;
     // The connection must be one an AI provider serves; the completion
     // takes the connection's own integration, which says how to speak to it.
     require_provider_for_connection(connection)?;
@@ -952,6 +1006,7 @@ pub async fn chat_turn(input: ChatTurnInput) -> Result<ChatTurnOutput, AgentErro
     use runtara_ai::message::{AssistantContent, Message, ToolResultContent, UserContent};
 
     let connection = require_connection(input._connection.as_ref())?;
+    require_feature(connection, Feature::Chat, input.model.as_deref())?;
     // The connection must be one an AI provider serves; the completion
     // takes the connection's own integration, which says how to speak to it.
     require_provider_for_connection(connection)?;
@@ -1160,6 +1215,7 @@ pub async fn summarize_memory(
     use runtara_ai::message::Message;
 
     let connection = require_connection(input._connection.as_ref())?;
+    require_feature(connection, Feature::Chat, input.model.as_deref())?;
     // The connection must be one an AI provider serves; the completion
     // takes the connection's own integration, which says how to speak to it.
     require_provider_for_connection(connection)?;
@@ -1365,11 +1421,11 @@ pub async fn image_generation(
     input: ImageGenerationInput,
 ) -> Result<ImageGenerationOutput, AgentError> {
     let connection = require_connection(input._connection.as_ref())?;
+    require_feature(connection, Feature::ImageGeneration, input.model.as_deref())?;
     match require_provider(&input.provider)? {
         PROVIDER_OPENAI => image_generation_openai(&input, connection).await,
         PROVIDER_BEDROCK => image_generation_bedrock(&input, connection).await,
         PROVIDER_GEMINI => image_generation_gemini(&input, connection).await,
-        PROVIDER_ANTHROPIC => Err(unsupported_feature(PROVIDER_ANTHROPIC, "image-generation")),
         other => Err(unsupported_provider(other)),
     }
 }
@@ -1602,6 +1658,7 @@ pub struct VisionToTextOutput {
 )]
 pub async fn vision_to_text(input: VisionToTextInput) -> Result<VisionToTextOutput, AgentError> {
     let connection = require_connection(input._connection.as_ref())?;
+    require_feature(connection, Feature::VisionToText, input.model.as_deref())?;
     match require_provider(&input.provider)? {
         PROVIDER_OPENAI => vision_to_text_openai(&input, connection).await,
         PROVIDER_BEDROCK => vision_to_text_bedrock(&input, connection).await,
@@ -1695,12 +1752,7 @@ async fn vision_to_text_bedrock(
         .unwrap_or_else(|| DEFAULT_BEDROCK_MODEL.to_string());
 
     // Only Anthropic Claude models support vision in Bedrock.
-    if !bedrock_vision_model_supported(&model) {
-        return Err(AgentError::permanent(
-            "AI_TOOLS_UNSUPPORTED_MODEL",
-            "Bedrock vision capabilities require an Anthropic Claude model",
-        ));
-    }
+    require_feature(connection, Feature::VisionToText, Some(&model))?;
 
     let mut content_blocks = Vec::new();
     if let Some(ref data) = input.image_data {
@@ -1861,11 +1913,11 @@ pub struct VisionToImageOutput {
 )]
 pub async fn vision_to_image(input: VisionToImageInput) -> Result<VisionToImageOutput, AgentError> {
     let connection = require_connection(input._connection.as_ref())?;
+    require_feature(connection, Feature::ImageEditing, input.model.as_deref())?;
     match require_provider(&input.provider)? {
         PROVIDER_OPENAI => vision_to_image_openai(&input, connection).await,
         PROVIDER_BEDROCK => vision_to_image_bedrock(&input, connection).await,
         PROVIDER_GEMINI => vision_to_image_gemini(&input, connection).await,
-        PROVIDER_ANTHROPIC => Err(unsupported_feature(PROVIDER_ANTHROPIC, "vision-to-image")),
         other => Err(unsupported_provider(other)),
     }
 }
@@ -2050,6 +2102,7 @@ pub struct EmbedTextOutput {
 )]
 pub async fn embed_text(input: EmbedTextInput) -> Result<EmbedTextOutput, AgentError> {
     let connection = require_connection(input._connection.as_ref())?;
+    require_feature(connection, Feature::Embeddings, input.model.as_deref())?;
     let provider = require_provider(&input.provider)?;
 
     // Validation (mirrors legacy ai_embed_text)
@@ -2090,7 +2143,6 @@ pub async fn embed_text(input: EmbedTextInput) -> Result<EmbedTextOutput, AgentE
         PROVIDER_OPENAI => embed_text_openai(&input, connection).await,
         PROVIDER_BEDROCK => embed_text_bedrock(&input, connection).await,
         PROVIDER_GEMINI => embed_text_gemini(&input, connection).await,
-        PROVIDER_ANTHROPIC => Err(unsupported_feature(PROVIDER_ANTHROPIC, "embed-text")),
         other => Err(unsupported_provider(other)),
     }
 }
@@ -2099,10 +2151,7 @@ async fn embed_text_openai(
     input: &EmbedTextInput,
     connection: &RawConnection,
 ) -> Result<EmbedTextOutput, AgentError> {
-    let model = input
-        .model
-        .clone()
-        .unwrap_or_else(|| "text-embedding-3-small".to_string());
+    let model = embedding_model(input.model.as_ref(), connection)?;
 
     let mut body = json!({
         "model": model,
@@ -2157,18 +2206,10 @@ async fn embed_text_bedrock(
     input: &EmbedTextInput,
     connection: &RawConnection,
 ) -> Result<EmbedTextOutput, AgentError> {
-    let model = input
-        .model
-        .clone()
-        .unwrap_or_else(|| "amazon.titan-embed-text-v2:0".to_string());
+    let model = embedding_model(input.model.as_ref(), connection)?;
 
     // Anthropic models do not support embeddings in Bedrock.
-    if model.starts_with("anthropic") {
-        return Err(AgentError::permanent(
-            "AI_TOOLS_UNSUPPORTED_MODEL",
-            format!("Bedrock model '{}' does not support embeddings", model),
-        ));
-    }
+    require_feature(connection, Feature::Embeddings, Some(&model))?;
 
     // Titan has no batch endpoint — issue one call per input and accumulate.
     let mut embeddings: Vec<Vec<f32>> = Vec::with_capacity(input.texts.len());
@@ -2358,14 +2399,6 @@ fn openai_extract_content(resp: &Value) -> Result<String, AgentError> {
 
 fn is_openai_o_series(model: &str) -> bool {
     model.starts_with("o1") || model.starts_with("o3") || model.starts_with("o4")
-}
-
-/// Whether `model` is an Anthropic Claude id — the only family Bedrock vision
-/// supports. Broad on purpose: the shipped catalog's Claude 4.x entries aren't
-/// tagged with an IMAGE `inputModality`, so gating on modality would reject
-/// them too.
-fn bedrock_vision_model_supported(model: &str) -> bool {
-    model.starts_with("anthropic.claude")
 }
 
 /// Try to parse text as JSON when output_schema was provided. Returns None if
@@ -3004,12 +3037,14 @@ pub fn agent_info() -> runtara_dsl::agent_meta::AgentInfo {
     let capabilities = caps
         .iter()
         .map(|cap| {
-            capability_to_api_with_types(
+            let mut info = capability_to_api_with_types(
                 cap,
                 input_types.get(cap.input_type).copied(),
                 output_types.get(cap.output_type).copied(),
                 &output_types,
-            )
+            );
+            with_connections(&mut info);
+            info
         })
         .collect();
 
@@ -3031,6 +3066,41 @@ pub fn agent_info() -> runtara_dsl::agent_meta::AgentInfo {
         ],
         capabilities,
     }
+}
+
+/// The feature a capability asks of its connection.
+#[cfg(not(target_arch = "wasm32"))]
+fn capability_feature(capability_id: &str) -> Feature {
+    match capability_id {
+        "image-generation" => Feature::ImageGeneration,
+        "vision-to-text" => Feature::VisionToText,
+        "vision-to-image" => Feature::ImageEditing,
+        "embed-text" => Feature::Embeddings,
+        _ => Feature::Chat,
+    }
+}
+
+/// A capability's catalog entry says which connections it takes (a
+/// `connection:<integration>` tag each, from `runtara_ai::features`), and
+/// that it refuses what its connection cannot do.
+#[cfg(not(target_arch = "wasm32"))]
+fn with_connections(info: &mut runtara_dsl::agent_meta::CapabilityInfo) {
+    let feature = capability_feature(&info.id);
+    for integration in runtara_ai::features::integrations_supporting(feature) {
+        info.tags.push(format!("connection:{integration}"));
+    }
+    info.known_errors
+        .push(runtara_dsl::agent_meta::KnownErrorInfo {
+            code: "AI_TOOLS_UNSUPPORTED_FEATURE".into(),
+            description: "The connection (or its model) cannot do what this capability asks".into(),
+            kind: "permanent".into(),
+            attributes: vec![
+                "provider".into(),
+                "integration_id".into(),
+                "feature".into(),
+                "model".into(),
+            ],
+        });
 }
 
 // ============================================================================
@@ -3346,11 +3416,44 @@ mod tests {
 
     #[test]
     fn what_anthropic_cannot_do_fails_the_same_way_as_any_provider() {
-        let error = unsupported_feature(PROVIDER_ANTHROPIC, "embed-text");
+        let connection = fake_connection("anthropic_api_key");
+        let error = require_feature(&connection, Feature::Embeddings, None).unwrap_err();
         assert_eq!(error.code, "AI_TOOLS_UNSUPPORTED_FEATURE");
         assert_eq!(error.category, "permanent");
         assert_eq!(error.attributes["provider"], "anthropic");
+        assert_eq!(error.attributes["integration_id"], "anthropic_api_key");
         assert_eq!(error.attributes["feature"], "embed-text");
+        assert!(require_feature(&connection, Feature::Chat, None).is_ok());
+        let mistral = fake_connection("mistral_api_key");
+        assert_eq!(
+            require_feature(&mistral, Feature::ImageGeneration, None)
+                .unwrap_err()
+                .attributes["provider"],
+            "openai"
+        );
+    }
+
+    #[test]
+    fn the_catalog_says_which_connections_each_capability_takes() {
+        let info = agent_info();
+        let tags = |id: &str| {
+            info.capabilities
+                .iter()
+                .find(|capability| capability.id == id)
+                .unwrap_or_else(|| panic!("{id}"))
+                .tags
+                .clone()
+        };
+        assert!(tags("chat-turn").contains(&"connection:anthropic_api_key".to_string()));
+        assert!(!tags("embed-text").contains(&"connection:anthropic_api_key".to_string()));
+        assert!(!tags("image-generation").contains(&"connection:mistral_api_key".to_string()));
+        assert!(tags("embed-text").contains(&"connection:mistral_api_key".to_string()));
+        assert!(info.capabilities.iter().all(|capability| {
+            capability
+                .known_errors
+                .iter()
+                .any(|error| error.code == "AI_TOOLS_UNSUPPORTED_FEATURE")
+        }));
     }
 
     #[test]
@@ -3891,46 +3994,35 @@ mod tests {
         let err = vision_to_text(vision_input(Some("qwen.qwen3-32b-v1:0".into())))
             .await
             .unwrap_err();
-        assert_eq!(err.code, "AI_TOOLS_UNSUPPORTED_MODEL");
+        assert_eq!(err.code, "AI_TOOLS_UNSUPPORTED_FEATURE");
+        assert_eq!(err.attributes["model"], "qwen.qwen3-32b-v1:0");
+    }
+
+    fn bedrock_vision(model: &str) -> bool {
+        runtara_ai::features::supports("aws_credentials", Feature::VisionToText, Some(model))
     }
 
     #[test]
     fn bedrock_vision_model_supported_accepts_catalog_claude_4_ids() {
         // Every Anthropic id actually shipped in bedrock_models.generated.json.
-        assert!(bedrock_vision_model_supported(
-            "anthropic.claude-sonnet-4-6"
-        ));
-        assert!(bedrock_vision_model_supported(
-            "anthropic.claude-opus-4-6-v1"
-        ));
-        assert!(bedrock_vision_model_supported(
-            "anthropic.claude-opus-4-5-20251101-v1:0"
-        ));
-        assert!(bedrock_vision_model_supported(
-            "anthropic.claude-sonnet-4-5-20250929-v1:0"
-        ));
-        assert!(bedrock_vision_model_supported(
-            "anthropic.claude-haiku-4-5-20251001-v1:0"
-        ));
+        assert!(bedrock_vision("anthropic.claude-sonnet-4-6"));
+        assert!(bedrock_vision("anthropic.claude-opus-4-6-v1"));
+        assert!(bedrock_vision("anthropic.claude-opus-4-5-20251101-v1:0"));
+        assert!(bedrock_vision("anthropic.claude-sonnet-4-5-20250929-v1:0"));
+        assert!(bedrock_vision("anthropic.claude-haiku-4-5-20251001-v1:0"));
         // Old Claude 3.x ids remain supported too.
-        assert!(bedrock_vision_model_supported(
-            "anthropic.claude-3-5-sonnet-20240620-v1:0"
-        ));
+        assert!(bedrock_vision("anthropic.claude-3-5-sonnet-20240620-v1:0"));
     }
 
     #[test]
     fn bedrock_vision_model_supported_rejects_non_anthropic_ids() {
-        assert!(!bedrock_vision_model_supported("qwen.qwen3-32b-v1:0"));
-        assert!(!bedrock_vision_model_supported(
-            "amazon.titan-embed-text-v2:0"
-        ));
+        assert!(!bedrock_vision("qwen.qwen3-32b-v1:0"));
+        assert!(!bedrock_vision("amazon.titan-embed-text-v2:0"));
     }
 
     #[test]
     fn vision_to_text_bedrock_default_model_clears_gate() {
         // The fallback default itself must be a catalog-present, gate-passing id.
-        assert!(bedrock_vision_model_supported(
-            "anthropic.claude-sonnet-4-6"
-        ));
+        assert!(bedrock_vision("anthropic.claude-sonnet-4-6"));
     }
 }
