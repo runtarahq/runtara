@@ -27,7 +27,6 @@ pub mod limits;
 pub mod mcp;
 pub mod members;
 pub mod members_command;
-pub mod metrics;
 pub mod middleware;
 pub mod migrate_tenant;
 pub mod oauth_apps;

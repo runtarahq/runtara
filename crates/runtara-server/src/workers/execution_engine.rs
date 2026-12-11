@@ -32,7 +32,6 @@ use crate::api::dto::workflows::{
 };
 use crate::api::repositories::trigger_stream::TriggerStreamPublisher;
 use crate::api::repositories::workflows::{CompilationStatus, WorkflowRepository};
-use crate::metrics::MetricsService;
 use crate::product_events::{ActorType, EventSource, EventType, ProductEvent, ProductEventSink};
 use crate::runtime_client::{RuntimeClient, RuntimeError};
 use crate::workers::execution_outbox::{
@@ -1291,7 +1290,6 @@ impl ExecutionEngine {
         let total_duration = total_start.elapsed().as_secs_f64();
 
         // 7. Metrics + result shaping
-        let metrics_service = MetricsService::new(self.workflow_repo.pool().clone());
 
         match execution_result {
             Ok(result) => {
@@ -1302,18 +1300,6 @@ impl ExecutionEngine {
                 let max_memory_mb = result
                     .memory_peak_bytes
                     .map(|bytes| bytes as f64 / (1024.0 * 1024.0));
-
-                let _ = metrics_service
-                    .record_execution_completion(
-                        req.tenant_id,
-                        req.workflow_id,
-                        version,
-                        result.success,
-                        execution_duration_secs,
-                        max_memory_mb,
-                    )
-                    .await;
-
                 info!(
                     tenant_id = req.tenant_id,
                     workflow_id = req.workflow_id,
@@ -1337,17 +1323,6 @@ impl ExecutionEngine {
             }
             Err(e) => {
                 let error_message = e.to_string();
-
-                let _ = metrics_service
-                    .record_execution_completion(
-                        req.tenant_id,
-                        req.workflow_id,
-                        version,
-                        false,
-                        total_duration,
-                        None,
-                    )
-                    .await;
 
                 info!(
                     tenant_id = req.tenant_id,

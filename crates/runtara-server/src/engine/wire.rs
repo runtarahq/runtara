@@ -438,10 +438,6 @@ operations! {
         .list_checkpoints(&op.tenant_id, &op.instance_id, op.limit, op.offset)
         .await;
 
-    GetTenantMetrics { options: GetTenantMetricsOptions } -> Result<TenantMetricsResult, RuntimeError>,
-    needs [AnalyticsRead],
-    |engine, op| for Some(&op.options.tenant_id) => engine.get_tenant_metrics(op.options).await;
-
     OperationRequests {
         tenant_id: String,
         workflow_id: String,

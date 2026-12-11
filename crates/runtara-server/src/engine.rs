@@ -57,9 +57,7 @@ use crate::api::services::workflow_runtime::{
 };
 use crate::api::utils::connection_validation::ConnectionRef;
 use crate::product_events::ProductEvent;
-use crate::runtime_client::{
-    GetTenantMetricsOptions, InstanceInfo, RuntimeClient, RuntimeError, TenantMetricsResult,
-};
+use crate::runtime_client::{InstanceInfo, RuntimeClient, RuntimeError};
 use crate::runtime_types::{
     ImageSummary, ListCheckpointsResult, ListEventsOptions, ListEventsResult, ListInstancesOptions,
     ListStepSummariesOptions, ListStepSummariesResult, ScopeInfo,
@@ -283,11 +281,6 @@ pub trait Engine: Send + Sync {
     ) -> Result<ListCheckpointsResult, RuntimeError>;
 
     /// A tenant's runs over time. `options` names the tenant.
-    async fn get_tenant_metrics(
-        &self,
-        options: GetTenantMetricsOptions,
-    ) -> Result<TenantMetricsResult, RuntimeError>;
-
     async fn operation_requests(
         &self,
         tenant_id: &str,
@@ -1227,13 +1220,6 @@ impl Engine for LocalEngine {
             runtime.list_checkpoints(instance_id, limit, offset),
         )
         .await
-    }
-
-    async fn get_tenant_metrics(
-        &self,
-        options: GetTenantMetricsOptions,
-    ) -> Result<TenantMetricsResult, RuntimeError> {
-        self.runtime()?.get_tenant_metrics(options).await
     }
 
     async fn operation_requests(

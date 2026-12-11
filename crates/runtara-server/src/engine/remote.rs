@@ -973,13 +973,6 @@ impl Engine for RemoteEngine {
         .await
     }
 
-    async fn get_tenant_metrics(
-        &self,
-        options: GetTenantMetricsOptions,
-    ) -> Result<TenantMetricsResult, RuntimeError> {
-        self.ask(wire::GetTenantMetrics { options }).await
-    }
-
     async fn operation_requests(
         &self,
         tenant_id: &str,
@@ -2474,7 +2467,6 @@ mod tests {
                     "/api/runtime/workflows/{id}/instances/{instanceId}/checkpoints",
                 )],
             ),
-            ("GetTenantMetrics", vec![get("/api/runtime/metrics/tenant")]),
             // Validating is asked by the validate route, and by saving a
             // workflow (the API and MCP's authoring tools).
             (

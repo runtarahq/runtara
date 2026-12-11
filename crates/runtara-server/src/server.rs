@@ -19,7 +19,6 @@ use crate::auth;
 use crate::config;
 use crate::embedded_runtara;
 use crate::mcp;
-use crate::metrics;
 use crate::middleware;
 use crate::observability;
 use crate::product_events;
@@ -135,17 +134,6 @@ use runtime_client::RuntimeClient;
         runtara_connections::handler::oauth::pending_handler,
         runtara_connections::handler::oauth::confirm_handler,
         runtara_connections::handler::oauth::reject_handler,
-        // Metrics endpoints
-        api::metrics::get_workflow_metrics,
-        api::metrics::get_workflow_stats,
-        api::metrics::get_tenant_metrics,
-        // Analytics endpoints
-        api::analytics::get_system_analytics_handler,
-        // Rate limit analytics endpoints (served by runtara-connections crate)
-        runtara_connections::handler::rate_limits::list_rate_limits_handler,
-        runtara_connections::handler::rate_limits::get_connection_rate_limit_status_handler,
-        runtara_connections::handler::rate_limits::get_connection_rate_limit_timeline_handler,
-        runtara_connections::handler::rate_limits::get_connection_rate_limit_history_handler,
         // Invocation Trigger endpoints
         api::handlers::triggers::create_invocation_trigger,
         api::handlers::triggers::list_invocation_triggers,
@@ -365,40 +353,10 @@ use runtime_client::RuntimeClient;
             api::dto::triggers::PendingStart,
             api::dto::triggers::CreateWorkflowFromTriggerRequest,
             api::dto::triggers::WorkflowFromTriggerResponse,
-            api::metrics::MetricsQuery,
-            api::metrics::MetricsResponse,
-            api::metrics::WorkflowMetricsDailyResponse,
-            api::metrics::WorkflowMetricsData,
-            api::metrics::WorkflowMetricsHourlyResponse,
-            api::metrics::WorkflowMetricsHourlyData,
-            api::metrics::WorkflowStatsResponse,
-            api::metrics::WorkflowStatsData,
-            api::metrics::WorkflowStats,
-            api::metrics::TenantMetricsResponse,
-            api::metrics::TenantMetricsData,
-            crate::runtime_types::MetricsBucket,
-            metrics::WorkflowMetricsDaily,
-            metrics::WorkflowMetricsHourly,
-            // Analytics DTOs
-            api::analytics::SystemAnalyticsResponse,
-            api::analytics::SystemAnalyticsData,
-            api::analytics::MemoryInfo,
-            api::analytics::DiskInfo,
-            api::analytics::CpuInfo,
             // Rate limit DTOs (re-exported from runtara-connections crate)
             runtara_connections::types::RateLimitConfigDto,
-            runtara_connections::types::RateLimitStateDto,
-            runtara_connections::types::RateLimitMetricsDto,
-            runtara_connections::types::RateLimitStatusDto,
             runtara_connections::types::PeriodStatsDto,
-            runtara_connections::types::GetRateLimitStatusResponse,
-            runtara_connections::types::ListRateLimitsResponse,
             runtara_connections::types::RateLimitEventType,
-            runtara_connections::types::RateLimitEventDto,
-            runtara_connections::types::RateLimitHistoryResponse,
-            runtara_connections::types::RateLimitTimelineBucket,
-            runtara_connections::types::RateLimitTimelineData,
-            runtara_connections::types::RateLimitTimelineResponse,
             // Workspace, spaces, people & onboarding DTOs
             api::dto::workspace::Workspace,
             api::dto::workspace::WorkspaceMe,
@@ -479,9 +437,6 @@ use runtime_client::RuntimeClient;
         (name = "agents-controller", description = "Agent discovery API endpoints"),
         (name = "workflow-step-type-api", description = "Workflow step type metadata endpoints"),
         (name = "connections-controller", description = "Connection management API endpoints (credentials never exposed in responses)"),
-        (name = "metrics-controller", description = "Metrics and analytics API endpoints"),
-        (name = "analytics-controller", description = "Runtime system analytics API endpoints"),
-        (name = "rate-limits-controller", description = "Rate limit analytics API endpoints"),
         (name = "oauth-callback", description = "Public OAuth2 provider callback endpoint (no JWT)"),
         (name = "Invocation Triggers", description = "Invocation trigger management API endpoints"),
         (name = "Event Capture", description = "Fast HTTP event capture API endpoints"),
@@ -1105,26 +1060,6 @@ fn api_app(parts: ApiParts) -> Router {
         )
         // NOTE: Connection CRUD, OAuth authorize, and type discovery routes are now
         // served by runtara-connections crate — see connections_tenant_routes below.
-        // Metrics endpoints
-        .route(
-            "/api/runtime/metrics/workflows/{workflow_id}",
-            get(api::metrics::get_workflow_metrics),
-        )
-        .route(
-            "/api/runtime/metrics/workflows/{workflow_id}/stats",
-            get(api::metrics::get_workflow_stats),
-        )
-        .route(
-            "/api/runtime/metrics/tenant",
-            get(api::metrics::get_tenant_metrics),
-        )
-        // Analytics endpoints
-        .route(
-            "/api/runtime/analytics/system",
-            get(api::analytics::get_system_analytics_handler),
-        )
-        // Reporting endpoints are mounted through reports_router.
-        // Rate limit analytics are served by runtara-connections.
         // Triggers are served by the engine: see `triggers_served` below.
         // API Key management endpoints — defined in `api_keys_router` above and merged below.
         // Agents: what there are and what each can do is asked of the engine,
