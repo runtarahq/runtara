@@ -30,8 +30,6 @@ use crate::workflow_agents;
 
 use api::services::agent_testing::AgentTestingService;
 
-use api::repositories::object_model::ObjectStoreManager;
-
 use runtime_client::RuntimeClient;
 
 #[derive(OpenApi)]
@@ -113,29 +111,7 @@ use runtime_client::RuntimeClient;
         api::handlers::repl::eval_repl_handler,
         api::handlers::repl::evaluate_expression_handler,
         // Object Model Schema endpoints
-        api::handlers::object_model::create_schema,
-        api::handlers::object_model::list_schemas,
-        api::handlers::object_model::get_schema_by_id,
-        api::handlers::object_model::get_schema_overview,
-        api::handlers::object_model::get_schema_by_name,
-        api::handlers::object_model::update_schema,
-        api::handlers::object_model::delete_schema,
         // Object Model Instance endpoints
-        api::handlers::object_model::get_instances_by_schema,
-        api::handlers::object_model::get_instances_by_schema_name,
-        api::handlers::object_model::create_instance,
-        api::handlers::object_model::filter_instances,
-        api::handlers::object_model::aggregate_instances,
-        api::handlers::object_model::query_sql,
-        api::handlers::object_model::query_sql_one,
-        api::handlers::object_model::query_sql_raw,
-        api::handlers::object_model::execute_sql,
-        api::handlers::object_model::get_instance_by_id,
-        api::handlers::object_model::update_instance,
-        api::handlers::object_model::delete_instance,
-        api::handlers::object_model::bulk_delete_instances,
-        api::handlers::object_model::bulk_create_instances,
-        api::handlers::object_model::bulk_update_instances,
         // Connection endpoints (served by runtara-connections crate)
         runtara_connections::handler::connections::create_connection_handler,
         runtara_connections::handler::connections::offer_for_create_handler,
@@ -350,46 +326,6 @@ use runtime_client::RuntimeClient;
             api::dto::repl::ReplBindingUpdate,
             api::dto::repl::ReplTraceEvent,
             api::dto::repl::ReplEvalResponse,
-            api::dto::object_model::Condition,
-            api::dto::object_model::FilterRequest,
-            api::dto::object_model::Schema,
-            api::dto::object_model::CreateSchemaRequest,
-            api::dto::object_model::UpdateSchemaRequest,
-            api::dto::object_model::ListSchemasResponse,
-            api::dto::object_model::GetSchemaResponse,
-            api::dto::object_model::CreateSchemaResponse,
-            api::dto::object_model::UpdateSchemaResponse,
-            api::dto::object_model::Instance,
-            api::dto::object_model::ListInstancesResponse,
-            api::dto::object_model::GetInstanceResponse,
-            api::dto::object_model::CreateInstanceRequest,
-            api::dto::object_model::CreateInstanceResponse,
-            api::dto::object_model::UpdateInstanceRequest,
-            api::dto::object_model::UpdateInstanceResponse,
-            api::dto::object_model::BulkDeleteRequest,
-            api::dto::object_model::BulkDeleteResponse,
-            api::dto::object_model::FilterInstancesResponse,
-            api::dto::object_model::AggregateRequest,
-            api::dto::object_model::AggregateResponse,
-            api::dto::object_model::AggregateSpec,
-            api::dto::object_model::AggregateOrderBy,
-            api::dto::object_model::AggregateFn,
-            api::dto::object_model::SortDirection,
-            api::dto::object_model::ColumnType,
-            api::dto::object_model::ColumnDefinition,
-            api::dto::object_model::IndexDefinition,
-            api::dto::object_model::TextIndexKind,
-            api::dto::object_model::ScoreExpression,
-            api::dto::object_model::OrderByTarget,
-            api::dto::object_model::OrderByEntry,
-            api::dto::object_model::SqlParam,
-            api::dto::object_model::SqlResultColumn,
-            api::dto::object_model::SqlQueryRequest,
-            api::dto::object_model::SqlRawQueryRequest,
-            api::dto::object_model::SqlExecuteRequest,
-            api::dto::object_model::SqlQueryResponse,
-            api::dto::object_model::SqlQueryOneResponse,
-            api::dto::object_model::SqlExecuteResponse,
             // Connection DTOs (re-exported from runtara-connections crate)
             runtara_connections::types::ErrorResponse,
             runtara_connections::types::ConnectionDto,
@@ -553,7 +489,6 @@ use runtime_client::RuntimeClient;
         (name = "steps-controller", description = "Step type discovery API endpoints"),
         (name = "agents-controller", description = "Agent discovery API endpoints"),
         (name = "workflow-step-type-api", description = "Workflow step type metadata endpoints"),
-        (name = "object-model", description = "Object model schema and instance management API endpoints"),
         (name = "connections-controller", description = "Connection management API endpoints (credentials never exposed in responses)"),
         (name = "metrics-controller", description = "Metrics and analytics API endpoints"),
         (name = "analytics-controller", description = "Runtime system analytics API endpoints"),
@@ -630,7 +565,6 @@ impl axum::extract::FromRef<AppState> for Option<redis::aio::ConnectionManager> 
 #[derive(Clone)]
 struct ServedState {
     pool: PgPool,
-    object_store_manager: Arc<ObjectStoreManager>,
     /// Trigger stream publisher for async executions (None if Valkey not configured)
     trigger_stream: Option<Arc<api::repositories::trigger_stream::TriggerStreamPublisher>>,
     /// Valkey connection manager for session queue operations (None if Valkey not configured)
@@ -670,13 +604,6 @@ impl axum::extract::FromRef<ServedState> for Arc<dyn crate::engine::Engine> {
 impl axum::extract::FromRef<ServedState> for PgPool {
     fn from_ref(state: &ServedState) -> PgPool {
         state.pool.clone()
-    }
-}
-
-// Implement FromRef to allow extracting ObjectStoreManager from ServedState
-impl axum::extract::FromRef<ServedState> for Arc<ObjectStoreManager> {
-    fn from_ref(state: &ServedState) -> Arc<ObjectStoreManager> {
-        state.object_store_manager.clone()
     }
 }
 
@@ -1469,20 +1396,6 @@ fn api_app(parts: ApiParts) -> Router {
             crate::middleware::auth::authenticate,
         ));
 
-    let object_model_routes = Router::new()
-        .nest(
-            "/api/runtime/object-model",
-            crate::engine::forwarded(engine_api.clone(), crate::engine::Served::ObjectModel),
-        )
-        .layer(from_fn_with_state(
-            live_bus.clone(),
-            crate::middleware::live_cursor::live_cursor_middleware_with_bus,
-        ))
-        .layer(from_fn_with_state(
-            auth_state.clone(),
-            crate::middleware::auth::authenticate,
-        ));
-
     // Create router for public/global endpoints (no tenant auth required)
     let readiness_providers = auth_providers.clone();
 
@@ -1573,7 +1486,6 @@ fn api_app(parts: ApiParts) -> Router {
     let internal_router = Router::new()
         .merge(tenant_routes.clone())
         .merge(onboarding_routes.clone())
-        .merge(object_model_routes.clone())
         .merge(connections_tenant_routes.clone())
         .merge(trigger_routes.clone())
         .merge(public_routes.clone())
@@ -1686,7 +1598,6 @@ fn api_app(parts: ApiParts) -> Router {
         .merge(connections_tenant_routes)
         .merge(trigger_routes)
         .merge(oauth_callback_routes)
-        .merge(object_model_routes)
         .merge(me_routes)
         .merge(my_tenants_routes)
         .merge(public_routes)
@@ -3380,42 +3291,39 @@ async fn start_as_platform(
         }
     }
 
-    let object_model_pool_config = config::object_model_pool_config();
+    let database_pool_config = config::database_pool_config();
 
     // Run server migrations (workflows, api_keys, etc.) against the main pool
     run_server_migrations(&pool).await?;
 
-    // There is no database the platform supplies: the object model, SQL
-    // steps and database tools use each tenant's own Postgres connections,
-    // which seal logs in to. A tenant's default is set by an operator
-    // (`runtara-server object-model set`).
-    let object_store_manager = ObjectStoreManager::new();
+    // There is no database the platform supplies: workflow SQL steps use each
+    // tenant's own sealed Postgres connections, which seal logs in to.
     if config::database_connection_guard() {
         println!(
             "✓ Database connections must reach public addresses \
              (RUNTARA_DATABASE_CONNECTION_GUARD; allowlist RUNTARA_PROXY_ALLOWED_HOSTS)"
         );
     }
-    let object_store_manager = Arc::new(
-        object_store_manager
-            .with_pool_config(object_model_pool_config)
+    let database_pool_manager = Arc::new(
+        runtara_database::DatabasePoolManager::new()
+            .with_pool_config(database_pool_config)
             .with_cache_config(
-                config::object_model_pool_cache_max(),
-                config::object_model_pool_cache_ttl(),
+                config::database_pool_cache_max(),
+                config::database_pool_cache_ttl(),
             )
-            .with_tenant_pool_max(config::object_model_tenant_pool_max()),
+            .with_tenant_pool_max(config::database_tenant_pool_max()),
     );
 
-    // Spawn background task to report object-model pool stats / warn on pressure.
-    let object_model_pool_monitor = object_store_manager.clone();
+    // Spawn background task to report tenant database pool stats / warn on pressure.
+    let database_pool_monitor = database_pool_manager.clone();
     workers.detached(
         crate::roles::Role::Engine,
-        "object model pool monitor",
+        "database pool monitor",
         async move {
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));
             loop {
                 interval.tick().await;
-                let stats = object_model_pool_monitor.pool_stats();
+                let stats = database_pool_monitor.pool_stats();
                 if stats.pools == 0 {
                     continue;
                 }
@@ -3430,7 +3338,7 @@ async fn start_as_platform(
                         active = stats.active,
                         capacity = stats.capacity,
                         usage_pct,
-                        "Object model pools under pressure"
+                        "Tenant database pools under pressure"
                     );
                 } else {
                     tracing::debug!(
@@ -3439,14 +3347,13 @@ async fn start_as_platform(
                         idle = stats.idle,
                         active = stats.active,
                         capacity = stats.capacity,
-                        "Object model pool stats"
+                        usage_pct,
+                        "Tenant database pool stats"
                     );
                 }
             }
         },
     );
-
-    // NOTE: State sync with runtara happens after RuntimeClient is initialized (below)
 
     // NOTE: Compilation records are now preserved across restarts.
     // Auto-recompilation happens on-demand when:
@@ -3467,7 +3374,7 @@ async fn start_as_platform(
 
     let database: Arc<dyn runtara_component_host::DatabaseHost> =
         Arc::new(api::services::database::NativeDatabase {
-            manager: object_store_manager.clone(),
+            manager: database_pool_manager.clone(),
             connections: connections_facade.clone(),
         });
     let connection_resolver: Arc<dyn runtara_component_host::ConnectionResolverHost> = Arc::new(
@@ -4172,7 +4079,6 @@ async fn start_as_platform(
         .with_agent_testing(agent_testing.clone())
         .with_agents(agents_service.clone())
         .with_connections(connections_facade.clone())
-        .with_object_store_manager(object_store_manager.clone())
         .with_live_bus(live_bus.clone()),
     );
     let engine_api: Arc<dyn crate::engine::Engine> = local_engine.clone();
@@ -4268,7 +4174,6 @@ async fn start_as_platform(
             )
             .with_state(ServedState {
                 pool: pool.clone(),
-                object_store_manager: object_store_manager.clone(),
                 trigger_stream: trigger_stream.clone(),
                 valkey_conn: valkey_conn.clone(),
                 connections: connections_facade.clone(),
@@ -4304,120 +4209,6 @@ async fn start_as_platform(
         ),
     );
 
-    // Object Model routes (separate router to help type inference)
-    // These routes use Arc<ObjectModelState> state extraction
-    let object_model_state = Arc::new(api::handlers::object_model::ObjectModelState {
-        manager: object_store_manager.clone(),
-        pool: pool.clone(),
-        connections: connections_facade.clone(),
-        events: product_event_sink.clone(),
-        engine: Some(engine_api.clone()),
-    });
-
-    let object_model_served = Router::new()
-        // Object Model Schema endpoints
-        .route(
-            "/api/runtime/object-model/schemas",
-            post(api::handlers::object_model::create_schema),
-        )
-        .route(
-            "/api/runtime/object-model/schemas",
-            get(api::handlers::object_model::list_schemas),
-        )
-        .route(
-            "/api/runtime/object-model/schemas/{id}",
-            get(api::handlers::object_model::get_schema_by_id),
-        )
-        .route(
-            "/api/runtime/object-model/schemas/{id}/overview",
-            get(api::handlers::object_model::get_schema_overview),
-        )
-        .route(
-            "/api/runtime/object-model/schemas/name/{name}",
-            get(api::handlers::object_model::get_schema_by_name),
-        )
-        .route(
-            "/api/runtime/object-model/schemas/{id}",
-            put(api::handlers::object_model::update_schema),
-        )
-        .route(
-            "/api/runtime/object-model/schemas/{id}",
-            delete(api::handlers::object_model::delete_schema),
-        )
-        // Object Model Instance endpoints
-        .route(
-            "/api/runtime/object-model/instances/schema/{schema_id}",
-            get(api::handlers::object_model::get_instances_by_schema),
-        )
-        .route(
-            "/api/runtime/object-model/instances/schema/name/{schema_name}",
-            get(api::handlers::object_model::get_instances_by_schema_name),
-        )
-        .route(
-            "/api/runtime/object-model/instances",
-            post(api::handlers::object_model::create_instance),
-        )
-        .route(
-            "/api/runtime/object-model/instances/schema/{name}/filter",
-            post(api::handlers::object_model::filter_instances),
-        )
-        .route(
-            "/api/runtime/object-model/instances/schema/{name}/aggregate",
-            post(api::handlers::object_model::aggregate_instances),
-        )
-        .route(
-            "/api/runtime/object-model/sql/query",
-            post(api::handlers::object_model::query_sql),
-        )
-        .route(
-            "/api/runtime/object-model/sql/query-one",
-            post(api::handlers::object_model::query_sql_one),
-        )
-        .route(
-            "/api/runtime/object-model/sql/query-raw",
-            post(api::handlers::object_model::query_sql_raw),
-        )
-        .route(
-            "/api/runtime/object-model/sql/execute",
-            post(api::handlers::object_model::execute_sql),
-        )
-        .route(
-            "/api/runtime/object-model/instances/{schema_id}/{instance_id}",
-            get(api::handlers::object_model::get_instance_by_id),
-        )
-        .route(
-            "/api/runtime/object-model/instances/{schema_id}/{instance_id}",
-            put(api::handlers::object_model::update_instance),
-        )
-        .route(
-            "/api/runtime/object-model/instances/{schema_id}/{instance_id}",
-            delete(api::handlers::object_model::delete_instance),
-        )
-        .route(
-            "/api/runtime/object-model/instances/{schema_id}/bulk",
-            delete(api::handlers::object_model::bulk_delete_instances),
-        )
-        .route(
-            "/api/runtime/object-model/instances/{schema_id}/bulk",
-            post(api::handlers::object_model::bulk_create_instances),
-        )
-        .route(
-            "/api/runtime/object-model/instances/{schema_id}/bulk",
-            patch(api::handlers::object_model::bulk_update_instances),
-        )
-        .with_state(object_model_state)
-        // Enforce the per-route role permission map (no-op unless membership is Required).
-        .route_layer(from_fn(crate::middleware::authorization::authorize()))
-        // CSV import accepts multipart / base64-JSON bodies up to ~50 MB; the
-        // handler already reads up to 50 MB via to_bytes, but Axum's 2 MB
-        // default body limit rejected them first with 413 (SYN-457).
-        .layer(DefaultBodyLimit::max(TENANT_REQUEST_BODY_LIMIT_BYTES));
-
-    // The engine serves a tenant's object model: its database is reached
-    // with a sealed password. The API authenticates the caller and hands the
-    // request over.
-    local_engine.serves(crate::engine::Served::ObjectModel, object_model_served);
-
     // Event capture routes (webhook endpoints — no JWT auth required).
     // These are called by external services (Shopify, etc.) and use the
     // configured TENANT_ID directly (single-tenant runtime).
@@ -4440,7 +4231,6 @@ async fn start_as_platform(
         )
         .with_state(ServedState {
             pool: pool.clone(),
-            object_store_manager: object_store_manager.clone(),
             trigger_stream: trigger_stream.clone(),
             valkey_conn: valkey_conn.clone(),
             connections: connections_facade.clone(),

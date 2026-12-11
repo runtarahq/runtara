@@ -251,12 +251,7 @@ mod tests {
 
     #[test]
     fn counts_and_sizes_are_403_without_retry_after() {
-        for limit in [
-            Limit::MaxWorkflows,
-            Limit::MaxObjectSchemas,
-            Limit::MaxApiKeys,
-            Limit::ObjectModelBulkRequestLimit,
-        ] {
+        for limit in [Limit::MaxWorkflows, Limit::MaxApiKeys] {
             let response = Refusal::limit_exceeded(limit, 5).into_response();
             assert_eq!(response.status(), StatusCode::FORBIDDEN, "{limit:?}");
             assert!(response.headers().get(header::RETRY_AFTER).is_none());

@@ -31,7 +31,6 @@ pub mod metrics;
 pub mod middleware;
 pub mod migrate_tenant;
 pub mod oauth_apps;
-pub mod object_model;
 pub mod observability;
 pub mod peers;
 pub mod prewarm;
@@ -62,8 +61,8 @@ pub mod workflow_agents;
 
 pub use server::{ServerOptions, skip_migrations, start, start_with};
 
-// Re-export ObjectStoreManager for use by host applications
-pub use api::repositories::object_model::ObjectStoreManager;
+// Re-export DatabasePoolManager for use by host applications
+pub use runtara_database::DatabasePoolManager;
 
 /// What this deployment lets seal reach that seal refuses by default: the
 /// outbound proxy's development allowances are seal's too. A secret is

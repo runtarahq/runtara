@@ -3,7 +3,6 @@ pub mod connections;
 pub mod dry_run;
 pub mod executions;
 pub mod internal_api;
-pub mod object_model;
 pub mod repl;
 pub mod run_query;
 pub mod signals;
