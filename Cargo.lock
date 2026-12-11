@@ -6226,6 +6226,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "runtara-test-runner"
+version = "0.0.0"
+dependencies = [
+ "runtara-artifact-store",
+ "runtara-component-host",
+ "runtara-core",
+ "runtara-environment",
+ "runtara-executor",
+ "runtara-runner-executor",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "runtara-validation-wasm"
 version = "0.0.0"
 dependencies = [

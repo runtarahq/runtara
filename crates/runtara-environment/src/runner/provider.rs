@@ -35,9 +35,10 @@ use serde_json::{Value, json};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 
 use super::{
-    CompileElsewhere, CompiledElsewhere, ContainerMetrics, LaunchLifecycle, LaunchOptions, Result,
-    RunExitReport, Runner, RunnerError, RunnerHandle, RunnerOccupancy, RunnerParts, StartGate,
-    StartGateOutcome, TestElsewhere, TestedElsewhere, publish_terminal, run_launch_lifecycle,
+    CompileElsewhere, CompiledElsewhere, ContainerMetrics, HostedRun, LaunchLifecycle,
+    LaunchOptions, Result, RunExitReport, Runner, RunnerError, RunnerHandle, RunnerOccupancy,
+    RunnerParts, StartGate, StartGateOutcome, TestElsewhere, TestedElsewhere, publish_terminal,
+    run_launch_lifecycle,
 };
 use crate::launch_queue::LaunchKind;
 use crate::runtime_host::PersistenceRuntimeHost;
@@ -677,6 +678,101 @@ async fn run_placed(placement: Placement, mut slot: SlotPermit) -> InvokeRunResu
     result
 }
 
+/// Places one guest of `run.artifact` with `provider`, its workflow API
+/// answered by `run.runtime`, and waits for it to end: a run's launch, with
+/// none of a run's own bookkeeping around it (no lease, no exit report, no
+/// terminal written). See [`Runner::run_hosted`].
+async fn place_hosted(
+    provider: Arc<dyn Provider>,
+    launches: Arc<ApiLaunches>,
+    channel: &RunChannel,
+    workflows: &Arc<LaunchWorkflows>,
+    mut spec: Value,
+    run: HostedRun,
+) -> InvokeRunResult {
+    let started = Instant::now();
+    let failed = |reason: String| InvokeRunResult {
+        exit: InvokeExit::Trapped { reason },
+        memory_peak_bytes: 0,
+        duration: started.elapsed(),
+        instance_waits: Vec::new(),
+    };
+    let binding = Binding {
+        tenant_id: run.tenant_id.clone(),
+        instance_id: run.instance_id.clone(),
+        launch_id: format!("hosted-{}", uuid::Uuid::new_v4().simple()),
+        root_lease_epoch: 0,
+    };
+    let info = RunInfo {
+        instance_id: binding.instance_id.clone(),
+        tenant_id: binding.tenant_id.clone(),
+        workflow_id: None,
+        version: None,
+        attempt: None,
+        launch_kind: run.launch_kind.clone(),
+        debug: false,
+        dry_run: false,
+        deadline_ms: None,
+        api_version: runtara_workflow_api::api_version(),
+        capability_id: None,
+    };
+    if let Err(error) = launches.begin(
+        binding.clone(),
+        info,
+        run.input,
+        Arc::downgrade(&run.runtime),
+        WorkflowApiControls::remote(Arc::new(|_| {})),
+    ) {
+        return failed(error);
+    }
+    if let Err(error) = channel.attach(&mut spec, &launches, &binding) {
+        let _ = launches.finish(&binding.launch_id);
+        return failed(error);
+    }
+    let _served = workflows.serve(&binding.launch_id, run.artifact.clone());
+    let patient_until = tokio::time::Instant::now() + PLACE_PATIENCE;
+    while provider.none_here_for(&binding.tenant_id) && tokio::time::Instant::now() < patient_until
+    {
+        tokio::time::sleep(WAIT).await;
+    }
+    let placed = match provider.place(spec, run.artifact.as_str(), &binding).await {
+        Ok(placed) => placed,
+        Err(error) => {
+            let _ = launches.finish(&binding.launch_id);
+            return failed(format!("{} refused the run: {error}", provider.name()));
+        }
+    };
+    launches.open_start(&binding.launch_id);
+    let deadline = tokio::time::Instant::now() + run.timeout;
+    let mut stopping: Option<RemoteGuestExit> = None;
+    let ended = loop {
+        if stopping.is_none() && launches.posted(&binding.launch_id) {
+            break RemoteGuestExit::Returned;
+        }
+        let end = tokio::select! {
+            end = provider.ended(&placed, WAIT) => end,
+            _ = launches.outcome_posted(&binding.launch_id), if stopping.is_none() => None,
+        };
+        if let Some(end) = end {
+            break match (end, stopping.take()) {
+                (_, Some(reason)) => reason,
+                (ProviderEnd::Failed(reason) | ProviderEnd::Lost(reason), None) => {
+                    RemoteGuestExit::Trapped(reason)
+                }
+                (ProviderEnd::Exited(code), None) if code != 0 => {
+                    RemoteGuestExit::ExitedWith(code as i32)
+                }
+                (ProviderEnd::Exited(_), None) => RemoteGuestExit::Returned,
+            };
+        }
+        if stopping.is_none() && tokio::time::Instant::now() >= deadline {
+            provider.stop(&placed).await;
+            stopping = Some(RemoteGuestExit::Timeout);
+        }
+    };
+    remote_invoke_result(&launches, &binding.launch_id, ended, started.elapsed())
+}
+
 /// The tenant a provider keeps the compiler under. The compiler is the
 /// platform's and the same for every tenant, so what a provider makes of it
 /// (an executor's machine code) is made once, not once for each tenant.
@@ -1232,6 +1328,22 @@ impl Runner for ProviderRunner {
                 workflows,
                 spec,
                 test,
+            )
+            .await,
+        )
+    }
+
+    async fn run_hosted(&self, run: HostedRun) -> Option<InvokeRunResult> {
+        let spec = self.provider.guest_spec(run.memory_bytes, run.timeout)?;
+        let (channel, workflows) = (self.run_channel.as_ref()?, self.workflows.as_ref()?);
+        Some(
+            place_hosted(
+                self.provider.clone(),
+                self.launches.clone(),
+                channel,
+                workflows,
+                spec,
+                run,
             )
             .await,
         )
