@@ -276,11 +276,10 @@ connection users would pick, plus the edge cases.
     used to send.
   - The component-host tests that drove the removed capabilities now drive
     the kept ones (`real_ai.rs`, `outbound_http.rs`).
-  - **Deviation: commits red on one check.** `runtara-agent-bundle-emit`'s
-    `expanded_schemas_are_what_they_were` pins each agent's catalog. I ran it
-    only at this step, so the three commits before (1.2, 1.3, 1.4) each fail
-    it on their own. Commit "Record ai-tools' catalog digest…" fixes it. The
-    history was not rewritten (AGENTS.md: no history rewrites unless asked).
+  - Each commit updates the catalog digests `runtara-agent-bundle-emit` pins
+    (`expanded_schemas_are_what_they_were`) for the agents it changes. The
+    first three provider commits originally did not; with the user's leave,
+    the branch was rewritten so that each carries its own.
 - **Acceptance:** `runtara-agent-bundle-emit` still registers every crate,
   the server boots, and the e2e suites that call AI agents pass.
 
