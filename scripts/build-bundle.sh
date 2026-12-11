@@ -168,10 +168,11 @@ build_agent_components() {
 ${TARGET_DIR}/wasm32-wasip2/release/runtara_agent_*.wasm" >&2
             exit 1
         fi
-        if ! find "${TARGET_DIR}/wasm32-wasip2/release" -maxdepth 1 \
-                -name 'runtara_workflow_*.wasm' 2>/dev/null | grep -q .; then
-            echo "Error: --skip-build but no built workflow shared components found at \
-${TARGET_DIR}/wasm32-wasip2/release/runtara_workflow_*.wasm" >&2
+        # The shared component every workflow artifact composes: the
+        # `runtara:api` component (the workflow-api-run one was folded into it).
+        if [ ! -f "${TARGET_DIR}/wasm32-wasip2/release/runtara_api_component.wasm" ]; then
+            echo "Error: --skip-build but no built workflow API component at \
+${TARGET_DIR}/wasm32-wasip2/release/runtara_api_component.wasm" >&2
             exit 1
         fi
         info "Skipping agent component build, using existing components"
@@ -206,7 +207,7 @@ assemble_bundle() {
         "${TARGET_DIR}/wasm32-wasip2/release" "$bundle/agents"
     local wasm_count workflow_component_count
     wasm_count=$(find "$bundle/agents" -maxdepth 1 -name 'runtara_agent_*.wasm' | wc -l | tr -d ' ')
-    workflow_component_count=$(find "$bundle/agents" -maxdepth 1 -name 'runtara_workflow_*.wasm' | wc -l | tr -d ' ')
+    workflow_component_count=$(find "$bundle/agents" -maxdepth 1 -name 'runtara_api_component.wasm' | wc -l | tr -d ' ')
 
     # ── Licenses ──
     info "Copying licenses"
