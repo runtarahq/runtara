@@ -1585,7 +1585,6 @@ impl Engine for RemoteEngine {
         capability_id: &str,
         input: Value,
         connection_id: Option<String>,
-        engine: TestEngine,
     ) -> Result<TestResult, AgentTestError> {
         self.ask_within(
             wire::TestAgent {
@@ -1594,7 +1593,6 @@ impl Engine for RemoteEngine {
                 capability_id: capability_id.to_owned(),
                 input,
                 connection_id,
-                engine,
             },
             HELD,
         )

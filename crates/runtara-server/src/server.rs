@@ -103,7 +103,6 @@ use runtime_client::RuntimeClient;
         api::handlers::operators::list_agent_capabilities_handler,
         api::handlers::operators::search_capabilities_handler,
         api::handlers::operators::capability_schemas_handler,
-        api::handlers::operators::get_agent_connection_schema_handler,
         // Agent testing endpoint
         api::handlers::agent_testing::test_agent_handler,
         // Ephemeral WASM Lisp REPL endpoint
@@ -1087,10 +1086,6 @@ fn api_app(parts: ApiParts) -> Router {
         .route(
             "/api/runtime/capabilities/schemas",
             post(api::handlers::operators::capability_schemas_handler),
-        )
-        .route(
-            "/api/runtime/agents/{name}/connection-schema",
-            get(api::handlers::operators::get_agent_connection_schema_handler),
         )
         .route(
             "/api/runtime/_internal/components/status",

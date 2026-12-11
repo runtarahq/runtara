@@ -841,7 +841,6 @@ operations! {
         capability_id: String,
         input: Value,
         connection_id: Option<String>,
-        engine: TestEngine,
     } -> Result<TestResult, AgentTestError>,
     needs [WorkflowExecute],
     |engine, op| for Some(&op.tenant_id) => engine
@@ -851,7 +850,6 @@ operations! {
             &op.capability_id,
             op.input,
             op.connection_id,
-            op.engine,
         )
         .await;
 

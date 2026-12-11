@@ -389,30 +389,6 @@ pub(crate) fn agent_lookup_routes() -> axum::Router {
         .with_state(engine)
 }
 
-/// Get connection schema for an agent (STUB)
-#[utoipa::path(
-    get,
-    path = "/api/runtime/agents/{name}/connection-schema",
-    tag = "agents-controller",
-    params(
-        ("name" = String, Path, description = "Agent name")
-    ),
-    responses(
-        (status = 501, description = "Not implemented"),
-    )
-)]
-pub async fn get_agent_connection_schema_handler(Path(name): Path<String>) -> Response {
-    let response = serde_json::json!({
-        "success": false,
-        "error": "not_implemented",
-        "code": "not_implemented",
-        "message": "This endpoint is not yet implemented",
-        "endpoint": format!("/api/runtime/agents/{}/connection-schema", name),
-        "status": 501
-    });
-    (StatusCode::NOT_IMPLEMENTED, Json(response)).into_response()
-}
-
 pub use crate::api::services::operators::ComponentsStatus as ComponentsStatusResponse;
 
 /// Get a snapshot of the embedded component dispatcher's loaded agents and

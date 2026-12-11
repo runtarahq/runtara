@@ -32,7 +32,6 @@ use runtara_core::persistence::inputs::{InputError, InputReceipt, InputResult};
 use runtara_store_postgres::tenant_scope::scoped;
 use serde_json::Value;
 
-use crate::api::dto::agent_testing::TestEngine;
 use crate::api::dto::executions::{ExecutionFilters, ExecutionSummary};
 use crate::api::dto::operations::{
     AnswerManyResultDto, DecisionDto, DecisionQuestionsResponseDto, DecisionsResponseDto,
@@ -669,7 +668,6 @@ pub trait Engine: Send + Sync {
         capability_id: &str,
         input: Value,
         connection_id: Option<String>,
-        engine: TestEngine,
     ) -> Result<TestResult, AgentTestError>;
 
     /// Evaluates one Runtara Lisp REPL snippet / inline workflow inside an
@@ -2114,20 +2112,12 @@ impl Engine for LocalEngine {
         capability_id: &str,
         input: Value,
         connection_id: Option<String>,
-        engine: TestEngine,
     ) -> Result<TestResult, AgentTestError> {
         let Some(service) = &self.agent_testing else {
             return Err(AgentTestError::NotEnabled);
         };
         service
-            .test_agent(
-                tenant_id,
-                agent_name,
-                capability_id,
-                input,
-                connection_id,
-                engine,
-            )
+            .test_agent(tenant_id, agent_name, capability_id, input, connection_id)
             .await
     }
 
