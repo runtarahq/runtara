@@ -327,15 +327,10 @@ use runtime_client::RuntimeClient;
             api::dto::operators::CapabilitySchemasResponse,
             // DSL types from runtara-dsl (with utoipa feature enabled)
             runtara_dsl::MemoryTier,
-            runtara_dsl::Note,
-            runtara_dsl::Position,
 
             runtara_dsl::MappingValue,
             runtara_dsl::ReferenceValue,
             runtara_dsl::ImmediateValue,
-            runtara_dsl::CompositeValue,
-            runtara_dsl::CompositeInner,
-            runtara_dsl::FileData,
             runtara_dsl::ConditionOperator,
             runtara_dsl::ConditionExpression,
             runtara_dsl::ConditionOperation,
@@ -343,15 +338,6 @@ use runtime_client::RuntimeClient;
             runtara_dsl::ValueType,
             runtara_dsl::SchemaField,
             runtara_dsl::EnumOption,
-            runtara_dsl::WaitForSignalActionConfig,
-            runtara_dsl::ActionWarningConfig,
-            runtara_dsl::ActionWarningRule,
-            runtara_dsl::ActionAssigneeConfig,
-            runtara_dsl::AssigneeKind,
-            runtara_dsl::DynamicAssignee,
-            runtara_dsl::StaticAssignee,
-            runtara_dsl::PersonAssignee,
-            runtara_dsl::TeamAssignee,
             runtara_dsl::ActionTimeoutBehavior,
             // Agent metadata types from runtara-dsl
             runtara_dsl::agent_meta::AgentInfo,
@@ -5003,7 +4989,6 @@ mod openapi_doc_tests {
             "RunRange",
             "DecisionDto",
             "EnumOption",
-            "WaitForSignalActionConfig",
         ] {
             assert!(
                 schemas.contains_key(required),
@@ -5016,15 +5001,6 @@ mod openapi_doc_tests {
                 .unwrap()
                 .contains_key("enumOptions")
         );
-        let action_props = schemas["WaitForSignalActionConfig"]["properties"]
-            .as_object()
-            .unwrap();
-        for prop in ["warning", "assignee", "onTimeout"] {
-            assert!(
-                action_props.contains_key(prop),
-                "missing WaitForSignalActionConfig.{prop}"
-            );
-        }
     }
 
     fn collect_json_refs(value: &serde_json::Value, path: &str, out: &mut Vec<(String, String)>) {
@@ -5109,8 +5085,6 @@ mod openapi_doc_tests {
 
         for expected in [
             "ConnectionErrorResponse",
-            "CompositeValue",
-            "CompositeInner",
             "Workspace",
             "Space",
             "Dimension",

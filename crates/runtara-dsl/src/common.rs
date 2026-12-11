@@ -49,59 +49,6 @@ impl LabelConcurrency {
     }
 }
 
-/// Visual annotation for workflow editor UI.
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
-pub struct Note {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub id: Option<String>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub text: Option<String>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub position: Option<Position>,
-
-    /// Sizing metadata (width/height) written by the workflow editor UI.
-    /// Not used in compilation or execution.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub metadata: Option<NoteMetadata>,
-}
-
-/// Sizing and placement metadata for a note, managed by the workflow editor UI.
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
-pub struct NoteMetadata {
-    /// Note width in pixels.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub width: Option<f64>,
-
-    /// Note height in pixels.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub height: Option<f64>,
-
-    /// Step the note is attached to. When set, the note's `position` is an
-    /// offset from that step's laid-out position, so the note follows the step
-    /// as the editor re-lays out the graph. Unset means `position` is absolute.
-    #[serde(
-        rename = "anchorStepId",
-        alias = "anchor_step_id",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub anchor_step_id: Option<String>,
-}
-
-/// Position coordinates for UI elements.
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
-pub struct Position {
-    pub x: f64,
-    pub y: f64,
-}
-
 /// Error category for retry behavior.
 ///
 /// Orthogonal to `ErrorSeverity`:
