@@ -221,6 +221,9 @@ browser's validator.
   (Mistral's, among other OpenAI-compatible APIs) is read as its text chunks,
   in the AI Tools agent and in `runtara-ai`, streamed or not; an answer with
   no text says what came instead of "Missing content".
+  A provider's 501 (a server that cannot do what was asked: an
+  OpenAI-compatible server started without embeddings) is no longer retried,
+  and a 408 or 409 now is, in the AI Tools agent as in `runtara-ai`.
 
 - **A run that waits for its workflow's compile starts when the compile
   finishes.** A trigger that finds its workflow not yet compiled queues the

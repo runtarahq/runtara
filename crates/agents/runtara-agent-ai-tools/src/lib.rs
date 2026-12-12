@@ -2518,13 +2518,17 @@ fn completion_error(code: &str, failure: runtara_ai::CompletionFailure) -> Agent
     }
 }
 
+/// Whether a provider's HTTP error may pass on a retry, as `runtara-ai`
+/// decides it (`CompletionError::from_http_status`): a throttle, a timeout,
+/// a conflict and an outage may; any other 4xx, and a 501 (the server cannot
+/// do it at all), will not.
 fn classify_http_status(status: u16) -> (&'static str, &'static str) {
-    if status == 429 {
-        ("transient", "HTTP_429")
-    } else if (500..600).contains(&status) {
-        ("transient", "HTTP_5XX")
-    } else {
-        ("permanent", "HTTP_4XX")
+    match status {
+        429 => ("transient", "HTTP_429"),
+        408 | 409 => ("transient", "HTTP_4XX"),
+        501 => ("permanent", "HTTP_5XX"),
+        500..=599 => ("transient", "HTTP_5XX"),
+        _ => ("permanent", "HTTP_4XX"),
     }
 }
 
@@ -3592,6 +3596,16 @@ mod tests {
             "{}",
             refused.message
         );
+    }
+
+    #[test]
+    fn an_http_error_is_retried_only_when_a_retry_may_pass() {
+        for status in [429, 408, 409, 500, 502, 503, 529] {
+            assert_eq!(classify_http_status(status).0, "transient", "{status}");
+        }
+        for status in [400, 401, 403, 404, 422, 501] {
+            assert_eq!(classify_http_status(status).0, "permanent", "{status}");
+        }
     }
 
     #[test]
