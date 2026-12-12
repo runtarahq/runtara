@@ -18,14 +18,19 @@ Each provider is enabled by a file (never printed or logged):
                          its model (it has no default)
     AI_LIVE_BEDROCK      {"aws_access_key_id": ..., "aws_secret_access_key":
                          ..., "aws_region": ...}
+    AI_LIVE_BEDROCK_API_KEY  {"api_key": ..., "region": ...} of a Bedrock API
+                         key (a bare key is for us-east-1)
 
-What an OpenAI-compatible server can do depends on how it was started (a
-llama.cpp server embeds only with `--embeddings`): AI_LIVE_COMPATIBLE_LACKS
-names the capabilities it lacks, comma-separated, and for those the server's
-own refusal is expected instead of an answer.
+What a model can do is not always known before it is asked: an
+OpenAI-compatible server embeds only if started to (llama.cpp's
+`--embeddings`), and on Bedrock structured output is some models' alone.
+AI_LIVE_<PROVIDER>_LACKS names, comma-separated, what the model or server
+lacks (capability ids, or `structured-output`): for those the provider's own
+refusal is expected instead of an answer.
 
 A file holding a JSON object is the connection's parameters; any other
-holds the API key alone. AI_LIVE_IMAGES=1 also generates images (billed per
+holds the API key alone. AI_LIVE_<PROVIDER>_MODEL names the model its calls
+use instead of the connection's default (an OpenAI-compatible API has none). AI_LIVE_IMAGES=1 also generates images (billed per
 image); without it only the refusals of providers that cannot are checked.
 
 RUNTARA_API_URL defaults to http://127.0.0.1:7041/api/runtime; the server
@@ -60,11 +65,13 @@ PROVIDERS = [
     ("gemini", "gemini_api_key", "AI_LIVE_GEMINI", set()),
     ("openai-compatible", "openai_compatible", "AI_LIVE_COMPATIBLE", set()),
     ("bedrock", "aws_credentials", "AI_LIVE_BEDROCK", set()),
+    ("bedrock-api-key", "bedrock_api_key", "AI_LIVE_BEDROCK_API_KEY", set()),
 ]
 # The implementation each serves, and one it does not.
 SERVED_BY = {
     "openai_api_key": "openai", "mistral_api_key": "openai", "openai_compatible": "openai",
     "anthropic_api_key": "anthropic", "gemini_api_key": "gemini", "aws_credentials": "bedrock",
+    "bedrock_api_key": "bedrock",
 }
 
 
@@ -171,20 +178,21 @@ CAPITAL = {
 
 
 class Provider:
-    def __init__(self, name, integration, connection_id, unsupported):
+    def __init__(self, name, integration, variable, connection_id, unsupported):
         self.name = name
         self.integration = integration
         self.connection_id = connection_id
         self.unsupported = unsupported
-        self.model = os.environ.get("AI_LIVE_COMPATIBLE_MODEL") if integration == "openai_compatible" else None
-        self.lacks = set()
-        if integration == "openai_compatible":
-            lacks = os.environ.get("AI_LIVE_COMPATIBLE_LACKS", "")
-            self.lacks = {name.strip() for name in lacks.split(",") if name.strip()}
+        self.model = os.environ.get(f"{variable}_MODEL")
+        lacks = os.environ.get(f"{variable}_LACKS", "")
+        self.lacks = {name.strip() for name in lacks.split(",") if name.strip()}
         self.results = []
 
     def run(self, capability_id, input):
-        if self.model and "model" not in input:
+        # The model named is a chat model: embeddings and images keep the
+        # connection's default for theirs.
+        chat = capability_id not in ("embed-text", "image-generation", "vision-to-image")
+        if self.model and chat and "model" not in input:
             input = {**input, "model": self.model}
         return capability(self.connection_id, capability_id, input)
 
@@ -196,7 +204,7 @@ class Provider:
         """Run a case; `test(output)` returns None, or what is wrong."""
         if capability_id in self.unsupported:
             return self.refused(case, capability_id, input)
-        if capability_id in self.lacks:
+        if capability_id in self.lacks or ("output_schema" in input and "structured-output" in self.lacks):
             return self.lacking(case, capability_id, input)
         output, error = self.run(capability_id, input)
         if error:
@@ -210,12 +218,13 @@ class Provider:
         return output if wrong is None else None
 
     def lacking(self, case, capability_id, input):
-        """What the server was not started to do: its own refusal, with the
-        status it answered (unit tests hold which statuses are not retried)."""
+        """What the model or server cannot do: the provider's own refusal,
+        with the status it answered (unit tests hold which are not retried)."""
         _, error = self.run(capability_id, input)
-        ok = error is not None and error[0].startswith("HTTP_") and any(
-            f"HTTP {status}" in error[1] for status in (400, 404, 405, 501))
-        self.check(f"{case} (refused by the server: it lacks it)", ok, f"{error}")
+        ok = error is not None and any(
+            f"{word} {status}" in error[1]
+            for word in ("HTTP", "returned") for status in (400, 404, 405, 501))
+        self.check(f"{case} (refused by the provider: it lacks it)", ok, f"{error}")
         return None
 
     def refused(self, case, capability_id, input):
@@ -343,16 +352,16 @@ def main():
         if parameters is None:
             print(f"SKIP {name}: {variable} is not set")
             continue
-        providers.append((name, integration, parameters, unsupported))
+        providers.append((name, integration, variable, parameters, unsupported))
     if not providers:
         print("No provider's credentials given: nothing ran.")
         return 0
 
     failed = 0
-    for name, integration, parameters, unsupported in providers:
+    for name, integration, variable, parameters, unsupported in providers:
         print(f"=== {name}")
         connection_id = create_connection(name, integration, parameters)
-        p = Provider(name, integration, connection_id, unsupported)
+        p = Provider(name, integration, variable, connection_id, unsupported)
         try:
             for cases in (text_cases, chat_cases, vision_and_embedding_cases, image_cases):
                 cases(p)
