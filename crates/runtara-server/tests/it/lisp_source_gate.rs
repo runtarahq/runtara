@@ -16,20 +16,7 @@ static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 const VALID: &str = "(ns demo.gate\n  (:require [runtara.core :as wf]))\n\n(defn run [data]\n  (let [pause (wf/delay 10)]\n    {:ok true}))\n";
 const INVALID: &str = "(ns demo.gate\n  (:require [runtara.core :as wf]))\n\n(defn run [data]\n  (let [pause (wf/delay 10)]\n    {:ok unknownVar}))\n";
 
-static CONFIG: std::sync::Once = std::sync::Once::new();
-
-fn init_config() {
-    CONFIG.call_once(|| {
-        for (key, value) in [("TENANT_ID", "test-tenant"), ("VALKEY_HOST", "127.0.0.1")] {
-            if std::env::var(key).is_err() {
-                unsafe { std::env::set_var(key, value) };
-            }
-        }
-        runtara_server::config::init(
-            runtara_server::config::Config::from_env().expect("test configuration must load"),
-        );
-    });
-}
+use crate::support::init_config;
 
 async fn pool() -> PgPool {
     init_config();

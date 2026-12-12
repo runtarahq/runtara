@@ -141,11 +141,6 @@ hmac = "0.12"
 encoding_rs = "0.8"
 chardetng = "1.0"
 
-# Build dependency crates at opt-level=2 in the dev/test profile. The WASM test
-# suites (e.g. direct_wasm_execute) drive wasmtime's Cranelift JIT and wac-graph
-# composition — both dependency crates — for every case; left unoptimized they
-# dominate test wall-clock. Optimizing only dependencies keeps first-party crate
-# rebuilds fast for incremental dev; the one-time dep build is cached in CI.
 # Runtara's runtime module for compiled Lisp workflows is linked into every
 # one of them: one codegen unit, no unwinding, stripped.
 #   cargo build -p runtara-lisp-component --target wasm32-unknown-unknown --profile lisp-module
@@ -157,5 +152,22 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
+# Debug info in the dev/test profile: line tables only. Panics and backtraces
+# keep file:line for workspace code; what goes is the variable-level DWARF a
+# debugger attaches to. Full debug info made every test binary that links the
+# server ~1.6 GB, linking most of a test build, and CI's target dir 54 GB
+# instead of 19 GB (`--workspace --all-targets --features GATE_FEATURES`),
+# which overran its cache budget. For a debugger session:
+#   CARGO_PROFILE_DEV_DEBUG=full cargo build ...
+[profile.dev]
+debug = "line-tables-only"
+
+# Build dependency crates at opt-level=2 in the dev/test profile. The WASM test
+# suites (e.g. direct_wasm_execute) drive wasmtime's Cranelift JIT and wac-graph
+# composition — both dependency crates — for every case; left unoptimized they
+# dominate test wall-clock. Optimizing only dependencies keeps first-party crate
+# rebuilds fast for incremental dev; the one-time dep build is cached in CI.
+# They carry no debug info: a backtrace through them still names functions.
 [profile.dev.package."*"]
 opt-level = 2
+debug = false

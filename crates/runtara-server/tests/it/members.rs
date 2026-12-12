@@ -524,7 +524,8 @@ async fn a_relay_that_never_answers_is_given_up_on_once() {
             open.push(socket);
         }
     });
-    // SAFETY: no other test of this binary reads these variables.
+    // SAFETY: only invitation email reads these variables, and they are
+    // removed again below.
     unsafe {
         std::env::set_var("RUNTARA_SMTP_URL", format!("smtp://127.0.0.1:{port}"));
         std::env::set_var("RUNTARA_MAIL_FROM", "Runtara <no-reply@runtara.test>");

@@ -18,20 +18,7 @@ use uuid::Uuid;
 
 static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 
-static CONFIG: std::sync::Once = std::sync::Once::new();
-
-fn init_config() {
-    CONFIG.call_once(|| {
-        for (key, value) in [("TENANT_ID", "test-tenant"), ("VALKEY_HOST", "127.0.0.1")] {
-            if std::env::var(key).is_err() {
-                unsafe { std::env::set_var(key, value) };
-            }
-        }
-        runtara_server::config::init(
-            runtara_server::config::Config::from_env().expect("test configuration must load"),
-        );
-    });
-}
+use crate::support::init_config;
 
 async fn setup_pool() -> PgPool {
     init_config();

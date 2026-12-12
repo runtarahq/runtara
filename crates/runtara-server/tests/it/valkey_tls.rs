@@ -8,7 +8,8 @@
 //! or `VALKEY_TLS_INSECURE=1` (encrypted, unverified). Run with:
 //!   `VALKEY_HOST=localhost VALKEY_PORT=6390 VALKEY_TLS=1 \
 //!    VALKEY_TLS_CA_CERT=/path/server.crt \
-//!    cargo test -p runtara-server --test valkey_tls`
+//!    cargo test -p runtara-server --features valkey-tls-integration-tests \
+//!      --test it valkey_tls::`
 //!
 //! `wrong_ca_fails_verification` additionally needs `VALKEY_TLS_WRONG_CA`
 //! pointing at a PEM certificate that is NOT the server's.

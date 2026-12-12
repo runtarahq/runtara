@@ -32,78 +32,30 @@ component-integration-tests = ["runtara-environment/db-integration-tests"]
 valkey-integration-tests = []
 valkey-tls-integration-tests = ["valkey-integration-tests"]
 
+# Integration tests are modules of ONE test binary (`tests/it/main.rs`), not a
+# binary per file: each binary links the whole server (~1.6 GB with full debug
+# info), so 32 of them made linking most of a test build. A module that needs a
+# marker feature is gated by `#[cfg(feature = ...)]` in main.rs. Select one with
+# a filter: `cargo test -p runtara-server --test it tenants::`.
 [[test]]
-name = "lisp_source_gate"
-path = "tests/lisp_source_gate.rs"
-required-features = ["db-integration-tests"]
+name = "it"
+path = "tests/it/main.rs"
 
+# These stay binaries of their own: each sets process-wide state that the
+# server reads once or keeps for the life of the process, and that no other test
+# may share: `config::init` with its own TENANT_ID and limits (control_service,
+# operations), egress allowlists (outbound_http), the claim scope
+# (outbox_claim_scope), and Valkey connections cached for the process, which
+# live on the runtime of the test that made them (admission_keeper,
+# redis_isolation).
 [[test]]
-name = "audit_events"
-path = "tests/audit_events.rs"
-required-features = ["db-integration-tests"]
-
-[[test]]
-name = "outbox_claim_scope"
-path = "tests/outbox_claim_scope.rs"
+name = "admission_keeper"
+path = "tests/admission_keeper.rs"
 required-features = ["db-integration-tests", "valkey-integration-tests"]
 
 [[test]]
-name = "tenant_row_security"
-path = "tests/tenant_row_security.rs"
-required-features = ["db-integration-tests"]
-
-[[test]]
-name = "authz_ownership"
-path = "tests/authz_ownership.rs"
-required-features = ["db-integration-tests"]
-
-[[test]]
-name = "workflow_trigger_cleanup"
-path = "tests/workflow_trigger_cleanup.rs"
-required-features = ["db-integration-tests"]
-
-[[test]]
-name = "trigger_address"
-path = "tests/trigger_address.rs"
-required-features = ["db-integration-tests"]
-
-[[test]]
-name = "members"
-path = "tests/members.rs"
-required-features = ["db-integration-tests"]
-
-[[test]]
-name = "tenants"
-path = "tests/tenants.rs"
-required-features = ["db-integration-tests"]
-
-[[test]]
-name = "workflow_placement"
-path = "tests/workflow_placement.rs"
-required-features = ["db-integration-tests"]
-
-[[test]]
-name = "api_keys"
-path = "tests/api_keys.rs"
-required-features = ["db-integration-tests"]
-
-[[test]]
-name = "workspace_spaces_onboarding"
-path = "tests/workspace_spaces_onboarding.rs"
-required-features = ["db-integration-tests"]
-
-[[test]]
-name = "runtime_types"
-path = "tests/runtime_types.rs"
-
-[[test]]
-name = "termination_reason_enum"
-path = "tests/termination_reason_enum.rs"
-required-features = ["db-integration-tests"]
-
-[[test]]
-name = "managed_actions"
-path = "tests/managed_actions.rs"
+name = "control_service"
+path = "tests/control_service.rs"
 required-features = ["db-integration-tests"]
 
 [[test]]
@@ -112,64 +64,19 @@ path = "tests/operations.rs"
 required-features = ["db-integration-tests"]
 
 [[test]]
-name = "control_service"
-path = "tests/control_service.rs"
-required-features = ["db-integration-tests"]
-
-[[test]]
-name = "current_version_rule"
-path = "tests/current_version_rule.rs"
-required-features = ["db-integration-tests"]
-
-[[test]]
-name = "compilation_failure_terminality"
-path = "tests/compilation_failure_terminality.rs"
-required-features = ["db-integration-tests"]
-
-[[test]]
-name = "invocation_cleanup_test"
-path = "tests/invocation_cleanup_test.rs"
-required-features = ["db-integration-tests"]
-
-[[test]]
-name = "execution_outbox_test"
-path = "tests/execution_outbox_test.rs"
-required-features = ["db-integration-tests"]
-
-[[test]]
 name = "outbound_http"
 path = "tests/outbound_http.rs"
 required-features = ["db-integration-tests"]
 
 [[test]]
+name = "outbox_claim_scope"
+path = "tests/outbox_claim_scope.rs"
+required-features = ["db-integration-tests", "valkey-integration-tests"]
+
+[[test]]
 name = "redis_isolation"
 path = "tests/redis_isolation.rs"
 required-features = ["valkey-integration-tests"]
-
-[[test]]
-name = "valkey_auth"
-path = "tests/valkey_auth.rs"
-required-features = ["valkey-integration-tests"]
-
-[[test]]
-name = "admission_keeper"
-path = "tests/admission_keeper.rs"
-required-features = ["db-integration-tests", "valkey-integration-tests"]
-
-[[test]]
-name = "peers"
-path = "tests/peers.rs"
-required-features = ["db-integration-tests", "valkey-integration-tests"]
-
-[[test]]
-name = "shared_valkey"
-path = "tests/shared_valkey.rs"
-required-features = ["valkey-integration-tests"]
-
-[[test]]
-name = "valkey_tls"
-path = "tests/valkey_tls.rs"
-required-features = ["valkey-tls-integration-tests"]
 
 [dependencies]
 runtara-durable-keys = { workspace = true }
