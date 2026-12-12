@@ -23,6 +23,19 @@
     },
     {
       "provider": "Anthropic",
+      "modelName": "Claude Sonnet 4.6 (global inference profile)",
+      "modelId": "global.anthropic.claude-sonnet-4-6",
+      "lifecycleStatus": "ACTIVE",
+      "inputModalities": ["TEXT"],
+      "outputModalities": ["TEXT"],
+      "supportsConverse": true,
+      "supportsSystemPrompt": true,
+      "supportsToolUse": true,
+      "supportsStructuredOutput": true,
+      "recommendedForAiAgent": true
+    },
+    {
+      "provider": "Anthropic",
       "modelName": "Claude Sonnet 4.6",
       "modelId": "anthropic.claude-sonnet-4-6",
       "lifecycleStatus": "ACTIVE",
@@ -32,7 +45,7 @@
       "supportsSystemPrompt": true,
       "supportsToolUse": true,
       "supportsStructuredOutput": true,
-      "recommendedForAiAgent": true
+      "recommendedForAiAgent": false
     },
     {
       "provider": "Anthropic",

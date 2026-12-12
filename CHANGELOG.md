@@ -235,6 +235,11 @@ browser's validator.
   they were written for Stability's retired models, and every call failed
   with "The provided model identifier is invalid". Nova Canvas, Bedrock's
   image model now, takes a request of its own and is not yet served.
+- **Bedrock's default model is one Bedrock serves.** It was
+  `anthropic.claude-sonnet-4-6`, which Bedrock refuses on demand (current
+  Claude models are served through an inference profile): a Bedrock call
+  that named no model failed. It is now
+  `global.anthropic.claude-sonnet-4-6`, the global inference profile.
 - **OpenAI images on current models.** `image-generation` defaulted to
   DALL·E 3 and sent `response_format`, which OpenAI now refuses; it
   defaults to `gpt-image-2`, with DALL·E's parameters sent only to a DALL·E

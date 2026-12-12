@@ -8,7 +8,10 @@
 //! keep them from drifting away from the model registries served to the UI.
 
 /// Default Amazon Bedrock model for AI Agent and agent-capability calls.
-pub const DEFAULT_BEDROCK_MODEL: &str = "anthropic.claude-sonnet-4-6";
+/// An inference profile: Bedrock serves current Claude models through one
+/// (`global.` routes to any region with capacity), and refuses their plain
+/// ids on demand.
+pub const DEFAULT_BEDROCK_MODEL: &str = "global.anthropic.claude-sonnet-4-6";
 
 /// Default Google Gemini model for AI Agent and agent-capability calls. Not the
 /// newest Flash: Google's capacity for `gemini-3.8-flash` is short enough that

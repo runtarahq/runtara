@@ -42,7 +42,7 @@ waits on, and authorizes child runs (summarized under [Findings](#findings)).
   given model), the call fails with `AI_TOOLS_UNSUPPORTED_FEATURE`. Nothing
   is emulated.
 - **Model ids stay provider-specific strings** (`gpt-4o`,
-  `claude-sonnet-4-6`, `anthropic.claude-sonnet-4-6`, `mistral-large-latest`).
+  `claude-sonnet-4-6`, `global.anthropic.claude-sonnet-4-6`, `mistral-large-latest`).
   There are no aliases. Switching providers means changing the connection and
   the model id together.
 - **A tool's time limit counts its active time:** by default 1 hour,

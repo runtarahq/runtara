@@ -4129,6 +4129,6 @@ mod tests {
     #[test]
     fn vision_to_text_bedrock_default_model_clears_gate() {
         // The fallback default itself must be a catalog-present, gate-passing id.
-        assert!(bedrock_vision("anthropic.claude-sonnet-4-6"));
+        assert!(bedrock_vision(DEFAULT_BEDROCK_MODEL));
     }
 }
