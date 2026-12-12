@@ -368,7 +368,8 @@ jobs:
           TEST_RUNTARA_DATABASE_URL: postgres://postgres:postgres@localhost:5432/runtara_runtime_test
           VALKEY_HOST: localhost
           VALKEY_PORT: "6379"
-        run: cargo test -p runtara-server --features "$SERVER_TEST_FEATURES" -- --test-threads=1 --skip valkey_tls::
+        run: |
+          cargo test -p runtara-server --features "$SERVER_TEST_FEATURES" -- --test-threads=1 --skip valkey_tls::
 
       - name: Run database PostgreSQL integration tests
         env:
