@@ -426,13 +426,22 @@ A dry run runs the artifact a real run runs, with a host that answers it
 |---|---|
 | Agents | The run says it is a dry run (`run-info.dry-run`), and before each agent call the runtime module asks the host (`run.dry-run-answer`, `POST /v1/dry-run/answer`), naming the call's step. The host answers with the mock's output, the agent's error, or `{"real": true}`, and only then is the composed agent called: under `unmocked: real`, for an agent with no side effects |
 | A workflow published as an agent | Asked about in the same way, before its child run would start: a mock answers it, and a dry run starts no run |
-| Step events | Reported, as every run reports them |
+| Step events | Reported, as every run reports them, and sent together as a run's are: the runtime module sends what it has before each wait it registers and before each call it asks the host about, so the host names every wait and every call by the step it is in, on its pass |
+| A call the host refuses | No mock under `unmocked: error`, or an answer the module does not know: the run ends there. The runtime module aborts it, so no `try` in the workflow runs its handler |
 | Parallel bodies | Started together, as in a real run: each call names its own step, so the answers do not depend on the order of the calls |
 | The clock, random values, waits and delays | The host's virtual clock, through `runtara:api`; a wait answered from its mock, a delay that ends at once. A delay of a second or more suspends the run, and the runner launches it again with the clock moved on. Random values are real, as in a real run |
 
+**A saved version runs its own artifact.** A dry run of a stored version
+(`workflowId`, and no `source`) runs the image the engine compiled from the
+definition it approved, where the engine's own records say so
+(`workflow_approvals`), this lowering made it, and the artifact store has
+it (`dry_run_placed::stored_artifact`); a version with none yet, and source
+given inline, is compiled for the dry run as a save compiles it.
+
 **Mocks are keyed by the compiler's step ids**, which are what such a run
 reports: the name a call is bound to, its `:id`, or the compiler's number
-for it (`call-2`). A child workflow's step is under the id of the call that
+for it (`call-2`). Steps are numbered apart from what is no step, so an
+edit of a pure expression renumbers no step. A child workflow's step is under the id of the call that
 runs the child, once for each such call (`first-page`), not under the
 child's id. Every such id is a step ID
 (`runtara_dsl::lisp_steps::inner_step_id`): lowercase letters, digits and
@@ -444,8 +453,9 @@ effects under those ids, from the compiler's own
 (`runtara_lisp::node_ids::step_ids`), so a call held inside a value is named
 too: the handler that lists a dry run's effects and where it runs one.
 
-Tested: `a_dry_run_of_the_real_artifact_is_answered_by_mocks` in
-`lisp_component::` (a run answered with the plan's own mocks leaves nothing
+Tested: `a_dry_run_names_its_waits_by_their_steps_with_events_sent_together`
+and `a_dry_run_s_refusal_is_caught_by_no_try` in `lisp_component::`, and
+`a_dry_run_of_the_real_artifact_is_answered_by_mocks` there (a run answered with the plan's own mocks leaves nothing
 unmocked; value and error mocks; a child's step, a mapping form's
 items started together, a published workflow, a delay, a wait, an agent
 called for real), `runtara-environment`'s `dry_run_test` (14 tests, on a
@@ -517,15 +527,23 @@ in:
 | Record | Key |
 |---|---|
 | A step's outcome | `rows~0.while-1~2.note` |
-| An effect's outcome, at site 3 | `rows~0.while-1~2.note_e3` |
-| An effect outside every step | `_e3` |
+| An effect's outcome, the step's fourth effect site | `rows~0.while-1~2.note_e3` |
+| An effect outside every step, the fourth such site | `_e3` |
 | When a delay is due | `<frames>_l` |
 | When a wait ends; a wait's request; a wait for other runs | `<frames>_w`: the wait's record, the signal id of its request and the key its wait is registered under |
 | When an agent's call is up; the child run a call started | `<frames>_d` |
 | A write of the published state | `<frames>_s`, recorded before the write is made; the state service keys the write by its hash |
 | An agent's operation; the wait for a child run | The call's frames with no record |
 
-A key never needs encoding: it holds lowercase letters, digits, `-`, `.`,
+An effect site is numbered within its step (`ordinal` in the
+description), so a call added to one step renumbers no other step's sites,
+and the bodies of a parallel form inside a step add no pass to its frames.
+The plug's records name the effect or step they were made for, and a record
+another program made (another format, another step's) is not read: the run
+is aborted, as it is where a dry run refuses a call: the workflow's `run`
+ends with status 3, past every `try`, and the run fails with the abort's
+error, permanent and not retried. A
+key never needs encoding: it holds lowercase letters, digits, `-`, `.`,
 `~` and `_`. The workflow API takes it as one raw path segment and refuses
 any other with `400 invalid`.
 

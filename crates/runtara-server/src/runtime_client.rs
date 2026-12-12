@@ -1386,6 +1386,25 @@ impl RuntimeClient {
             .map_err(|e| RuntimeError::SdkError(e.to_string()))
     }
 
+    /// A tenant's image with the digest of its artifact, where the artifact
+    /// is in the store.
+    pub async fn image_with_artifact(
+        &self,
+        image_id: &str,
+        tenant_id: &str,
+    ) -> Result<
+        Option<(
+            crate::runtime_types::ImageSummary,
+            runtara_artifact_store::Digest,
+        )>,
+        RuntimeError,
+    > {
+        self.client
+            .image_with_artifact(image_id, tenant_id)
+            .await
+            .map_err(|e| RuntimeError::SdkError(e.to_string()))
+    }
+
     /// Find an image by name for a tenant and return the full summary.
     pub async fn find_image_by_name_summary(
         &self,

@@ -34,6 +34,16 @@ pub struct ModuleStep {
     /// The step this one continues, where it is a copy of another made to
     /// carry on its work. The compiler makes no such copy.
     pub continuation_of: Option<String>,
+    /// The effect the step calls (`namespace/member`), where it is a call;
+    /// `None` for a step that calls none itself (a loop, a mapping form).
+    pub effect: Option<String>,
+    /// Whether anything reads the step's value. Conservative: `false` only
+    /// where the value is provably discarded. A description written before
+    /// the compiler said so reads `true`.
+    pub result_used: bool,
+    /// Whether the step runs inside a `try` or a handler of errors. A
+    /// description written before the compiler said so reads `true`.
+    pub caught: bool,
 }
 
 /// The first of the steps a retry from the step at `from` runs again: the
@@ -79,6 +89,9 @@ pub struct ModuleSite {
     pub effect: String,
     /// The step the call is in: an index into [`ModuleDescription::steps`].
     pub step: Option<u32>,
+    /// The site's place among the sites of its step, from 0: what its
+    /// record's key numbers it by (`_e<ordinal>`).
+    pub ordinal: u32,
 }
 
 /// What a compiled module says of itself.
@@ -103,8 +116,13 @@ impl runtara_durable_keys::Tables for ModuleDescription {
         })
     }
 
-    fn site_group(&self, site: u32) -> Option<Option<u32>> {
-        self.sites.get(site as usize).map(|site| site.step)
+    fn site(&self, site: u32) -> Option<runtara_durable_keys::Site> {
+        self.sites
+            .get(site as usize)
+            .map(|site| runtara_durable_keys::Site {
+                group: site.step,
+                ordinal: site.ordinal,
+            })
     }
 }
 
@@ -163,6 +181,11 @@ impl ModuleDescription {
                 parent: step["parent"].as_u64().map(|parent| parent as u32),
                 named: step["named"].as_bool().unwrap_or(false),
                 continuation_of: step["continuationOf"].as_str().map(str::to_string),
+                effect: step["effect"].as_str().map(str::to_string),
+                // Fail closed for a description written before these were:
+                // used, and caught.
+                result_used: step["resultUsed"].as_bool().unwrap_or(true),
+                caught: step["caught"].as_bool().unwrap_or(true),
             });
         }
         Ok(steps)
@@ -184,10 +207,16 @@ impl ModuleDescription {
         };
         let steps = Self::steps_of(value)?;
         let mut sites = Vec::new();
-        for site in list("sites")? {
+        for (index, site) in list("sites")?.iter().enumerate() {
             sites.push(ModuleSite {
                 effect: text(site, "effect")?,
                 step: site["group"].as_u64().map(|g| g as u32),
+                // A description written before sites were numbered within
+                // their step numbers each by its place, as the compiler's
+                // tables read one (`tables::Tables::parse`).
+                ordinal: site["ordinal"]
+                    .as_u64()
+                    .map_or(index as u32, |ordinal| ordinal as u32),
             });
         }
         let counted_in = value["steps"]

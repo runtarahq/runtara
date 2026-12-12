@@ -2098,14 +2098,14 @@ mod tests {
         };
         use StepStatus::{Completed, Failed};
         let reported = vec![
-            summary("call-2", None, Completed),
+            summary("call-1", None, Completed),
             summary("rows", None, Completed),
-            summary("while-4", Some("rows~0"), Completed),
-            summary("note", Some("rows~0.while-4~0"), Completed),
-            summary("note", Some("rows~0.while-4~1"), Completed),
-            summary("while-4", Some("rows~1"), Completed),
-            summary("note", Some("rows~1.while-4~0"), Completed),
-            summary("call-6", None, Completed),
+            summary("while-3", Some("rows~0"), Completed),
+            summary("note", Some("rows~0.while-3~0"), Completed),
+            summary("note", Some("rows~0.while-3~1"), Completed),
+            summary("while-3", Some("rows~1"), Completed),
+            summary("note", Some("rows~1.while-3~0"), Completed),
+            summary("call-4", None, Completed),
             summary("last", None, Failed),
         ];
         let steps = assemble_run_steps_over(
@@ -2135,13 +2135,13 @@ mod tests {
         assert_eq!(
             listed,
             [
-                (1, "call-2", "call-2", "Log", "completed", Value::Null),
+                (1, "call-1", "call-1", "Log", "completed", Value::Null),
                 // The branch not taken.
-                (2, "call-3", "call-3", "Log", "not_run", Value::Null),
+                (2, "call-2", "call-2", "Log", "not_run", Value::Null),
                 (3, "rows", "Every row", "Split", "completed", Value::Null),
-                (4, "while-4", "while-4", "While", "completed", passes(2)),
+                (4, "while-3", "while-3", "While", "completed", passes(2)),
                 (5, "note", "note", "SetState", "completed", passes(3)),
-                (6, "call-6", "call-6", "Log", "completed", Value::Null),
+                (6, "call-4", "call-4", "Log", "completed", Value::Null),
                 (7, "last", "last", "Journal", "failed", Value::Null),
             ]
         );

@@ -114,8 +114,9 @@ pub struct DryRunTraceEntry {
     pub output: Option<Value>,
     /// Where `output` breaks the capability's output schema.
     pub output_check: Vec<String>,
-    /// How: `value`, `fn`, `error`, `synthesized`, `real`; `skipped` for a
-    /// delay, `journal` for a journal value.
+    /// How: `value`, `error`, `synthesized`, `real`, `timeout` (a wait
+    /// mocked to time out); `skipped` for a delay, `journal` for a journal
+    /// value.
     pub mocked: String,
 }
 

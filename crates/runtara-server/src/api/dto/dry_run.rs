@@ -32,8 +32,10 @@ pub struct DryRunRequest {
     /// Its version (default: the latest).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<i32>,
-    /// Workflow source given inline. The API fills it from the stored
-    /// version when `workflowId` is given.
+    /// Workflow source given inline, which is dry-run as given (and then
+    /// `workflowId` and `version` are not read). Without it, the stored
+    /// version is dry-run: from the artifact a run of it would run, where
+    /// the engine has compiled one, or compiled for the dry run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
     /// The run's `data`.
@@ -79,7 +81,8 @@ pub struct DryRunTraceEntry {
     pub output: Option<Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub output_check: Vec<String>,
-    /// `value`, `fn`, `error`, `synthesized` or `real`.
+    /// `value`, `error`, `synthesized`, `real` or `timeout`; `skipped` for a
+    /// delay, `journal` for a journal value.
     pub mocked: String,
 }
 

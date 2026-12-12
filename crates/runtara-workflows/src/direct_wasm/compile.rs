@@ -214,7 +214,11 @@ pub fn direct_lowering_tag() -> String {
     // host for each agent call's answer.
     // `v10`: the runtime module sends a run's events together, timed by the
     // guest's monotonic clock from one reading of the host's.
-    format!("abi=invoke-v{DIRECT_WORKFLOW_INVOKE_ABI_VERSION},lisp-lowering=module-v10")
+    // `v11`: a dry run's events are sent together too, before each wait and
+    // each dry-run answer; the Runtara Lisp compiler numbers effect sites
+    // within their step, keeps step ids through pure edits, versions its
+    // records, and ends a run with an abort no `try` catches.
+    format!("abi=invoke-v{DIRECT_WORKFLOW_INVOKE_ABI_VERSION},lisp-lowering=module-v11")
 }
 
 fn append_component_custom_section(bytes: &mut Vec<u8>, name: &str, data: &[u8]) {

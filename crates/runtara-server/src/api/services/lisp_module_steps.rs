@@ -49,7 +49,7 @@ pub struct LispModuleStep {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub path: Vec<Option<String>>,
     /// The effect the step calls, when it calls one: `<agent>/<capability>`
-    /// for an agent's.
+    /// for an agent's. The compiler's description says so of each step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effect: Option<String>,
     /// The place in the record's steps of the step this one is directly
@@ -64,11 +64,24 @@ pub struct LispModuleStep {
     /// carry on its work. The compiler makes no such copy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continuation_of: Option<String>,
+    /// Whether anything reads the step's value: `false` only where the
+    /// compiler proved it discarded. An image recorded before the compiler
+    /// said so reads `true`.
+    #[serde(default = "yes")]
+    pub result_used: bool,
+    /// Whether the step runs inside a `try` or a handler of errors. An image
+    /// recorded before the compiler said so reads `true`.
+    #[serde(default = "yes")]
+    pub caught: bool,
 }
 
-/// One effect site of a compiled module, as its image records it. A site's
-/// place in the record is the number its outcome is recorded under
-/// (`<frames>_e<site>`).
+/// What a record that does not say reads: the answer that authorizes
+/// nothing (a step whose value is used, and whose error is caught).
+fn yes() -> bool {
+    true
+}
+
+/// One effect site of a compiled module, as its image records it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LispModuleSite {
@@ -77,6 +90,12 @@ pub struct LispModuleSite {
     /// The place in the record's steps of the step the site is in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step: Option<u32>,
+    /// The site's place among the sites of its step, from 0: the number its
+    /// outcome is recorded under (`<frames>_e<ordinal>`). `None` for an
+    /// image recorded before sites were numbered within their step, whose
+    /// records number a site by its place in this list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ordinal: Option<u32>,
 }
 
 /// What an image keeps of the module it was compiled to.
@@ -131,57 +150,45 @@ impl ModuleRecord {
     }
 }
 
-/// The steps a description names, each with the effect it calls.
+/// The steps a description names, each with the effect it calls, as the
+/// compiler says of it.
 pub(crate) fn steps_of_description(description: &Value) -> Option<Vec<LispModuleStep>> {
     let steps =
         runtara_component_host::lisp_module::ModuleDescription::steps_of(description).ok()?;
-    let mut steps: Vec<LispModuleStep> = steps
-        .into_iter()
-        .map(|step| LispModuleStep {
-            step_id: step.step_id,
-            kind: step.kind,
-            name: step.name,
-            path: step.path,
-            effect: None,
-            parent: step.parent,
-            named: step.named,
-            continuation_of: step.continuation_of,
-        })
-        .collect();
-    for site in description["sites"].as_array().into_iter().flatten() {
-        let (Some(effect), Some(step)) = (
-            site["effect"].as_str(),
-            site["group"]
-                .as_u64()
-                .and_then(|group| steps.get_mut(group as usize)),
-        ) else {
-            continue;
-        };
-        // A step's own call, over the engine's that a form put around it (the
-        // delay between a retried call's attempts).
-        let own = |effect: &str| !effect.starts_with("runtara.core/");
-        if step
-            .effect
-            .as_deref()
-            .is_none_or(|had| !own(had) && own(effect))
-        {
-            step.effect = Some(effect.to_string());
-        }
-    }
-    Some(steps)
+    Some(
+        steps
+            .into_iter()
+            .map(|step| LispModuleStep {
+                step_id: step.step_id,
+                kind: step.kind,
+                name: step.name,
+                path: step.path,
+                effect: step.effect,
+                parent: step.parent,
+                named: step.named,
+                continuation_of: step.continuation_of,
+                result_used: step.result_used,
+                caught: step.caught,
+            })
+            .collect(),
+    )
 }
 
-/// The effect sites a description names, each with the step it is in.
-fn sites_of_description(description: &Value) -> Vec<LispModuleSite> {
-    description["sites"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|site| LispModuleSite {
-            effect: site["effect"].as_str().unwrap_or_default().to_string(),
-            step: site["group"].as_u64().map(|group| group as u32),
-        })
-        .collect()
+/// The effect sites a description names, each with the step it is in and
+/// its place among that step's sites.
+fn sites_of_description(description: &Value) -> Option<Vec<LispModuleSite>> {
+    let keyed = runtara_component_host::lisp_module::ModuleDescription::keyed(description).ok()?;
+    Some(
+        keyed
+            .sites
+            .into_iter()
+            .map(|site| LispModuleSite {
+                effect: site.effect,
+                step: site.step,
+                ordinal: Some(site.ordinal),
+            })
+            .collect(),
+    )
 }
 
 /// What an image keeps of the module in `artifact`: its steps and its effect
@@ -190,7 +197,7 @@ fn sites_of_description(description: &Value) -> Vec<LispModuleSite> {
 pub(crate) fn image_record(artifact: &[u8]) -> Option<Value> {
     let description = runtara_component_host::workflow_manifest::lisp_description(artifact)?;
     let steps = steps_of_description(&description)?;
-    let sites = sites_of_description(&description);
+    let sites = sites_of_description(&description)?;
     Some(serde_json::json!({ "steps": steps, "sites": sites }))
 }
 
@@ -330,13 +337,13 @@ pub(crate) const RETRY_REFUSED: &str = "This run's workflow was compiled \
 pub(crate) fn viewed_steps() -> Vec<LispModuleStep> {
     steps_of_description(&serde_json::json!({
         "steps": [
+            {"stepId": "call-1", "kind": "Log", "name": null, "path": []},
             {"stepId": "call-2", "kind": "Log", "name": null, "path": []},
-            {"stepId": "call-3", "kind": "Log", "name": null, "path": []},
             {"stepId": "rows", "kind": "Each", "name": "Every row", "path": [], "named": true},
-            {"stepId": "while-4", "kind": "Loop", "name": null, "path": [2], "parent": 2},
+            {"stepId": "while-3", "kind": "Loop", "name": null, "path": [2], "parent": 2},
             {"stepId": "note", "kind": "SetState", "name": null, "path": [2, 3], "parent": 3,
              "named": true},
-            {"stepId": "call-6", "kind": "Log", "name": null, "path": []},
+            {"stepId": "call-4", "kind": "Log", "name": null, "path": []},
             {"stepId": "last", "kind": "Journal", "name": null, "path": [], "named": true},
         ],
         "sites": [],
@@ -352,18 +359,23 @@ mod tests {
     fn description() -> Value {
         json!({
             "steps": [
-                {"stepId": "rows", "kind": "Each", "name": "Every row", "path": [], "named": true},
+                {"stepId": "rows", "kind": "Each", "name": "Every row", "path": [], "named": true,
+                 "effect": null, "resultUsed": true, "caught": false},
                 {"stepId": "order", "kind": "Agent", "name": null, "path": [0], "parent": 0,
-                 "named": true},
-                {"stepId": "while-2", "kind": "Loop", "name": null, "path": [0], "parent": 0},
-                {"stepId": "call-3", "kind": "Log", "name": null, "path": [0, 2], "parent": 2},
-                {"stepId": "a", "kind": "Journal", "name": null, "path": [null], "named": true},
+                 "named": true, "effect": "shopify/get-order", "resultUsed": true,
+                 "caught": false},
+                {"stepId": "while-2", "kind": "Loop", "name": null, "path": [0], "parent": 0,
+                 "effect": null, "resultUsed": false, "caught": false},
+                {"stepId": "call-3", "kind": "Log", "name": null, "path": [0, 2], "parent": 2,
+                 "effect": "runtara.core/log", "resultUsed": false, "caught": true},
+                {"stepId": "a", "kind": "Journal", "name": null, "path": [null], "named": true,
+                 "effect": "runtara.core/now", "resultUsed": true, "caught": false},
             ],
             "sites": [
-                {"effect": "shopify/get-order", "group": 1, "required": []},
-                {"effect": "runtara.core/delay", "group": 1, "required": []},
-                {"effect": "runtara.core/log", "group": 3, "required": []},
-                {"effect": "runtara.core/now", "group": 4, "required": []},
+                {"effect": "shopify/get-order", "group": 1, "ordinal": 0, "required": []},
+                {"effect": "runtara.core/delay", "group": 1, "ordinal": 1, "required": []},
+                {"effect": "runtara.core/log", "group": 3, "ordinal": 0, "required": []},
+                {"effect": "runtara.core/now", "group": 4, "ordinal": 0, "required": []},
             ],
         })
     }
@@ -371,12 +383,15 @@ mod tests {
     #[test]
     fn a_description_s_steps_are_listed_with_the_loops_each_is_inside() {
         let steps = steps_of_description(&description()).unwrap();
-        // A retried call's step calls the agent, not the delay between attempts.
+        // The step's effect is the compiler's word: a retried call's step
+        // calls the agent, not the delay between attempts.
         assert_eq!(steps[1].effect.as_deref(), Some("shopify/get-order"));
         assert_eq!(steps[3].effect.as_deref(), Some("runtara.core/log"));
         assert_eq!(steps[0].effect, None);
         assert!(steps[1].named);
         assert!(!steps[2].named);
+        assert!(steps[1].result_used && !steps[2].result_used);
+        assert!(steps[3].caught && !steps[1].caught);
 
         let ordered = ordered_module_steps(&steps);
         let row = |at: usize| {
@@ -447,12 +462,15 @@ mod tests {
     fn a_child_run_in_place_is_a_workflow_step() {
         let steps = steps_of_description(&json!({
             "steps": [
-                {"stepId": "first", "kind": "workflow.pricing/run", "name": null, "path": []},
-                {"stepId": "first-page", "kind": "Agent", "name": null, "path": [], "parent": 0},
-                {"stepId": "answer", "kind": "WaitForSignal", "name": null, "path": []},
+                {"stepId": "first", "kind": "workflow.pricing/run", "name": null, "path": [],
+                 "effect": "workflow.pricing/run"},
+                {"stepId": "first-page", "kind": "Agent", "name": null, "path": [], "parent": 0,
+                 "effect": "http/http-request"},
+                {"stepId": "answer", "kind": "WaitForSignal", "name": null, "path": [],
+                 "effect": "runtara.core/wait-for-signal"},
             ],
             "sites": [
-                {"effect": "http/http-request", "group": 1, "required": []},
+                {"effect": "http/http-request", "group": 1, "ordinal": 0, "required": []},
             ],
         }))
         .unwrap();
@@ -512,7 +530,7 @@ mod tests {
         });
         let record = ModuleRecord {
             steps: steps_of_description(&description).unwrap(),
-            sites: Some(sites_of_description(&description)),
+            sites: sites_of_description(&description),
         };
         assert_eq!(record.steps[3].parent, Some(2));
         let cleared = |from_step: i32| -> (i32, Vec<String>) {
@@ -634,10 +652,22 @@ mod tests {
         assert_eq!(record["steps"][1]["effect"], "shopify/get-order");
         // And its effect sites, each with the step it is in: what a retry
         // from a step names the run's records by.
+        // Its record is numbered by its place among its step's sites.
         assert_eq!(
             record["sites"][2],
-            json!({"effect": "runtara.core/log", "step": 3})
+            json!({"effect": "runtara.core/log", "step": 3, "ordinal": 0})
         );
+        assert_eq!(record["sites"][1]["ordinal"], 1);
+        assert_eq!(record["steps"][2]["resultUsed"], false);
+        assert_eq!(record["steps"][3]["caught"], true);
+        // An image recorded before steps said so reads what authorizes
+        // nothing: the value used, the error caught.
+        let older: LispModuleStep =
+            serde_json::from_value(json!({"stepId": "a", "kind": "Journal"})).unwrap();
+        assert!(older.result_used && older.caught);
+        let older: LispModuleSite =
+            serde_json::from_value(json!({"effect": "runtara.core/now"})).unwrap();
+        assert_eq!(older.ordinal, None);
         let kept = record_of_image(&image(json!({"workflow": {IMAGE_RECORD: record}}))).unwrap();
         assert_eq!(kept.sites.as_ref().map(Vec::len), Some(4));
         assert_eq!(record_of_image(&compiled_to_a_module).unwrap().sites, None);

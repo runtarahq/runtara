@@ -152,8 +152,31 @@ mod module {
         });
     }
 
+    /// The run cannot go on, for `reason`: as [`fault`], for a reason that
+    /// is no refusal of the run's services.
+    fn fault_for(reason: String) {
+        FAULT.with(|fault| {
+            fault.borrow_mut().get_or_insert(reason);
+        });
+    }
+
     fn faulted() -> Option<String> {
         FAULT.with(|fault| fault.borrow().clone())
+    }
+
+    /// What a faulted run stops with: an abort, which no `try` catches and
+    /// no parallel form waits out. The run's outcome is the fault's
+    /// (`execute_workflow`), whatever the abort says.
+    fn fault_abort() -> Option<Vec<u8>> {
+        faulted().map(|reason| {
+            error_value(
+                "HOST_ERROR",
+                format!("the run cannot go on: {reason}"),
+                "transient",
+            )
+            .to_string()
+            .into_bytes()
+        })
     }
 
     /// Write a checkpoint. A pause or a cancel waiting for the run is seen
@@ -182,8 +205,11 @@ mod module {
             })
         }
 
-        fn site_group(&self, site: u32) -> Option<Option<u32>> {
-            self.0.sites.get(site as usize).map(|site| site.group)
+        fn site(&self, site: u32) -> Option<keys::Site> {
+            self.0.sites.get(site as usize).map(|site| keys::Site {
+                group: site.group,
+                ordinal: site.ordinal,
+            })
         }
     }
 
@@ -285,12 +311,11 @@ mod module {
     const PENDING_NANOS: u64 = 250_000_000;
 
     /// The time of an event, in the host clock's milliseconds: the host's
-    /// clock read once for the launch, and the guest's monotonic clock since.
-    /// A dry run reads the host's (virtual) clock for each.
+    /// clock read once, and the guest's monotonic clock since. A sleep the
+    /// host may answer without the monotonic clock moving (a dry run's,
+    /// which moves its own clock instead) clears what is counted from, so
+    /// the next event reads the host's clock again ([`sleep`]).
     fn event_time() -> Result<u64, String> {
-        if DRY_RUN.get() {
-            return now();
-        }
         let mono = monotonic_clock::now();
         let (host, at) = match CLOCK_BASE.get() {
             Some(base) => base,
@@ -315,20 +340,15 @@ mod module {
     }
 
     /// Record an event of the run. Events are sent together: when enough
-    /// wait, when the oldest has waited long enough, before the run waits on
-    /// a call, and before its outcome. A dry run's host follows the run by
-    /// them, so a dry run sends each at once.
+    /// wait, when the oldest has waited long enough, before the run sleeps,
+    /// waits on a call or registers a wait, before a dry run's host answers
+    /// a call, and before the run's outcome. A host that follows the run by
+    /// its events has every one sent before it is asked about the step.
     fn event(kind: &str, payload: &Value) -> Result<(), String> {
         let event = events::Event {
             kind: kind.to_string(),
             payload: payload.to_string().into_bytes(),
         };
-        if DRY_RUN.get() {
-            return events::append(&[event]).map_err(|error| {
-                fault("an event could not be recorded", &error);
-                error.message
-            });
-        }
         let mono = monotonic_clock::now();
         let due = PENDING.with(|pending| {
             let mut pending = pending.borrow_mut();
@@ -465,8 +485,17 @@ mod module {
             .is_some_and(|group| NOT_DURABLE.with(|steps| steps.borrow().contains(&group)))
     }
 
+    // A run that faulted is stopped at the next call of the plug, with an
+    // abort: no `try` around the call runs its handler and no parallel form
+    // starts more calls. A record the durable plug cannot read as this
+    // program's (another format, another step's) aborts the run too; a
+    // step a record says was skipped is `nil`, and reported as neither
+    // started nor ended.
     impl Hook for Steps {
         fn before_effect(&mut self, site: Place<'_>, expiry: Option<i64>, args: &[u8]) -> Before {
+            if let Some(abort) = fault_abort() {
+                return Before::Abort(abort);
+            }
             // A call may say it is not durable, as the way in use lets one:
             // its outcome is not recorded, nor that of its step, and a
             // relaunch makes the call again. A call that acts on another run
@@ -487,6 +516,11 @@ mod module {
         }
 
         fn after_effect(&mut self, site: Place<'_>, settled: Settled<'_>) -> After {
+            // A call the run's host refused (a dry run's call with no mock)
+            // faulted the run: its answer is not the call's outcome.
+            if let Some(abort) = fault_abort() {
+                return After::Abort(abort);
+            }
             if not_durable(site.id) {
                 // Nothing is recorded, and the operation the call was made
                 // in is kept: it is what answers the call when a relaunch
@@ -539,6 +573,9 @@ mod module {
         }
 
         fn group_enter(&mut self, group: Place<'_>) -> GroupEnter {
+            if let Some(abort) = fault_abort() {
+                return GroupEnter::Abort(abort);
+            }
             let entered = self.durable.group_enter(group);
             // A step whose recorded outcome is used is not reported again.
             if matches!(entered, GroupEnter::Run) {
@@ -1183,6 +1220,16 @@ mod module {
     /// one suspends the run until it is due.
     const IN_LAUNCH_DELAY_MS: u64 = 1_000;
 
+    /// Wait `ms` inside the launch, what the run reported so far sent first.
+    /// The host may move its clock further than the guest's monotonic clock
+    /// moved (a dry run moves a virtual clock and returns at once), so the
+    /// next event's time is counted from the host's clock read anew.
+    fn sleep(ms: u64) {
+        flush_events();
+        time::sleep(ms);
+        CLOCK_BASE.set(None);
+    }
+
     fn clock() -> Result<u64, Stop> {
         now().map_err(|reason| host_failure("the clock could not be read", reason))
     }
@@ -1205,8 +1252,7 @@ mod module {
         // the way in use has it: the host reports the run waiting in
         // process, and nothing of the delay is kept.
         if !settings(|settings| settings.durable) {
-            flush_events();
-            time::sleep(ms);
+            sleep(ms);
             return Ok(Value::Null);
         }
         let now = clock()?;
@@ -1232,8 +1278,7 @@ mod module {
             return Ok(Value::Null);
         }
         if left < IN_LAUNCH_DELAY_MS {
-            flush_events();
-            time::sleep(left);
+            sleep(left);
             return Ok(Value::Null);
         }
         Err(Stop::NotYet(vec![wake_at(due)]))
@@ -1313,6 +1358,8 @@ mod module {
                 "on_timeout": "fail",
                 "timeout_ms": call.input["timeout-ms"],
             });
+            // A wait begins here: its host knows the run's steps up to it.
+            flush_events();
             inputs::register(descriptor.to_string().as_bytes(), deadline)
                 .map_err(|refused| error("WAIT_REFUSED", refusal(&refused), "permanent"))?;
         }
@@ -1395,6 +1442,8 @@ mod module {
             "mode": call.options["mode"].as_str().unwrap_or("all"),
             "deadlineMs": deadline,
         });
+        // A wait begins here: its host knows the run's steps up to it.
+        flush_events();
         let read = waits::register(&key, request.to_string().as_bytes());
         // A wait the host refuses fails the step with the host's reason in
         // its code, as a refused wait has always been named: `INSTANCE_WAIT_NOT_FOUND`
@@ -1921,10 +1970,16 @@ mod module {
     /// `capability`: the mock's output, or the agent's error. `None` where
     /// the call is to be made for real: the run is no dry run, or the host
     /// says to.
+    ///
+    /// This is the one place a dry run differs in the guest: every other
+    /// effect is answered by the dry run's host through `runtara:api` as a
+    /// run's host answers it.
     fn dry_run_answer(call: &Call, agent: &str, capability: &str) -> Option<Answer> {
         if !DRY_RUN.get() {
             return None;
         }
+        // The host traces the call after what the run reported before it.
+        flush_events();
         let mut request = json!({
             "agentId": agent,
             "capabilityId": capability,
@@ -1947,7 +2002,8 @@ mod module {
             Ok(answer) => answer,
             Err(refused) => {
                 // The dry run cannot answer the call (no mock, a bad one):
-                // it ends here, as its host recorded.
+                // it ends here, as its host recorded, and no `try` in the
+                // workflow catches it (the plug aborts the run).
                 fault("the dry run refused an agent call", &refused);
                 return Some(Err(host_failure(
                     "the dry run refused the call",
@@ -1955,11 +2011,16 @@ mod module {
                 )));
             }
         };
+        // An answer this module does not know ends the run as a refusal
+        // does: it is never taken for "call it for real", nor for an error
+        // the workflow could catch.
+        let unknown = |what: &str, reason: String| {
+            fault_for(format!("{what}: {reason}"));
+            Some(Err(host_failure(what, reason)))
+        };
         let mut answer: Value = match serde_json::from_slice(&answer) {
             Ok(answer) => answer,
-            Err(reason) => {
-                return Some(Err(host_failure("the dry-run answer is not JSON", reason)));
-            }
+            Err(reason) => return unknown("the dry-run answer is not JSON", reason.to_string()),
         };
         if let Some(output) = answer.get_mut("output") {
             return Some(Ok(output.take()));
@@ -1974,10 +2035,10 @@ mod module {
         if answer["real"] == true {
             return None;
         }
-        Some(Err(host_failure(
-            "the dry-run answer is malformed",
+        unknown(
+            "the dry-run answer is not one this run knows",
             answer.to_string(),
-        )))
+        )
     }
 
     /// Start `(<agent>/<capability> {..inputs} {:connection .. :timeout-ms ..})`:
@@ -2630,6 +2691,8 @@ mod module {
                 return Err(timed_out());
             }
             let request = json!({"instanceIds": [task], "mode": "all", "deadlineMs": due});
+            // A wait begins here: its host knows the run's steps up to it.
+            flush_events();
             let wait = waits::register(&key, request.to_string().as_bytes())
                 .map(|wait| outcome_json(&wait))
                 .map_err(|refused| child_unavailable(call, "could not be waited for", &refused))?;
@@ -2769,6 +2832,28 @@ mod module {
         }))
     }
 
+    /// The error an abort ends the run with: permanent and not to be
+    /// retried, whatever it says (the durable plug's name no category).
+    fn aborted(abort: Value) -> Value {
+        let mut error = match abort {
+            Value::Object(error) => error,
+            other => {
+                let mut error = serde_json::Map::new();
+                error.insert("message".into(), other);
+                error
+            }
+        };
+        error
+            .entry("code")
+            .or_insert_with(|| json!("WORKFLOW_ABORTED"));
+        error
+            .entry("message")
+            .or_insert_with(|| json!("the run was aborted"));
+        error.insert("category".into(), json!("permanent"));
+        error.insert("retryable".into(), json!(false));
+        Value::Object(error)
+    }
+
     struct Entry;
 
     fn execute_workflow(input: &[u8], info: &run::RunInfo) -> Outcome {
@@ -2804,7 +2889,7 @@ mod module {
             0 => Outcome::Failed(error_info(&outcome_json(&text))),
             // Suspended: the run is launched again when any of these
             // comes about. What it has done is in its checkpoints.
-            _ => match wakes_of(&outcome_json(&text)) {
+            2 => match wakes_of(&outcome_json(&text)) {
                 wakes if wakes.is_empty() => Outcome::Failed(error_info(&error_value(
                     "WORKFLOW_SUSPENSION_INVALID",
                     "the workflow suspended and named nothing that would wake it",
@@ -2812,6 +2897,14 @@ mod module {
                 ))),
                 wakes => Outcome::Suspended(wakes),
             },
+            // Aborted by the plug: the run's records are not this program's
+            // to read. Launched again, it would abort again.
+            3 => Outcome::Failed(error_info(&aborted(outcome_json(&text)))),
+            other => Outcome::Failed(error_info(&error_value(
+                "WORKFLOW_STATUS_INVALID",
+                format!("the workflow ended with the status {other}"),
+                "permanent",
+            ))),
         }
     }
 
@@ -2843,4 +2936,39 @@ mod module {
     }
 
     crate::bindings::export!(Entry with_types_in crate::bindings);
+}
+
+#[cfg(test)]
+mod tests {
+    /// A dry run differs from a run in the guest in one place: the answer
+    /// its host gives an agent's call. Every other effect is answered by the
+    /// dry run's host as any run's host answers it, so nothing else reads
+    /// whether the run is a dry run.
+    #[test]
+    fn only_an_agent_call_asks_whether_the_run_is_a_dry_run() {
+        let source = include_str!("lib.rs");
+        let body = |name: &str| {
+            let start = source
+                .find(&format!("fn {name}("))
+                .unwrap_or_else(|| panic!("no `{name}`"));
+            let end = source[start..]
+                .find("\n    }\n")
+                .map(|end| start + end)
+                .unwrap_or_else(|| panic!("no end of `{name}`"));
+            start..end
+        };
+        let reads: Vec<usize> = source
+            // Spelled apart, so that this test is not one of the reads.
+            .match_indices(concat!("DRY_RUN", ".get()"))
+            .map(|(at, _)| at)
+            .collect();
+        let answer = body("dry_run_answer");
+        assert_eq!(reads.len(), 1, "DRY_RUN is read at {reads:?}");
+        assert!(
+            answer.contains(&reads[0]),
+            "DRY_RUN is read outside dry_run_answer"
+        );
+        // And it is set once, from what the run says of itself.
+        assert_eq!(source.matches(concat!("DRY_RUN", ".set(")).count(), 1);
+    }
 }

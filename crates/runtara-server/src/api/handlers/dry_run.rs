@@ -181,24 +181,37 @@ pub async fn dry_run_handler(
         engine.clone(),
         agent_catalog,
     );
-    match resolve_source(
-        &service,
-        &tenant_id,
-        request.workflow_id.as_deref(),
-        request.version,
-        request.source.take(),
-    )
-    .await
-    {
-        Ok(source) => request.source = Some(source),
-        Err(refusal) => return refusal,
-    }
+    // Source given inline is dry-run as given, and names no saved version. A
+    // saved version is named, and not handed over as source: the engine reads
+    // it, and runs the artifact it compiled for it where it has one.
+    let source = match (request.source.take(), request.workflow_id.clone()) {
+        (Some(source), _) => {
+            request.workflow_id = None;
+            request.version = None;
+            request.source = Some(source.clone());
+            source
+        }
+        (None, Some(workflow_id)) => {
+            match service
+                .read_lisp_source(&tenant_id, &workflow_id, request.version)
+                .await
+            {
+                Ok(stored) => {
+                    // The version as it is now: "latest" does not move under the run.
+                    request.version = Some(stored.version);
+                    stored.source
+                }
+                Err(refused) => return map_service_error_to_response(refused),
+            }
+        }
+        (None, None) => match resolve_source(&service, &tenant_id, None, None, None).await {
+            Ok(source) => source,
+            Err(refusal) => return refusal,
+        },
+    };
     // A source the save would refuse is refused here too (one that does not parse is
     // reported by the dry run itself).
-    if let Some(Ok(wf)) = request
-        .source
-        .as_deref()
-        .map(runtara_dsl::lisp_steps::parse_workflow)
+    if let Ok(wf) = runtara_dsl::lisp_steps::parse_workflow(&source)
         && let Err(refused) = crate::api::services::workflows::validate_lisp_execution_timeout(&wf)
     {
         return map_service_error_to_response(refused);

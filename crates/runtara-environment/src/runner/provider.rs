@@ -1209,9 +1209,11 @@ async fn place_test(
 
 /// Places a dry run with `provider`: a test launch whose runtime is a
 /// [`runtara_component_host::dry_run::DryRunHost`], placed again after each
-/// park until it completes or fails. Its guest is told the run's seed
-/// (`spec.dry_run`), which links `runtara:dry-run/mocks` and seeds its
-/// randomness; the mocks stay here, answering over the workflow API.
+/// park until it completes or fails. Its guest is the artifact a run runs,
+/// told it is a dry run (`dryRun` in `GET /v1/run`): it asks this host for
+/// each agent call's answer (`POST /v1/dry-run/answer`), and its signals,
+/// waits and clock are this host's like any run's. The mocks stay here,
+/// answering over the workflow API; randomness is real.
 #[allow(clippy::too_many_arguments)]
 async fn place_dry_run(
     provider: Arc<dyn Provider>,

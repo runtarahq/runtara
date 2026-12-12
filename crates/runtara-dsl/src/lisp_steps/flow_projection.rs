@@ -2678,7 +2678,7 @@ mod tests {
             [
                 ("start".to_string(), None),
                 ("try-1".to_string(), None),
-                ("call-2".to_string(), Some("call-2".to_string())),
+                ("call-1".to_string(), Some("call-1".to_string())),
                 ("report".to_string(), Some("report".to_string())),
                 ("finish".to_string(), None),
             ]

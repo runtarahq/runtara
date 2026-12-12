@@ -64,7 +64,8 @@ pub struct DryRunPlan {
     pub variables: Value,
     pub effects: Vec<Effect>,
     /// Mock key → example answer, to edit and pass to `dry_run`. Journal
-    /// effects are answered by `clock` and `seed` instead.
+    /// effects are answered by the run itself: the dry run's virtual clock
+    /// (from `clock`), and real randomness.
     pub mocks: Map<String, Value>,
 }
 

@@ -675,9 +675,11 @@ pub trait Engine: Send + Sync {
         request: ReplEvalRequest,
     ) -> Result<ReplEvalResponse, ReplEvalError>;
 
-    /// Dry-runs a workflow source: compiled as deploy would, every agent call
-    /// answered by `request.mocks`, no durable state, nothing leaving the
-    /// sandbox but capabilities run for real.
+    /// Dry-runs a workflow: `request.source` compiled as deploy would, or,
+    /// with no source, the saved version `request.workflow_id` names, from
+    /// the artifact the engine compiled and approved for it where it has one.
+    /// Every agent call is answered by `request.mocks`, no durable state,
+    /// nothing leaving the sandbox but capabilities run for real.
     async fn dry_run(
         &self,
         tenant_id: &str,
@@ -2130,8 +2132,15 @@ impl Engine for LocalEngine {
         let catalog =
             crate::workflow_agents::catalog_with_workflow_agents(&base_catalog, tenant_id);
         let tenant_connections = self.tenant_connections(tenant_id).await.unwrap_or_default();
-        crate::dry_run_placed::dry_run(tenant_id, request, &self.pool, catalog, &tenant_connections)
-            .await
+        crate::dry_run_placed::dry_run(
+            tenant_id,
+            request,
+            &self.pool,
+            self.runtime.as_deref(),
+            catalog,
+            &tenant_connections,
+        )
+        .await
     }
 
     async fn serve(
