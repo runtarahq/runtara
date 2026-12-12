@@ -1043,3 +1043,37 @@ fn a_recorded_llama_cpp_tool_call_has_no_text() {
     assert_eq!(calls[0].1, "order_status");
     assert_eq!(calls[0].2, json!({"order": "4711"}));
 }
+
+/// Gemini 3 signs what it says: a tool call keeps its own id and its
+/// signature, which goes back with it on the next turn.
+#[test]
+fn a_recorded_gemini_tool_call_keeps_its_id_and_signature() {
+    let response = Gemini
+        .parse(recorded("gemini/gemini-3.6-flash-tools.json"))
+        .unwrap();
+    let call = response
+        .choice
+        .iter()
+        .find_map(|item| match item {
+            AssistantContent::ToolCall(call) => Some(call.clone()),
+            AssistantContent::Text(_) => None,
+        })
+        .expect("a call");
+    assert_eq!(call.id, "call_1987170969805366036");
+    assert_eq!(call.function.name, "order_status");
+    assert_eq!(call.function.arguments, json!({"order": "4711"}));
+    assert!(
+        call.signature
+            .as_deref()
+            .is_some_and(|s| s.ends_with("...trimmed"))
+    );
+}
+
+#[test]
+fn a_recorded_gemini_signed_answer_is_its_text() {
+    let response = Gemini
+        .parse(recorded("gemini/gemini-3.6-flash-text.json"))
+        .unwrap();
+    assert_eq!(text_of(&response), "Warsaw");
+    assert!(calls_of(&response).is_empty());
+}

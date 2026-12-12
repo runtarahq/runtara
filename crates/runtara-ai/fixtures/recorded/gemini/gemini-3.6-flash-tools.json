@@ -1,0 +1,38 @@
+{
+  "candidates": [
+    {
+      "content": {
+        "parts": [
+          {
+            "functionCall": {
+              "name": "order_status",
+              "args": {
+                "order": "4711"
+              },
+              "id": "call_1987170969805366036"
+            },
+            "thoughtSignature": "Er0DCroDAVjVB3sQS5CmhIrOq9mCv5jtw54ZuZ5l...trimmed"
+          }
+        ],
+        "role": "model"
+      },
+      "finishReason": "STOP",
+      "index": 0,
+      "finishMessage": "Model generated function call(s)."
+    }
+  ],
+  "usageMetadata": {
+    "promptTokenCount": 54,
+    "candidatesTokenCount": 19,
+    "totalTokenCount": 151,
+    "promptTokensDetails": [
+      {
+        "modality": "TEXT",
+        "tokenCount": 54
+      }
+    ],
+    "thoughtsTokenCount": 78,
+    "serviceTier": "standard"
+  },
+  "modelVersion": "gemini-3.6-flash"
+}

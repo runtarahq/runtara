@@ -41,8 +41,10 @@ providers' hosts. Exits 1 if any case fails.
 import base64
 import json
 import os
+import re
 import struct
 import sys
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -126,11 +128,18 @@ def delete_connection(connection_id):
 
 def capability(connection_id, capability_id, input):
     """(output, None) or (None, (code, message))."""
-    status, answer = call(
-        "POST",
-        f"/agents/ai-tools/capabilities/{capability_id}/test",
-        {"input": input, "connectionId": connection_id},
-    )
+    for _ in range(10):
+        status, answer = call(
+            "POST",
+            f"/agents/ai-tools/capabilities/{capability_id}/test",
+            {"input": input, "connectionId": connection_id},
+        )
+        # The test endpoint's own limit (not the provider's): it says how
+        # long to wait.
+        if status != 429 or not isinstance(answer, dict):
+            break
+        wait = re.search(r"Wait ([0-9.]+)s", answer.get("message") or "")
+        time.sleep(float(wait.group(1)) + 0.1 if wait else 1.0)
     if not isinstance(answer, dict):
         return None, ("HTTP", f"{status}: {answer}")
     if answer.get("success") is False or answer.get("error"):
