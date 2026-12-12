@@ -1,0 +1,43 @@
+{
+  "id": "cc89181ab2544198bdb9234031f1def0",
+  "created": 1797074081,
+  "model": "mistral-large-latest",
+  "usage": {
+    "prompt_tokens": 70,
+    "total_tokens": 216,
+    "completion_tokens": 146,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    },
+    "completion_tokens_details": {
+      "reasoning_tokens": 124
+    },
+    "service_tier": "standard"
+  },
+  "object": "chat.completion",
+  "choices": [
+    {
+      "index": 0,
+      "finish_reason": "stop",
+      "message": {
+        "role": "assistant",
+        "tool_calls": null,
+        "content": [
+          {
+            "type": "thinking",
+            "thinking": [
+              {
+                "type": "text",
+                "text": "The user is asking for the capital of Poland. I need to provide the answer in th [trimmed]"
+              }
+            ]
+          },
+          {
+            "type": "text",
+            "text": "{\n  \"city\": \"Warsaw\",\n  \"country\": \"Poland\"\n}"
+          }
+        ]
+      }
+    }
+  ]
+}

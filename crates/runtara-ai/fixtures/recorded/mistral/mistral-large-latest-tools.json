@@ -1,0 +1,49 @@
+{
+  "id": "099e8ee147a44b17b3aeaa7b9862b73a",
+  "created": 1797074080,
+  "model": "mistral-large-latest",
+  "usage": {
+    "prompt_tokens": 95,
+    "total_tokens": 150,
+    "completion_tokens": 55,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    },
+    "completion_tokens_details": {
+      "reasoning_tokens": 41
+    },
+    "service_tier": "standard"
+  },
+  "object": "chat.completion",
+  "choices": [
+    {
+      "index": 0,
+      "finish_reason": "tool_calls",
+      "message": {
+        "role": "assistant",
+        "tool_calls": [
+          {
+            "id": "erK4gSQRC",
+            "type": "function",
+            "function": {
+              "name": "order_status",
+              "arguments": "{\"order\": \"4711\"}"
+            },
+            "index": 0
+          }
+        ],
+        "content": [
+          {
+            "type": "thinking",
+            "thinking": [
+              {
+                "type": "text",
+                "text": "The user is asking about the status of order 4711. I have access to an order_sta [trimmed]"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

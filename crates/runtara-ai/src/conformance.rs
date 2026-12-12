@@ -917,3 +917,63 @@ fn a_connection_with_no_default_model_asks_for_one() {
         Some(crate::defaults::DEFAULT_MISTRAL_MODEL)
     );
 }
+
+// ----------------------------------------------------------------------------
+// Answers recorded from the real APIs
+// ----------------------------------------------------------------------------
+//
+// What the cases above build from each provider's documentation, these take
+// from its real answers (`fixtures/recorded/<provider>/`, the reasoning text
+// trimmed): shapes the documentation does not stress. `e2e/test_ai_providers_live.py`
+// is where new ones are found.
+
+fn recorded(path: &str) -> Value {
+    let file = format!("{}/fixtures/recorded/{path}", env!("CARGO_MANIFEST_DIR"));
+    serde_json::from_str(&std::fs::read_to_string(&file).expect(&file)).expect(&file)
+}
+
+/// A reasoning model's answer is its reasoning, then its text: the text
+/// alone is the answer.
+#[test]
+fn a_recorded_reasoning_answer_is_its_text_alone() {
+    let response = OpenAi::MISTRAL
+        .parse(recorded("mistral/mistral-large-latest-structured.json"))
+        .unwrap();
+    let text = text_of(&response);
+    assert!(
+        !text.contains("trimmed"),
+        "reasoning is not the answer: {text}"
+    );
+    let answer: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(answer["city"], "Warsaw");
+    assert!(calls_of(&response).is_empty());
+    assert_eq!(response.usage.unwrap().total_tokens, 216);
+}
+
+/// A reasoning model asking for a tool says nothing else: its content is
+/// reasoning only.
+#[test]
+fn a_recorded_tool_call_after_reasoning_is_the_call_alone() {
+    let response = OpenAi::MISTRAL
+        .parse(recorded("mistral/mistral-large-latest-tools.json"))
+        .unwrap();
+    assert_eq!(text_of(&response), "");
+    let calls = calls_of(&response);
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(calls[0].0, "erK4gSQRC");
+    assert_eq!(calls[0].1, "order_status");
+    assert_eq!(calls[0].2, json!({"order": "4711"}));
+}
+
+/// An unknown model is refused with the provider's own words.
+#[test]
+fn a_recorded_unknown_model_is_refused_with_its_reason() {
+    let body = recorded("mistral/mistral-large-latest-badmodel.json").to_string();
+    match OpenAi::MISTRAL.finish(400, &[], &body) {
+        Err(CompletionError::Rejected { status, message }) => {
+            assert_eq!(status, 400);
+            assert!(message.contains("Invalid model"), "{message}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
