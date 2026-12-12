@@ -977,3 +977,42 @@ fn a_recorded_unknown_model_is_refused_with_its_reason() {
         other => panic!("{other:?}"),
     }
 }
+
+/// A tool call may come with a sentence before it: both are the answer,
+/// in order.
+#[test]
+fn a_recorded_anthropic_tool_call_keeps_what_it_says_first() {
+    let answer = recorded("anthropic/claude-sonnet-4-6-tools.json");
+    let said = answer["content"][0]["text"].as_str().unwrap().to_string();
+    let id = answer["content"][1]["id"].as_str().unwrap().to_string();
+    let response = Anthropic.parse(answer).unwrap();
+    assert_eq!(text_of(&response), said);
+    let calls = calls_of(&response);
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(calls[0].0, id);
+    assert_eq!(calls[0].1, "order_status");
+    assert_eq!(calls[0].2, json!({"order": "4711"}));
+}
+
+/// A structured answer is the forced tool's input, read as the JSON text.
+#[test]
+fn a_recorded_anthropic_structured_answer_is_its_json() {
+    let response = Anthropic
+        .parse(recorded("anthropic/claude-sonnet-4-6-structured.json"))
+        .unwrap();
+    let answer: Value = serde_json::from_str(&text_of(&response)).unwrap();
+    assert_eq!(answer["city"], "Warsaw");
+    assert!(calls_of(&response).is_empty());
+}
+
+#[test]
+fn a_recorded_anthropic_unknown_model_is_refused_with_its_reason() {
+    let body = recorded("anthropic/claude-sonnet-4-6-badmodel.json").to_string();
+    match Anthropic.finish(404, &[], &body) {
+        Err(CompletionError::Rejected { status, message }) => {
+            assert_eq!(status, 404);
+            assert!(message.contains("no-such-model-x"), "{message}");
+        }
+        other => panic!("{other:?}"),
+    }
+}

@@ -1,0 +1,8 @@
+{
+  "type": "error",
+  "error": {
+    "type": "not_found_error",
+    "message": "model: no-such-model-x"
+  },
+  "request_id": "req_011ChwkxpJQMp3Vca6xhcBwr"
+}
