@@ -64,7 +64,9 @@ def credentials(variable):
     path = os.environ.get(variable)
     if not path:
         return None
-    text = open(os.path.expanduser(path)).read().strip()
+    cred_path = os.path.expanduser(path)
+    with open(cred_path) as file:
+        text = file.read().strip()
     try:
         value = json.loads(text)
     except ValueError:
