@@ -235,6 +235,22 @@ browser's validator.
   they were written for Stability's retired models, and every call failed
   with "The provided model identifier is invalid". Nova Canvas, Bedrock's
   image model now, takes a request of its own and is not yet served.
+- **Current models as defaults.** OpenAI's default is `gpt-5.5` (and
+  `gpt-5.4-mini` for structured output), Anthropic's `claude-sonnet-5-5`;
+  they were `gpt-4o`, `gpt-4o-mini` and `claude-sonnet-4-6`. The
+  recommended models follow (OpenAI `gpt-5.5`, `gpt-5.4`, `gpt-5.4-mini`;
+  Anthropic `claude-sonnet-5-5`, `claude-haiku-5-5`; Bedrock adds Nova 2
+  Lite). Gemini's and Mistral's are unchanged.
+- **What a call asks of a model is sent as asked.** OpenAI's reasoning
+  models were told apart by name (`o1`, `o3`, `o4`), so GPT-5 calls failed:
+  a token limit goes in `max_completion_tokens` on an OpenAI connection,
+  which every OpenAI model takes. `chat-turn`, `chat-completion` and
+  `summarize-memory` no longer send a temperature of their own (0.7, 0.3),
+  which reasoning models refuse; and a temperature, `top_p` or `stop` that
+  a call does give is sent, where an o-series model dropped it silently: a
+  model that does not take it says so.
+- **Anthropic's structured output is native** (`output_config.format`):
+  current Claude models refuse the forced tool it was asked through.
 - **Bedrock's default model is one Bedrock serves.** It was
   `anthropic.claude-sonnet-4-6`, which Bedrock refuses on demand (current
   Claude models are served through an inference profile): a Bedrock call
@@ -273,8 +289,7 @@ browser's validator.
   Gemini, Mistral, Bedrock) list the models that answer, where they listed
   a hand-kept few (Anthropic's stopped at Claude Sonnet 4.6, now through
   Claude 5.5). Bedrock's says which models take tools and a schema, and
-  which the account could not yet call. The recommended models are as
-  before.
+  which the account could not yet call.
 
 - **Amazon Bedrock API key connections** (`bedrock_api_key`): a Bedrock API
   key and its region, sent by seal as a bearer token to that region's

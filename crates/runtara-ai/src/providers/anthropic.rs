@@ -6,9 +6,10 @@
 //! connection id, and the proxy adds the API key (seal), the API version
 //! header and pins the host.
 //!
-//! Structured output is asked for by forcing one tool whose input schema is
-//! the output schema ([`STRUCTURED_TOOL`]); its input is the answer, read back
-//! as JSON text like every other provider's structured answer.
+//! Structured output is asked for natively (`output_config.format`): the
+//! answer is JSON text, like every other provider's structured answer, and
+//! tools may still be called. (A forced tool, the older way, is refused by
+//! current Claude models.)
 
 use crate::completion::{
     CompletionError, CompletionModel, CompletionRequest, CompletionRequestBuilder,
@@ -22,9 +23,6 @@ use serde_json::{Map, Value, json};
 /// The key of `additional_params` that carries a structured-output schema
 /// (see [`crate::provider::structured_output_params`]).
 pub(crate) const STRUCTURED_SCHEMA_PARAM: &str = "anthropic_output_schema";
-
-/// The tool a structured answer is forced through.
-pub(crate) const STRUCTURED_TOOL: &str = "structured_response";
 
 /// Anthropic requires `max_tokens`; this is sent when a request has none.
 const DEFAULT_MAX_TOKENS: u64 = 4096;
@@ -183,7 +181,7 @@ impl AnthropicCompletionModel {
             body["temperature"] = json!(temperature);
         }
 
-        let mut tools: Vec<Value> = request
+        let tools: Vec<Value> = request
             .tools
             .iter()
             .map(|td| {
@@ -198,13 +196,8 @@ impl AnthropicCompletionModel {
         if let Some(Value::Object(params)) = request.additional_params {
             for (key, value) in params {
                 if key == STRUCTURED_SCHEMA_PARAM {
-                    // The answer is the input of one forced tool.
-                    tools.push(json!({
-                        "name": STRUCTURED_TOOL,
-                        "description": "Give the final answer in this shape.",
-                        "input_schema": value
-                    }));
-                    body["tool_choice"] = json!({"type": "tool", "name": STRUCTURED_TOOL});
+                    body["output_config"] =
+                        json!({"format": {"type": "json_schema", "schema": value}});
                 } else {
                     body[key] = value;
                 }
@@ -249,11 +242,6 @@ impl AnthropicCompletionModel {
                         )
                     })?;
                     let input = block.get("input").cloned().unwrap_or_else(|| json!({}));
-                    if name == STRUCTURED_TOOL {
-                        // A structured answer reads as its JSON text.
-                        contents.push(AssistantContent::text(input.to_string()));
-                        continue;
-                    }
                     let id = block.get("id").and_then(Value::as_str).ok_or_else(|| {
                         CompletionError::ResponseError("Anthropic tool_use block missing id".into())
                     })?;
@@ -442,21 +430,21 @@ mod tests {
     }
 
     #[test]
-    fn a_structured_answer_is_forced_through_one_tool_and_read_as_json_text() {
+    fn a_structured_answer_is_asked_for_natively_and_read_as_json_text() {
         let schema = json!({"type": "object", "properties": {"ok": {"type": "boolean"}}});
         let mut asked = request("hi");
         asked.additional_params = Some(json!({ STRUCTURED_SCHEMA_PARAM: schema }));
         let body = model().build_request_body(asked).unwrap();
         assert_eq!(
-            body["tool_choice"],
-            json!({"type": "tool", "name": STRUCTURED_TOOL})
+            body["output_config"],
+            json!({"format": {"type": "json_schema", "schema": schema}})
         );
-        assert_eq!(body["tools"][0]["input_schema"], schema);
+        assert!(body.get("tool_choice").is_none() && body.get("tools").is_none());
 
         let answered = model()
             .parse_response(json!({
-                "content": [{"type": "tool_use", "id": "tu_9", "name": STRUCTURED_TOOL, "input": {"ok": true}}],
-                "stop_reason": "tool_use",
+                "content": [{"type": "text", "text": "{\"ok\":true}"}],
+                "stop_reason": "end_turn",
                 "usage": {"input_tokens": 3, "output_tokens": 2}
             }))
             .unwrap();

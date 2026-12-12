@@ -1,7 +1,26 @@
 {
-  "generatedAt": "2026-12-12T13:34:21Z",
+  "generatedAt": "2026-12-12T14:06:31Z",
   "source": "Bedrock's ListFoundationModels and ListInferenceProfiles, each model asked a chat call as runtara makes it; scripts/update-ai-model-catalogs.py",
   "models": [
+    {
+      "provider": "Amazon",
+      "modelName": "Nova 2 Lite (global inference profile)",
+      "modelId": "global.amazon.nova-2-lite-v1:0",
+      "lifecycleStatus": "ACTIVE",
+      "inputModalities": [
+        "TEXT",
+        "IMAGE",
+        "VIDEO"
+      ],
+      "outputModalities": [
+        "TEXT"
+      ],
+      "supportsConverse": true,
+      "supportsSystemPrompt": true,
+      "supportsToolUse": true,
+      "supportsStructuredOutput": false,
+      "recommendedForAiAgent": true
+    },
     {
       "provider": "Anthropic",
       "modelName": "Claude Sonnet 4.6 (global inference profile)",
@@ -90,25 +109,6 @@
       "recommendedForAiAgent": false
     },
     {
-      "provider": "Amazon",
-      "modelName": "Nova 2 Lite (global inference profile)",
-      "modelId": "global.amazon.nova-2-lite-v1:0",
-      "lifecycleStatus": "ACTIVE",
-      "inputModalities": [
-        "TEXT",
-        "IMAGE",
-        "VIDEO"
-      ],
-      "outputModalities": [
-        "TEXT"
-      ],
-      "supportsConverse": true,
-      "supportsSystemPrompt": true,
-      "supportsToolUse": true,
-      "supportsStructuredOutput": false,
-      "recommendedForAiAgent": false
-    },
-    {
       "provider": "Anthropic",
       "modelName": "Claude Fable 5 (global inference profile)",
       "modelId": "global.anthropic.claude-fable-5",
@@ -173,8 +173,7 @@
       ],
       "supportsConverse": true,
       "supportsSystemPrompt": true,
-      "supportsToolUse": false,
-      "supportsStructuredOutput": false,
+      "verified": false,
       "recommendedForAiAgent": false
     },
     {
@@ -208,8 +207,7 @@
       ],
       "supportsConverse": true,
       "supportsSystemPrompt": true,
-      "supportsToolUse": false,
-      "supportsStructuredOutput": false,
+      "verified": false,
       "recommendedForAiAgent": false
     },
     {

@@ -506,11 +506,7 @@ impl Wire for Anthropic {
         id.to_string()
     }
     fn schema_of<'b>(&self, body: &'b Value) -> Option<&'b Value> {
-        body["tools"]
-            .as_array()?
-            .iter()
-            .find(|tool| tool["name"] == anthropic::STRUCTURED_TOOL)
-            .map(|tool| &tool["input_schema"])
+        body.pointer("/output_config/format/schema")
     }
 }
 
@@ -994,11 +990,12 @@ fn a_recorded_anthropic_tool_call_keeps_what_it_says_first() {
     assert_eq!(calls[0].2, json!({"order": "4711"}));
 }
 
-/// A structured answer is the forced tool's input, read as the JSON text.
+/// A structured answer, asked for natively (`output_config`), is its JSON
+/// text.
 #[test]
 fn a_recorded_anthropic_structured_answer_is_its_json() {
     let response = Anthropic
-        .parse(recorded("anthropic/claude-sonnet-4-6-structured.json"))
+        .parse(recorded("anthropic/claude-sonnet-5-5-structured.json"))
         .unwrap();
     let answer: Value = serde_json::from_str(&text_of(&response)).unwrap();
     assert_eq!(answer["city"], "Warsaw");

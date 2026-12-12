@@ -19,18 +19,18 @@ pub const DEFAULT_BEDROCK_MODEL: &str = "global.anthropic.claude-sonnet-4-6";
 pub const DEFAULT_GEMINI_MODEL: &str = "gemini-3.6-flash";
 
 /// Default Anthropic model for AI Agent and agent-capability calls.
-pub const DEFAULT_ANTHROPIC_MODEL: &str = "claude-sonnet-4-6";
+pub const DEFAULT_ANTHROPIC_MODEL: &str = "claude-sonnet-5-5";
 
 /// Default Mistral model, for a `mistral_api_key` connection served by the
 /// OpenAI-compatible implementation.
 pub const DEFAULT_MISTRAL_MODEL: &str = "mistral-large-latest";
 
 /// Default OpenAI model for text/chat completion calls.
-pub const DEFAULT_OPENAI_MODEL: &str = "gpt-4o";
+pub const DEFAULT_OPENAI_MODEL: &str = "gpt-5.5";
 
 /// Default OpenAI model for structured-output calls, where a smaller,
 /// cheaper model is the deliberate choice.
-pub const DEFAULT_OPENAI_MINI_MODEL: &str = "gpt-4o-mini";
+pub const DEFAULT_OPENAI_MINI_MODEL: &str = "gpt-5.4-mini";
 
 #[cfg(test)]
 mod tests {

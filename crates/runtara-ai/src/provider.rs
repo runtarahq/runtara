@@ -285,7 +285,8 @@ pub fn create_completion_model_with_connection(
             let model = model
                 .or_else(|| default_model_for_integration(integration_id))
                 .ok_or_else(|| ProviderError::MissingModel(integration_id.to_string()))?;
-            let m = create_openai_model_with_connection(parameters, Some(model), connection_id)?;
+            let m = create_openai_model_with_connection(parameters, Some(model), connection_id)?
+                .on_openai_api(matches!(integration_id, PROVIDER_OPENAI | "openai_api_key"));
             Ok(Box::new(m))
         }
         other => Err(ProviderError::UnsupportedProvider(other.to_string())),

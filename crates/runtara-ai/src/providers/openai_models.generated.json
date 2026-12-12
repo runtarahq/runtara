@@ -1,35 +1,53 @@
 {
-  "generatedAt": "2026-12-12T13:30:27Z",
+  "generatedAt": "2026-12-12T14:03:41Z",
   "source": "OpenAI's GET /v1/models, each model asked a chat call as runtara makes it; scripts/update-ai-model-catalogs.py",
   "models": [
     {
       "provider": "OpenAI",
-      "modelName": "GPT-4.1",
-      "modelId": "gpt-4.1",
+      "modelName": "GPT-5.4",
+      "modelId": "gpt-5.4",
       "recommendedForAiAgent": true
     },
     {
       "provider": "OpenAI",
-      "modelName": "GPT-4.1 Mini",
-      "modelId": "gpt-4.1-mini",
+      "modelName": "GPT-5.4 Mini",
+      "modelId": "gpt-5.4-mini",
       "recommendedForAiAgent": true
     },
     {
       "provider": "OpenAI",
-      "modelName": "GPT-4o",
-      "modelId": "gpt-4o",
-      "recommendedForAiAgent": true
-    },
-    {
-      "provider": "OpenAI",
-      "modelName": "GPT-4o Mini",
-      "modelId": "gpt-4o-mini",
+      "modelName": "GPT-5.5",
+      "modelId": "gpt-5.5",
       "recommendedForAiAgent": true
     },
     {
       "provider": "OpenAI",
       "modelName": "Chat Latest",
       "modelId": "chat-latest",
+      "recommendedForAiAgent": false
+    },
+    {
+      "provider": "OpenAI",
+      "modelName": "GPT-4.1",
+      "modelId": "gpt-4.1",
+      "recommendedForAiAgent": false
+    },
+    {
+      "provider": "OpenAI",
+      "modelName": "GPT-4.1 Mini",
+      "modelId": "gpt-4.1-mini",
+      "recommendedForAiAgent": false
+    },
+    {
+      "provider": "OpenAI",
+      "modelName": "GPT-4o",
+      "modelId": "gpt-4o",
+      "recommendedForAiAgent": false
+    },
+    {
+      "provider": "OpenAI",
+      "modelName": "GPT-4o Mini",
+      "modelId": "gpt-4o-mini",
       "recommendedForAiAgent": false
     },
     {
@@ -46,26 +64,8 @@
     },
     {
       "provider": "OpenAI",
-      "modelName": "GPT-5.4",
-      "modelId": "gpt-5.4",
-      "recommendedForAiAgent": false
-    },
-    {
-      "provider": "OpenAI",
-      "modelName": "GPT-5.4 Mini",
-      "modelId": "gpt-5.4-mini",
-      "recommendedForAiAgent": false
-    },
-    {
-      "provider": "OpenAI",
       "modelName": "GPT-5.4 Nano",
       "modelId": "gpt-5.4-nano",
-      "recommendedForAiAgent": false
-    },
-    {
-      "provider": "OpenAI",
-      "modelName": "GPT-5.5",
-      "modelId": "gpt-5.5",
       "recommendedForAiAgent": false
     },
     {

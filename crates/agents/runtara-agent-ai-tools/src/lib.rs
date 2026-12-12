@@ -400,7 +400,7 @@ pub struct TextCompletionInput {
     #[field(
         display_name = "Model",
         description = "The model identifier to use (auto-selects based on provider if not specified)",
-        example = "gpt-4o"
+        example = "gpt-5.5"
     )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -514,33 +514,24 @@ async fn text_completion_openai(
     messages.push(json!({"role": "user", "content": input.prompt}));
 
     let model = openai_family_model(input.model.as_ref(), connection, DEFAULT_OPENAI_MODEL)?;
-    let is_o_series = is_openai_o_series(&model);
 
+    // What the call asks for is sent as asked: a model that does not take it
+    // (OpenAI's reasoning models and a temperature, `top_p` or `stop`)
+    // refuses the call, and says so.
     let mut body = json!({
         "model": model,
         "messages": messages,
     });
-
     if let Some(max_tokens) = input.max_tokens {
-        if is_o_series {
-            body["max_completion_tokens"] = json!(max_tokens);
-        } else {
-            body["max_tokens"] = json!(max_tokens);
-        }
+        body[openai_max_tokens_field(connection)] = json!(max_tokens);
     }
-    if let Some(temperature) = input.temperature
-        && !is_o_series
-    {
+    if let Some(temperature) = input.temperature {
         body["temperature"] = json!(temperature);
     }
-    if let Some(top_p) = input.top_p
-        && !is_o_series
-    {
+    if let Some(top_p) = input.top_p {
         body["top_p"] = json!(top_p);
     }
-    if let Some(stop) = &input.stop_sequences
-        && !is_o_series
-    {
+    if let Some(stop) = &input.stop_sequences {
         body["stop"] = json!(stop);
     }
 
@@ -795,7 +786,7 @@ pub async fn chat_completion(
         user_prompt: input.user_prompt.clone(),
         chat_history,
         tools,
-        temperature: input.temperature.unwrap_or(0.7),
+        temperature: input.temperature,
         max_tokens: input.max_tokens.map(|v| v.max(0) as u64),
         output_schema_json: serialize_output_schema(input.output_schema.as_ref())?,
         // Author-configurable per-attempt timeout; None resolves to
@@ -1036,7 +1027,7 @@ pub async fn chat_turn(input: ChatTurnInput) -> Result<ChatTurnOutput, AgentErro
         },
         chat_history: history.clone(),
         tools,
-        temperature: input.temperature.unwrap_or(0.7),
+        temperature: input.temperature,
         max_tokens: input.max_tokens.map(|v| v.max(0) as u64),
         output_schema_json: serialize_output_schema(input.output_schema.as_ref())?,
         // Author-configurable per-attempt timeout; None resolves to
@@ -1216,7 +1207,7 @@ pub async fn summarize_memory(
         user_prompt: summary_prompt,
         chat_history: Vec::new(),
         tools: Vec::new(),
-        temperature: 0.3,
+        temperature: None,
         max_tokens: None,
         output_schema_json: None,
         // See note in chat_completion — None resolves to the shared default.
@@ -1526,7 +1517,7 @@ pub struct VisionToTextInput {
     #[field(
         display_name = "Model",
         description = "Vision model to use",
-        example = "gpt-4o"
+        example = "gpt-5.5"
     )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -1622,22 +1613,15 @@ async fn vision_to_text_openai(
     }
 
     let model = openai_family_model(input.model.as_ref(), connection, DEFAULT_OPENAI_MODEL)?;
-    let is_o_series = is_openai_o_series(&model);
 
     let mut body = json!({
         "model": model,
         "messages": [{"role": "user", "content": content}],
     });
     if let Some(max_tokens) = input.max_tokens {
-        if is_o_series {
-            body["max_completion_tokens"] = json!(max_tokens);
-        } else {
-            body["max_tokens"] = json!(max_tokens);
-        }
+        body[openai_max_tokens_field(connection)] = json!(max_tokens);
     }
-    if let Some(temperature) = input.temperature
-        && !is_o_series
-    {
+    if let Some(temperature) = input.temperature {
         body["temperature"] = json!(temperature);
     }
 
@@ -2346,8 +2330,15 @@ fn openai_extract_content(resp: &Value) -> Result<String, AgentError> {
     .with_attr("finish_reason", finish_reason))
 }
 
-fn is_openai_o_series(model: &str) -> bool {
-    model.starts_with("o1") || model.starts_with("o3") || model.starts_with("o4")
+/// The field a token limit goes in: OpenAI's own API takes
+/// `max_completion_tokens` of every model (its newer ones refuse
+/// `max_tokens`); the other APIs of its protocol take `max_tokens`.
+fn openai_max_tokens_field(connection: &RawConnection) -> &'static str {
+    if connection.integration_id == "openai_api_key" {
+        "max_completion_tokens"
+    } else {
+        "max_tokens"
+    }
 }
 
 /// Try to parse text as JSON when output_schema was provided. Returns None if
@@ -3079,8 +3070,6 @@ runtara_agent_macro::agent_component!(
 // Anthropic (Messages API)
 // ============================================================================
 
-/// The tool a structured Anthropic answer is forced through.
-const ANTHROPIC_STRUCTURED_TOOL: &str = "structured_response";
 /// Anthropic requires `max_tokens`; sent when a call gives none.
 const ANTHROPIC_DEFAULT_MAX_TOKENS: i32 = 4096;
 
@@ -3152,19 +3141,16 @@ fn anthropic_body(
     if let Some(system) = system_prompt.filter(|system| !system.trim().is_empty()) {
         body["system"] = json!(system);
     }
+    // Structured output is asked for natively: current Claude models refuse
+    // a forced tool.
     if let Some(schema) = output_schema {
-        body["tools"] = json!([{
-            "name": ANTHROPIC_STRUCTURED_TOOL,
-            "description": "Give the final answer in this shape.",
-            "input_schema": schema
-        }]);
-        body["tool_choice"] = json!({"type": "tool", "name": ANTHROPIC_STRUCTURED_TOOL});
+        body["output_config"] = json!({"format": {"type": "json_schema", "schema": schema}});
     }
     body
 }
 
-/// The answer's text: its text blocks joined, or a forced structured
-/// answer's input as JSON text.
+/// The answer's text: its text blocks joined (a structured answer's is its
+/// JSON).
 fn anthropic_text(resp: &Value) -> Result<String, AgentError> {
     let blocks = resp["content"].as_array().ok_or_else(|| {
         AgentError::permanent(
@@ -3172,12 +3158,6 @@ fn anthropic_text(resp: &Value) -> Result<String, AgentError> {
             "Anthropic response contained no content",
         )
     })?;
-    if let Some(structured) = blocks
-        .iter()
-        .find(|block| block["type"] == "tool_use" && block["name"] == ANTHROPIC_STRUCTURED_TOOL)
-    {
-        return Ok(structured["input"].to_string());
-    }
     let text: String = blocks
         .iter()
         .filter(|block| block["type"] == "text")
@@ -3311,7 +3291,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn anthropic_bodies_ask_for_structured_output_through_one_forced_tool() {
+    fn anthropic_bodies_ask_for_structured_output_natively() {
         let schema = json!({"type": "object", "properties": {"ok": {"type": "boolean"}}});
         let body = anthropic_body(
             "claude-sonnet-4-6",
@@ -3322,13 +3302,13 @@ mod tests {
         );
         assert_eq!(body["max_tokens"], ANTHROPIC_DEFAULT_MAX_TOKENS);
         assert_eq!(body["system"], "Be brief.");
-        assert_eq!(body["tools"][0]["input_schema"], schema);
         assert_eq!(
-            body["tool_choice"],
-            json!({"type": "tool", "name": ANTHROPIC_STRUCTURED_TOOL})
+            body["output_config"],
+            json!({"format": {"type": "json_schema", "schema": schema}})
         );
-        let answered = json!({"content": [{"type": "tool_use", "id": "t", "name": ANTHROPIC_STRUCTURED_TOOL, "input": {"ok": true}}],
-                              "stop_reason": "tool_use", "usage": {"input_tokens": 2, "output_tokens": 1}});
+        assert!(body.get("tools").is_none() && body.get("tool_choice").is_none());
+        let answered = json!({"content": [{"type": "text", "text": "{\"ok\":true}"}],
+                              "stop_reason": "end_turn", "usage": {"input_tokens": 2, "output_tokens": 1}});
         assert_eq!(anthropic_text(&answered).unwrap(), r#"{"ok":true}"#);
         assert_eq!(anthropic_finish_reason(&answered), "stop");
         assert_eq!(anthropic_usage(&answered).total_tokens, 3);
