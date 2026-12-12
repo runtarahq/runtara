@@ -76,7 +76,11 @@ impl CompletionError {
             || header("x-amzn-errortype")
                 .is_some_and(|kind| kind.starts_with("ThrottlingException"));
         if !throttled {
-            let refused = (400..500).contains(&status) && !matches!(status, 408 | 409);
+            // A 4xx is the request's fault, but for a timeout or a conflict;
+            // a 501 says the server cannot do it at all. Neither changes on
+            // a retry.
+            let refused =
+                ((400..500).contains(&status) && !matches!(status, 408 | 409)) || status == 501;
             return if refused {
                 Self::Rejected { message, status }
             } else {
@@ -362,7 +366,7 @@ mod tests {
 
     #[test]
     fn a_request_the_provider_refuses_is_rejected_and_an_outage_is_not() {
-        for status in [400, 401, 403, 404, 422] {
+        for status in [400, 401, 403, 404, 422, 501] {
             assert!(
                 matches!(classify(status, &[]), CompletionError::Rejected { status: got, .. } if got == status),
                 "{status}"

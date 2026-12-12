@@ -4778,6 +4778,7 @@ dependencies = [
 name = "runtara-agent-ai-tools"
 version = "0.0.0"
 dependencies = [
+ "base64 0.22.1",
  "runtara-agent-kit",
  "runtara-agent-macro",
  "runtara-ai",

@@ -45,9 +45,10 @@ pub struct CompletionInvokeRequest {
     /// Tool definitions advertised to the model.
     #[serde(default)]
     pub tools: Vec<ToolDefinition>,
-    /// Sampling temperature.
+    /// Sampling temperature; none: the model's own default (OpenAI's
+    /// reasoning models take no other).
     #[serde(default)]
-    pub temperature: f64,
+    pub temperature: Option<f64>,
     /// Optional max tokens.
     #[serde(default)]
     pub max_tokens: Option<u64>,
@@ -169,8 +170,10 @@ fn prepare_completion(
 
     let mut builder = model
         .completion_request(Message::user(&req.user_prompt))
-        .preamble(req.system_prompt.clone())
-        .temperature(req.temperature);
+        .preamble(req.system_prompt.clone());
+    if let Some(temperature) = req.temperature {
+        builder = builder.temperature(temperature);
+    }
     if let Some(mt) = req.max_tokens {
         builder = builder.max_tokens(mt);
     }

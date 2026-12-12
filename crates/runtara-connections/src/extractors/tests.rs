@@ -1095,6 +1095,23 @@ fn test_gemini_connection_type_is_registered() {
 }
 
 #[test]
+fn test_bedrock_api_key_connection_type_is_registered() {
+    assert!(get_http_extractor_ids().contains(&"bedrock_api_key"));
+    let meta = crate::registry::find_connection_type("bedrock_api_key")
+        .expect("bedrock_api_key is in the static registry");
+    assert_eq!(meta.display_name, "Amazon Bedrock API key");
+    let key = meta.fields.iter().find(|f| f.name == "api_key").unwrap();
+    assert!(key.is_secret);
+    let region = meta.fields.iter().find(|f| f.name == "region").unwrap();
+    assert!(!region.is_secret);
+    assert_eq!(
+        meta.fields.len(),
+        2,
+        "the host is the region's runtime alone"
+    );
+}
+
+#[test]
 fn test_anthropic_connection_type_is_registered() {
     assert!(get_http_extractor_ids().contains(&"anthropic_api_key"));
     let meta = crate::registry::find_connection_type("anthropic_api_key")

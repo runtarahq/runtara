@@ -1,0 +1,84 @@
+{
+  "generatedAt": "2026-12-12T13:31:32Z",
+  "source": "Gemini's GET /v1beta/models, each model asked a chat call as runtara makes it; scripts/update-ai-model-catalogs.py",
+  "models": [
+    {
+      "provider": "Google",
+      "modelName": "Gemini 3.5 Flash Lite",
+      "modelId": "gemini-3.5-flash-lite",
+      "recommendedForAiAgent": true
+    },
+    {
+      "provider": "Google",
+      "modelName": "Gemini 3.6 Flash",
+      "modelId": "gemini-3.6-flash",
+      "recommendedForAiAgent": true
+    },
+    {
+      "provider": "Google",
+      "modelName": "Gemini 3.1 Flash Lite",
+      "modelId": "gemini-3.1-flash-lite",
+      "recommendedForAiAgent": false
+    },
+    {
+      "provider": "Google",
+      "modelName": "Gemini 3.5 Flash",
+      "modelId": "gemini-3.5-flash",
+      "recommendedForAiAgent": false
+    },
+    {
+      "provider": "Google",
+      "modelName": "Gemini 3.7 Flash",
+      "modelId": "gemini-3.7-flash",
+      "recommendedForAiAgent": false
+    },
+    {
+      "provider": "Google",
+      "modelName": "Gemini 3.8 Flash",
+      "modelId": "gemini-3.8-flash",
+      "recommendedForAiAgent": false
+    },
+    {
+      "provider": "Google",
+      "modelName": "Gemini 4 Carbon",
+      "modelId": "gemini-4-carbon",
+      "recommendedForAiAgent": false
+    },
+    {
+      "provider": "Google",
+      "modelName": "Gemini 4 Hydrogen",
+      "modelId": "gemini-4-hydrogen",
+      "recommendedForAiAgent": false
+    },
+    {
+      "provider": "Google",
+      "modelName": "Gemini 4 Neon",
+      "modelId": "gemini-4-neon",
+      "recommendedForAiAgent": false
+    },
+    {
+      "provider": "Google",
+      "modelName": "Gemini Flash Latest",
+      "modelId": "gemini-flash-latest",
+      "recommendedForAiAgent": false
+    },
+    {
+      "provider": "Google",
+      "modelName": "Gemini Flash-Lite Latest",
+      "modelId": "gemini-flash-lite-latest",
+      "recommendedForAiAgent": false
+    },
+    {
+      "provider": "Google",
+      "modelName": "Gemma 4 26B A4B IT",
+      "modelId": "gemma-4-26b-a4b-it",
+      "recommendedForAiAgent": false
+    },
+    {
+      "provider": "Google",
+      "modelName": "Gemma 4 31B IT",
+      "modelId": "gemma-4-31b-it",
+      "recommendedForAiAgent": false
+    }
+  ]
+}

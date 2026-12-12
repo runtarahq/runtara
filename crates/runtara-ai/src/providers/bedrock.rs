@@ -353,12 +353,13 @@ impl BedrockCompletionModel {
             let tools: Vec<Value> = request
                 .tools
                 .iter()
+                // No `strict`: Bedrock refuses the whole call on a model
+                // that does not take it (Amazon Nova).
                 .map(|td| {
                     json!({
                         "toolSpec": {
                             "name": td.name,
                             "description": td.description,
-                            "strict": true,
                             "inputSchema": {
                                 "json": td.parameters
                             }
@@ -635,7 +636,11 @@ mod tests {
             body["toolConfig"]["tools"][0]["toolSpec"]["name"],
             "get_weather"
         );
-        assert_eq!(body["toolConfig"]["tools"][0]["toolSpec"]["strict"], true);
+        assert!(
+            body["toolConfig"]["tools"][0]["toolSpec"]
+                .get("strict")
+                .is_none()
+        );
         assert_eq!(body["outputConfig"]["textFormat"]["type"], "json_schema");
     }
 

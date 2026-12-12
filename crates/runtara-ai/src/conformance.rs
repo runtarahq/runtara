@@ -506,11 +506,7 @@ impl Wire for Anthropic {
         id.to_string()
     }
     fn schema_of<'b>(&self, body: &'b Value) -> Option<&'b Value> {
-        body["tools"]
-            .as_array()?
-            .iter()
-            .find(|tool| tool["name"] == anthropic::STRUCTURED_TOOL)
-            .map(|tool| &tool["input_schema"])
+        body.pointer("/output_config/format/schema")
     }
 }
 
@@ -916,4 +912,188 @@ fn a_connection_with_no_default_model_asks_for_one() {
         crate::provider::default_model_for_integration("mistral_api_key"),
         Some(crate::defaults::DEFAULT_MISTRAL_MODEL)
     );
+}
+
+// ----------------------------------------------------------------------------
+// Answers recorded from the real APIs
+// ----------------------------------------------------------------------------
+//
+// What the cases above build from each provider's documentation, these take
+// from its real answers (`fixtures/recorded/<provider>/`, the reasoning text
+// trimmed): shapes the documentation does not stress. `e2e/test_ai_providers_live.py`
+// is where new ones are found.
+
+fn recorded(path: &str) -> Value {
+    let file = format!("{}/fixtures/recorded/{path}", env!("CARGO_MANIFEST_DIR"));
+    serde_json::from_str(&std::fs::read_to_string(&file).expect(&file)).expect(&file)
+}
+
+/// A reasoning model's answer is its reasoning, then its text: the text
+/// alone is the answer.
+#[test]
+fn a_recorded_reasoning_answer_is_its_text_alone() {
+    let response = OpenAi::MISTRAL
+        .parse(recorded("mistral/mistral-large-latest-structured.json"))
+        .unwrap();
+    let text = text_of(&response);
+    assert!(
+        !text.contains("trimmed"),
+        "reasoning is not the answer: {text}"
+    );
+    let answer: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(answer["city"], "Warsaw");
+    assert!(calls_of(&response).is_empty());
+    assert_eq!(response.usage.unwrap().total_tokens, 216);
+}
+
+/// A reasoning model asking for a tool says nothing else: its content is
+/// reasoning only.
+#[test]
+fn a_recorded_tool_call_after_reasoning_is_the_call_alone() {
+    let response = OpenAi::MISTRAL
+        .parse(recorded("mistral/mistral-large-latest-tools.json"))
+        .unwrap();
+    assert_eq!(text_of(&response), "");
+    let calls = calls_of(&response);
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(calls[0].0, "erK4gSQRC");
+    assert_eq!(calls[0].1, "order_status");
+    assert_eq!(calls[0].2, json!({"order": "4711"}));
+}
+
+/// An unknown model is refused with the provider's own words.
+#[test]
+fn a_recorded_unknown_model_is_refused_with_its_reason() {
+    let body = recorded("mistral/mistral-large-latest-badmodel.json").to_string();
+    match OpenAi::MISTRAL.finish(400, &[], &body) {
+        Err(CompletionError::Rejected { status, message }) => {
+            assert_eq!(status, 400);
+            assert!(message.contains("Invalid model"), "{message}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A tool call may come with a sentence before it: both are the answer,
+/// in order.
+#[test]
+fn a_recorded_anthropic_tool_call_keeps_what_it_says_first() {
+    let answer = recorded("anthropic/claude-sonnet-4-6-tools.json");
+    let said = answer["content"][0]["text"].as_str().unwrap().to_string();
+    let id = answer["content"][1]["id"].as_str().unwrap().to_string();
+    let response = Anthropic.parse(answer).unwrap();
+    assert_eq!(text_of(&response), said);
+    let calls = calls_of(&response);
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(calls[0].0, id);
+    assert_eq!(calls[0].1, "order_status");
+    assert_eq!(calls[0].2, json!({"order": "4711"}));
+}
+
+/// A structured answer, asked for natively (`output_config`), is its JSON
+/// text.
+#[test]
+fn a_recorded_anthropic_structured_answer_is_its_json() {
+    let response = Anthropic
+        .parse(recorded("anthropic/claude-sonnet-5-5-structured.json"))
+        .unwrap();
+    let answer: Value = serde_json::from_str(&text_of(&response)).unwrap();
+    assert_eq!(answer["city"], "Warsaw");
+    assert!(calls_of(&response).is_empty());
+}
+
+#[test]
+fn a_recorded_anthropic_unknown_model_is_refused_with_its_reason() {
+    let body = recorded("anthropic/claude-sonnet-4-6-badmodel.json").to_string();
+    match Anthropic.finish(404, &[], &body) {
+        Err(CompletionError::Rejected { status, message }) => {
+            assert_eq!(status, 404);
+            assert!(message.contains("no-such-model-x"), "{message}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// llama.cpp's server keeps a model's reasoning beside its answer
+/// (`reasoning_content`): the answer is `content` alone.
+#[test]
+fn a_recorded_llama_cpp_answer_leaves_its_reasoning_out() {
+    let response = OpenAi::COMPATIBLE
+        .parse(recorded("llama-cpp/qwen3.8-27b-text.json"))
+        .unwrap();
+    assert_eq!(text_of(&response), "Warsaw");
+}
+
+/// A tool call comes with an empty `content`: no text, the call alone.
+#[test]
+fn a_recorded_llama_cpp_tool_call_has_no_text() {
+    let answer = recorded("llama-cpp/qwen3.8-27b-tools.json");
+    let id = answer["choices"][0]["message"]["tool_calls"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let response = OpenAi::COMPATIBLE.parse(answer).unwrap();
+    assert_eq!(text_of(&response), "");
+    let calls = calls_of(&response);
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(calls[0].0, id);
+    assert_eq!(calls[0].1, "order_status");
+    assert_eq!(calls[0].2, json!({"order": "4711"}));
+}
+
+/// Gemini 3 signs what it says: a tool call keeps its own id and its
+/// signature, which goes back with it on the next turn.
+#[test]
+fn a_recorded_gemini_tool_call_keeps_its_id_and_signature() {
+    let response = Gemini
+        .parse(recorded("gemini/gemini-3.6-flash-tools.json"))
+        .unwrap();
+    let call = response
+        .choice
+        .iter()
+        .find_map(|item| match item {
+            AssistantContent::ToolCall(call) => Some(call.clone()),
+            AssistantContent::Text(_) => None,
+        })
+        .expect("a call");
+    assert_eq!(call.id, "call_1987170969805366036");
+    assert_eq!(call.function.name, "order_status");
+    assert_eq!(call.function.arguments, json!({"order": "4711"}));
+    assert!(
+        call.signature
+            .as_deref()
+            .is_some_and(|s| s.ends_with("...trimmed"))
+    );
+}
+
+#[test]
+fn a_recorded_gemini_signed_answer_is_its_text() {
+    let response = Gemini
+        .parse(recorded("gemini/gemini-3.6-flash-text.json"))
+        .unwrap();
+    assert_eq!(text_of(&response), "Warsaw");
+    assert!(calls_of(&response).is_empty());
+}
+
+/// OpenAI's tool call: `content` is null, the call alone is the answer.
+#[test]
+fn a_recorded_openai_tool_call_is_the_call_alone() {
+    let response = OpenAi::OPENAI
+        .parse(recorded("openai/gpt-4o-tools.json"))
+        .unwrap();
+    assert_eq!(text_of(&response), "");
+    let calls = calls_of(&response);
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(calls[0].0, "call_bpduqyFvqcxaAsjXu18WQrVO");
+    assert_eq!(calls[0].1, "order_status");
+    assert_eq!(calls[0].2, json!({"order": "4711"}));
+}
+
+#[test]
+fn a_recorded_openai_structured_answer_is_its_json() {
+    let response = OpenAi::OPENAI
+        .parse(recorded("openai/gpt-4o-structured.json"))
+        .unwrap();
+    let answer: Value = serde_json::from_str(&text_of(&response)).unwrap();
+    assert_eq!(answer, json!({"city": "Warsaw", "country": "Poland"}));
 }

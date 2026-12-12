@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Checked-in Amazon Bedrock model metadata for AI Agent configuration.
 //!
-//! This is product metadata, not tenant/account model access state. Release
-//! tooling can refresh the JSON from AWS, but normal builds and runtime do not
-//! require AWS credentials.
+//! This is product metadata, not tenant/account model access state. The JSON
+//! is generated from Bedrock's model lists, each model asked a Converse call
+//! (`scripts/update-ai-model-catalogs.py`): do not edit it by hand. Builds
+//! and runs need no AWS credentials.
 
 use serde_json::Value;
 

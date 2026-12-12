@@ -73,6 +73,7 @@ impl Client {
         OpenAICompletionModel {
             client: self.clone(),
             model: model.to_string(),
+            openai_api: false,
             timeout_ms: None,
         }
     }
@@ -87,6 +88,10 @@ impl Client {
 pub struct OpenAICompletionModel {
     client: Client,
     model: String,
+    /// OpenAI's own API: its models take `max_completion_tokens`, and its
+    /// newer ones refuse `max_tokens`. Other APIs of the protocol (Mistral,
+    /// a local server) take `max_tokens`.
+    openai_api: bool,
     /// Per-request outbound-HTTP timeout in milliseconds. `None` leaves the
     /// request unbounded client-side (the proxy applies its own default).
     timeout_ms: Option<u64>,
@@ -227,10 +232,10 @@ impl Gathered {
                 gathered.function.arguments.push_str(arguments);
             }
         }
-        match delta.get("content").and_then(Value::as_str) {
+        match delta.get("content").and_then(text_of) {
             Some(text) if !text.is_empty() => {
-                self.text.push_str(text);
-                Ok(Some(text.to_owned()))
+                self.text.push_str(&text);
+                Ok(Some(text))
             }
             _ => Ok(None),
         }
@@ -249,15 +254,21 @@ impl Gathered {
     }
 }
 
-/// Whether `model` belongs to the OpenAI "o-series" reasoning family
-/// (o1/o3/o4). These models reject `max_tokens` (requiring
-/// `max_completion_tokens` instead) and reject any `temperature` other than
-/// the default of `1`.
-fn is_openai_o_series(model: &str) -> bool {
-    model.starts_with("o1") || model.starts_with("o3") || model.starts_with("o4")
-}
-
 impl OpenAICompletionModel {
+    /// Say that this is OpenAI's own API, not another of its protocol.
+    pub fn on_openai_api(mut self, yes: bool) -> Self {
+        self.openai_api = yes;
+        self
+    }
+
+    fn max_tokens_field(&self) -> &'static str {
+        if self.openai_api {
+            "max_completion_tokens"
+        } else {
+            "max_tokens"
+        }
+    }
+
     fn prepare_http_request(
         &self,
         request: CompletionRequest,
@@ -379,24 +390,14 @@ impl OpenAICompletionModel {
             body["tool_choice"] = json!("auto");
         }
 
-        let is_o_series = is_openai_o_series(&self.model);
-
-        // Temperature: o-series reasoning models reject any value other than
-        // the default, so force it explicitly rather than passing through
-        // whatever the caller requested.
-        if is_o_series {
-            body["temperature"] = json!(1);
-        } else if let Some(temp) = request.temperature {
+        // What the caller asks for is sent as asked: a model that does not
+        // take it (OpenAI's reasoning models and a temperature) refuses the
+        // call, and says so.
+        if let Some(temp) = request.temperature {
             body["temperature"] = json!(temp);
         }
-
-        // Max tokens: o-series models use `max_completion_tokens` instead.
         if let Some(mt) = request.max_tokens {
-            if is_o_series {
-                body["max_completion_tokens"] = json!(mt);
-            } else {
-                body["max_tokens"] = json!(mt);
-            }
+            body[self.max_tokens_field()] = json!(mt);
         }
 
         // Additional params (shallow merge)
@@ -490,8 +491,34 @@ struct ApiChoice {
 
 #[derive(Debug, Deserialize)]
 struct ApiMessage {
+    #[serde(default, deserialize_with = "content_text")]
     content: Option<String>,
     tool_calls: Option<Vec<ApiToolCall>>,
+}
+
+/// A message's text: a string, or (Mistral, other OpenAI-compatible APIs) a
+/// list of content chunks whose text chunks are joined. Other chunks
+/// (reasoning, references) are not the answer.
+fn text_of(content: &Value) -> Option<String> {
+    match content {
+        Value::String(text) => Some(text.clone()),
+        Value::Array(chunks) => {
+            let text: Vec<&str> = chunks
+                .iter()
+                .filter(|chunk| chunk["type"] == "text")
+                .filter_map(|chunk| chunk["text"].as_str())
+                .collect();
+            (!text.is_empty()).then(|| text.concat())
+        }
+        _ => None,
+    }
+}
+
+fn content_text<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<Value>::deserialize(deserializer)?.and_then(|content| text_of(&content)))
 }
 
 #[derive(Debug, Deserialize)]
@@ -667,6 +694,36 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_in_content_chunks_is_its_text_chunks() {
+        let model = Client::new("k").completion_model("mistral-large-latest");
+        let response = model
+            .parse_json(json!({
+                "choices": [{"message": {"role": "assistant", "content": [
+                    {"type": "thinking", "thinking": [{"type": "text", "text": "hmm"}]},
+                    {"type": "text", "text": "Wawel "},
+                    {"type": "text", "text": "order desk"}
+                ]}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8}
+            }))
+            .unwrap();
+        let choice: Vec<_> = response.choice.iter().cloned().collect();
+        assert_eq!(
+            crate::message::assistant_text(choice.iter()).as_deref(),
+            Some("Wawel order desk")
+        );
+
+        // Streamed: a reasoning piece says nothing, and is not the answer.
+        let mut gathered = Gathered::default();
+        let thinking = r#"{"choices":[{"delta":{"content":[{"type":"thinking","thinking":[{"type":"text","text":"The user"}]}]}}]}"#;
+        assert_eq!(gathered.take(thinking).unwrap(), None);
+        let said = gathered
+            .take(r#"{"choices":[{"delta":{"content":[{"type":"text","text":"Hi"}]}}]}"#)
+            .unwrap();
+        assert_eq!(said.as_deref(), Some("Hi"));
+        assert_eq!(gathered.text, "Hi");
+    }
+
+    #[test]
     fn an_error_in_the_stream_fails_the_call() {
         let error = Gathered::default()
             .take(r#"{"error":{"message":"overloaded"}}"#)
@@ -757,30 +814,48 @@ mod tests {
         assert_eq!(json_msgs[0]["tool_calls"][0]["function"]["name"], "search");
     }
 
+    /// OpenAI's own API takes `max_completion_tokens` of every model (its
+    /// newer ones refuse `max_tokens`); another API of the protocol takes
+    /// `max_tokens`.
     #[test]
-    fn test_build_request_body_o_series_remaps_max_tokens_and_forces_temperature() {
-        let model = Client::new("test-key").completion_model("o3-mini");
-        let request = CompletionRequestBuilder::new(Message::user("hi"))
-            .temperature(0.7)
-            .max_tokens(100)
-            .build();
-        let body = model.build_request_body(request).unwrap();
-        assert_eq!(body["temperature"], 1);
+    fn the_token_limit_goes_where_the_api_takes_it() {
+        let request = || {
+            CompletionRequestBuilder::new(Message::user("hi"))
+                .max_tokens(100)
+                .build()
+        };
+        let openai = Client::new("k")
+            .completion_model("gpt-5.5")
+            .on_openai_api(true);
+        let body = openai.build_request_body(request()).unwrap();
         assert_eq!(body["max_completion_tokens"], 100);
         assert!(body.get("max_tokens").is_none());
-    }
 
-    #[test]
-    fn test_build_request_body_non_o_series_keeps_max_tokens_and_temperature() {
-        let model = Client::new("test-key").completion_model("gpt-4o");
-        let request = CompletionRequestBuilder::new(Message::user("hi"))
-            .temperature(0.7)
-            .max_tokens(100)
-            .build();
-        let body = model.build_request_body(request).unwrap();
-        assert_eq!(body["temperature"], 0.7);
+        let mistral = Client::new("k").completion_model("mistral-large-latest");
+        let body = mistral.build_request_body(request()).unwrap();
         assert_eq!(body["max_tokens"], 100);
         assert!(body.get("max_completion_tokens").is_none());
+    }
+
+    /// A temperature is sent as asked, and none when none is asked: the
+    /// model's default, the one a reasoning model takes.
+    #[test]
+    fn a_temperature_is_sent_only_when_asked() {
+        let model = Client::new("k")
+            .completion_model("o3-mini")
+            .on_openai_api(true);
+        let asked = CompletionRequestBuilder::new(Message::user("hi"))
+            .temperature(0.7)
+            .build();
+        assert_eq!(model.build_request_body(asked).unwrap()["temperature"], 0.7);
+        let none = CompletionRequestBuilder::new(Message::user("hi")).build();
+        assert!(
+            model
+                .build_request_body(none)
+                .unwrap()
+                .get("temperature")
+                .is_none()
+        );
     }
 
     #[test]

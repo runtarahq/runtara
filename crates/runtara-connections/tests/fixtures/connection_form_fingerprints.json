@@ -30,6 +30,12 @@
     "fnv1a64": "b8f430a26d056579"
   },
   {
+    "integrationId": "bedrock_api_key",
+    "fieldCount": 2,
+    "serializedBytes": 863,
+    "fnv1a64": "3407e879c18588ab"
+  },
+  {
     "integrationId": "bigcommerce_api_token",
     "fieldCount": 2,
     "serializedBytes": 1058,

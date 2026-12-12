@@ -1,0 +1,90 @@
+{
+  "generatedAt": "2026-12-12T14:03:56Z",
+  "source": "Anthropic's GET /v1/models, each model asked a chat call as runtara makes it; scripts/update-ai-model-catalogs.py",
+  "models": [
+    {
+      "provider": "Anthropic",
+      "modelName": "Claude Haiku 5.5",
+      "modelId": "claude-haiku-5-5",
+      "recommendedForAiAgent": true
+    },
+    {
+      "provider": "Anthropic",
+      "modelName": "Claude Sonnet 5.5",
+      "modelId": "claude-sonnet-5-5",
+      "recommendedForAiAgent": true
+    },
+    {
+      "provider": "Anthropic",
+      "modelName": "Claude Fable 5",
+      "modelId": "claude-fable-5",
+      "recommendedForAiAgent": false
+    },
+    {
+      "provider": "Anthropic",
+      "modelName": "Claude Fable 5.1",
+      "modelId": "claude-fable-5-1",
+      "recommendedForAiAgent": false
+    },
+    {
+      "provider": "Anthropic",
+      "modelName": "Claude Fable 5.2",
+      "modelId": "claude-fable-5-2",
+      "recommendedForAiAgent": false
+    },
+    {
+      "provider": "Anthropic",
+      "modelName": "Claude Haiku 4.5",
+      "modelId": "claude-haiku-4-5",
+      "recommendedForAiAgent": false
+    },
+    {
+      "provider": "Anthropic",
+      "modelName": "Claude Opus 4.5",
+      "modelId": "claude-opus-4-5",
+      "recommendedForAiAgent": false
+    },
+    {
+      "provider": "Anthropic",
+      "modelName": "Claude Opus 4.6",
+      "modelId": "claude-opus-4-6",
+      "recommendedForAiAgent": false
+    },
+    {
+      "provider": "Anthropic",
+      "modelName": "Claude Opus 4.7",
+      "modelId": "claude-opus-4-7",
+      "recommendedForAiAgent": false
+    },
+    {
+      "provider": "Anthropic",
+      "modelName": "Claude Opus 4.8",
+      "modelId": "claude-opus-4-8",
+      "recommendedForAiAgent": false
+    },
+    {
+      "provider": "Anthropic",
+      "modelName": "Claude Opus 5",
+      "modelId": "claude-opus-5",
+      "recommendedForAiAgent": false
+    },
+    {
+      "provider": "Anthropic",
+      "modelName": "Claude Opus 5.5",
+      "modelId": "claude-opus-5-5",
+      "recommendedForAiAgent": false
+    },
+    {
+      "provider": "Anthropic",
+      "modelName": "Claude Sonnet 4.6",
+      "modelId": "claude-sonnet-4-6",
+      "recommendedForAiAgent": false
+    },
+    {
+      "provider": "Anthropic",
+      "modelName": "Claude Sonnet 5",
+      "modelId": "claude-sonnet-5",
+      "recommendedForAiAgent": false
+    }
+  ]
+}

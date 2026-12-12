@@ -1,0 +1,36 @@
+{
+  "choices": [
+    {
+      "finish_reason": "tool_calls",
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "",
+        "reasoning_content": "The user is asking about the status of order 4711. I should use the order_status [trimmed]",
+        "tool_calls": [
+          {
+            "type": "function",
+            "function": {
+              "name": "order_status",
+              "arguments": "{\"order\":\"4711\"}"
+            },
+            "id": "tenb3MCrGGyOt6xkI42J9r1PYEoSWtsc"
+          }
+        ]
+      }
+    }
+  ],
+  "created": 1797075645,
+  "model": "ggml-org/Qwen3.8-27B-GGUF:Q8_0",
+  "system_fingerprint": "b13004-a105b1924",
+  "object": "chat.completion",
+  "usage": {
+    "completion_tokens": 67,
+    "prompt_tokens": 316,
+    "total_tokens": 383,
+    "prompt_tokens_details": {
+      "cached_tokens": 312
+    }
+  },
+  "id": "chatcmpl-Xn89rblcZZGknNCT4zyMjUtfYGMph7er"
+}

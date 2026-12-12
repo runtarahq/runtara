@@ -1,0 +1,54 @@
+{
+  "generatedAt": "2026-12-12T13:34:44Z",
+  "source": "Mistral's GET /v1/models, each model asked a chat call as runtara makes it; scripts/update-ai-model-catalogs.py",
+  "models": [
+    {
+      "provider": "Mistral",
+      "modelName": "Mistral Large",
+      "modelId": "mistral-large-latest",
+      "recommendedForAiAgent": true
+    },
+    {
+      "provider": "Mistral",
+      "modelName": "Mistral Medium",
+      "modelId": "mistral-medium-latest",
+      "recommendedForAiAgent": true
+    },
+    {
+      "provider": "Mistral",
+      "modelName": "Mistral Small",
+      "modelId": "mistral-small-latest",
+      "recommendedForAiAgent": true
+    },
+    {
+      "provider": "Mistral",
+      "modelName": "Codestral",
+      "modelId": "codestral-latest",
+      "recommendedForAiAgent": false
+    },
+    {
+      "provider": "Mistral",
+      "modelName": "Ministral 14b",
+      "modelId": "ministral-14b-latest",
+      "recommendedForAiAgent": false
+    },
+    {
+      "provider": "Mistral",
+      "modelName": "Ministral 3b",
+      "modelId": "ministral-3b-latest",
+      "recommendedForAiAgent": false
+    },
+    {
+      "provider": "Mistral",
+      "modelName": "Ministral 8b",
+      "modelId": "ministral-8b-latest",
+      "recommendedForAiAgent": false
+    },
+    {
+      "provider": "Mistral",
+      "modelName": "Voxtral Small",
+      "modelId": "voxtral-small-latest",
+      "recommendedForAiAgent": false
+    }
+  ]
+}

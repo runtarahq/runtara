@@ -1,0 +1,31 @@
+{
+  "candidates": [
+    {
+      "content": {
+        "parts": [
+          {
+            "text": "Warsaw",
+            "thoughtSignature": "EtIDCs8DAVjVB3uRnngfGpF6/nvzBMQ3nu3o/g7X...trimmed"
+          }
+        ],
+        "role": "model"
+      },
+      "finishReason": "STOP",
+      "index": 0
+    }
+  ],
+  "usageMetadata": {
+    "promptTokenCount": 12,
+    "candidatesTokenCount": 2,
+    "totalTokenCount": 86,
+    "promptTokensDetails": [
+      {
+        "modality": "TEXT",
+        "tokenCount": 12
+      }
+    ],
+    "thoughtsTokenCount": 72,
+    "serviceTier": "standard"
+  },
+  "modelVersion": "gemini-3.6-flash"
+}

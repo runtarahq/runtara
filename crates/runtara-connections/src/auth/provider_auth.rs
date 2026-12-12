@@ -260,6 +260,14 @@ pub(crate) fn describe_connection_auth(
             azure_signing: None,
             deferred_auth: None,
         },
+        // A Bedrock API key: the Bedrock runtime of its region. The key is
+        // seal's to attach, as a bearer token; nothing is signed.
+        "bedrock_api_key" => ConnectionAuthDescriptor {
+            base_url: bedrock_api_key_base_url(params),
+            aws_signing: None,
+            azure_signing: None,
+            deferred_auth: None,
+        },
         // Anthropic: one host, and every request names the Messages API
         // version. The key is seal's to attach.
         "anthropic_api_key" => {
@@ -1325,6 +1333,26 @@ fn collect_shopify_scopes(params: &Value) -> String {
 /// The base an OpenAI-compatible connection's requests go under: its Base
 /// URL without a trailing `/v1` (the implementation asks for `/v1/...`), or
 /// none when it gives none.
+/// The Bedrock runtime a Bedrock API key is for: the host of its region.
+/// `None` for a region that is not one: the key is sent to no host a
+/// connection's parameters could otherwise point it at.
+pub fn bedrock_api_key_base_url(params: &Value) -> Option<String> {
+    let region = first_string_param(params, &["region"]).unwrap_or_else(|| "us-east-1".into());
+    is_aws_region(&region).then(|| format!("https://bedrock-runtime.{region}.amazonaws.com"))
+}
+
+/// An AWS region's name: lowercase words and a number, joined by hyphens
+/// (`us-east-1`, `us-gov-west-1`, `ap-southeast-3`).
+fn is_aws_region(region: &str) -> bool {
+    let parts: Vec<&str> = region.split('-').collect();
+    parts.len() >= 3
+        && parts.iter().all(|part| !part.is_empty())
+        && parts[..parts.len() - 1]
+            .iter()
+            .all(|part| part.bytes().all(|b| b.is_ascii_lowercase()))
+        && parts[parts.len() - 1].bytes().all(|b| b.is_ascii_digit())
+}
+
 pub fn openai_compatible_base_url(params: &Value) -> Option<String> {
     let base_url = first_string_param(params, &["base_url"])?;
     let base_url = base_url.trim_end_matches('/');
@@ -1507,6 +1535,42 @@ mod tests {
             &mut headers,
         );
         assert!(!headers.contains_key("Authorization"));
+    }
+
+    #[test]
+    fn a_bedrock_api_key_is_for_its_region_s_runtime_and_nowhere_else() {
+        let mut headers = HashMap::new();
+        let descriptor = describe_connection_auth(
+            "conn-1",
+            "bedrock_api_key",
+            &json!({ "api_key": "key-value", "region": "eu-central-1" }),
+            &mut headers,
+        );
+        assert!(headers.is_empty(), "the key is seal's to attach");
+        assert!(descriptor.aws_signing.is_none());
+        assert_eq!(
+            descriptor.base_url.as_deref(),
+            Some("https://bedrock-runtime.eu-central-1.amazonaws.com")
+        );
+        assert_eq!(
+            bedrock_api_key_base_url(&json!({})).as_deref(),
+            Some("https://bedrock-runtime.us-east-1.amazonaws.com")
+        );
+        assert!(bedrock_api_key_base_url(&json!({"region": "us-gov-west-1"})).is_some());
+        for region in [
+            "evil.example.com/x",
+            "us-east-1.attacker",
+            "US-EAST-1",
+            "us-east",
+            "-1",
+            "a--1",
+        ] {
+            assert_eq!(
+                bedrock_api_key_base_url(&json!({ "region": region })),
+                None,
+                "{region}"
+            );
+        }
     }
 
     #[test]

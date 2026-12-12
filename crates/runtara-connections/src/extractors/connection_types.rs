@@ -347,6 +347,42 @@ pub struct AnthropicApiKeyParams {
 }
 
 // ============================================================================
+// Amazon Bedrock API key
+// ============================================================================
+
+/// Parameters for an Amazon Bedrock API key: a bearer token for the Bedrock
+/// runtime of one region, instead of an AWS access key that signs requests.
+#[derive(Debug, Deserialize, ConnectionParams)]
+#[connection(
+    integration_id = "bedrock_api_key",
+    display_name = "Amazon Bedrock API key",
+    description = "Connect to models on Amazon Bedrock with a Bedrock API key",
+    category = "llm",
+    auth_type = "api_key"
+)]
+pub struct BedrockApiKeyParams {
+    /// Bedrock API key
+    #[field(
+        display_name = "API Key",
+        description = "A Bedrock API key from the Amazon Bedrock console (long-term keys start with ABSK)",
+        placeholder = "ABSKxxxxxxxxxxxxx",
+        secret,
+        trim
+    )]
+    pub api_key: String,
+
+    /// AWS region whose Bedrock runtime the key is for
+    #[field(
+        display_name = "Region",
+        description = "The AWS region the key was made in (e.g., us-east-1)",
+        placeholder = "us-east-1",
+        default = "us-east-1"
+    )]
+    #[serde(default = "default_aws_region")]
+    pub region: String,
+}
+
+// ============================================================================
 // AWS Bedrock Connection Type
 // ============================================================================
 

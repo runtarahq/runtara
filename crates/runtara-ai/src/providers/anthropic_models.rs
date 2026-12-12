@@ -1,21 +1,23 @@
 // Copyright (C) 2026 SyncMyOrders Sp. z o.o.
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Static Anthropic model metadata for AI Agent configuration.
+//! Anthropic model metadata for AI Agent configuration: the models the server
+//! offers model pickers, and the catalog the default model in
+//! [`crate::defaults`] is held to.
 //!
-//! Counterpart of [`super::gemini_models`] and [`super::openai_models`]: the
-//! registry the server exposes for model pickers, and the catalog the
-//! per-provider defaults in [`crate::defaults`] are validated against.
+//! The JSON is generated from Anthropic's own model list, each model asked a
+//! chat call as runtara makes it (`scripts/update-ai-model-catalogs.py`): do
+//! not edit it by hand. Builds and runs need no Anthropic credentials.
 
-use serde_json::{Value, json};
+use serde_json::Value;
+
+pub const ANTHROPIC_MODELS_JSON: &str = include_str!("anthropic_models.generated.json");
 
 pub fn catalog_json() -> Value {
-    json!({
-        "generatedAt": null,
-        "source": "static Anthropic AI Agent defaults",
-        "models": [
-            {"provider": "Anthropic", "modelName": "Claude Sonnet 4.6", "modelId": "claude-sonnet-4-6", "recommendedForAiAgent": true},
-            {"provider": "Anthropic", "modelName": "Claude Haiku 4.5", "modelId": "claude-haiku-4-5", "recommendedForAiAgent": true},
-            {"provider": "Anthropic", "modelName": "Claude Opus 4.6", "modelId": "claude-opus-4-6", "recommendedForAiAgent": false}
-        ]
+    serde_json::from_str(ANTHROPIC_MODELS_JSON).unwrap_or_else(|_| {
+        serde_json::json!({
+            "generatedAt": null,
+            "source": "invalid embedded Anthropic model registry",
+            "models": []
+        })
     })
 }

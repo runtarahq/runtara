@@ -212,6 +212,57 @@ browser's validator.
 
 ### Fixed
 
+- **The AI Tools capabilities take their provider from the connection.**
+  `text-completion`, `image-generation`, `vision-to-text`, `vision-to-image`
+  and `embed-text` no longer need `provider`: a Mistral connection is served
+  without one, and with the connection's default model. A `provider` that is
+  not the connection's own is refused (`AI_TOOLS_PROVIDER_MISMATCH`) instead
+  of being sent to the wrong API. An answer whose content is a list of chunks
+  (Mistral's, among other OpenAI-compatible APIs) is read as its text chunks,
+  in the AI Tools agent and in `runtara-ai`, streamed or not; an answer with
+  no text says what came instead of "Missing content".
+  A provider's 501 (a server that cannot do what was asked: an
+  OpenAI-compatible server started without embeddings) is no longer retried,
+  and a 408 or 409 now is, in the AI Tools agent as in `runtara-ai`.
+- **Every Bedrock model through one API.** `text-completion` and
+  `vision-to-text` on Bedrock called each model's own InvokeModel format,
+  for Claude and Titan ids alone, so an inference profile
+  (`global.anthropic...`, which current Claude models need) and Amazon Nova
+  were refused; they now use Converse, as `chat-turn` does. Tools are no
+  longer declared `strict`, which Nova refuses the call for, and Nova but
+  Micro may read images. Image generation and editing on Bedrock are
+  refused as unsupported (`AI_TOOLS_UNSUPPORTED_FEATURE`), before any call:
+  they were written for Stability's retired models, and every call failed
+  with "The provided model identifier is invalid". Nova Canvas, Bedrock's
+  image model now, takes a request of its own and is not yet served.
+- **Current models as defaults.** OpenAI's default is `gpt-5.5` (and
+  `gpt-5.4-mini` for structured output), Anthropic's `claude-sonnet-5-5`;
+  they were `gpt-4o`, `gpt-4o-mini` and `claude-sonnet-4-6`. The
+  recommended models follow (OpenAI `gpt-5.5`, `gpt-5.4`, `gpt-5.4-mini`;
+  Anthropic `claude-sonnet-5-5`, `claude-haiku-5-5`; Bedrock adds Nova 2
+  Lite). Gemini's and Mistral's are unchanged.
+- **What a call asks of a model is sent as asked.** OpenAI's reasoning
+  models were told apart by name (`o1`, `o3`, `o4`), so GPT-5 calls failed:
+  a token limit goes in `max_completion_tokens` on an OpenAI connection,
+  which every OpenAI model takes. `chat-turn`, `chat-completion` and
+  `summarize-memory` no longer send a temperature of their own (0.7, 0.3),
+  which reasoning models refuse; and a temperature, `top_p` or `stop` that
+  a call does give is sent, where an o-series model dropped it silently: a
+  model that does not take it says so.
+- **Anthropic's structured output is native** (`output_config.format`):
+  current Claude models refuse the forced tool it was asked through.
+- **Bedrock's default model is one Bedrock serves.** It was
+  `anthropic.claude-sonnet-4-6`, which Bedrock refuses on demand (current
+  Claude models are served through an inference profile): a Bedrock call
+  that named no model failed. It is now
+  `global.anthropic.claude-sonnet-4-6`, the global inference profile.
+- **OpenAI images on current models.** `image-generation` defaulted to
+  DALL·E 3 and sent `response_format`, which OpenAI now refuses; it
+  defaults to `gpt-image-2`, with DALL·E's parameters sent only to a DALL·E
+  model. `vision-to-image` never sent its image (a JSON body where OpenAI
+  takes a multipart upload): it now sends the image, and the mask if any,
+  as files to `/v1/images/edits`, also with `gpt-image-2`.
+
 - **A run that waits for its workflow's compile starts when the compile
   finishes.** A trigger that finds its workflow not yet compiled queues the
   compile and, as before, leaves its event for the retry after
@@ -230,6 +281,20 @@ browser's validator.
   as before, marked as not emailed.
 
 ### Added
+
+- **AI model catalogs from the providers' own lists.**
+  `scripts/update-ai-model-catalogs.py` lists each provider's models, keeps
+  the chat models, and asks each a chat call as runtara makes it: the
+  catalogs `GET /api/runtime/metadata/llm-models` serves (OpenAI, Anthropic,
+  Gemini, Mistral, Bedrock) list the models that answer, where they listed
+  a hand-kept few (Anthropic's stopped at Claude Sonnet 4.6, now through
+  Claude 5.5). Bedrock's says which models take tools and a schema, and
+  which the account could not yet call.
+
+- **Amazon Bedrock API key connections** (`bedrock_api_key`): a Bedrock API
+  key and its region, sent by seal as a bearer token to that region's
+  Bedrock runtime alone, instead of an AWS access key that signs. Every AI
+  Tools capability serves it as it serves `aws_credentials`.
 
 - **Pull mode for executors.** An executor started with
   `RUNTARA_EXECUTOR_PULL=true` listens for nothing. It asks each server for

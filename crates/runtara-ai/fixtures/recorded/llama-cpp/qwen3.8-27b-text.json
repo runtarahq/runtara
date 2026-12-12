@@ -1,0 +1,26 @@
+{
+  "choices": [
+    {
+      "finish_reason": "stop",
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "Warsaw",
+        "reasoning_content": "We need answer user's question: \"Which city is the capital of Poland? One word.\" [trimmed]"
+      }
+    }
+  ],
+  "created": 1797075646,
+  "model": "ggml-org/Qwen3.8-27B-GGUF:Q8_0",
+  "system_fingerprint": "b13004-a105b1924",
+  "object": "chat.completion",
+  "usage": {
+    "completion_tokens": 36,
+    "prompt_tokens": 63,
+    "total_tokens": 99,
+    "prompt_tokens_details": {
+      "cached_tokens": 42
+    }
+  },
+  "id": "chatcmpl-jBQK0tJitjGon8mx96WR5qnjixSi7ope"
+}

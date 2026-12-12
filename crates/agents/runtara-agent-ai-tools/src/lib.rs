@@ -50,6 +50,8 @@ const INTEGRATION_OPENAI_API_KEY: &str = "openai_api_key";
 #[cfg(not(target_arch = "wasm32"))]
 const INTEGRATION_AWS_CREDENTIALS: &str = "aws_credentials";
 #[cfg(not(target_arch = "wasm32"))]
+const INTEGRATION_BEDROCK_API_KEY: &str = "bedrock_api_key";
+#[cfg(not(target_arch = "wasm32"))]
 const INTEGRATION_GEMINI_API_KEY: &str = "gemini_api_key";
 #[cfg(not(target_arch = "wasm32"))]
 const INTEGRATION_ANTHROPIC_API_KEY: &str = "anthropic_api_key";
@@ -91,6 +93,30 @@ fn require_provider_for_connection(connection: &RawConnection) -> Result<&str, A
             .with_attr("integration_id", &connection.integration_id)
         })?;
     require_provider(provider)
+}
+
+/// The provider implementation a call uses: the connection's own, which a
+/// call need not name. A call that names one must name the connection's
+/// (a Mistral or OpenAI-compatible connection is served by `openai`).
+fn provider_for_call<'a>(
+    provider: &str,
+    connection: &'a RawConnection,
+) -> Result<&'a str, AgentError> {
+    let own = require_provider_for_connection(connection)?;
+    let named = provider.trim();
+    if named.is_empty() || named == own {
+        return Ok(own);
+    }
+    Err(AgentError::permanent(
+        "AI_TOOLS_PROVIDER_MISMATCH",
+        format!(
+            "a '{}' connection is served by provider '{own}', not '{named}': leave `provider` out",
+            connection.integration_id
+        ),
+    )
+    .with_attr("provider", named)
+    .with_attr("connection_provider", own)
+    .with_attr("integration_id", &connection.integration_id))
 }
 
 /// The model a call through the OpenAI implementation uses: the one it
@@ -350,7 +376,7 @@ pub struct TextCompletionInput {
 
     #[field(
         display_name = "Provider",
-        description = "LLM provider id (\"openai\", \"bedrock\" or \"gemini\"); selects provider behavior explicitly"
+        description = "Optional: the connection decides it. If given, it must be the connection's provider: \"openai\" (OpenAI, Mistral and OpenAI-compatible connections), \"anthropic\", \"bedrock\" or \"gemini\""
     )]
     #[serde(default)]
     pub provider: String,
@@ -374,7 +400,7 @@ pub struct TextCompletionInput {
     #[field(
         display_name = "Model",
         description = "The model identifier to use (auto-selects based on provider if not specified)",
-        example = "gpt-4o"
+        example = "gpt-5.5"
     )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -463,7 +489,7 @@ pub async fn text_completion(
 ) -> Result<TextCompletionOutput, AgentError> {
     let connection = require_connection(input._connection.as_ref())?;
     require_feature(connection, Feature::Chat, input.model.as_deref())?;
-    match require_provider(&input.provider)? {
+    match provider_for_call(&input.provider, connection)? {
         PROVIDER_OPENAI => text_completion_openai(&input, connection).await,
         PROVIDER_BEDROCK => text_completion_bedrock(&input, connection).await,
         PROVIDER_GEMINI => text_completion_gemini(&input, connection).await,
@@ -488,33 +514,24 @@ async fn text_completion_openai(
     messages.push(json!({"role": "user", "content": input.prompt}));
 
     let model = openai_family_model(input.model.as_ref(), connection, DEFAULT_OPENAI_MODEL)?;
-    let is_o_series = is_openai_o_series(&model);
 
+    // What the call asks for is sent as asked: a model that does not take it
+    // (OpenAI's reasoning models and a temperature, `top_p` or `stop`)
+    // refuses the call, and says so.
     let mut body = json!({
         "model": model,
         "messages": messages,
     });
-
     if let Some(max_tokens) = input.max_tokens {
-        if is_o_series {
-            body["max_completion_tokens"] = json!(max_tokens);
-        } else {
-            body["max_tokens"] = json!(max_tokens);
-        }
+        body[openai_max_tokens_field(connection)] = json!(max_tokens);
     }
-    if let Some(temperature) = input.temperature
-        && !is_o_series
-    {
+    if let Some(temperature) = input.temperature {
         body["temperature"] = json!(temperature);
     }
-    if let Some(top_p) = input.top_p
-        && !is_o_series
-    {
+    if let Some(top_p) = input.top_p {
         body["top_p"] = json!(top_p);
     }
-    if let Some(stop) = &input.stop_sequences
-        && !is_o_series
-    {
+    if let Some(stop) = &input.stop_sequences {
         body["stop"] = json!(stop);
     }
 
@@ -589,94 +606,37 @@ async fn text_completion_bedrock(
     input: &TextCompletionInput,
     connection: &RawConnection,
 ) -> Result<TextCompletionOutput, AgentError> {
-    // If output_schema is provided, use prompt-engineering path for structured output.
-    if let Some(ref schema) = input.output_schema {
-        return text_completion_bedrock_structured(input, connection, schema).await;
-    }
-
     let model = input
         .model
         .clone()
         .unwrap_or_else(|| DEFAULT_BEDROCK_MODEL.to_string());
-
-    let (request_body, is_claude) = build_bedrock_text_request(
-        &input.prompt,
+    let body = bedrock_converse_body(
+        json!([{"text": input.prompt}]),
         input.system_prompt.as_deref(),
-        &model,
-        input.max_tokens,
-        input.temperature,
-        input.top_p,
-        input.stop_sequences.as_deref(),
-    )?;
-
-    let path = format!("/model/{}/invoke", model);
-    let resp = bedrock_post(connection, &path, request_body, 120_000).await?;
-
-    let (text, prompt_tokens, completion_tokens, finish_reason) =
-        extract_bedrock_text_response(&resp, is_claude)?;
-
+        BedrockInference {
+            max_tokens: input.max_tokens,
+            temperature: input.temperature,
+            top_p: input.top_p,
+            stop_sequences: input.stop_sequences.as_deref(),
+        },
+        input.output_schema.as_ref(),
+    );
+    let resp = bedrock_post(connection, &bedrock_converse_path(&model), body, 120_000).await?;
+    let text = bedrock_converse_text(&resp)?;
+    let structured_output = input
+        .output_schema
+        .as_ref()
+        .map(|schema| structured_response(&text, schema))
+        .transpose()?;
     Ok(TextCompletionOutput {
         text,
         model,
-        usage: LlmUsage {
-            prompt_tokens,
-            completion_tokens,
-            total_tokens: prompt_tokens + completion_tokens,
-        },
-        finish_reason,
-        structured_output: None,
-    })
-}
-
-async fn text_completion_bedrock_structured(
-    input: &TextCompletionInput,
-    connection: &RawConnection,
-    schema: &Value,
-) -> Result<TextCompletionOutput, AgentError> {
-    let schema_str = serde_json::to_string_pretty(schema)
-        .map_err(|e| AgentError::permanent("SERIALIZATION_ERROR", e.to_string()))?;
-    let enhanced_prompt = format!(
-        "{}\n\nRespond with valid JSON matching this schema:\n{}\n\nReturn ONLY the JSON, no other text.",
-        input.prompt, schema_str
-    );
-
-    let model = input
-        .model
-        .clone()
-        .unwrap_or_else(|| DEFAULT_BEDROCK_MODEL.to_string());
-    let (request_body, is_claude) = build_bedrock_text_request(
-        &enhanced_prompt,
-        input.system_prompt.as_deref(),
-        &model,
-        Some(input.max_tokens.unwrap_or(4096)),
-        input.temperature,
-        input.top_p,
-        input.stop_sequences.as_deref(),
-    )?;
-
-    let path = format!("/model/{}/invoke", model);
-    let resp = bedrock_post(connection, &path, request_body, 120_000).await?;
-    let (text, prompt_tokens, completion_tokens, _finish_reason) =
-        extract_bedrock_text_response(&resp, is_claude)?;
-
-    let structured_output: Value = serde_json::from_str(&text).map_err(|e| {
-        AgentError::permanent(
-            "BEDROCK_INVALID_RESPONSE",
-            format!("Failed to parse structured output as JSON: {e}"),
-        )
-    })?;
-    let serialized_text = serde_json::to_string(&structured_output).unwrap_or_default();
-
-    Ok(TextCompletionOutput {
-        text: serialized_text,
-        model,
-        usage: LlmUsage {
-            prompt_tokens,
-            completion_tokens,
-            total_tokens: prompt_tokens + completion_tokens,
-        },
-        finish_reason: "stop".to_string(),
-        structured_output: Some(structured_output),
+        usage: bedrock_converse_usage(&resp),
+        finish_reason: resp["stopReason"]
+            .as_str()
+            .unwrap_or("end_turn")
+            .to_string(),
+        structured_output,
     })
 }
 
@@ -826,7 +786,7 @@ pub async fn chat_completion(
         user_prompt: input.user_prompt.clone(),
         chat_history,
         tools,
-        temperature: input.temperature.unwrap_or(0.7),
+        temperature: input.temperature,
         max_tokens: input.max_tokens.map(|v| v.max(0) as u64),
         output_schema_json: serialize_output_schema(input.output_schema.as_ref())?,
         // Author-configurable per-attempt timeout; None resolves to
@@ -1067,7 +1027,7 @@ pub async fn chat_turn(input: ChatTurnInput) -> Result<ChatTurnOutput, AgentErro
         },
         chat_history: history.clone(),
         tools,
-        temperature: input.temperature.unwrap_or(0.7),
+        temperature: input.temperature,
         max_tokens: input.max_tokens.map(|v| v.max(0) as u64),
         output_schema_json: serialize_output_schema(input.output_schema.as_ref())?,
         // Author-configurable per-attempt timeout; None resolves to
@@ -1247,7 +1207,7 @@ pub async fn summarize_memory(
         user_prompt: summary_prompt,
         chat_history: Vec::new(),
         tools: Vec::new(),
-        temperature: 0.3,
+        temperature: None,
         max_tokens: None,
         output_schema_json: None,
         // See note in chat_completion — None resolves to the shared default.
@@ -1315,7 +1275,7 @@ pub struct ImageGenerationInput {
 
     #[field(
         display_name = "Provider",
-        description = "LLM provider id (\"openai\", \"bedrock\" or \"gemini\"); selects provider behavior explicitly"
+        description = "Optional: the connection decides it. If given, it must be the connection's provider: \"openai\" (OpenAI, Mistral and OpenAI-compatible connections), \"anthropic\", \"bedrock\" or \"gemini\""
     )]
     #[serde(default)]
     pub provider: String,
@@ -1338,8 +1298,8 @@ pub struct ImageGenerationInput {
 
     #[field(
         display_name = "Model",
-        description = "Image generation model to use",
-        example = "dall-e-3"
+        description = "Image generation model to use. Defaults: OpenAI = gpt-image-2, Gemini = its image model",
+        example = "gpt-image-2"
     )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -1362,7 +1322,7 @@ pub struct ImageGenerationInput {
 
     #[field(
         display_name = "Quality",
-        description = "Image quality setting (e.g., 'standard', 'hd')",
+        description = "Image quality setting: OpenAI gpt-image 'low', 'medium', 'high' or 'auto' (DALL·E 'standard' or 'hd')",
         example = "hd"
     )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1370,7 +1330,7 @@ pub struct ImageGenerationInput {
 
     #[field(
         display_name = "Style",
-        description = "Image style preset (e.g., 'vivid', 'natural')",
+        description = "Image style preset (DALL·E 3 only: 'vivid' or 'natural')",
         example = "vivid"
     )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1422,12 +1382,44 @@ pub async fn image_generation(
 ) -> Result<ImageGenerationOutput, AgentError> {
     let connection = require_connection(input._connection.as_ref())?;
     require_feature(connection, Feature::ImageGeneration, input.model.as_deref())?;
-    match require_provider(&input.provider)? {
+    match provider_for_call(&input.provider, connection)? {
         PROVIDER_OPENAI => image_generation_openai(&input, connection).await,
-        PROVIDER_BEDROCK => image_generation_bedrock(&input, connection).await,
         PROVIDER_GEMINI => image_generation_gemini(&input, connection).await,
         other => Err(unsupported_provider(other)),
     }
+}
+
+/// The image model a call uses when it names none.
+const DEFAULT_OPENAI_IMAGE_MODEL: &str = "gpt-image-2";
+
+/// DALL·E's parameters are its own: the gpt-image models refuse
+/// `response_format` (they answer in base64) and have no `style`.
+fn is_dall_e(model: &str) -> bool {
+    model.starts_with("dall-e")
+}
+
+/// The size an OpenAI image call asks for: the one named, else a square.
+fn openai_image_size(width: Option<i32>, height: Option<i32>) -> String {
+    match (width, height) {
+        (Some(w), Some(h)) => format!("{w}x{h}"),
+        _ => "1024x1024".to_string(),
+    }
+}
+
+/// The first image of an OpenAI images answer, as base64.
+fn openai_image(resp: &Value) -> Result<String, AgentError> {
+    resp["data"][0]["b64_json"]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| {
+            AgentError::permanent(
+                "OPENAI_INVALID_RESPONSE",
+                format!(
+                    "no image in the response: {}",
+                    truncate(&resp.to_string(), 512)
+                ),
+            )
+        })
 }
 
 async fn image_generation_openai(
@@ -1437,33 +1429,25 @@ async fn image_generation_openai(
     let model = input
         .model
         .clone()
-        .unwrap_or_else(|| "dall-e-3".to_string());
+        .unwrap_or_else(|| DEFAULT_OPENAI_IMAGE_MODEL.to_string());
+    let mut prompt = input.prompt.clone();
+    if let Some(ref neg) = input.negative_prompt {
+        prompt = format!("{prompt}. Avoid: {neg}");
+    }
     let mut body = json!({
         "model": model,
-        "prompt": input.prompt,
-        "response_format": "b64_json",
+        "prompt": prompt,
         "n": 1,
+        "size": openai_image_size(input.width, input.height),
     });
-
-    if model == "dall-e-3" {
-        if let (Some(w), Some(h)) = (input.width, input.height) {
-            body["size"] = json!(format!("{w}x{h}"));
-        } else {
-            body["size"] = json!("1024x1024");
-        }
-        if let Some(ref quality) = input.quality {
-            body["quality"] = json!(quality);
-        }
+    if let Some(ref quality) = input.quality {
+        body["quality"] = json!(quality);
+    }
+    if is_dall_e(&model) {
+        body["response_format"] = json!("b64_json");
         if let Some(ref style) = input.style {
             body["style"] = json!(style);
         }
-    } else {
-        body["size"] = json!("1024x1024");
-    }
-
-    if let Some(ref neg) = input.negative_prompt {
-        let existing = body["prompt"].as_str().unwrap_or("").to_string();
-        body["prompt"] = json!(format!("{existing}. Avoid: {neg}"));
     }
 
     let resp = openai_post(
@@ -1473,79 +1457,18 @@ async fn image_generation_openai(
         runtara_dsl::DEFAULT_STEP_TIMEOUT_MS,
     )
     .await?;
-
-    let image_data = resp["data"][0]["b64_json"]
-        .as_str()
-        .ok_or_else(|| {
-            AgentError::permanent(
-                "OPENAI_INVALID_RESPONSE",
-                "Missing b64_json in OpenAI response",
-            )
-        })?
-        .to_string();
+    let image_data = openai_image(&resp)?;
     let revised_prompt = resp["data"][0]["revised_prompt"]
         .as_str()
         .map(|s| s.to_string());
 
     Ok(ImageGenerationOutput {
+        mime_type: gemini_image_mime(&image_data).to_string(),
         image_data,
-        mime_type: "image/png".to_string(),
         width: input.width.or(Some(1024)),
         height: input.height.or(Some(1024)),
         model,
         revised_prompt,
-    })
-}
-
-async fn image_generation_bedrock(
-    input: &ImageGenerationInput,
-    connection: &RawConnection,
-) -> Result<ImageGenerationOutput, AgentError> {
-    let model = input
-        .model
-        .clone()
-        .unwrap_or_else(|| "stability.stable-diffusion-xl-v1".to_string());
-
-    let mut text_prompts = vec![json!({"text": input.prompt, "weight": 1.0})];
-    if let Some(ref neg) = input.negative_prompt {
-        text_prompts.push(json!({"text": neg, "weight": -1.0}));
-    }
-
-    let request_body = json!({
-        "text_prompts": text_prompts,
-        "cfg_scale": 7,
-        "seed": 0,
-        "steps": 30,
-        "width": input.width.unwrap_or(1024),
-        "height": input.height.unwrap_or(1024),
-    });
-
-    let path = format!("/model/{}/invoke", model);
-    let resp = bedrock_post(
-        connection,
-        &path,
-        request_body,
-        runtara_dsl::DEFAULT_STEP_TIMEOUT_MS,
-    )
-    .await?;
-
-    let image_data = resp["artifacts"][0]["base64"]
-        .as_str()
-        .ok_or_else(|| {
-            AgentError::permanent(
-                "BEDROCK_INVALID_RESPONSE",
-                "Missing base64 image in Bedrock response",
-            )
-        })?
-        .to_string();
-
-    Ok(ImageGenerationOutput {
-        image_data,
-        mime_type: "image/png".to_string(),
-        width: input.width.or(Some(1024)),
-        height: input.height.or(Some(1024)),
-        model,
-        revised_prompt: None,
     })
 }
 
@@ -1562,7 +1485,7 @@ pub struct VisionToTextInput {
 
     #[field(
         display_name = "Provider",
-        description = "LLM provider id (\"openai\", \"bedrock\" or \"gemini\"); selects provider behavior explicitly"
+        description = "Optional: the connection decides it. If given, it must be the connection's provider: \"openai\" (OpenAI, Mistral and OpenAI-compatible connections), \"anthropic\", \"bedrock\" or \"gemini\""
     )]
     #[serde(default)]
     pub provider: String,
@@ -1594,7 +1517,7 @@ pub struct VisionToTextInput {
     #[field(
         display_name = "Model",
         description = "Vision model to use",
-        example = "gpt-4o"
+        example = "gpt-5.5"
     )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -1659,7 +1582,7 @@ pub struct VisionToTextOutput {
 pub async fn vision_to_text(input: VisionToTextInput) -> Result<VisionToTextOutput, AgentError> {
     let connection = require_connection(input._connection.as_ref())?;
     require_feature(connection, Feature::VisionToText, input.model.as_deref())?;
-    match require_provider(&input.provider)? {
+    match provider_for_call(&input.provider, connection)? {
         PROVIDER_OPENAI => vision_to_text_openai(&input, connection).await,
         PROVIDER_BEDROCK => vision_to_text_bedrock(&input, connection).await,
         PROVIDER_GEMINI => vision_to_text_gemini(&input, connection).await,
@@ -1690,22 +1613,15 @@ async fn vision_to_text_openai(
     }
 
     let model = openai_family_model(input.model.as_ref(), connection, DEFAULT_OPENAI_MODEL)?;
-    let is_o_series = is_openai_o_series(&model);
 
     let mut body = json!({
         "model": model,
         "messages": [{"role": "user", "content": content}],
     });
     if let Some(max_tokens) = input.max_tokens {
-        if is_o_series {
-            body["max_completion_tokens"] = json!(max_tokens);
-        } else {
-            body["max_tokens"] = json!(max_tokens);
-        }
+        body[openai_max_tokens_field(connection)] = json!(max_tokens);
     }
-    if let Some(temperature) = input.temperature
-        && !is_o_series
-    {
+    if let Some(temperature) = input.temperature {
         body["temperature"] = json!(temperature);
     }
 
@@ -1754,39 +1670,21 @@ async fn vision_to_text_bedrock(
     // Only Anthropic Claude models support vision in Bedrock.
     require_feature(connection, Feature::VisionToText, Some(&model))?;
 
-    let mut content_blocks = Vec::new();
-    if let Some(ref data) = input.image_data {
-        content_blocks.push(json!({
-            "type": "image",
-            "source": {"type": "base64", "media_type": "image/png", "data": data}
-        }));
-    }
-    content_blocks.push(json!({"type": "text", "text": input.prompt}));
-
-    let mut request_body = json!({
-        "messages": [{"role": "user", "content": content_blocks}],
-        "max_tokens": input.max_tokens.unwrap_or(1024),
-        "anthropic_version": "bedrock-2023-05-31"
-    });
-    if let Some(temp) = input.temperature {
-        request_body["temperature"] = json!(temp);
-    }
-
-    let path = format!("/model/{}/invoke", model);
-    let resp = bedrock_post(connection, &path, request_body, 120_000).await?;
-
-    let text = resp["content"][0]["text"]
-        .as_str()
-        .ok_or_else(|| {
-            AgentError::permanent(
-                "BEDROCK_INVALID_RESPONSE",
-                "Missing text in Bedrock vision response",
-            )
-        })?
-        .to_string();
-
-    let prompt_tokens = resp["usage"]["input_tokens"].as_i64().unwrap_or(0) as i32;
-    let completion_tokens = resp["usage"]["output_tokens"].as_i64().unwrap_or(0) as i32;
+    let image = input.image_data.as_deref().unwrap_or_default();
+    let body = bedrock_converse_body(
+        json!([bedrock_image_block(image), {"text": input.prompt}]),
+        None,
+        BedrockInference {
+            max_tokens: input.max_tokens,
+            temperature: input.temperature,
+            top_p: None,
+            stop_sequences: None,
+        },
+        input.output_schema.as_ref(),
+    );
+    let resp = bedrock_post(connection, &bedrock_converse_path(&model), body, 120_000).await?;
+    let text = bedrock_converse_text(&resp)?;
+    let usage = bedrock_converse_usage(&resp);
     let structured_output = input
         .output_schema
         .as_ref()
@@ -1796,11 +1694,7 @@ async fn vision_to_text_bedrock(
     Ok(VisionToTextOutput {
         text,
         model,
-        usage: LlmUsage {
-            prompt_tokens,
-            completion_tokens,
-            total_tokens: prompt_tokens + completion_tokens,
-        },
+        usage,
         structured_output,
     })
 }
@@ -1818,7 +1712,7 @@ pub struct VisionToImageInput {
 
     #[field(
         display_name = "Provider",
-        description = "LLM provider id (\"openai\", \"bedrock\" or \"gemini\"); selects provider behavior explicitly"
+        description = "Optional: the connection decides it. If given, it must be the connection's provider: \"openai\" (OpenAI, Mistral and OpenAI-compatible connections), \"anthropic\", \"bedrock\" or \"gemini\""
     )]
     #[serde(default)]
     pub provider: String,
@@ -1849,8 +1743,8 @@ pub struct VisionToImageInput {
 
     #[field(
         display_name = "Model",
-        description = "Image editing model to use",
-        example = "dall-e-2"
+        description = "Image editing model to use. Defaults: OpenAI = gpt-image-2, Gemini = its image model",
+        example = "gpt-image-2"
     )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -1914,106 +1808,140 @@ pub struct VisionToImageOutput {
 pub async fn vision_to_image(input: VisionToImageInput) -> Result<VisionToImageOutput, AgentError> {
     let connection = require_connection(input._connection.as_ref())?;
     require_feature(connection, Feature::ImageEditing, input.model.as_deref())?;
-    match require_provider(&input.provider)? {
+    match provider_for_call(&input.provider, connection)? {
         PROVIDER_OPENAI => vision_to_image_openai(&input, connection).await,
-        PROVIDER_BEDROCK => vision_to_image_bedrock(&input, connection).await,
         PROVIDER_GEMINI => vision_to_image_gemini(&input, connection).await,
         other => Err(unsupported_provider(other)),
     }
 }
 
+/// A multipart/form-data body: text fields, then files. The boundary is
+/// one no field's bytes contain.
+fn multipart_body(fields: &[(&str, &str)], files: &[(&str, &str, &[u8])]) -> (String, Vec<u8>) {
+    let mut boundary = "runtara-boundary-7f3a9c".to_string();
+    while fields.iter().any(|(_, value)| value.contains(&boundary))
+        || files.iter().any(|(_, _, bytes)| {
+            bytes
+                .windows(boundary.len())
+                .any(|w| w == boundary.as_bytes())
+        })
+    {
+        boundary.push('x');
+    }
+    let mut body = Vec::new();
+    for (name, value) in fields {
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+            )
+            .as_bytes(),
+        );
+    }
+    for (name, filename, bytes) in files {
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"; filename=\"{filename}\"\r\nContent-Type: image/png\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(bytes);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    (boundary, body)
+}
+
+fn decode_image(name: &str, data: &str) -> Result<Vec<u8>, AgentError> {
+    use base64::Engine as _;
+    let data = data.split_once(";base64,").map_or(data, |(_, data)| data);
+    base64::engine::general_purpose::STANDARD
+        .decode(data.trim())
+        .map_err(|e| {
+            AgentError::permanent(
+                "AI_TOOLS_INVALID_INPUT",
+                format!("{name} is not base64-encoded image data: {e}"),
+            )
+        })
+}
+
+/// An image edit: the image (and the mask, if any) sent as files of a
+/// multipart request to `/v1/images/edits`, the one edit endpoint current
+/// image models have.
 async fn vision_to_image_openai(
     input: &VisionToImageInput,
     connection: &RawConnection,
 ) -> Result<VisionToImageOutput, AgentError> {
-    // These endpoints require multipart/form-data with binary PNG payloads.
-    // The host transport accepts raw bytes, but this agent still builds JSON.
-    // TODO: encode the multipart request here; JSON may receive a 415/400.
-    let endpoint = if input.mask_data.is_some() {
-        "images/edits"
-    } else {
-        "images/variations"
-    };
-
-    let body = json!({
-        "prompt": input.prompt,
-        "n": 1,
-        "response_format": "b64_json",
-        "size": format!("{}x{}", input.width.unwrap_or(1024), input.height.unwrap_or(1024)),
-    });
-
-    let resp = openai_post(
-        connection,
-        &format!("/v1/{endpoint}"),
-        body,
-        runtara_dsl::DEFAULT_STEP_TIMEOUT_MS,
-    )
-    .await?;
-
-    let image_data = resp["data"][0]["b64_json"]
-        .as_str()
-        .ok_or_else(|| {
-            AgentError::permanent(
-                "OPENAI_INVALID_RESPONSE",
-                "Missing b64_json in OpenAI response",
-            )
-        })?
-        .to_string();
     let model = input
         .model
         .clone()
-        .unwrap_or_else(|| "dall-e-2".to_string());
+        .unwrap_or_else(|| DEFAULT_OPENAI_IMAGE_MODEL.to_string());
+    let image = decode_image("image_data", &input.image_data)?;
+    let mask = input
+        .mask_data
+        .as_deref()
+        .map(|mask| decode_image("mask_data", mask))
+        .transpose()?;
+    let size = openai_image_size(input.width, input.height);
+    let mut fields = vec![
+        ("model", model.as_str()),
+        ("prompt", input.prompt.as_str()),
+        ("n", "1"),
+        ("size", size.as_str()),
+    ];
+    if is_dall_e(&model) {
+        fields.push(("response_format", "b64_json"));
+    }
+    let mut files: Vec<(&str, &str, &[u8])> = vec![("image", "image.png", &image)];
+    if let Some(mask) = &mask {
+        files.push(("mask", "mask.png", mask));
+    }
+    let (boundary, body) = multipart_body(&fields, &files);
 
-    Ok(VisionToImageOutput {
-        image_data,
-        mime_type: "image/png".to_string(),
-        width: input.width.or(Some(1024)),
-        height: input.height.or(Some(1024)),
-        model,
-    })
-}
-
-async fn vision_to_image_bedrock(
-    input: &VisionToImageInput,
-    connection: &RawConnection,
-) -> Result<VisionToImageOutput, AgentError> {
-    let model = input
-        .model
-        .clone()
-        .unwrap_or_else(|| "stability.stable-diffusion-xl-v1".to_string());
-
-    let request_body = json!({
-        "text_prompts": [{"text": input.prompt, "weight": 1.0}],
-        "init_image": input.image_data,
-        "cfg_scale": 7,
-        "image_strength": 0.5,
-        "steps": 30,
-        "width": input.width.unwrap_or(1024),
-        "height": input.height.unwrap_or(1024),
-    });
-
-    let path = format!("/model/{}/invoke", model);
-    let resp = bedrock_post(
-        connection,
-        &path,
-        request_body,
+    let client = runtara_http::HttpClient::with_timeout(Duration::from_millis(
         runtara_dsl::DEFAULT_STEP_TIMEOUT_MS,
-    )
-    .await?;
-
-    let image_data = resp["artifacts"][0]["base64"]
-        .as_str()
-        .ok_or_else(|| {
-            AgentError::permanent(
-                "BEDROCK_INVALID_RESPONSE",
-                "Missing base64 image in Bedrock response",
+    ));
+    let response = client
+        .request("POST", "/v1/images/edits")
+        .header(
+            "Content-Type",
+            &format!("multipart/form-data; boundary={boundary}"),
+        )
+        .connection_id(&connection.connection_id)
+        .ai_provider(PROVIDER_OPENAI)
+        .body_bytes(&body)
+        .call_agent_async()
+        .await
+        .map_err(|e| {
+            AgentError::transient(
+                "NETWORK_ERROR",
+                format!("OpenAI request to /v1/images/edits failed: {e}"),
             )
-        })?
-        .to_string();
+        })?;
+    if !(200..300).contains(&response.status) {
+        let status = response.status;
+        let body_text = String::from_utf8_lossy(&response.body).to_string();
+        let (category, code) = classify_http_status(status);
+        let message = format!("OpenAI HTTP {status}: {}", truncate(&body_text, 512));
+        let err = if category == "transient" {
+            AgentError::transient(code, message)
+        } else {
+            AgentError::permanent(code, message)
+        };
+        return Err(err
+            .with_attr("status_code", status.to_string())
+            .with_attr("path", "/v1/images/edits"));
+    }
+    let resp: Value = serde_json::from_slice(&response.body).map_err(|e| {
+        AgentError::permanent(
+            "RESPONSE_PARSE_ERROR",
+            format!("OpenAI response parse error: {e}"),
+        )
+    })?;
+    let image_data = openai_image(&resp)?;
 
     Ok(VisionToImageOutput {
+        mime_type: gemini_image_mime(&image_data).to_string(),
         image_data,
-        mime_type: "image/png".to_string(),
         width: input.width.or(Some(1024)),
         height: input.height.or(Some(1024)),
         model,
@@ -2036,7 +1964,7 @@ pub struct EmbedTextInput {
 
     #[field(
         display_name = "Provider",
-        description = "LLM provider id (\"openai\", \"bedrock\" or \"gemini\"); selects provider behavior explicitly"
+        description = "Optional: the connection decides it. If given, it must be the connection's provider: \"openai\" (OpenAI, Mistral and OpenAI-compatible connections), \"anthropic\", \"bedrock\" or \"gemini\""
     )]
     #[serde(default)]
     pub provider: String,
@@ -2103,7 +2031,7 @@ pub struct EmbedTextOutput {
 pub async fn embed_text(input: EmbedTextInput) -> Result<EmbedTextOutput, AgentError> {
     let connection = require_connection(input._connection.as_ref())?;
     require_feature(connection, Feature::Embeddings, input.model.as_deref())?;
-    let provider = require_provider(&input.provider)?;
+    let provider = provider_for_call(&input.provider, connection)?;
 
     // Validation (mirrors legacy ai_embed_text)
     if input.texts.is_empty() {
@@ -2270,106 +2198,90 @@ async fn embed_text_bedrock(
 // Bedrock request builders
 // ============================================================================
 
-/// Build a Bedrock text-generation request body. Returns `(body, is_claude)`.
-fn build_bedrock_text_request(
-    prompt: &str,
-    system_prompt: Option<&str>,
-    model: &str,
+/// What a Bedrock Converse call is asked to generate within.
+struct BedrockInference<'a> {
     max_tokens: Option<i32>,
     temperature: Option<f64>,
     top_p: Option<f64>,
-    stop_sequences: Option<&[String]>,
-) -> Result<(Value, bool), AgentError> {
-    if model.starts_with("anthropic.claude") {
-        let messages = vec![json!({"role": "user", "content": prompt})];
-        let mut body = json!({
-            "messages": messages,
-            "max_tokens": max_tokens.unwrap_or(1024),
-            "anthropic_version": "bedrock-2023-05-31"
-        });
-        if let Some(system) = system_prompt {
-            body["system"] = json!(system);
-        }
-        if let Some(temp) = temperature {
-            body["temperature"] = json!(temp);
-        }
-        if let Some(tp) = top_p {
-            body["top_p"] = json!(tp);
-        }
-        if let Some(stop) = stop_sequences {
-            body["stop_sequences"] = json!(stop);
-        }
-        Ok((body, true))
-    } else if model.starts_with("amazon.titan") {
-        let mut text_config = json!({
-            "maxTokenCount": max_tokens.unwrap_or(1024),
-        });
-        if let Some(temp) = temperature {
-            text_config["temperature"] = json!(temp);
-        }
-        if let Some(tp) = top_p {
-            text_config["topP"] = json!(tp);
-        }
-        if let Some(stop) = stop_sequences {
-            text_config["stopSequences"] = json!(stop);
-        }
-        let full_prompt = match system_prompt {
-            Some(sys) => format!("{}\n\n{}", sys, prompt),
-            None => prompt.to_string(),
-        };
-        let body = json!({
-            "inputText": full_prompt,
-            "textGenerationConfig": text_config
-        });
-        Ok((body, false))
-    } else {
-        Err(AgentError::permanent(
-            "AI_TOOLS_UNSUPPORTED_MODEL",
-            format!("Unsupported Bedrock model: {}", model),
-        ))
-    }
+    stop_sequences: Option<&'a [String]>,
 }
 
-/// Extract (text, prompt_tokens, completion_tokens, finish_reason) from a
-/// Bedrock text-generation response.
-fn extract_bedrock_text_response(
-    resp: &Value,
-    is_claude: bool,
-) -> Result<(String, i32, i32, String), AgentError> {
-    if is_claude {
-        let text = resp["content"][0]["text"]
-            .as_str()
-            .ok_or_else(|| {
-                AgentError::permanent(
-                    "BEDROCK_INVALID_RESPONSE",
-                    "Missing text in Bedrock response",
-                )
-            })?
-            .to_string();
-        let prompt_tokens = resp["usage"]["input_tokens"].as_i64().unwrap_or(0) as i32;
-        let completion_tokens = resp["usage"]["output_tokens"].as_i64().unwrap_or(0) as i32;
-        let finish_reason = resp["stop_reason"]
-            .as_str()
-            .unwrap_or("end_turn")
-            .to_string();
-        Ok((text, prompt_tokens, completion_tokens, finish_reason))
-    } else {
-        let text = resp["results"][0]["outputText"]
-            .as_str()
-            .ok_or_else(|| {
-                AgentError::permanent(
-                    "BEDROCK_INVALID_RESPONSE",
-                    "Missing outputText in Bedrock response",
-                )
-            })?
-            .to_string();
-        let prompt_tokens = resp["inputTextTokenCount"].as_i64().unwrap_or(0) as i32;
-        let completion_tokens = resp["results"][0]["tokenCount"].as_i64().unwrap_or(0) as i32;
-        let finish_reason = resp["results"][0]["completionReason"]
-            .as_str()
-            .unwrap_or("FINISH")
-            .to_string();
-        Ok((text, prompt_tokens, completion_tokens, finish_reason))
+/// A Bedrock Converse request: one shape for every model and inference
+/// profile Bedrock serves, as `runtara-ai`'s Bedrock provider sends.
+fn bedrock_converse_body(
+    content: Value,
+    system: Option<&str>,
+    inference: BedrockInference<'_>,
+    output_schema: Option<&Value>,
+) -> Value {
+    let mut config = json!({"maxTokens": inference.max_tokens.unwrap_or(4096)});
+    if let Some(temperature) = inference.temperature {
+        config["temperature"] = json!(temperature);
+    }
+    if let Some(top_p) = inference.top_p {
+        config["topP"] = json!(top_p);
+    }
+    if let Some(stop) = inference.stop_sequences {
+        config["stopSequences"] = json!(stop);
+    }
+    let mut body = json!({
+        "messages": [{"role": "user", "content": content}],
+        "inferenceConfig": config,
+    });
+    if let Some(system) = system {
+        body["system"] = json!([{"text": system}]);
+    }
+    if let Some(schema) = output_schema
+        && let Some(Value::Object(params)) = runtara_ai::provider::structured_output_params(
+            runtara_ai::provider::PROVIDER_BEDROCK,
+            schema.clone(),
+        )
+    {
+        for (key, value) in params {
+            body[key] = value;
+        }
+    }
+    body
+}
+
+fn bedrock_converse_path(model: &str) -> String {
+    format!("/model/{model}/converse")
+}
+
+/// An image for Converse, in the format its data says it is.
+fn bedrock_image_block(image_data: &str) -> Value {
+    let format = gemini_image_mime(image_data).trim_start_matches("image/");
+    json!({"image": {"format": format, "source": {"bytes": image_data}}})
+}
+
+/// The answer's text: its text blocks, in order. Reasoning blocks are not
+/// the answer.
+fn bedrock_converse_text(resp: &Value) -> Result<String, AgentError> {
+    let text: String = resp["output"]["message"]["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|block| block["text"].as_str())
+        .collect();
+    if text.is_empty() {
+        return Err(AgentError::permanent(
+            "BEDROCK_INVALID_RESPONSE",
+            format!(
+                "no text in the response (stopReason {}): {}",
+                resp["stopReason"].as_str().unwrap_or("none"),
+                truncate(&resp.to_string(), 512)
+            ),
+        ));
+    }
+    Ok(text)
+}
+
+fn bedrock_converse_usage(resp: &Value) -> LlmUsage {
+    let count = |key: &str| resp["usage"][key].as_i64().unwrap_or(0) as i32;
+    LlmUsage {
+        prompt_tokens: count("inputTokens"),
+        completion_tokens: count("outputTokens"),
+        total_tokens: count("totalTokens"),
     }
 }
 
@@ -2385,20 +2297,48 @@ fn extract_openai_usage(resp: &Value) -> LlmUsage {
     }
 }
 
+/// The answer's text. OpenAI sends a string; Mistral, and other
+/// OpenAI-compatible APIs, may send a list of content chunks, whose text
+/// chunks are the answer. With no text, the error says what came instead.
 fn openai_extract_content(resp: &Value) -> Result<String, AgentError> {
-    resp["choices"][0]["message"]["content"]
+    let message = &resp["choices"][0]["message"];
+    match &message["content"] {
+        Value::String(text) => return Ok(text.clone()),
+        Value::Array(chunks) => {
+            let text: Vec<&str> = chunks
+                .iter()
+                .filter(|chunk| chunk["type"] == "text")
+                .filter_map(|chunk| chunk["text"].as_str())
+                .collect();
+            if !text.is_empty() {
+                return Ok(text.concat());
+            }
+        }
+        _ => {}
+    }
+    let finish_reason = resp["choices"][0]["finish_reason"]
         .as_str()
-        .ok_or_else(|| {
-            AgentError::permanent(
-                "OPENAI_INVALID_RESPONSE",
-                "Missing content in OpenAI response",
-            )
-        })
-        .map(|s| s.to_string())
+        .unwrap_or("none");
+    let detail = message["refusal"]
+        .as_str()
+        .map(|refusal| format!("refusal: {refusal}"))
+        .unwrap_or_else(|| truncate(&resp.to_string(), 512));
+    Err(AgentError::permanent(
+        "OPENAI_INVALID_RESPONSE",
+        format!("no text in the response (finish_reason {finish_reason}): {detail}"),
+    )
+    .with_attr("finish_reason", finish_reason))
 }
 
-fn is_openai_o_series(model: &str) -> bool {
-    model.starts_with("o1") || model.starts_with("o3") || model.starts_with("o4")
+/// The field a token limit goes in: OpenAI's own API takes
+/// `max_completion_tokens` of every model (its newer ones refuse
+/// `max_tokens`); the other APIs of its protocol take `max_tokens`.
+fn openai_max_tokens_field(connection: &RawConnection) -> &'static str {
+    if connection.integration_id == "openai_api_key" {
+        "max_completion_tokens"
+    } else {
+        "max_tokens"
+    }
 }
 
 /// Try to parse text as JSON when output_schema was provided. Returns None if
@@ -2473,13 +2413,17 @@ fn completion_error(code: &str, failure: runtara_ai::CompletionFailure) -> Agent
     }
 }
 
+/// Whether a provider's HTTP error may pass on a retry, as `runtara-ai`
+/// decides it (`CompletionError::from_http_status`): a throttle, a timeout,
+/// a conflict and an outage may; any other 4xx, and a 501 (the server cannot
+/// do it at all), will not.
 fn classify_http_status(status: u16) -> (&'static str, &'static str) {
-    if status == 429 {
-        ("transient", "HTTP_429")
-    } else if (500..600).contains(&status) {
-        ("transient", "HTTP_5XX")
-    } else {
-        ("permanent", "HTTP_4XX")
+    match status {
+        429 => ("transient", "HTTP_429"),
+        408 | 409 => ("transient", "HTTP_4XX"),
+        501 => ("permanent", "HTTP_5XX"),
+        500..=599 => ("transient", "HTTP_5XX"),
+        _ => ("permanent", "HTTP_4XX"),
     }
 }
 
@@ -3059,6 +3003,7 @@ pub fn agent_info() -> runtara_dsl::agent_meta::AgentInfo {
         integration_ids: vec![
             INTEGRATION_OPENAI_API_KEY.to_string(),
             INTEGRATION_AWS_CREDENTIALS.to_string(),
+            INTEGRATION_BEDROCK_API_KEY.to_string(),
             INTEGRATION_GEMINI_API_KEY.to_string(),
             INTEGRATION_ANTHROPIC_API_KEY.to_string(),
             INTEGRATION_MISTRAL_API_KEY.to_string(),
@@ -3125,8 +3070,6 @@ runtara_agent_macro::agent_component!(
 // Anthropic (Messages API)
 // ============================================================================
 
-/// The tool a structured Anthropic answer is forced through.
-const ANTHROPIC_STRUCTURED_TOOL: &str = "structured_response";
 /// Anthropic requires `max_tokens`; sent when a call gives none.
 const ANTHROPIC_DEFAULT_MAX_TOKENS: i32 = 4096;
 
@@ -3198,19 +3141,16 @@ fn anthropic_body(
     if let Some(system) = system_prompt.filter(|system| !system.trim().is_empty()) {
         body["system"] = json!(system);
     }
+    // Structured output is asked for natively: current Claude models refuse
+    // a forced tool.
     if let Some(schema) = output_schema {
-        body["tools"] = json!([{
-            "name": ANTHROPIC_STRUCTURED_TOOL,
-            "description": "Give the final answer in this shape.",
-            "input_schema": schema
-        }]);
-        body["tool_choice"] = json!({"type": "tool", "name": ANTHROPIC_STRUCTURED_TOOL});
+        body["output_config"] = json!({"format": {"type": "json_schema", "schema": schema}});
     }
     body
 }
 
-/// The answer's text: its text blocks joined, or a forced structured
-/// answer's input as JSON text.
+/// The answer's text: its text blocks joined (a structured answer's is its
+/// JSON).
 fn anthropic_text(resp: &Value) -> Result<String, AgentError> {
     let blocks = resp["content"].as_array().ok_or_else(|| {
         AgentError::permanent(
@@ -3218,12 +3158,6 @@ fn anthropic_text(resp: &Value) -> Result<String, AgentError> {
             "Anthropic response contained no content",
         )
     })?;
-    if let Some(structured) = blocks
-        .iter()
-        .find(|block| block["type"] == "tool_use" && block["name"] == ANTHROPIC_STRUCTURED_TOOL)
-    {
-        return Ok(structured["input"].to_string());
-    }
     let text: String = blocks
         .iter()
         .filter(|block| block["type"] == "text")
@@ -3357,7 +3291,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn anthropic_bodies_ask_for_structured_output_through_one_forced_tool() {
+    fn anthropic_bodies_ask_for_structured_output_natively() {
         let schema = json!({"type": "object", "properties": {"ok": {"type": "boolean"}}});
         let body = anthropic_body(
             "claude-sonnet-4-6",
@@ -3368,13 +3302,13 @@ mod tests {
         );
         assert_eq!(body["max_tokens"], ANTHROPIC_DEFAULT_MAX_TOKENS);
         assert_eq!(body["system"], "Be brief.");
-        assert_eq!(body["tools"][0]["input_schema"], schema);
         assert_eq!(
-            body["tool_choice"],
-            json!({"type": "tool", "name": ANTHROPIC_STRUCTURED_TOOL})
+            body["output_config"],
+            json!({"format": {"type": "json_schema", "schema": schema}})
         );
-        let answered = json!({"content": [{"type": "tool_use", "id": "t", "name": ANTHROPIC_STRUCTURED_TOOL, "input": {"ok": true}}],
-                              "stop_reason": "tool_use", "usage": {"input_tokens": 2, "output_tokens": 1}});
+        assert!(body.get("tools").is_none() && body.get("tool_choice").is_none());
+        let answered = json!({"content": [{"type": "text", "text": "{\"ok\":true}"}],
+                              "stop_reason": "end_turn", "usage": {"input_tokens": 2, "output_tokens": 1}});
         assert_eq!(anthropic_text(&answered).unwrap(), r#"{"ok":true}"#);
         assert_eq!(anthropic_finish_reason(&answered), "stop");
         assert_eq!(anthropic_usage(&answered).total_tokens, 3);
@@ -3500,6 +3434,158 @@ mod tests {
             metadata: None,
             rate_limit_config: None,
         }
+    }
+
+    #[test]
+    fn a_call_need_not_name_its_connection_s_provider() {
+        let mistral = fake_connection("mistral_api_key");
+        assert_eq!(provider_for_call("", &mistral).unwrap(), PROVIDER_OPENAI);
+        assert_eq!(
+            provider_for_call(" openai ", &mistral).unwrap(),
+            PROVIDER_OPENAI
+        );
+        assert_eq!(
+            provider_for_call("", &fake_connection("anthropic_api_key")).unwrap(),
+            PROVIDER_ANTHROPIC
+        );
+        for named in ["mistral", "bedrock"] {
+            let refused = provider_for_call(named, &mistral).unwrap_err();
+            assert_eq!(refused.code, "AI_TOOLS_PROVIDER_MISMATCH");
+            assert_eq!(refused.attributes["connection_provider"], PROVIDER_OPENAI);
+            assert!(
+                refused.message.contains("leave `provider` out"),
+                "{}",
+                refused.message
+            );
+        }
+        let refused = provider_for_call("", &fake_connection("sqs_credentials")).unwrap_err();
+        assert_eq!(refused.code, "AI_TOOLS_UNSUPPORTED_CONNECTION");
+    }
+
+    #[test]
+    fn an_answer_s_text_may_come_in_chunks() {
+        let chunked = json!({"choices": [{"message": {"content": [
+            {"type": "thinking", "thinking": []},
+            {"type": "text", "text": "Wawel "},
+            {"type": "text", "text": "order desk"}
+        ]}}]});
+        assert_eq!(
+            openai_extract_content(&chunked).unwrap(),
+            "Wawel order desk"
+        );
+        let empty = json!({"choices": [{"message": {"content": null}, "finish_reason": "length"}]});
+        let refused = openai_extract_content(&empty).unwrap_err();
+        assert_eq!(refused.code, "OPENAI_INVALID_RESPONSE");
+        assert!(
+            refused.message.contains("finish_reason length"),
+            "{}",
+            refused.message
+        );
+    }
+
+    #[test]
+    fn an_http_error_is_retried_only_when_a_retry_may_pass() {
+        for status in [429, 408, 409, 500, 502, 503, 529] {
+            assert_eq!(classify_http_status(status).0, "transient", "{status}");
+        }
+        for status in [400, 401, 403, 404, 422, 501] {
+            assert_eq!(classify_http_status(status).0, "permanent", "{status}");
+        }
+    }
+
+    #[test]
+    fn a_bedrock_call_is_one_converse_request_whatever_the_model() {
+        let stop = vec!["END".to_string()];
+        let schema = json!({"type": "object", "properties": {"city": {"type": "string"}}});
+        let body = bedrock_converse_body(
+            json!([bedrock_image_block("/9j/4AAQ"), {"text": "What is this?"}]),
+            Some("Be brief."),
+            BedrockInference {
+                max_tokens: Some(100),
+                temperature: Some(0.2),
+                top_p: None,
+                stop_sequences: Some(&stop),
+            },
+            Some(&schema),
+        );
+        assert_eq!(body["system"], json!([{"text": "Be brief."}]));
+        assert_eq!(body["messages"][0]["role"], "user");
+        assert_eq!(body["messages"][0]["content"][0]["image"]["format"], "jpeg");
+        assert_eq!(
+            body["messages"][0]["content"][0]["image"]["source"]["bytes"],
+            "/9j/4AAQ"
+        );
+        assert_eq!(
+            body["inferenceConfig"],
+            json!({"maxTokens": 100, "temperature": 0.2, "stopSequences": ["END"]})
+        );
+        assert_eq!(body["outputConfig"]["textFormat"]["type"], "json_schema");
+        // An inference profile is a model id like any other.
+        assert_eq!(
+            bedrock_converse_path("global.anthropic.claude-sonnet-4-6"),
+            "/model/global.anthropic.claude-sonnet-4-6/converse"
+        );
+    }
+
+    #[test]
+    fn a_bedrock_answer_is_its_text_blocks() {
+        let resp = json!({
+            "output": {"message": {"role": "assistant", "content": [
+                {"reasoningContent": {"reasoningText": {"text": "hmm"}}},
+                {"text": "Hi "}, {"text": "there."}
+            ]}},
+            "stopReason": "end_turn",
+            "usage": {"inputTokens": 5, "outputTokens": 3, "totalTokens": 8}
+        });
+        assert_eq!(bedrock_converse_text(&resp).unwrap(), "Hi there.");
+        assert_eq!(bedrock_converse_usage(&resp).total_tokens, 8);
+        let refused = bedrock_converse_text(&json!({"stopReason": "max_tokens"})).unwrap_err();
+        assert!(
+            refused.message.contains("max_tokens"),
+            "{}",
+            refused.message
+        );
+    }
+
+    #[test]
+    fn an_image_edit_is_a_multipart_request_with_the_image_as_a_file() {
+        let png = [0x89, b'P', b'N', b'G', 0, 1, 2];
+        let (boundary, body) = multipart_body(
+            &[("model", "gpt-image-2"), ("prompt", "Make it blue")],
+            &[("image", "image.png", &png)],
+        );
+        let text = String::from_utf8_lossy(&body);
+        assert!(text.starts_with(&format!("--{boundary}\r\n")), "{text}");
+        assert!(
+            text.contains("name=\"model\"\r\n\r\ngpt-image-2\r\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "name=\"image\"; filename=\"image.png\"\r\nContent-Type: image/png\r\n\r\n"
+            )
+        );
+        assert!(
+            body.windows(png.len()).any(|w| w == png),
+            "the bytes go as they are"
+        );
+        assert!(text.ends_with(&format!("--{boundary}--\r\n")));
+
+        // A field holding the boundary gets another.
+        let (other, _) = multipart_body(&[("prompt", "runtara-boundary-7f3a9c")], &[]);
+        assert_ne!(other, "runtara-boundary-7f3a9c");
+
+        assert_eq!(
+            decode_image("image_data", "data:image/png;base64,iVBORw==").unwrap()[..2],
+            [0x89, b'P']
+        );
+        assert_eq!(
+            decode_image("image_data", "not base64!").unwrap_err().code,
+            "AI_TOOLS_INVALID_INPUT"
+        );
+        assert!(is_dall_e("dall-e-3") && !is_dall_e("gpt-image-2"));
+        assert_eq!(openai_image_size(Some(1536), Some(1024)), "1536x1024");
+        assert_eq!(openai_image_size(None, Some(1024)), "1024x1024");
     }
 
     #[test]
@@ -4023,6 +4109,6 @@ mod tests {
     #[test]
     fn vision_to_text_bedrock_default_model_clears_gate() {
         // The fallback default itself must be a catalog-present, gate-passing id.
-        assert!(bedrock_vision("anthropic.claude-sonnet-4-6"));
+        assert!(bedrock_vision(DEFAULT_BEDROCK_MODEL));
     }
 }

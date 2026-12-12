@@ -42,6 +42,13 @@
     ]
   },
   {
+    "integrationId": "bedrock_api_key",
+    "trimmedByTheServer": [],
+    "trimmedFields": [
+      "api_key"
+    ]
+  },
+  {
     "integrationId": "bigcommerce_api_token",
     "trimmedByTheServer": [],
     "trimmedFields": [

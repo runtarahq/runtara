@@ -48,6 +48,7 @@ pub const HTTP_INTEGRATION_IDS: &[&str] = &[
     "prestashop_client_credentials",
     "gemini_api_key",
     "anthropic_api_key",
+    "bedrock_api_key",
     "mistral_api_key",
     "openai_compatible",
     "zendesk_client_credentials",
