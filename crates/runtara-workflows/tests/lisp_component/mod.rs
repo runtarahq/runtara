@@ -1744,12 +1744,12 @@ fn a_run_reports_its_steps_as_its_artifact_and_the_canvas_name_them() {
     assert_eq!(
         named,
         [
+            ("call-1", "Log", None),
             ("call-2", "Log", None),
-            ("call-3", "Log", None),
             ("rows", "Each", Some("Every row")),
-            ("while-4", "Loop", None),
+            ("while-3", "Loop", None),
             ("note", "SetState", None),
-            ("call-6", "Log", None),
+            ("call-4", "Log", None),
             ("last", "Journal", None),
         ]
     );
@@ -1761,10 +1761,10 @@ fn a_run_reports_its_steps_as_its_artifact_and_the_canvas_name_them() {
             .unwrap()
     };
     assert_eq!(path("rows"), []);
-    assert_eq!(path("while-4"), [Some("rows".to_string())]);
+    assert_eq!(path("while-3"), [Some("rows".to_string())]);
     assert_eq!(
         path("note"),
-        [Some("rows".to_string()), Some("while-4".to_string())]
+        [Some("rows".to_string()), Some("while-3".to_string())]
     );
     // Whether an ID was made from a name, or numbered after the step's kind.
     let named_ids: Vec<&str> = steps
@@ -1795,14 +1795,14 @@ fn a_run_reports_its_steps_as_its_artifact_and_the_canvas_name_them() {
     assert_eq!(
         started,
         [
-            ("call-2", None),
+            ("call-1", None),
             ("rows", None),
-            ("while-4", Some("rows~0")),
-            ("note", Some("rows~0.while-4~0")),
-            ("note", Some("rows~0.while-4~1")),
-            ("while-4", Some("rows~1")),
-            ("note", Some("rows~1.while-4~0")),
-            ("call-6", None),
+            ("while-3", Some("rows~0")),
+            ("note", Some("rows~0.while-3~0")),
+            ("note", Some("rows~0.while-3~1")),
+            ("while-3", Some("rows~1")),
+            ("note", Some("rows~1.while-3~0")),
+            ("call-4", None),
             ("last", None),
         ]
     );
@@ -1812,7 +1812,7 @@ fn a_run_reports_its_steps_as_its_artifact_and_the_canvas_name_them() {
         .filter(|(what, ..)| *what == "log")
         .map(|(_, step, _)| step.as_str())
         .collect();
-    assert_eq!(logged, ["call-2", "call-6"]);
+    assert_eq!(logged, ["call-1", "call-4"]);
 }
 
 /// The step a run failed at ends with its error, under the id the artifact
@@ -1844,7 +1844,7 @@ fn the_step_a_run_fails_at_is_reported_failed_under_its_own_id() {
     // The branch not taken and the loop's body were not run, and say nothing.
     let ran: std::collections::BTreeSet<&str> =
         reported.iter().map(|(_, step, _)| step.as_str()).collect();
-    assert_eq!(ran, ["call-3", "call-6", "last", "rows"].into());
+    assert_eq!(ran, ["call-2", "call-4", "last", "rows"].into());
 }
 
 #[test]
@@ -3494,6 +3494,179 @@ fn a_dry_run_of_the_real_artifact_is_answered_by_mocks() {
         })
         .collect();
     assert_eq!(real, ["first-page", "page", "page", "held"]);
+}
+
+/// A dry run's events are sent together, as a run's are, and its host still
+/// names every wait and every call by the step it is in: a signal, an action
+/// and a wait for other runs inside a loop and inside a child workflow run in
+/// place are keyed by their steps on their passes, and what was recorded
+/// before an agent's call (a clock read, a delay of no length) is traced
+/// before it.
+#[test]
+fn a_dry_run_names_its_waits_by_their_steps_with_events_sent_together() {
+    use runtara_component_host::dry_run::{DryRunCapability, DryRunSetup, UnmockedMode};
+    use runtara_dsl::agent_meta::AgentCatalog;
+    use runtara_workflows::compile_request::{
+        LispCompilationInput, RequestLispChild, compile_lisp_workflow_direct,
+    };
+    const CHILD: &str = r#"(ns workflow.review (:require [runtara.core :as wf]))
+(def config {:name "review"})
+(defn run [data]
+  (let [verdict (wf/wait-for-signal {:timeout-ms 60000})]
+    {:ok (:ok verdict)}))"#;
+    const SOURCE: &str = r#"(ns demo.waits (:require [runtara.core :as wf] [http :as http]
+                             [workflow.review :as review]))
+(def config {:name "waits"})
+(defn run [data]
+  (let [at (wf/now)
+        zero (wf/delay 0)
+        page (http/http-request {:url "https://service.test/page"})
+        rows ^{:id "rows"}
+             (mapv (fn [n]
+                     (let [ask (wf/wait-for-signal {:timeout-ms 60000})
+                           act (wf/wait-for-signal {:timeout-ms 60000 :action {:key "review"}})
+                           others (wf/wait-for-instances [(str "run-" n)])
+                           reviewed (review/run {:n n})]
+                       [(:yes ask) (:done act) (:ok reviewed)]))
+                   (:ns data))]
+    {:at? (number? at) :page (:status page) :rows rows}))"#;
+
+    let harness = Harness::new();
+    let temp = tempfile::tempdir().expect("tempdir");
+    let mut options = request_options(temp.path());
+    options.extra_component_dirs = vec![harness.agents.path().to_path_buf()];
+    let compiled = compile_lisp_workflow_direct(
+        LispCompilationInput {
+            tenant_id: "lisp-component".into(),
+            workflow_id: "waits".into(),
+            version: 1,
+            lisp_source: SOURCE.into(),
+            child_workflows: vec![RequestLispChild {
+                step_id: "reviewed".into(),
+                workflow_id: "review".into(),
+                version_requested: "latest".into(),
+                version_resolved: 1,
+                lisp_source: CHILD.into(),
+            }],
+            agent_catalog: Some(Arc::new(
+                AgentCatalog::from_meta_dir(harness.agents.path()).expect("the staged agents"),
+            )),
+            agent_slug: None,
+        },
+        options,
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    let wasm = fs::read(&compiled.binary_path).expect("the artifact");
+
+    let mocks = json!({
+        "page": {"status": 200},
+        "ask": {"yes": true},
+        "act": {"done": true},
+        "others": {"finished": [{"status": "completed", "output": 1}]},
+        "reviewed-verdict": {"ok": true},
+    });
+    let (exit, host) = dry_run(
+        &harness.executor,
+        wasm,
+        json!({"ns": [1, 2]}),
+        DryRunSetup {
+            mocks: mocks.as_object().cloned().unwrap_or_default(),
+            clock_ms: 1_700_000_000_000,
+            unmocked: UnmockedMode::Error,
+            capabilities: [("http/http-request".to_string(), DryRunCapability::default())].into(),
+            child_workflows: Default::default(),
+        },
+    );
+    let trace = host.trace();
+    assert_eq!(host.failure(), None, "{trace:?}");
+    assert_eq!(
+        completed(exit),
+        json!({"at?": true, "page": 200, "rows": [[true, true, true], [true, true, true]]})
+    );
+    let traced: Vec<(&str, &str, Option<u64>)> = trace
+        .iter()
+        .map(|entry| (entry.key.as_str(), entry.kind.as_str(), entry.iteration))
+        .collect();
+    assert_eq!(
+        traced,
+        [
+            ("at", "journal", None),
+            ("zero", "delay", None),
+            ("page", "agent", None),
+            ("ask", "signal", Some(0)),
+            ("act", "action", Some(0)),
+            ("others", "wait-instances", Some(0)),
+            ("reviewed-verdict", "signal", Some(0)),
+            ("ask", "signal", Some(1)),
+            ("act", "action", Some(1)),
+            ("others", "wait-instances", Some(1)),
+            ("reviewed-verdict", "signal", Some(1)),
+        ],
+        "{trace:?}"
+    );
+}
+
+/// A call a dry run refuses (it has no mock) ends the run there, as its
+/// host recorded: a `try` around it gives no other outcome, and no call
+/// after it, in the handler or past the `try`, reaches the host. (The
+/// runtime module aborts the run at the refusal, so the handler does not
+/// run at all; from outside, that is seen in no more than this.)
+#[test]
+fn a_dry_run_s_refusal_is_caught_by_no_try() {
+    use runtara_component_host::dry_run::{DryRunCapability, DryRunSetup, UnmockedMode};
+    use runtara_dsl::agent_meta::AgentCatalog;
+    use runtara_workflows::compile_request::{LispCompilationInput, compile_lisp_workflow_direct};
+    const SOURCE: &str = r#"(ns demo.refused (:require [runtara.core :as wf] [http :as http]))
+(def config {:name "refused"})
+(defn run [data]
+  (let [page (try
+               (fn [] (http/http-request {:url "https://service.test/page"} {:id "page"}))
+               (fn [err] (http/http-request {:url "https://service.test/fallback"}
+                                            {:id "fallback"})))
+        after (http/http-request {:url "https://service.test/after"})]
+    {:page page :after after}))"#;
+
+    let harness = Harness::new();
+    let temp = tempfile::tempdir().expect("tempdir");
+    let mut options = request_options(temp.path());
+    options.extra_component_dirs = vec![harness.agents.path().to_path_buf()];
+    let compiled = compile_lisp_workflow_direct(
+        LispCompilationInput {
+            tenant_id: "lisp-component".into(),
+            workflow_id: "refused".into(),
+            version: 1,
+            lisp_source: SOURCE.into(),
+            child_workflows: Vec::new(),
+            agent_catalog: Some(Arc::new(
+                AgentCatalog::from_meta_dir(harness.agents.path()).expect("the staged agents"),
+            )),
+            agent_slug: None,
+        },
+        options,
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    let wasm = fs::read(&compiled.binary_path).expect("the artifact");
+
+    let (exit, host) = dry_run(
+        &harness.executor,
+        wasm,
+        json!({}),
+        DryRunSetup {
+            mocks: json!({"fallback": {"status": 299}, "after": {"status": 200}})
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+            clock_ms: 1_700_000_000_000,
+            unmocked: UnmockedMode::Error,
+            capabilities: [("http/http-request".to_string(), DryRunCapability::default())].into(),
+            child_workflows: Default::default(),
+        },
+    );
+    let failure = host.failure().expect("the dry run failed of itself");
+    assert_eq!(failure.code, "DRY_RUN_UNMOCKED", "{failure:?}");
+    failed(exit);
+    // The handler's call and the one after the `try` were never made.
+    assert!(host.trace().is_empty(), "{:?}", host.trace());
 }
 
 // ---------------------------------------------------------------------------

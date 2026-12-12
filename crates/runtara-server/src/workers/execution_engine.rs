@@ -4349,9 +4349,9 @@ mod tests {
 
         // The last step failed, at the root.
         let at_the_root = vec![
-            summary("call-3", None, Completed),
+            summary("call-2", None, Completed),
             summary("rows", None, Completed),
-            summary("call-6", None, Completed),
+            summary("call-4", None, Completed),
             summary("last", None, Failed),
         ];
         let (failed, executed) =
@@ -4359,25 +4359,25 @@ mod tests {
         assert_eq!(failed, Some(number("last")));
         assert_eq!(
             executed,
-            ["call-3", "rows", "call-6", "last"].map(number).into()
+            ["call-2", "rows", "call-4", "last"].map(number).into()
         );
         // A step failed in the second pass of the mapping form, in the first
         // of its loop: the loop and the mapping form failed with it, and the
         // failed step is the innermost.
         let in_a_pass = vec![
-            summary("call-2", None, Completed),
+            summary("call-1", None, Completed),
             summary("rows", None, Failed),
-            summary("while-4", Some("rows~0"), Completed),
-            summary("note", Some("rows~0.while-4~0"), Completed),
-            summary("note", Some("rows~0.while-4~1"), Completed),
-            summary("while-4", Some("rows~1"), Failed),
-            summary("note", Some("rows~1.while-4~0"), Failed),
+            summary("while-3", Some("rows~0"), Completed),
+            summary("note", Some("rows~0.while-3~0"), Completed),
+            summary("note", Some("rows~0.while-3~1"), Completed),
+            summary("while-3", Some("rows~1"), Failed),
+            summary("note", Some("rows~1.while-3~0"), Failed),
         ];
         let (failed, executed) = ExecutionEngine::failed_step_from_summaries(&ordered, &in_a_pass);
         assert_eq!(failed, Some(number("note")));
         assert_eq!(
             executed,
-            ["call-2", "rows", "while-4", "note"].map(number).into()
+            ["call-1", "rows", "while-3", "note"].map(number).into()
         );
 
         // Under the ids of the way in use the same run names none of these.

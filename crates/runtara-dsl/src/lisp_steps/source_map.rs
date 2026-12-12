@@ -84,8 +84,8 @@ mod tests {
             lines,
             [
                 ("a".to_string(), 5),
-                ("call-2".to_string(), 7),
-                ("call-3".to_string(), 8)
+                ("call-1".to_string(), 7),
+                ("call-2".to_string(), 8)
             ],
         );
         let noted = "(ns demo.notes\n  (:require [runtara.core :as wf]))\n\n(defn run [data]\n  (do\n    ;; Say so.\n    (wf/log :info \"hello\")\n    {:ok true}))\n";

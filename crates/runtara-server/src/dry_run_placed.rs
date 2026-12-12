@@ -3,11 +3,14 @@
 //! Dry runs, placed on the workflow runner as the ephemeral REPL's guests are.
 //!
 //! The source goes through the same checks as the REPL's (closure
-//! validation, static connections), is compiled exactly as a save compiles
-//! it, and runs on the runner as a real run does. Its host says it is a dry
-//! run, so the runtime asks it for each agent call's answer: the mock table,
-//! a virtual clock, and in-memory state. Nothing is stored: no workflow
-//! version, approval, run row or checkpoint.
+//! validation, static connections), and runs on the runner as a real run
+//! does. A saved version runs the artifact the engine compiled and approved
+//! for it, where it has one of this lowering in the artifact store; any other
+//! source (one given inline, or a version with no such artifact yet) is
+//! compiled exactly as a save compiles it, which makes the same bytes. Its
+//! host says it is a dry run, so the runtime asks it for each agent call's
+//! answer: the mock table, a virtual clock, and in-memory state. Nothing is
+//! stored: no workflow version, approval, run row or checkpoint.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -29,19 +32,94 @@ use crate::api::utils::connection_validation::{
 /// The workflow id a dry-run guest is compiled under.
 const DRY_RUN_WORKFLOW_ID: &str = "__dry_run__";
 
-/// Dry-run `request.source` for `tenant_id`.
+/// The artifact of the saved `version` of `workflow_id` that a run of it
+/// would run: the image the engine compiled from the definition it approved
+/// (its own record, `workflow_approvals`, and not the server database's
+/// word), made by this lowering, and still in the artifact store. `None`
+/// where there is none yet, and the version is compiled for the dry run.
+async fn stored_artifact(
+    tenant_id: &str,
+    workflow_id: &str,
+    version: i32,
+    runtime: Option<&crate::runtime_client::RuntimeClient>,
+) -> Option<runtara_artifact_store::Digest> {
+    use crate::engine::approvals::{Verdict, installed};
+    let (approvals, runtime) = (installed()?, runtime?);
+    let approved = approvals
+        .approval(tenant_id, workflow_id, version)
+        .await
+        .ok()??
+        .image_id?;
+    let verdict = approvals
+        .verdict(tenant_id, workflow_id, version, Some(&approved))
+        .await
+        .ok()?;
+    if verdict != Verdict::Run {
+        return None;
+    }
+    // Present in the artifact store, or `None`.
+    let (image, digest) = runtime
+        .image_with_artifact(&approved, tenant_id)
+        .await
+        .ok()??;
+    runs_as_stored(&verdict, image_lowering(&image)).then_some(digest)
+}
+
+/// The lowering an image was made by, as it records it.
+fn image_lowering(image: &crate::runtime_types::ImageSummary) -> Option<&str> {
+    image
+        .metadata
+        .as_ref()?
+        .pointer("/workflow/loweringMode")?
+        .as_str()
+}
+
+/// Whether an approved version's image, with `verdict` from the engine's
+/// records and made by `lowering`, is what a dry run of the version runs:
+/// the version runs from it (`Verdict::Run`), and this lowering made it. An
+/// image of another lowering is not served to a run either: it is built
+/// again.
+fn runs_as_stored(verdict: &crate::engine::approvals::Verdict, lowering: Option<&str>) -> bool {
+    *verdict == crate::engine::approvals::Verdict::Run
+        && lowering == Some(crate::config::workflow_lowering_tag().as_str())
+}
+
+/// Dry-run `request.source` for `tenant_id`, or, where the request gives no
+/// source, the saved version `request.workflow_id` / `request.version` names.
 pub async fn dry_run(
     tenant_id: &str,
     request: DryRunRequest,
     pool: &sqlx::PgPool,
+    runtime: Option<&crate::runtime_client::RuntimeClient>,
     catalog: Arc<AgentCatalog>,
     tenant_connections: &[ConnectionRef],
 ) -> Result<DryRunResponse, ReplEvalError> {
     crate::repl_placed::check_rate_limit(tenant_id)?;
-    let source = request
-        .source
-        .clone()
-        .ok_or_else(|| ReplEvalError::InvalidInput("no source to dry-run".into()))?;
+    // Source given inline is that source, whatever else the request names. A
+    // saved version is read here, as it is stored: the engine takes no
+    // caller's word for what a version holds.
+    let (source, stored) = match (request.source.clone(), request.workflow_id.as_deref()) {
+        (Some(source), _) => (source, None),
+        (None, Some(workflow_id)) => {
+            let saved = crate::api::repositories::workflows::WorkflowRepository::new(pool.clone())
+                .get_lisp_source(tenant_id, workflow_id, request.version)
+                .await
+                .map_err(|e| ReplEvalError::ExecutionFailed(format!("read the workflow: {e}")))?
+                .ok_or_else(|| {
+                    ReplEvalError::InvalidInput(match request.version {
+                        Some(v) => format!("version {v} of workflow '{workflow_id}' not found"),
+                        None => format!("workflow '{workflow_id}' has no version"),
+                    })
+                })?;
+            let artifact = stored_artifact(tenant_id, workflow_id, saved.version, runtime).await;
+            (saved.source, artifact)
+        }
+        (None, None) => {
+            return Err(ReplEvalError::InvalidInput(
+                "give workflowId or source to dry-run".into(),
+            ));
+        }
+    };
     let root = parse_workflow(&source)
         .map_err(|d| ReplEvalError::InvalidInput(format!("the source does not parse: {d}")))?;
 
@@ -195,66 +273,74 @@ pub async fn dry_run(
         .await
         .map_err(|_| ReplEvalError::ServiceUnavailable("the runner is shutting down".into()))?;
 
-    // Compile as deploy would: the artifact a real run runs.
-    let components_dir = crate::config::direct_wasm_components_dir().ok_or_else(|| {
-        ReplEvalError::ServiceUnavailable("no components directory is configured".into())
-    })?;
-    let output_dir =
-        std::env::temp_dir().join(format!("runtara-dry-run-{}", uuid::Uuid::new_v4().simple()));
     let child_workflows: BTreeMap<String, String> = loaded_children
         .iter()
         .map(|c| (c.step_id.clone(), c.workflow_ref.workflow_id.clone()))
         .collect();
-    let compile_input = runtara_workflows::compile_request::LispCompilationInput {
-        tenant_id: tenant_id.to_owned(),
-        workflow_id: DRY_RUN_WORKFLOW_ID.to_owned(),
-        version: 1,
-        lisp_source: source.clone(),
-        child_workflows: loaded_children
-            .into_iter()
-            .map(|c| runtara_workflows::compile_request::RequestLispChild {
-                step_id: c.step_id,
-                workflow_id: c.workflow_ref.workflow_id,
-                version_requested: c.version_requested,
-                version_resolved: c.workflow_ref.version,
-                lisp_source: c.lisp_source,
+    // The artifact a real run runs: a saved version's own, or one compiled
+    // as deploy would compile it.
+    let (artifact, compile_ms) = match stored {
+        Some(artifact) => (artifact, 0.0),
+        None => {
+            let components_dir = crate::config::direct_wasm_components_dir().ok_or_else(|| {
+                ReplEvalError::ServiceUnavailable("no components directory is configured".into())
+            })?;
+            let output_dir = std::env::temp_dir()
+                .join(format!("runtara-dry-run-{}", uuid::Uuid::new_v4().simple()));
+            let compile_input = runtara_workflows::compile_request::LispCompilationInput {
+                tenant_id: tenant_id.to_owned(),
+                workflow_id: DRY_RUN_WORKFLOW_ID.to_owned(),
+                version: 1,
+                lisp_source: source.clone(),
+                child_workflows: loaded_children
+                    .into_iter()
+                    .map(|c| runtara_workflows::compile_request::RequestLispChild {
+                        step_id: c.step_id,
+                        workflow_id: c.workflow_ref.workflow_id,
+                        version_requested: c.version_requested,
+                        version_resolved: c.workflow_ref.version,
+                        lisp_source: c.lisp_source,
+                    })
+                    .collect(),
+                agent_catalog: Some(catalog.clone()),
+                agent_slug: None,
+            };
+            let options = runtara_workflows::DirectWorkflowCompileOptions {
+                output_dir: output_dir.clone(),
+                components_dir,
+                extra_component_dirs: Some(crate::workflow_agents::staging_dir(tenant_id))
+                    .filter(|staged| staged.is_dir())
+                    .into_iter()
+                    .collect(),
+                source_checksum: None,
+            };
+            let compile_start = Instant::now();
+            let built = tokio::task::spawn_blocking(move || {
+                crate::compile_executor::compile_lisp(compile_input, options)
             })
-            .collect(),
-        agent_catalog: Some(catalog.clone()),
-        agent_slug: None,
-    };
-    let options = runtara_workflows::DirectWorkflowCompileOptions {
-        output_dir: output_dir.clone(),
-        components_dir,
-        extra_component_dirs: Some(crate::workflow_agents::staging_dir(tenant_id))
-            .filter(|staged| staged.is_dir())
-            .into_iter()
-            .collect(),
-        source_checksum: None,
-    };
-    let compile_start = Instant::now();
-    let built = tokio::task::spawn_blocking(move || {
-        crate::compile_executor::compile_lisp(compile_input, options)
-    })
-    .await
-    .map_err(|e| ReplEvalError::ExecutionFailed(format!("dry-run compile task panicked: {e}")));
-    let wasm_bytes = match built {
-        Ok(Ok(built)) => tokio::fs::read(&built.binary_path)
             .await
-            .map_err(|e| ReplEvalError::ExecutionFailed(format!("read compiled dry run: {e}"))),
-        Ok(Err(e)) => Err(ReplEvalError::ExecutionFailed(format!(
-            "dry-run compilation failed: {}",
-            crate::compile_executor::told(&e)
-        ))),
-        Err(e) => Err(e),
+            .map_err(|e| {
+                ReplEvalError::ExecutionFailed(format!("dry-run compile task panicked: {e}"))
+            });
+            let wasm_bytes = match built {
+                Ok(Ok(built)) => tokio::fs::read(&built.binary_path).await.map_err(|e| {
+                    ReplEvalError::ExecutionFailed(format!("read compiled dry run: {e}"))
+                }),
+                Ok(Err(e)) => Err(ReplEvalError::ExecutionFailed(format!(
+                    "dry-run compilation failed: {}",
+                    crate::compile_executor::told(&e)
+                ))),
+                Err(e) => Err(e),
+            };
+            let _ = tokio::fs::remove_dir_all(&output_dir).await;
+            let compile_ms = compile_start.elapsed().as_secs_f64() * 1000.0;
+            let wasm_bytes = wasm_bytes?;
+            let artifact = artifacts.put(&wasm_bytes).await.map_err(|e| {
+                ReplEvalError::ExecutionFailed(format!("stage dry-run artifact: {e}"))
+            })?;
+            (artifact, compile_ms)
+        }
     };
-    let _ = tokio::fs::remove_dir_all(&output_dir).await;
-    let compile_ms = compile_start.elapsed().as_secs_f64() * 1000.0;
-    let wasm_bytes = wasm_bytes?;
-    let artifact = artifacts
-        .put(&wasm_bytes)
-        .await
-        .map_err(|e| ReplEvalError::ExecutionFailed(format!("stage dry-run artifact: {e}")))?;
 
     // The capabilities the run calls, for the host's checks and examples.
     let mut capabilities = BTreeMap::new();
@@ -416,4 +502,43 @@ fn unknown_mock_keys(
         .filter(|k| !keys.contains(*k))
         .cloned()
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::approvals::Verdict;
+
+    /// A saved version is dry-run from its own artifact only where a run of
+    /// it would run that artifact: approved, compiled from the definition
+    /// approved, and by this lowering. Anything else is compiled.
+    #[test]
+    fn a_stored_artifact_is_used_only_when_a_run_would_use_it() {
+        let current = crate::config::workflow_lowering_tag();
+        assert!(runs_as_stored(&Verdict::Run, Some(&current)));
+        assert!(!runs_as_stored(&Verdict::Compile, Some(&current)));
+        assert!(!runs_as_stored(&Verdict::Refuse, Some(&current)));
+        assert!(!runs_as_stored(
+            &Verdict::Run,
+            Some("abi=invoke-v1,lisp-lowering=module-v10")
+        ));
+        assert!(!runs_as_stored(&Verdict::Run, None));
+    }
+
+    #[test]
+    fn an_image_says_which_lowering_made_it() {
+        let image = |metadata: Value| crate::runtime_types::ImageSummary {
+            image_id: "image".into(),
+            tenant_id: "tenant".into(),
+            name: "workflow:1".into(),
+            description: None,
+            created_at: chrono::Utc::now(),
+            metadata: Some(metadata),
+        };
+        assert_eq!(
+            image_lowering(&image(json!({"workflow": {"loweringMode": "x"}}))),
+            Some("x")
+        );
+        assert_eq!(image_lowering(&image(json!({"workflow": {}}))), None);
+    }
 }

@@ -1074,6 +1074,31 @@ impl EnvironmentClient {
             .await?)
     }
 
+    /// A tenant's image with the digest of its artifact, where the artifact
+    /// is in the store: what can be run as it is. `None` for an image that is
+    /// not the tenant's, has no artifact, or whose artifact is gone.
+    #[instrument(skip(self), fields(image_id = %image_id, tenant_id = %tenant_id), level = "debug")]
+    pub async fn image_with_artifact(
+        &self,
+        image_id: &str,
+        tenant_id: &str,
+    ) -> Result<Option<(ImageSummary, runtara_artifact_store::Digest)>> {
+        let Some(image) = self
+            .image_registry()
+            .get_scoped(image_id, Some(tenant_id))
+            .await?
+        else {
+            return Ok(None);
+        };
+        let Ok(digest) = image.artifact_digest() else {
+            return Ok(None);
+        };
+        if !self.state.artifacts.exists(&digest).await.unwrap_or(false) {
+            return Ok(None);
+        }
+        Ok(Some((image_summary(image), digest)))
+    }
+
     /// Get one image, scoped to a tenant.
     #[instrument(skip(self), fields(image_id = %image_id, tenant_id = %tenant_id), level = "debug")]
     pub async fn get_image(&self, image_id: &str, tenant_id: &str) -> Result<Option<ImageSummary>> {

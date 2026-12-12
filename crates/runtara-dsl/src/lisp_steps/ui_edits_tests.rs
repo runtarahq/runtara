@@ -2800,7 +2800,7 @@ fn ui_edits_clearing_step_id_or_toggling_breakpoint_with_null_id_preserves_valid
     (fn [err] nil)))"#;
     let log_try_bp: UiEdit = serde_json::from_value(json!({
         "op": "updateStepConfig",
-        "nodeId": "call-2",
+        "nodeId": "call-1",
         "id": null,
         "breakpoint": true
     }))
