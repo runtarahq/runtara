@@ -19,6 +19,11 @@ Each provider is enabled by a file (never printed or logged):
     AI_LIVE_BEDROCK      {"aws_access_key_id": ..., "aws_secret_access_key":
                          ..., "aws_region": ...}
 
+What an OpenAI-compatible server can do depends on how it was started (a
+llama.cpp server embeds only with `--embeddings`): AI_LIVE_COMPATIBLE_LACKS
+names the capabilities it lacks, comma-separated, and for those the server's
+own refusal is expected instead of an answer.
+
 A file holding a JSON object is the connection's parameters; any other
 holds the API key alone. AI_LIVE_IMAGES=1 also generates images (billed per
 image); without it only the refusals of providers that cannot are checked.
@@ -172,6 +177,10 @@ class Provider:
         self.connection_id = connection_id
         self.unsupported = unsupported
         self.model = os.environ.get("AI_LIVE_COMPATIBLE_MODEL") if integration == "openai_compatible" else None
+        self.lacks = set()
+        if integration == "openai_compatible":
+            lacks = os.environ.get("AI_LIVE_COMPATIBLE_LACKS", "")
+            self.lacks = {name.strip() for name in lacks.split(",") if name.strip()}
         self.results = []
 
     def run(self, capability_id, input):
@@ -187,6 +196,8 @@ class Provider:
         """Run a case; `test(output)` returns None, or what is wrong."""
         if capability_id in self.unsupported:
             return self.refused(case, capability_id, input)
+        if capability_id in self.lacks:
+            return self.lacking(case, capability_id, input)
         output, error = self.run(capability_id, input)
         if error:
             self.check(case, False, f"{error[0]}: {error[1]}")
@@ -197,6 +208,15 @@ class Provider:
             wrong = f"{type(failure).__name__}: {failure}: {json.dumps(output)[:400]}"
         self.check(case, wrong is None, wrong or "")
         return output if wrong is None else None
+
+    def lacking(self, case, capability_id, input):
+        """What the server was not started to do: its own refusal, with the
+        status it answered (unit tests hold which statuses are not retried)."""
+        _, error = self.run(capability_id, input)
+        ok = error is not None and error[0].startswith("HTTP_") and any(
+            f"HTTP {status}" in error[1] for status in (400, 404, 405, 501))
+        self.check(f"{case} (refused by the server: it lacks it)", ok, f"{error}")
+        return None
 
     def refused(self, case, capability_id, input):
         _, error = self.run(capability_id, input)

@@ -1016,3 +1016,30 @@ fn a_recorded_anthropic_unknown_model_is_refused_with_its_reason() {
         other => panic!("{other:?}"),
     }
 }
+
+/// llama.cpp's server keeps a model's reasoning beside its answer
+/// (`reasoning_content`): the answer is `content` alone.
+#[test]
+fn a_recorded_llama_cpp_answer_leaves_its_reasoning_out() {
+    let response = OpenAi::COMPATIBLE
+        .parse(recorded("llama-cpp/qwen3.8-27b-text.json"))
+        .unwrap();
+    assert_eq!(text_of(&response), "Warsaw");
+}
+
+/// A tool call comes with an empty `content`: no text, the call alone.
+#[test]
+fn a_recorded_llama_cpp_tool_call_has_no_text() {
+    let answer = recorded("llama-cpp/qwen3.8-27b-tools.json");
+    let id = answer["choices"][0]["message"]["tool_calls"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let response = OpenAi::COMPATIBLE.parse(answer).unwrap();
+    assert_eq!(text_of(&response), "");
+    let calls = calls_of(&response);
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(calls[0].0, id);
+    assert_eq!(calls[0].1, "order_status");
+    assert_eq!(calls[0].2, json!({"order": "4711"}));
+}
