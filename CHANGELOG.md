@@ -231,6 +231,12 @@ browser's validator.
   were refused; they now use Converse, as `chat-turn` does. Tools are no
   longer declared `strict`, which Nova refuses the call for, and Nova but
   Micro may read images.
+- **OpenAI images on current models.** `image-generation` defaulted to
+  DALL·E 3 and sent `response_format`, which OpenAI now refuses; it
+  defaults to `gpt-image-2`, with DALL·E's parameters sent only to a DALL·E
+  model. `vision-to-image` never sent its image (a JSON body where OpenAI
+  takes a multipart upload): it now sends the image, and the mask if any,
+  as files to `/v1/images/edits`, also with `gpt-image-2`.
 
 - **A run that waits for its workflow's compile starts when the compile
   finishes.** A trigger that finds its workflow not yet compiled queues the

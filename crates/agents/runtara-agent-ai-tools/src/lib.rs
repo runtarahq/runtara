@@ -1307,8 +1307,8 @@ pub struct ImageGenerationInput {
 
     #[field(
         display_name = "Model",
-        description = "Image generation model to use",
-        example = "dall-e-3"
+        description = "Image generation model to use. Defaults: OpenAI = gpt-image-2, Gemini = its image model, Bedrock = stability.stable-diffusion-xl-v1",
+        example = "gpt-image-2"
     )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -1331,7 +1331,7 @@ pub struct ImageGenerationInput {
 
     #[field(
         display_name = "Quality",
-        description = "Image quality setting (e.g., 'standard', 'hd')",
+        description = "Image quality setting: OpenAI gpt-image 'low', 'medium', 'high' or 'auto' (DALL·E 'standard' or 'hd')",
         example = "hd"
     )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1339,7 +1339,7 @@ pub struct ImageGenerationInput {
 
     #[field(
         display_name = "Style",
-        description = "Image style preset (e.g., 'vivid', 'natural')",
+        description = "Image style preset (DALL·E 3 only: 'vivid' or 'natural')",
         example = "vivid"
     )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1399,6 +1399,39 @@ pub async fn image_generation(
     }
 }
 
+/// The image model a call uses when it names none.
+const DEFAULT_OPENAI_IMAGE_MODEL: &str = "gpt-image-2";
+
+/// DALL·E's parameters are its own: the gpt-image models refuse
+/// `response_format` (they answer in base64) and have no `style`.
+fn is_dall_e(model: &str) -> bool {
+    model.starts_with("dall-e")
+}
+
+/// The size an OpenAI image call asks for: the one named, else a square.
+fn openai_image_size(width: Option<i32>, height: Option<i32>) -> String {
+    match (width, height) {
+        (Some(w), Some(h)) => format!("{w}x{h}"),
+        _ => "1024x1024".to_string(),
+    }
+}
+
+/// The first image of an OpenAI images answer, as base64.
+fn openai_image(resp: &Value) -> Result<String, AgentError> {
+    resp["data"][0]["b64_json"]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| {
+            AgentError::permanent(
+                "OPENAI_INVALID_RESPONSE",
+                format!(
+                    "no image in the response: {}",
+                    truncate(&resp.to_string(), 512)
+                ),
+            )
+        })
+}
+
 async fn image_generation_openai(
     input: &ImageGenerationInput,
     connection: &RawConnection,
@@ -1406,33 +1439,25 @@ async fn image_generation_openai(
     let model = input
         .model
         .clone()
-        .unwrap_or_else(|| "dall-e-3".to_string());
+        .unwrap_or_else(|| DEFAULT_OPENAI_IMAGE_MODEL.to_string());
+    let mut prompt = input.prompt.clone();
+    if let Some(ref neg) = input.negative_prompt {
+        prompt = format!("{prompt}. Avoid: {neg}");
+    }
     let mut body = json!({
         "model": model,
-        "prompt": input.prompt,
-        "response_format": "b64_json",
+        "prompt": prompt,
         "n": 1,
+        "size": openai_image_size(input.width, input.height),
     });
-
-    if model == "dall-e-3" {
-        if let (Some(w), Some(h)) = (input.width, input.height) {
-            body["size"] = json!(format!("{w}x{h}"));
-        } else {
-            body["size"] = json!("1024x1024");
-        }
-        if let Some(ref quality) = input.quality {
-            body["quality"] = json!(quality);
-        }
+    if let Some(ref quality) = input.quality {
+        body["quality"] = json!(quality);
+    }
+    if is_dall_e(&model) {
+        body["response_format"] = json!("b64_json");
         if let Some(ref style) = input.style {
             body["style"] = json!(style);
         }
-    } else {
-        body["size"] = json!("1024x1024");
-    }
-
-    if let Some(ref neg) = input.negative_prompt {
-        let existing = body["prompt"].as_str().unwrap_or("").to_string();
-        body["prompt"] = json!(format!("{existing}. Avoid: {neg}"));
     }
 
     let resp = openai_post(
@@ -1442,23 +1467,14 @@ async fn image_generation_openai(
         runtara_dsl::DEFAULT_STEP_TIMEOUT_MS,
     )
     .await?;
-
-    let image_data = resp["data"][0]["b64_json"]
-        .as_str()
-        .ok_or_else(|| {
-            AgentError::permanent(
-                "OPENAI_INVALID_RESPONSE",
-                "Missing b64_json in OpenAI response",
-            )
-        })?
-        .to_string();
+    let image_data = openai_image(&resp)?;
     let revised_prompt = resp["data"][0]["revised_prompt"]
         .as_str()
         .map(|s| s.to_string());
 
     Ok(ImageGenerationOutput {
+        mime_type: gemini_image_mime(&image_data).to_string(),
         image_data,
-        mime_type: "image/png".to_string(),
         width: input.width.or(Some(1024)),
         height: input.height.or(Some(1024)),
         model,
@@ -1796,8 +1812,8 @@ pub struct VisionToImageInput {
 
     #[field(
         display_name = "Model",
-        description = "Image editing model to use",
-        example = "dall-e-2"
+        description = "Image editing model to use. Defaults: OpenAI = gpt-image-2, Gemini = its image model, Bedrock = stability.stable-diffusion-xl-v1",
+        example = "gpt-image-2"
     )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -1869,51 +1885,133 @@ pub async fn vision_to_image(input: VisionToImageInput) -> Result<VisionToImageO
     }
 }
 
+/// A multipart/form-data body: text fields, then files. The boundary is
+/// one no field's bytes contain.
+fn multipart_body(fields: &[(&str, &str)], files: &[(&str, &str, &[u8])]) -> (String, Vec<u8>) {
+    let mut boundary = "runtara-boundary-7f3a9c".to_string();
+    while fields.iter().any(|(_, value)| value.contains(&boundary))
+        || files.iter().any(|(_, _, bytes)| {
+            bytes
+                .windows(boundary.len())
+                .any(|w| w == boundary.as_bytes())
+        })
+    {
+        boundary.push('x');
+    }
+    let mut body = Vec::new();
+    for (name, value) in fields {
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+            )
+            .as_bytes(),
+        );
+    }
+    for (name, filename, bytes) in files {
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"; filename=\"{filename}\"\r\nContent-Type: image/png\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(bytes);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    (boundary, body)
+}
+
+fn decode_image(name: &str, data: &str) -> Result<Vec<u8>, AgentError> {
+    use base64::Engine as _;
+    let data = data.split_once(";base64,").map_or(data, |(_, data)| data);
+    base64::engine::general_purpose::STANDARD
+        .decode(data.trim())
+        .map_err(|e| {
+            AgentError::permanent(
+                "AI_TOOLS_INVALID_INPUT",
+                format!("{name} is not base64-encoded image data: {e}"),
+            )
+        })
+}
+
+/// An image edit: the image (and the mask, if any) sent as files of a
+/// multipart request to `/v1/images/edits`, the one edit endpoint current
+/// image models have.
 async fn vision_to_image_openai(
     input: &VisionToImageInput,
     connection: &RawConnection,
 ) -> Result<VisionToImageOutput, AgentError> {
-    // These endpoints require multipart/form-data with binary PNG payloads.
-    // The host transport accepts raw bytes, but this agent still builds JSON.
-    // TODO: encode the multipart request here; JSON may receive a 415/400.
-    let endpoint = if input.mask_data.is_some() {
-        "images/edits"
-    } else {
-        "images/variations"
-    };
-
-    let body = json!({
-        "prompt": input.prompt,
-        "n": 1,
-        "response_format": "b64_json",
-        "size": format!("{}x{}", input.width.unwrap_or(1024), input.height.unwrap_or(1024)),
-    });
-
-    let resp = openai_post(
-        connection,
-        &format!("/v1/{endpoint}"),
-        body,
-        runtara_dsl::DEFAULT_STEP_TIMEOUT_MS,
-    )
-    .await?;
-
-    let image_data = resp["data"][0]["b64_json"]
-        .as_str()
-        .ok_or_else(|| {
-            AgentError::permanent(
-                "OPENAI_INVALID_RESPONSE",
-                "Missing b64_json in OpenAI response",
-            )
-        })?
-        .to_string();
     let model = input
         .model
         .clone()
-        .unwrap_or_else(|| "dall-e-2".to_string());
+        .unwrap_or_else(|| DEFAULT_OPENAI_IMAGE_MODEL.to_string());
+    let image = decode_image("image_data", &input.image_data)?;
+    let mask = input
+        .mask_data
+        .as_deref()
+        .map(|mask| decode_image("mask_data", mask))
+        .transpose()?;
+    let size = openai_image_size(input.width, input.height);
+    let mut fields = vec![
+        ("model", model.as_str()),
+        ("prompt", input.prompt.as_str()),
+        ("n", "1"),
+        ("size", size.as_str()),
+    ];
+    if is_dall_e(&model) {
+        fields.push(("response_format", "b64_json"));
+    }
+    let mut files: Vec<(&str, &str, &[u8])> = vec![("image", "image.png", &image)];
+    if let Some(mask) = &mask {
+        files.push(("mask", "mask.png", mask));
+    }
+    let (boundary, body) = multipart_body(&fields, &files);
+
+    let client = runtara_http::HttpClient::with_timeout(Duration::from_millis(
+        runtara_dsl::DEFAULT_STEP_TIMEOUT_MS,
+    ));
+    let response = client
+        .request("POST", "/v1/images/edits")
+        .header(
+            "Content-Type",
+            &format!("multipart/form-data; boundary={boundary}"),
+        )
+        .connection_id(&connection.connection_id)
+        .ai_provider(PROVIDER_OPENAI)
+        .body_bytes(&body)
+        .call_agent_async()
+        .await
+        .map_err(|e| {
+            AgentError::transient(
+                "NETWORK_ERROR",
+                format!("OpenAI request to /v1/images/edits failed: {e}"),
+            )
+        })?;
+    if !(200..300).contains(&response.status) {
+        let status = response.status;
+        let body_text = String::from_utf8_lossy(&response.body).to_string();
+        let (category, code) = classify_http_status(status);
+        let message = format!("OpenAI HTTP {status}: {}", truncate(&body_text, 512));
+        let err = if category == "transient" {
+            AgentError::transient(code, message)
+        } else {
+            AgentError::permanent(code, message)
+        };
+        return Err(err
+            .with_attr("status_code", status.to_string())
+            .with_attr("path", "/v1/images/edits"));
+    }
+    let resp: Value = serde_json::from_slice(&response.body).map_err(|e| {
+        AgentError::permanent(
+            "RESPONSE_PARSE_ERROR",
+            format!("OpenAI response parse error: {e}"),
+        )
+    })?;
+    let image_data = openai_image(&resp)?;
 
     Ok(VisionToImageOutput {
+        mime_type: gemini_image_mime(&image_data).to_string(),
         image_data,
-        mime_type: "image/png".to_string(),
         width: input.width.or(Some(1024)),
         height: input.height.or(Some(1024)),
         model,
@@ -3568,6 +3666,47 @@ mod tests {
             "{}",
             refused.message
         );
+    }
+
+    #[test]
+    fn an_image_edit_is_a_multipart_request_with_the_image_as_a_file() {
+        let png = [0x89, b'P', b'N', b'G', 0, 1, 2];
+        let (boundary, body) = multipart_body(
+            &[("model", "gpt-image-2"), ("prompt", "Make it blue")],
+            &[("image", "image.png", &png)],
+        );
+        let text = String::from_utf8_lossy(&body);
+        assert!(text.starts_with(&format!("--{boundary}\r\n")), "{text}");
+        assert!(
+            text.contains("name=\"model\"\r\n\r\ngpt-image-2\r\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "name=\"image\"; filename=\"image.png\"\r\nContent-Type: image/png\r\n\r\n"
+            )
+        );
+        assert!(
+            body.windows(png.len()).any(|w| w == png),
+            "the bytes go as they are"
+        );
+        assert!(text.ends_with(&format!("--{boundary}--\r\n")));
+
+        // A field holding the boundary gets another.
+        let (other, _) = multipart_body(&[("prompt", "runtara-boundary-7f3a9c")], &[]);
+        assert_ne!(other, "runtara-boundary-7f3a9c");
+
+        assert_eq!(
+            decode_image("image_data", "data:image/png;base64,iVBORw==").unwrap()[..2],
+            [0x89, b'P']
+        );
+        assert_eq!(
+            decode_image("image_data", "not base64!").unwrap_err().code,
+            "AI_TOOLS_INVALID_INPUT"
+        );
+        assert!(is_dall_e("dall-e-3") && !is_dall_e("gpt-image-2"));
+        assert_eq!(openai_image_size(Some(1536), Some(1024)), "1536x1024");
+        assert_eq!(openai_image_size(None, Some(1024)), "1024x1024");
     }
 
     #[test]
