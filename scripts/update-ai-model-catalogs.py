@@ -44,11 +44,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "crates", "runtara-ai", "src", "providers")
 
 RECOMMENDED = {
-    "openai": ["gpt-4.1", "gpt-4.1-mini", "gpt-4o", "gpt-4o-mini"],
-    "anthropic": ["claude-sonnet-4-6", "claude-haiku-4-5"],
+    "openai": ["gpt-5.5", "gpt-5.4", "gpt-5.4-mini"],
+    "anthropic": ["claude-sonnet-5-5", "claude-haiku-5-5"],
     "gemini": ["gemini-3.6-flash", "gemini-3.5-flash-lite"],
     "mistral": ["mistral-large-latest", "mistral-medium-latest", "mistral-small-latest"],
-    "bedrock": ["global.anthropic.claude-sonnet-4-6"],
+    "bedrock": ["global.anthropic.claude-sonnet-4-6", "global.amazon.nova-2-lite-v1:0"],
 }
 
 # Kinds that are not chat models, by name.
