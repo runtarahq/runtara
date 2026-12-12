@@ -488,6 +488,18 @@ impl RuntimeClient {
             .map_err(|e| RuntimeError::SdkError(e.to_string()))
     }
 
+    /// The decisions of one run in `tenant` that closed because the run ended.
+    pub async fn list_terminated_decision_sources(
+        &self,
+        tenant: &str,
+        instance_id: &str,
+    ) -> Result<Vec<runtara_environment::operations::DecisionSourceRow>, RuntimeError> {
+        self.client
+            .list_terminated_decision_sources(tenant, instance_id)
+            .await
+            .map_err(|e| RuntimeError::SdkError(e.to_string()))
+    }
+
     /// Submit through the same validated acceptance path for all transports.
     /// The `control:` operation prefix is reserved for control's own answers.
     pub async fn submit_input_response(

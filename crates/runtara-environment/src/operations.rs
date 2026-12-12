@@ -366,6 +366,35 @@ impl InstanceRepository {
         Ok(rows)
     }
 
+    /// The decisions of one run in `tenant` that closed because the run
+    /// ended, oldest first.
+    pub async fn list_terminated_decision_sources(
+        &self,
+        tenant: &str,
+        instance_id: &str,
+    ) -> crate::error::Result<Vec<DecisionSourceRow>> {
+        let rows = sqlx::query_as::<_, DecisionSourceRow>(
+            "SELECT r.tenant_id, r.instance_id, i.status::text AS instance_status, \
+                    COALESCE(img.name, '') AS image_name, \
+                    r.request_id, r.signal_id, r.action_key, r.spec, r.created_at, \
+                    r.deadline, r.on_timeout, r.reminded_at, r.state, \
+                    r.receipt_id, r.operation_id, r.accepted_payload, r.acceptance_context, \
+                    r.accepted_at, r.note, r.answered_by, r.closure_reason, r.closed_at, i.run_label \
+             FROM instance_input_requests r \
+             JOIN instances i ON i.instance_id = r.instance_id \
+             LEFT JOIN instance_images ii ON ii.instance_id = i.instance_id \
+             LEFT JOIN images img ON img.image_id = ii.image_id \
+             WHERE r.instance_id = $2 AND r.tenant_id = $1 AND i.tenant_id = $1 \
+               AND r.state = 'closed' AND r.closure_reason = 'instance_terminated' \
+             ORDER BY r.created_at ASC, r.request_id COLLATE \"C\" ASC",
+        )
+        .bind(tenant)
+        .bind(instance_id)
+        .fetch_all(self.pool())
+        .await?;
+        Ok(rows)
+    }
+
     /// One batched projection for a page; no per-run fetches or full-state transport.
     pub async fn operation_state_projection(
         &self,

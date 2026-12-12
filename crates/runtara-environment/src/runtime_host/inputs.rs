@@ -1,8 +1,10 @@
 //! Managed-input operations bound to trusted root or child execution authority.
 use super::*;
 use runtara_component_host::runtime_host::RuntimeInputState;
+use runtara_core::instance_handlers::ObservedInput;
 use runtara_core::persistence::inputs::{
-    InputAuthority, InputClosure, InputRequestSpec, InputRequests, InputState, request_id,
+    InputAuthority, InputClosure, InputRequest, InputRequestSpec, InputRequests, InputState,
+    request_id,
 };
 
 pub(super) fn state(value: InputState) -> RuntimeInputState {
@@ -13,7 +15,31 @@ pub(super) fn state(value: InputState) -> RuntimeInputState {
     }
 }
 
+fn observed(request: &InputRequest) -> ObservedInput<'_> {
+    ObservedInput {
+        tenant_id: &request.tenant_id,
+        instance_id: &request.instance_id,
+        request_id: &request.request_id,
+    }
+}
+
 impl PersistenceRuntimeHost {
+    /// Tell the observer, if any, what the stored record of a request says:
+    /// open once registered, or closed without a response. An accepted
+    /// request is told by whoever accepted it.
+    fn observe_input(&self, request: &InputRequest, registered: bool) {
+        let Some(observer) = &self.state.event_observer else {
+            return;
+        };
+        match &request.state {
+            InputState::Open if registered => observer.on_input_registered(&observed(request)),
+            InputState::Closed { reason, .. } => {
+                observer.on_input_closed(&observed(request), *reason)
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn inputs(&self) -> Result<&dyn InputRequests, String> {
         self.state
             .persistence
@@ -62,10 +88,12 @@ impl PersistenceRuntimeHost {
         let deadline = self.persistence_deadline(deadline).await?;
         let spec = InputRequestSpec::from_descriptor(&descriptor, deadline).map_err(Self::err)?;
         let owner = self.input_authority().await?;
-        self.inputs()?
+        let request = self
+            .inputs()?
             .register_input(&owner, &spec)
             .await
             .map_err(Self::err)?;
+        self.observe_input(&request, true);
         Ok(())
     }
 
@@ -82,6 +110,7 @@ impl PersistenceRuntimeHost {
         if request.spec.signal_id != signal {
             return Err("input signal identity mismatch".into());
         }
+        self.observe_input(&request, false);
         Ok(state(request.state))
     }
 
@@ -98,6 +127,7 @@ impl PersistenceRuntimeHost {
         if request.spec.signal_id != signal {
             return Err("input signal identity mismatch".into());
         }
+        self.observe_input(&request, false);
         Ok(state(request.state))
     }
 }
@@ -201,5 +231,107 @@ mod tests {
             .await
             .is_err()
         );
+    }
+
+    /// What an observer was told, in order.
+    #[derive(Default)]
+    struct Recording(std::sync::Mutex<Vec<String>>);
+
+    impl runtara_core::instance_handlers::InstanceEventObserver for Recording {
+        fn on_event_persisted(&self, _: Option<&str>) {}
+        fn on_input_registered(&self, input: &ObservedInput<'_>) {
+            self.0.lock().unwrap().push(format!(
+                "open {} {} {}",
+                input.tenant_id, input.instance_id, input.request_id
+            ));
+        }
+        fn on_input_closed(&self, input: &ObservedInput<'_>, reason: InputClosure) {
+            self.0.lock().unwrap().push(format!(
+                "closed {} {} {} {}",
+                input.tenant_id,
+                input.instance_id,
+                input.request_id,
+                reason.as_str()
+            ));
+        }
+    }
+
+    async fn observed_fixture() -> (
+        Arc<InMemoryPersistence>,
+        PersistenceRuntimeHost,
+        Arc<Recording>,
+    ) {
+        let (p, _) = fixture().await;
+        let recording = Arc::new(Recording::default());
+        let state = InstanceHandlerState::new(p.clone()).with_event_observer(recording.clone());
+        let host = PersistenceRuntimeHost::new(Arc::new(state), "input-root".into(), false);
+        (p, host, recording)
+    }
+
+    fn told(recording: &Recording) -> Vec<String> {
+        recording.0.lock().unwrap().clone()
+    }
+
+    #[tokio::test]
+    async fn an_open_request_is_told_once_registered_and_not_on_poll() {
+        let (_, host, recording) = observed_fixture().await;
+        host.register_input(descriptor(), None).await.unwrap();
+        host.poll_input("wait-one".into()).await.unwrap();
+        assert_eq!(
+            told(&recording),
+            vec![format!(
+                "open input-tenant input-root {}",
+                request_id("wait-one")
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_expired_request_is_told_closed_when_found_expired() {
+        let (_, host, recording) = observed_fixture().await;
+        host.register_input(descriptor(), Some(1)).await.unwrap();
+        recording.0.lock().unwrap().clear();
+        host.poll_input("wait-one".into()).await.unwrap();
+        assert_eq!(
+            told(&recording),
+            vec![format!(
+                "closed input-tenant input-root {} expired",
+                request_id("wait-one")
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_abandoned_request_is_told_closed() {
+        let (_, host, recording) = observed_fixture().await;
+        host.register_input(descriptor(), None).await.unwrap();
+        host.close_input("wait-one".into()).await.unwrap();
+        assert_eq!(
+            told(&recording)[1..],
+            [format!(
+                "closed input-tenant input-root {} abandoned",
+                request_id("wait-one")
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_accepted_request_is_told_nothing_more() {
+        let (p, host, recording) = observed_fixture().await;
+        host.register_input(descriptor(), None).await.unwrap();
+        submit_input(
+            p.input_requests().unwrap(),
+            "input-tenant",
+            "input-root",
+            &request_id("wait-one"),
+            "reply",
+            &json!({"answer":"yes"}),
+        )
+        .await
+        .unwrap();
+        host.register_input(descriptor(), None).await.unwrap();
+        host.poll_input("wait-one".into()).await.unwrap();
+        host.close_input("wait-one".into()).await.unwrap();
+        assert_eq!(told(&recording).len(), 1);
     }
 }

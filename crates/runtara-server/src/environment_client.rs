@@ -234,6 +234,18 @@ impl EnvironmentClient {
             .await?)
     }
 
+    /// The decisions of one run that closed because the run ended.
+    pub async fn list_terminated_decision_sources(
+        &self,
+        tenant: &str,
+        instance_id: &str,
+    ) -> Result<Vec<runtara_environment::operations::DecisionSourceRow>> {
+        Ok(self
+            .instances()
+            .list_terminated_decision_sources(tenant, instance_id)
+            .await?)
+    }
+
     /// Project selected state fields in one batched read.
     pub async fn operation_state_projection(
         &self,

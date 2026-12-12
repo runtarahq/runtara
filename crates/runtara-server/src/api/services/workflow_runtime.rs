@@ -240,6 +240,10 @@ pub struct DecisionDto {
     /// The run's label, which with the correlation facts says which record this is about.
     #[serde(default)]
     pub run_label: Option<String>,
+    /// Why a `closed` decision can no longer be answered: `expired`,
+    /// `abandoned` or `instance_terminated`. Absent unless closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closure_reason: Option<String>,
 }
 
 /// Public acknowledgement deliberately omits the top-level accepted response payload.
@@ -694,6 +698,8 @@ pub(crate) fn build_decision_from_source(
     });
     let status = if row.state == "accepted" && row.accepted_at.is_some() {
         "answered"
+    } else if row.state == "closed" {
+        "closed"
     } else {
         "open"
     };
@@ -714,6 +720,9 @@ pub(crate) fn build_decision_from_source(
         row.accepted_at,
     );
     decision.run_label = row.run_label.clone();
+    if status == "closed" {
+        decision.closure_reason = row.closure_reason.clone();
+    }
     decision
 }
 
@@ -982,6 +991,7 @@ fn project_decision_dto(
         status: status.to_owned(),
         answered,
         run_label: None,
+        closure_reason: None,
     }
 }
 
@@ -1587,6 +1597,7 @@ mod tests {
                     at: now,
                 }),
                 run_label: None,
+                closure_reason: None,
             }),
         };
         let value = serde_json::to_value(&receipt).unwrap();
@@ -1730,6 +1741,69 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&d).unwrap()["runLabel"],
             json!("Order 1042")
+        );
+    }
+
+    #[test]
+    fn a_closed_decision_says_it_is_closed_and_why() {
+        let now = Utc::now();
+        let spec = InputRequestSpec {
+            signal_id: "inst-1/root/wait".into(),
+            response_schema: None,
+            metadata: json!({ "message": "Approve?" }),
+            deadline: Some(now),
+            on_timeout: Default::default(),
+        };
+        let mut row = DecisionSourceRow {
+            tenant_id: "t1".into(),
+            instance_id: "inst-1".into(),
+            instance_status: "running".into(),
+            image_name: "wf_procure:3".into(),
+            request_id: "req_1".into(),
+            signal_id: "inst-1/root/wait".into(),
+            action_key: None,
+            spec: serde_json::to_string(&spec).unwrap(),
+            created_at: now,
+            deadline: Some(now),
+            on_timeout: "fail".into(),
+            reminded_at: None,
+            state: "closed".into(),
+            receipt_id: None,
+            operation_id: None,
+            accepted_payload: None,
+            acceptance_context: None,
+            accepted_at: None,
+            note: None,
+            answered_by: None,
+            closure_reason: Some("expired".into()),
+            closed_at: Some(now),
+            run_label: None,
+        };
+        let ctx = DecisionProjectionContext {
+            workflows: HashMap::new(),
+            members: HashMap::new(),
+            spaces_by_id: HashMap::new(),
+            caller_team_ids: HashSet::new(),
+        };
+
+        let closed = build_decision_from_source(&ctx, &row, None);
+        assert_eq!(closed.status, "closed");
+        assert_eq!(closed.closure_reason.as_deref(), Some("expired"));
+        assert_eq!(
+            serde_json::to_value(&closed).unwrap()["closureReason"],
+            json!("expired")
+        );
+
+        row.state = "open".into();
+        row.closure_reason = None;
+        row.closed_at = None;
+        let open = build_decision_from_source(&ctx, &row, None);
+        assert_eq!(open.status, "open");
+        assert!(
+            serde_json::to_value(&open)
+                .unwrap()
+                .get("closureReason")
+                .is_none()
         );
     }
 

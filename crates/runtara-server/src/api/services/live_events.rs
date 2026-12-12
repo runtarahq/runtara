@@ -843,7 +843,46 @@ pub(crate) async fn publish_decision_by_id(
     bus.publish(tenant_id, payload).await;
 }
 
-pub(crate) async fn publish_open_decisions_for_instance(
+/// A request was registered open: its decision, then the counts.
+pub(crate) async fn publish_opened_decision(
+    pool: &PgPool,
+    runtime_client: Option<&RuntimeClient>,
+    bus: &LiveEventBus,
+    tenant_id: &str,
+    request_id: &str,
+) {
+    publish_decision_by_id(pool, runtime_client, bus, tenant_id, request_id, false).await;
+    publish_waiting_count(pool, runtime_client, bus, tenant_id).await;
+}
+
+/// A request closed without a response: its decision as it now stands
+/// (`closed`, with its reason), then the counts.
+pub(crate) async fn publish_closed_decision(
+    pool: &PgPool,
+    runtime_client: Option<&RuntimeClient>,
+    bus: &LiveEventBus,
+    tenant_id: &str,
+    request_id: &str,
+) {
+    let Some(client) = runtime_client else {
+        return;
+    };
+    let Ok(Some(row)) = client.get_decision_source(tenant_id, request_id).await else {
+        return;
+    };
+    if row.state != "closed" {
+        return;
+    }
+    let proj_ctx = DecisionProjectionContext::load(pool, tenant_id, "").await;
+    let decision = build_decision_from_source(&proj_ctx, &row, None);
+    bus.publish(tenant_id, LiveBusEventPayload::DecisionClosed { decision })
+        .await;
+    publish_waiting_count(pool, runtime_client, bus, tenant_id).await;
+}
+
+/// A run ended: the decisions its end closed, then the counts, if there
+/// were any. A run that asked nothing costs one indexed read.
+pub(crate) async fn publish_terminated_decisions_for_instance(
     pool: &PgPool,
     runtime_client: Option<&RuntimeClient>,
     bus: &LiveEventBus,
@@ -853,23 +892,22 @@ pub(crate) async fn publish_open_decisions_for_instance(
     let Some(client) = runtime_client else {
         return;
     };
-    let Ok(rows) = client.list_decision_sources(tenant_id, false).await else {
+    let Ok(rows) = client
+        .list_terminated_decision_sources(tenant_id, instance_id)
+        .await
+    else {
         return;
     };
-    let matching: Vec<_> = rows
-        .into_iter()
-        .filter(|r| r.instance_id == instance_id)
-        .collect();
-    if matching.is_empty() {
+    if rows.is_empty() {
         return;
     }
     let proj_ctx = DecisionProjectionContext::load(pool, tenant_id, "").await;
-    for row in matching {
+    for row in rows {
         let decision = build_decision_from_source(&proj_ctx, &row, None);
-        bus.publish(tenant_id, LiveBusEventPayload::DecisionCreated { decision })
+        bus.publish(tenant_id, LiveBusEventPayload::DecisionClosed { decision })
             .await;
     }
-    publish_waiting_count(pool, Some(client), bus, tenant_id).await;
+    publish_waiting_count(pool, runtime_client, bus, tenant_id).await;
 }
 
 pub(crate) async fn publish_waiting_count(
