@@ -34,7 +34,8 @@ lacks (capability ids, or `structured-output`): for those the provider's own
 refusal is expected instead of an answer.
 
 A file holding a JSON object is the connection's parameters; any other
-holds the API key alone. AI_LIVE_<PROVIDER>_MODEL names the model its calls
+holds the API key alone. AI_LIVE_ONLY names the groups of cases to run
+(text, chat, vision, images), comma-separated; all run without it. AI_LIVE_<PROVIDER>_MODEL names the model its calls
 use instead of the connection's default (an OpenAI-compatible API has none). AI_LIVE_IMAGES=1 also generates images (billed per
 image); without it only the refusals of providers that cannot are checked.
 
@@ -347,16 +348,44 @@ def vision_and_embedding_cases(p):
              else f"embeddings: {json.dumps(out)[:300]}")
 
 
+IMAGE_MAGIC = {b"\x89PNG": "image/png", b"\xff\xd8\xff": "image/jpeg", b"RIFF": "image/webp"}
+
+
+def an_image(out):
+    """None if `out` carries a decodable image of the type it says."""
+    data = base64.b64decode(out.get("image_data") or "", validate=False)
+    kind = next((mime for magic, mime in IMAGE_MAGIC.items() if data.startswith(magic)), None)
+    if kind is None or len(data) < 1000:
+        return f"no image: {len(data)} bytes, starting {data[:8]!r}; fields {sorted(out)}"
+    if out.get("mime_type") and out["mime_type"] != kind:
+        return f"mime_type {out['mime_type']} but the bytes are {kind}"
+    return None
+
+
 def image_cases(p):
+    """Generating and editing images (billed per image: only with
+    AI_LIVE_IMAGES=1); a provider that cannot is refused either way."""
     prompt = {"prompt": "A plain red square on a white background."}
     if "image-generation" in p.unsupported:
         p.refused("image-generation", "image-generation", prompt)
     elif IMAGES:
-        p.expect("image-generation", "image-generation", prompt,
-                 lambda out: None if len(out.get("image_data", "")) > 100 else f"no image: {list(out)}")
+        p.expect("image-generation makes an image", "image-generation",
+                 {**prompt, "width": 1024, "height": 1024}, an_image)
+    edit = {"prompt": "Make the square blue.", "image_data": base64.b64encode(red_png(256)).decode()}
     if "vision-to-image" in p.unsupported:
-        p.refused("vision-to-image", "vision-to-image",
-                  {**prompt, "image_data": base64.b64encode(red_png()).decode()})
+        p.refused("vision-to-image", "vision-to-image", edit)
+    elif IMAGES:
+        p.expect("vision-to-image edits an image", "vision-to-image", edit, an_image)
+
+
+GROUPS = {
+    "text": text_cases,
+    "chat": chat_cases,
+    "vision": vision_and_embedding_cases,
+    "images": image_cases,
+}
+# AI_LIVE_ONLY=images (comma-separated groups) runs those alone.
+ONLY = {group.strip() for group in os.environ.get("AI_LIVE_ONLY", "").split(",") if group.strip()}
 
 
 def main():
@@ -377,8 +406,9 @@ def main():
         connection_id = create_connection(name, integration, parameters)
         p = Provider(name, integration, variable, connection_id, unsupported)
         try:
-            for cases in (text_cases, chat_cases, vision_and_embedding_cases, image_cases):
-                cases(p)
+            for group, cases in GROUPS.items():
+                if not ONLY or group in ONLY:
+                    cases(p)
         finally:
             delete_connection(connection_id)
         bad = [case for case, ok, _ in p.results if not ok]
