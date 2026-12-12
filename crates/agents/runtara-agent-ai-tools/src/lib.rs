@@ -93,6 +93,30 @@ fn require_provider_for_connection(connection: &RawConnection) -> Result<&str, A
     require_provider(provider)
 }
 
+/// The provider implementation a call uses: the connection's own, which a
+/// call need not name. A call that names one must name the connection's
+/// (a Mistral or OpenAI-compatible connection is served by `openai`).
+fn provider_for_call<'a>(
+    provider: &str,
+    connection: &'a RawConnection,
+) -> Result<&'a str, AgentError> {
+    let own = require_provider_for_connection(connection)?;
+    let named = provider.trim();
+    if named.is_empty() || named == own {
+        return Ok(own);
+    }
+    Err(AgentError::permanent(
+        "AI_TOOLS_PROVIDER_MISMATCH",
+        format!(
+            "a '{}' connection is served by provider '{own}', not '{named}': leave `provider` out",
+            connection.integration_id
+        ),
+    )
+    .with_attr("provider", named)
+    .with_attr("connection_provider", own)
+    .with_attr("integration_id", &connection.integration_id))
+}
+
 /// The model a call through the OpenAI implementation uses: the one it
 /// names, else the connection's default (`fallback` for OpenAI itself). A
 /// generic OpenAI-compatible API has no default, and a call must name one.
@@ -350,7 +374,7 @@ pub struct TextCompletionInput {
 
     #[field(
         display_name = "Provider",
-        description = "LLM provider id (\"openai\", \"bedrock\" or \"gemini\"); selects provider behavior explicitly"
+        description = "Optional: the connection decides it. If given, it must be the connection's provider: \"openai\" (OpenAI, Mistral and OpenAI-compatible connections), \"anthropic\", \"bedrock\" or \"gemini\""
     )]
     #[serde(default)]
     pub provider: String,
@@ -463,7 +487,7 @@ pub async fn text_completion(
 ) -> Result<TextCompletionOutput, AgentError> {
     let connection = require_connection(input._connection.as_ref())?;
     require_feature(connection, Feature::Chat, input.model.as_deref())?;
-    match require_provider(&input.provider)? {
+    match provider_for_call(&input.provider, connection)? {
         PROVIDER_OPENAI => text_completion_openai(&input, connection).await,
         PROVIDER_BEDROCK => text_completion_bedrock(&input, connection).await,
         PROVIDER_GEMINI => text_completion_gemini(&input, connection).await,
@@ -1315,7 +1339,7 @@ pub struct ImageGenerationInput {
 
     #[field(
         display_name = "Provider",
-        description = "LLM provider id (\"openai\", \"bedrock\" or \"gemini\"); selects provider behavior explicitly"
+        description = "Optional: the connection decides it. If given, it must be the connection's provider: \"openai\" (OpenAI, Mistral and OpenAI-compatible connections), \"anthropic\", \"bedrock\" or \"gemini\""
     )]
     #[serde(default)]
     pub provider: String,
@@ -1422,7 +1446,7 @@ pub async fn image_generation(
 ) -> Result<ImageGenerationOutput, AgentError> {
     let connection = require_connection(input._connection.as_ref())?;
     require_feature(connection, Feature::ImageGeneration, input.model.as_deref())?;
-    match require_provider(&input.provider)? {
+    match provider_for_call(&input.provider, connection)? {
         PROVIDER_OPENAI => image_generation_openai(&input, connection).await,
         PROVIDER_BEDROCK => image_generation_bedrock(&input, connection).await,
         PROVIDER_GEMINI => image_generation_gemini(&input, connection).await,
@@ -1562,7 +1586,7 @@ pub struct VisionToTextInput {
 
     #[field(
         display_name = "Provider",
-        description = "LLM provider id (\"openai\", \"bedrock\" or \"gemini\"); selects provider behavior explicitly"
+        description = "Optional: the connection decides it. If given, it must be the connection's provider: \"openai\" (OpenAI, Mistral and OpenAI-compatible connections), \"anthropic\", \"bedrock\" or \"gemini\""
     )]
     #[serde(default)]
     pub provider: String,
@@ -1659,7 +1683,7 @@ pub struct VisionToTextOutput {
 pub async fn vision_to_text(input: VisionToTextInput) -> Result<VisionToTextOutput, AgentError> {
     let connection = require_connection(input._connection.as_ref())?;
     require_feature(connection, Feature::VisionToText, input.model.as_deref())?;
-    match require_provider(&input.provider)? {
+    match provider_for_call(&input.provider, connection)? {
         PROVIDER_OPENAI => vision_to_text_openai(&input, connection).await,
         PROVIDER_BEDROCK => vision_to_text_bedrock(&input, connection).await,
         PROVIDER_GEMINI => vision_to_text_gemini(&input, connection).await,
@@ -1818,7 +1842,7 @@ pub struct VisionToImageInput {
 
     #[field(
         display_name = "Provider",
-        description = "LLM provider id (\"openai\", \"bedrock\" or \"gemini\"); selects provider behavior explicitly"
+        description = "Optional: the connection decides it. If given, it must be the connection's provider: \"openai\" (OpenAI, Mistral and OpenAI-compatible connections), \"anthropic\", \"bedrock\" or \"gemini\""
     )]
     #[serde(default)]
     pub provider: String,
@@ -1914,7 +1938,7 @@ pub struct VisionToImageOutput {
 pub async fn vision_to_image(input: VisionToImageInput) -> Result<VisionToImageOutput, AgentError> {
     let connection = require_connection(input._connection.as_ref())?;
     require_feature(connection, Feature::ImageEditing, input.model.as_deref())?;
-    match require_provider(&input.provider)? {
+    match provider_for_call(&input.provider, connection)? {
         PROVIDER_OPENAI => vision_to_image_openai(&input, connection).await,
         PROVIDER_BEDROCK => vision_to_image_bedrock(&input, connection).await,
         PROVIDER_GEMINI => vision_to_image_gemini(&input, connection).await,
@@ -2036,7 +2060,7 @@ pub struct EmbedTextInput {
 
     #[field(
         display_name = "Provider",
-        description = "LLM provider id (\"openai\", \"bedrock\" or \"gemini\"); selects provider behavior explicitly"
+        description = "Optional: the connection decides it. If given, it must be the connection's provider: \"openai\" (OpenAI, Mistral and OpenAI-compatible connections), \"anthropic\", \"bedrock\" or \"gemini\""
     )]
     #[serde(default)]
     pub provider: String,
@@ -2103,7 +2127,7 @@ pub struct EmbedTextOutput {
 pub async fn embed_text(input: EmbedTextInput) -> Result<EmbedTextOutput, AgentError> {
     let connection = require_connection(input._connection.as_ref())?;
     require_feature(connection, Feature::Embeddings, input.model.as_deref())?;
-    let provider = require_provider(&input.provider)?;
+    let provider = provider_for_call(&input.provider, connection)?;
 
     // Validation (mirrors legacy ai_embed_text)
     if input.texts.is_empty() {
@@ -2385,16 +2409,37 @@ fn extract_openai_usage(resp: &Value) -> LlmUsage {
     }
 }
 
+/// The answer's text. OpenAI sends a string; Mistral, and other
+/// OpenAI-compatible APIs, may send a list of content chunks, whose text
+/// chunks are the answer. With no text, the error says what came instead.
 fn openai_extract_content(resp: &Value) -> Result<String, AgentError> {
-    resp["choices"][0]["message"]["content"]
+    let message = &resp["choices"][0]["message"];
+    match &message["content"] {
+        Value::String(text) => return Ok(text.clone()),
+        Value::Array(chunks) => {
+            let text: Vec<&str> = chunks
+                .iter()
+                .filter(|chunk| chunk["type"] == "text")
+                .filter_map(|chunk| chunk["text"].as_str())
+                .collect();
+            if !text.is_empty() {
+                return Ok(text.concat());
+            }
+        }
+        _ => {}
+    }
+    let finish_reason = resp["choices"][0]["finish_reason"]
         .as_str()
-        .ok_or_else(|| {
-            AgentError::permanent(
-                "OPENAI_INVALID_RESPONSE",
-                "Missing content in OpenAI response",
-            )
-        })
-        .map(|s| s.to_string())
+        .unwrap_or("none");
+    let detail = message["refusal"]
+        .as_str()
+        .map(|refusal| format!("refusal: {refusal}"))
+        .unwrap_or_else(|| truncate(&resp.to_string(), 512));
+    Err(AgentError::permanent(
+        "OPENAI_INVALID_RESPONSE",
+        format!("no text in the response (finish_reason {finish_reason}): {detail}"),
+    )
+    .with_attr("finish_reason", finish_reason))
 }
 
 fn is_openai_o_series(model: &str) -> bool {
@@ -3500,6 +3545,53 @@ mod tests {
             metadata: None,
             rate_limit_config: None,
         }
+    }
+
+    #[test]
+    fn a_call_need_not_name_its_connection_s_provider() {
+        let mistral = fake_connection("mistral_api_key");
+        assert_eq!(provider_for_call("", &mistral).unwrap(), PROVIDER_OPENAI);
+        assert_eq!(
+            provider_for_call(" openai ", &mistral).unwrap(),
+            PROVIDER_OPENAI
+        );
+        assert_eq!(
+            provider_for_call("", &fake_connection("anthropic_api_key")).unwrap(),
+            PROVIDER_ANTHROPIC
+        );
+        for named in ["mistral", "bedrock"] {
+            let refused = provider_for_call(named, &mistral).unwrap_err();
+            assert_eq!(refused.code, "AI_TOOLS_PROVIDER_MISMATCH");
+            assert_eq!(refused.attributes["connection_provider"], PROVIDER_OPENAI);
+            assert!(
+                refused.message.contains("leave `provider` out"),
+                "{}",
+                refused.message
+            );
+        }
+        let refused = provider_for_call("", &fake_connection("sqs_credentials")).unwrap_err();
+        assert_eq!(refused.code, "AI_TOOLS_UNSUPPORTED_CONNECTION");
+    }
+
+    #[test]
+    fn an_answer_s_text_may_come_in_chunks() {
+        let chunked = json!({"choices": [{"message": {"content": [
+            {"type": "thinking", "thinking": []},
+            {"type": "text", "text": "Wawel "},
+            {"type": "text", "text": "order desk"}
+        ]}}]});
+        assert_eq!(
+            openai_extract_content(&chunked).unwrap(),
+            "Wawel order desk"
+        );
+        let empty = json!({"choices": [{"message": {"content": null}, "finish_reason": "length"}]});
+        let refused = openai_extract_content(&empty).unwrap_err();
+        assert_eq!(refused.code, "OPENAI_INVALID_RESPONSE");
+        assert!(
+            refused.message.contains("finish_reason length"),
+            "{}",
+            refused.message
+        );
     }
 
     #[test]

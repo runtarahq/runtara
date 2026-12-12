@@ -212,6 +212,16 @@ browser's validator.
 
 ### Fixed
 
+- **The AI Tools capabilities take their provider from the connection.**
+  `text-completion`, `image-generation`, `vision-to-text`, `vision-to-image`
+  and `embed-text` no longer need `provider`: a Mistral connection is served
+  without one, and with the connection's default model. A `provider` that is
+  not the connection's own is refused (`AI_TOOLS_PROVIDER_MISMATCH`) instead
+  of being sent to the wrong API. An answer whose content is a list of chunks
+  (Mistral's, among other OpenAI-compatible APIs) is read as its text chunks,
+  in the AI Tools agent and in `runtara-ai`, streamed or not; an answer with
+  no text says what came instead of "Missing content".
+
 - **A run that waits for its workflow's compile starts when the compile
   finishes.** A trigger that finds its workflow not yet compiled queues the
   compile and, as before, leaves its event for the retry after

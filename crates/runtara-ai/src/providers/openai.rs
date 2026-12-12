@@ -227,10 +227,10 @@ impl Gathered {
                 gathered.function.arguments.push_str(arguments);
             }
         }
-        match delta.get("content").and_then(Value::as_str) {
+        match delta.get("content").and_then(text_of) {
             Some(text) if !text.is_empty() => {
-                self.text.push_str(text);
-                Ok(Some(text.to_owned()))
+                self.text.push_str(&text);
+                Ok(Some(text))
             }
             _ => Ok(None),
         }
@@ -490,8 +490,34 @@ struct ApiChoice {
 
 #[derive(Debug, Deserialize)]
 struct ApiMessage {
+    #[serde(default, deserialize_with = "content_text")]
     content: Option<String>,
     tool_calls: Option<Vec<ApiToolCall>>,
+}
+
+/// A message's text: a string, or (Mistral, other OpenAI-compatible APIs) a
+/// list of content chunks whose text chunks are joined. Other chunks
+/// (reasoning, references) are not the answer.
+fn text_of(content: &Value) -> Option<String> {
+    match content {
+        Value::String(text) => Some(text.clone()),
+        Value::Array(chunks) => {
+            let text: Vec<&str> = chunks
+                .iter()
+                .filter(|chunk| chunk["type"] == "text")
+                .filter_map(|chunk| chunk["text"].as_str())
+                .collect();
+            (!text.is_empty()).then(|| text.concat())
+        }
+        _ => None,
+    }
+}
+
+fn content_text<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<Value>::deserialize(deserializer)?.and_then(|content| text_of(&content)))
 }
 
 #[derive(Debug, Deserialize)]
@@ -664,6 +690,32 @@ mod tests {
         assert_eq!(call.function.name, "lookup");
         assert_eq!(call.function.arguments, json!({"sku": "A1"}));
         assert_eq!(response.usage.unwrap().total_tokens, 13);
+    }
+
+    #[test]
+    fn an_answer_in_content_chunks_is_its_text_chunks() {
+        let model = Client::new("k").completion_model("mistral-large-latest");
+        let response = model
+            .parse_json(json!({
+                "choices": [{"message": {"role": "assistant", "content": [
+                    {"type": "thinking", "thinking": [{"type": "text", "text": "hmm"}]},
+                    {"type": "text", "text": "Wawel "},
+                    {"type": "text", "text": "order desk"}
+                ]}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8}
+            }))
+            .unwrap();
+        let choice: Vec<_> = response.choice.iter().cloned().collect();
+        assert_eq!(
+            crate::message::assistant_text(choice.iter()).as_deref(),
+            Some("Wawel order desk")
+        );
+
+        let mut gathered = Gathered::default();
+        let said = gathered
+            .take(r#"{"choices":[{"delta":{"content":[{"type":"text","text":"Hi"}]}}]}"#)
+            .unwrap();
+        assert_eq!(said.as_deref(), Some("Hi"));
     }
 
     #[test]
