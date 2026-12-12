@@ -37,6 +37,11 @@ path = "tests/direct_wasm_execute.rs"
 required-features = ["direct-wasm-integration-tests"]
 
 [dependencies]
+# Not used by this crate: the plain runtime module runtara-validation-wasm
+# ships, built for wasm32 with `cargo build -p runtara-rt-plain`
+# (frontend-inputs.yml, scripts/build-agent-components.sh), which needs it in
+# the workspace's graph as a normal dependency of a host crate.
+runtara-rt-plain = { workspace = true }
 runtara-durable-keys = { workspace = true }
 runtara-dsl = { path = "../runtara-dsl", version = "0.0.0" }
 # The Runtara Lisp compiler.
