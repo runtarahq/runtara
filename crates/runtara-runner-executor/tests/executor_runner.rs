@@ -20,8 +20,8 @@ use runtara_core::domain::InstanceStatus;
 use runtara_core::persistence::Persistence;
 use runtara_core::persistence::memory::InMemoryPersistence;
 use runtara_environment::runner::{
-    HostServices, LaunchOptions, Provider, ProviderEnd, RunExitReport, Runner, RunnerHandle,
-    RunnerParts,
+    HostServices, LaunchOptions, Provider, ProviderEnd, RunExitReport, Runner, RunnerError,
+    RunnerHandle, RunnerParts,
 };
 use runtara_runner_executor::registry::Registry;
 use serde_json::{Value, json};
@@ -217,6 +217,20 @@ impl Deployment {
         mode: &str,
         timeout: Duration,
     ) -> RunnerHandle {
+        self.try_launch_as(instance, tenant, mode, timeout)
+            .await
+            .unwrap()
+    }
+
+    /// Offers the probe in `mode` as `instance` of `tenant` to the runner,
+    /// which may refuse it.
+    async fn try_launch_as(
+        &self,
+        instance: &str,
+        tenant: &str,
+        mode: &str,
+        timeout: Duration,
+    ) -> Result<RunnerHandle, RunnerError> {
         let input = json!({"data": {"mode": mode, "from": "executor-test"}, "variables": {}});
         assert!(
             self.persistence
@@ -242,7 +256,6 @@ impl Deployment {
                 memory_limit_bytes: Some(64 * 1024 * 1024),
             })
             .await
-            .unwrap()
     }
 
     async fn ended(&self, handle: &RunnerHandle) {
@@ -373,17 +386,23 @@ async fn a_run_its_executor_does_not_hold_is_lost() {
     }
 }
 
-/// With nobody registered a run is refused, to be offered again: not failed.
+/// With nobody registered there is nowhere to run: the runner says so, and
+/// a run is refused before it is placed, to stay queued: not failed, not
+/// lost (which would spend one of its restarts).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn with_no_executor_a_run_is_refused_and_not_failed() {
     let mut deployment = deployment_of(&[]).await;
-    let handle = deployment
-        .launch("inst-early", "complete", Duration::from_secs(60))
-        .await;
-    deployment.ended(&handle).await;
+    assert!(deployment.runner.nowhere_to_run());
     assert!(matches!(
-        deployment.runner.take_exit_report(&handle).await,
-        Some(RunExitReport::Lost { .. })
+        deployment
+            .try_launch_as(
+                "inst-early",
+                "tenant-x",
+                "complete",
+                Duration::from_secs(60)
+            )
+            .await,
+        Err(RunnerError::NowhereToRun)
     ));
     assert_ne!(
         deployment.status("inst-early").await.0,
@@ -391,6 +410,7 @@ async fn with_no_executor_a_run_is_refused_and_not_failed() {
     );
     // An executor that comes later is used without anything being told.
     deployment.add_executor(4).await;
+    assert!(!deployment.runner.nowhere_to_run());
     deployment
         .run("inst-later", "complete", Duration::from_secs(60))
         .await;
@@ -886,13 +906,11 @@ async fn a_grouped_tenant_runs_on_its_group_alone_and_others_on_shared_executors
 async fn a_grouped_tenant_whose_executors_are_away_waits_rather_than_runs_elsewhere() {
     let mut deployment = deployment_grouped(acme_group()).await;
     deployment.add_named_executor(4, Some("shared-1")).await;
-    let handle = deployment
-        .launch_as("acme-early", "acme", "complete", Duration::from_secs(60))
-        .await;
-    deployment.ended(&handle).await;
     assert!(matches!(
-        deployment.runner.take_exit_report(&handle).await,
-        Some(RunExitReport::Lost { .. })
+        deployment
+            .try_launch_as("acme-early", "acme", "complete", Duration::from_secs(60))
+            .await,
+        Err(RunnerError::NowhereToRun)
     ));
     assert_ne!(
         deployment.status("acme-early").await.0,
