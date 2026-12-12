@@ -1077,3 +1077,26 @@ fn a_recorded_gemini_signed_answer_is_its_text() {
     assert_eq!(text_of(&response), "Warsaw");
     assert!(calls_of(&response).is_empty());
 }
+
+/// OpenAI's tool call: `content` is null, the call alone is the answer.
+#[test]
+fn a_recorded_openai_tool_call_is_the_call_alone() {
+    let response = OpenAi::OPENAI
+        .parse(recorded("openai/gpt-4o-tools.json"))
+        .unwrap();
+    assert_eq!(text_of(&response), "");
+    let calls = calls_of(&response);
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(calls[0].0, "call_bpduqyFvqcxaAsjXu18WQrVO");
+    assert_eq!(calls[0].1, "order_status");
+    assert_eq!(calls[0].2, json!({"order": "4711"}));
+}
+
+#[test]
+fn a_recorded_openai_structured_answer_is_its_json() {
+    let response = OpenAi::OPENAI
+        .parse(recorded("openai/gpt-4o-structured.json"))
+        .unwrap();
+    let answer: Value = serde_json::from_str(&text_of(&response)).unwrap();
+    assert_eq!(answer, json!({"city": "Warsaw", "country": "Poland"}));
+}
