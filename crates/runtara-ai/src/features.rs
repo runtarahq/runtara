@@ -53,6 +53,7 @@ pub const AI_INTEGRATIONS: &[&str] = &[
     "mistral_api_key",
     "openai_compatible",
     "aws_credentials",
+    "bedrock_api_key",
     "gemini_api_key",
     "anthropic_api_key",
 ];
@@ -61,6 +62,11 @@ pub const AI_INTEGRATIONS: &[&str] = &[
 /// `model` (`None`: the connection's default model for it).
 pub fn supports(integration_id: &str, feature: Feature, model: Option<&str>) -> bool {
     use Feature::*;
+    // Bedrock is the same models whichever way the account signs in.
+    let integration_id = match integration_id {
+        "bedrock_api_key" => "aws_credentials",
+        other => other,
+    };
     match (integration_id, feature) {
         ("openai_api_key", _) | ("openai_compatible", _) | ("gemini_api_key", _) => true,
         ("mistral_api_key", Chat | VisionToText | Embeddings) => true,
@@ -69,7 +75,7 @@ pub fn supports(integration_id: &str, feature: Feature, model: Option<&str>) -> 
         ("anthropic_api_key", Embeddings | ImageGeneration | ImageEditing) => false,
         // Bedrock: vision is Claude's alone, and Claude has no embeddings.
         // Inference profiles (`us.anthropic.claude-...`) name the same models.
-        ("aws_credentials", VisionToText) => model.is_none_or(is_bedrock_claude),
+        ("aws_credentials", VisionToText) => model.is_none_or(is_bedrock_vision),
         ("aws_credentials", Embeddings) => model.is_none_or(|model| !model.contains("anthropic.")),
         ("aws_credentials", Chat | ImageGeneration | ImageEditing) => true,
         _ => false,
@@ -81,7 +87,7 @@ pub fn supports(integration_id: &str, feature: Feature, model: Option<&str>) -> 
 pub fn supported_by_connection(integration_id: &str, feature: Feature) -> bool {
     match (integration_id, feature) {
         // Bedrock rules features out per model, not per connection.
-        ("aws_credentials", _) => true,
+        ("aws_credentials" | "bedrock_api_key", _) => true,
         _ => supports(integration_id, feature, None),
     }
 }
@@ -95,8 +101,12 @@ pub fn integrations_supporting(feature: Feature) -> Vec<&'static str> {
         .collect()
 }
 
-fn is_bedrock_claude(model: &str) -> bool {
+/// The Bedrock models that read images: Claude, and Amazon Nova but for
+/// Micro, which reads text alone. An inference profile (`eu.`, `global.`)
+/// names the same model.
+fn is_bedrock_vision(model: &str) -> bool {
     model.contains("anthropic.claude")
+        || (model.contains("amazon.nova-") && !model.contains("micro"))
 }
 
 /// The embedding model a call on a connection of `integration_id` uses when
@@ -105,7 +115,7 @@ pub fn default_embedding_model(integration_id: &str) -> Option<&'static str> {
     match integration_id {
         "openai_api_key" => Some("text-embedding-3-small"),
         "mistral_api_key" => Some("mistral-embed"),
-        "aws_credentials" => Some("amazon.titan-embed-text-v2:0"),
+        "aws_credentials" | "bedrock_api_key" => Some("amazon.titan-embed-text-v2:0"),
         _ => None,
     }
 }
@@ -113,6 +123,67 @@ pub fn default_embedding_model(integration_id: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bedrock_vision_is_claude_s_and_nova_s_but_micro() {
+        for model in [
+            "anthropic.claude-sonnet-4-6",
+            "global.anthropic.claude-sonnet-4-6",
+            "eu.amazon.nova-lite-v1:0",
+            "amazon.nova-pro-v1:0",
+        ] {
+            assert!(
+                supports("aws_credentials", Feature::VisionToText, Some(model)),
+                "{model}"
+            );
+        }
+        for model in [
+            "amazon.nova-micro-v1:0",
+            "amazon.titan-text-express-v1",
+            "meta.llama3-8b-instruct-v1:0",
+        ] {
+            assert!(
+                !supports("aws_credentials", Feature::VisionToText, Some(model)),
+                "{model}"
+            );
+        }
+    }
+
+    /// A Bedrock API key reaches the same models as an AWS access key.
+    #[test]
+    fn a_bedrock_api_key_can_do_what_aws_credentials_can() {
+        for feature in [
+            Feature::Chat,
+            Feature::VisionToText,
+            Feature::Embeddings,
+            Feature::ImageGeneration,
+            Feature::ImageEditing,
+        ] {
+            for model in [
+                None,
+                Some("amazon.titan-embed-text-v2:0"),
+                Some("anthropic.claude-sonnet-4-6"),
+            ] {
+                assert_eq!(
+                    supports("bedrock_api_key", feature, model),
+                    supports("aws_credentials", feature, model),
+                    "{feature:?} {model:?}"
+                );
+            }
+        }
+        assert_eq!(
+            default_embedding_model("bedrock_api_key"),
+            default_embedding_model("aws_credentials")
+        );
+        assert_eq!(
+            crate::provider::provider_for_integration("bedrock_api_key"),
+            Some(crate::provider::PROVIDER_BEDROCK)
+        );
+        assert_eq!(
+            crate::provider::default_model_for_integration("bedrock_api_key"),
+            crate::provider::default_model_for_integration("aws_credentials")
+        );
+    }
 
     #[test]
     fn every_ai_integration_chats() {
@@ -149,7 +220,7 @@ mod tests {
         assert!(!supports(
             "aws_credentials",
             Feature::VisionToText,
-            Some("amazon.nova-pro-v1:0")
+            Some("amazon.nova-micro-v1:0")
         ));
         assert!(!supports(
             "aws_credentials",
@@ -175,6 +246,7 @@ mod tests {
                 "openai_api_key",
                 "openai_compatible",
                 "aws_credentials",
+                "bedrock_api_key",
                 "gemini_api_key"
             ]
         );

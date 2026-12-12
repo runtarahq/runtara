@@ -14,7 +14,7 @@ pub async fn get_llm_models_handler(
     Query(query): Query<LlmModelsQuery>,
 ) -> (StatusCode, Json<Value>) {
     match query.provider.as_deref().unwrap_or("bedrock") {
-        "bedrock" | "aws_credentials" => {
+        "bedrock" | "aws_credentials" | "bedrock_api_key" => {
             let catalog = runtara_ai::providers::bedrock_models::catalog_json();
             (StatusCode::OK, Json(catalog))
         }

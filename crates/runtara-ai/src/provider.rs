@@ -18,7 +18,8 @@ pub const PROVIDER_ANTHROPIC: &str = "anthropic";
 /// itself, Mistral, and any API that speaks OpenAI's protocol.
 const OPENAI_COMPATIBLE_INTEGRATIONS: &[&str] =
     &["openai_api_key", "mistral_api_key", "openai_compatible"];
-const BEDROCK_COMPATIBLE_INTEGRATIONS: &[&str] = &["aws_credentials"];
+/// Bedrock signed in with an AWS access key, or with a Bedrock API key.
+const BEDROCK_COMPATIBLE_INTEGRATIONS: &[&str] = &["aws_credentials", "bedrock_api_key"];
 const GEMINI_COMPATIBLE_INTEGRATIONS: &[&str] = &["gemini_api_key"];
 const ANTHROPIC_COMPATIBLE_INTEGRATIONS: &[&str] = &["anthropic_api_key"];
 
@@ -79,7 +80,9 @@ pub fn default_model_for_integration(integration_id: &str) -> Option<&'static st
         PROVIDER_OPENAI | "openai_api_key" => Some(crate::defaults::DEFAULT_OPENAI_MODEL),
         "mistral_api_key" => Some(crate::defaults::DEFAULT_MISTRAL_MODEL),
         "openai_compatible" => None,
-        PROVIDER_BEDROCK | "aws_credentials" => Some(crate::defaults::DEFAULT_BEDROCK_MODEL),
+        PROVIDER_BEDROCK | "aws_credentials" | "bedrock_api_key" => {
+            Some(crate::defaults::DEFAULT_BEDROCK_MODEL)
+        }
         PROVIDER_GEMINI | "gemini_api_key" => Some(crate::defaults::DEFAULT_GEMINI_MODEL),
         PROVIDER_ANTHROPIC | "anthropic_api_key" => Some(crate::defaults::DEFAULT_ANTHROPIC_MODEL),
         _ => None,
@@ -208,7 +211,7 @@ pub fn structured_output_params(integration_id: &str, json_schema: Value) -> Opt
                 }
             }
         })),
-        PROVIDER_BEDROCK | "aws_credentials" => Some(json!({
+        PROVIDER_BEDROCK | "aws_credentials" | "bedrock_api_key" => Some(json!({
             "outputConfig": {
                 "textFormat": {
                     "type": "json_schema",
@@ -257,7 +260,7 @@ pub fn create_completion_model_with_connection(
     connection_id: Option<&str>,
 ) -> Result<Box<dyn crate::CompletionModel>, ProviderError> {
     match integration_id {
-        PROVIDER_BEDROCK | "aws_credentials" => {
+        PROVIDER_BEDROCK | "aws_credentials" | "bedrock_api_key" => {
             let conn_id = connection_id
                 .filter(|id| !id.is_empty())
                 .ok_or(ProviderError::MissingConnection)?;

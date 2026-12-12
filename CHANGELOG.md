@@ -224,6 +224,13 @@ browser's validator.
   A provider's 501 (a server that cannot do what was asked: an
   OpenAI-compatible server started without embeddings) is no longer retried,
   and a 408 or 409 now is, in the AI Tools agent as in `runtara-ai`.
+- **Every Bedrock model through one API.** `text-completion` and
+  `vision-to-text` on Bedrock called each model's own InvokeModel format,
+  for Claude and Titan ids alone, so an inference profile
+  (`global.anthropic...`, which current Claude models need) and Amazon Nova
+  were refused; they now use Converse, as `chat-turn` does. Tools are no
+  longer declared `strict`, which Nova refuses the call for, and Nova but
+  Micro may read images.
 
 - **A run that waits for its workflow's compile starts when the compile
   finishes.** A trigger that finds its workflow not yet compiled queues the
@@ -243,6 +250,11 @@ browser's validator.
   as before, marked as not emailed.
 
 ### Added
+
+- **Amazon Bedrock API key connections** (`bedrock_api_key`): a Bedrock API
+  key and its region, sent by seal as a bearer token to that region's
+  Bedrock runtime alone, instead of an AWS access key that signs. Every AI
+  Tools capability serves it as it serves `aws_credentials`.
 
 - **Pull mode for executors.** An executor started with
   `RUNTARA_EXECUTOR_PULL=true` listens for nothing. It asks each server for

@@ -1908,6 +1908,11 @@ fn secrets_for(
             header("x-goog-api-key", "{}"),
         ),
         "anthropic_api_key" => one("api_key", ANTHROPIC_API_BASE_URL, header("x-api-key", "{}")),
+        "bedrock_api_key" => one(
+            "api_key",
+            &crate::auth::provider_auth::bedrock_api_key_base_url(params)?,
+            bearer(),
+        ),
         "mistral_api_key" => one("api_key", MISTRAL_API_BASE_URL, bearer()),
         "openai_compatible" => one(
             "api_key",
@@ -2451,6 +2456,7 @@ pub const SEALABLE_TYPES: &[&str] = &[
     "openai_api_key",
     "gemini_api_key",
     "anthropic_api_key",
+    "bedrock_api_key",
     "mistral_api_key",
     "openai_compatible",
     "shopify_access_token",
@@ -4514,6 +4520,19 @@ mod tests {
         assert_eq!(
             policy["rules"][0]["destination"],
             json!({"scheme": "https", "host": "openrouter.ai", "path_prefix": "/api"})
+        );
+
+        let (field, policy) = only(
+            "bedrock_api_key",
+            json!({"api_key": "s", "region": "eu-central-1"}),
+        );
+        assert_eq!(field, "api_key");
+        assert_eq!(
+            policy["rules"][0],
+            json!({
+                "destination": {"scheme": "https", "host": "bedrock-runtime.eu-central-1.amazonaws.com"},
+                "inject": {"header": {"name": "Authorization", "format": "Bearer {}"}},
+            })
         );
 
         let (field, policy) = only("anthropic_api_key", json!({"api_key": "s"}));

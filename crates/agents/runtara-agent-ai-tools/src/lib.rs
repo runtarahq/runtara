@@ -50,6 +50,8 @@ const INTEGRATION_OPENAI_API_KEY: &str = "openai_api_key";
 #[cfg(not(target_arch = "wasm32"))]
 const INTEGRATION_AWS_CREDENTIALS: &str = "aws_credentials";
 #[cfg(not(target_arch = "wasm32"))]
+const INTEGRATION_BEDROCK_API_KEY: &str = "bedrock_api_key";
+#[cfg(not(target_arch = "wasm32"))]
 const INTEGRATION_GEMINI_API_KEY: &str = "gemini_api_key";
 #[cfg(not(target_arch = "wasm32"))]
 const INTEGRATION_ANTHROPIC_API_KEY: &str = "anthropic_api_key";
@@ -613,94 +615,37 @@ async fn text_completion_bedrock(
     input: &TextCompletionInput,
     connection: &RawConnection,
 ) -> Result<TextCompletionOutput, AgentError> {
-    // If output_schema is provided, use prompt-engineering path for structured output.
-    if let Some(ref schema) = input.output_schema {
-        return text_completion_bedrock_structured(input, connection, schema).await;
-    }
-
     let model = input
         .model
         .clone()
         .unwrap_or_else(|| DEFAULT_BEDROCK_MODEL.to_string());
-
-    let (request_body, is_claude) = build_bedrock_text_request(
-        &input.prompt,
+    let body = bedrock_converse_body(
+        json!([{"text": input.prompt}]),
         input.system_prompt.as_deref(),
-        &model,
-        input.max_tokens,
-        input.temperature,
-        input.top_p,
-        input.stop_sequences.as_deref(),
-    )?;
-
-    let path = format!("/model/{}/invoke", model);
-    let resp = bedrock_post(connection, &path, request_body, 120_000).await?;
-
-    let (text, prompt_tokens, completion_tokens, finish_reason) =
-        extract_bedrock_text_response(&resp, is_claude)?;
-
+        BedrockInference {
+            max_tokens: input.max_tokens,
+            temperature: input.temperature,
+            top_p: input.top_p,
+            stop_sequences: input.stop_sequences.as_deref(),
+        },
+        input.output_schema.as_ref(),
+    );
+    let resp = bedrock_post(connection, &bedrock_converse_path(&model), body, 120_000).await?;
+    let text = bedrock_converse_text(&resp)?;
+    let structured_output = input
+        .output_schema
+        .as_ref()
+        .map(|schema| structured_response(&text, schema))
+        .transpose()?;
     Ok(TextCompletionOutput {
         text,
         model,
-        usage: LlmUsage {
-            prompt_tokens,
-            completion_tokens,
-            total_tokens: prompt_tokens + completion_tokens,
-        },
-        finish_reason,
-        structured_output: None,
-    })
-}
-
-async fn text_completion_bedrock_structured(
-    input: &TextCompletionInput,
-    connection: &RawConnection,
-    schema: &Value,
-) -> Result<TextCompletionOutput, AgentError> {
-    let schema_str = serde_json::to_string_pretty(schema)
-        .map_err(|e| AgentError::permanent("SERIALIZATION_ERROR", e.to_string()))?;
-    let enhanced_prompt = format!(
-        "{}\n\nRespond with valid JSON matching this schema:\n{}\n\nReturn ONLY the JSON, no other text.",
-        input.prompt, schema_str
-    );
-
-    let model = input
-        .model
-        .clone()
-        .unwrap_or_else(|| DEFAULT_BEDROCK_MODEL.to_string());
-    let (request_body, is_claude) = build_bedrock_text_request(
-        &enhanced_prompt,
-        input.system_prompt.as_deref(),
-        &model,
-        Some(input.max_tokens.unwrap_or(4096)),
-        input.temperature,
-        input.top_p,
-        input.stop_sequences.as_deref(),
-    )?;
-
-    let path = format!("/model/{}/invoke", model);
-    let resp = bedrock_post(connection, &path, request_body, 120_000).await?;
-    let (text, prompt_tokens, completion_tokens, _finish_reason) =
-        extract_bedrock_text_response(&resp, is_claude)?;
-
-    let structured_output: Value = serde_json::from_str(&text).map_err(|e| {
-        AgentError::permanent(
-            "BEDROCK_INVALID_RESPONSE",
-            format!("Failed to parse structured output as JSON: {e}"),
-        )
-    })?;
-    let serialized_text = serde_json::to_string(&structured_output).unwrap_or_default();
-
-    Ok(TextCompletionOutput {
-        text: serialized_text,
-        model,
-        usage: LlmUsage {
-            prompt_tokens,
-            completion_tokens,
-            total_tokens: prompt_tokens + completion_tokens,
-        },
-        finish_reason: "stop".to_string(),
-        structured_output: Some(structured_output),
+        usage: bedrock_converse_usage(&resp),
+        finish_reason: resp["stopReason"]
+            .as_str()
+            .unwrap_or("end_turn")
+            .to_string(),
+        structured_output,
     })
 }
 
@@ -1778,39 +1723,21 @@ async fn vision_to_text_bedrock(
     // Only Anthropic Claude models support vision in Bedrock.
     require_feature(connection, Feature::VisionToText, Some(&model))?;
 
-    let mut content_blocks = Vec::new();
-    if let Some(ref data) = input.image_data {
-        content_blocks.push(json!({
-            "type": "image",
-            "source": {"type": "base64", "media_type": "image/png", "data": data}
-        }));
-    }
-    content_blocks.push(json!({"type": "text", "text": input.prompt}));
-
-    let mut request_body = json!({
-        "messages": [{"role": "user", "content": content_blocks}],
-        "max_tokens": input.max_tokens.unwrap_or(1024),
-        "anthropic_version": "bedrock-2023-05-31"
-    });
-    if let Some(temp) = input.temperature {
-        request_body["temperature"] = json!(temp);
-    }
-
-    let path = format!("/model/{}/invoke", model);
-    let resp = bedrock_post(connection, &path, request_body, 120_000).await?;
-
-    let text = resp["content"][0]["text"]
-        .as_str()
-        .ok_or_else(|| {
-            AgentError::permanent(
-                "BEDROCK_INVALID_RESPONSE",
-                "Missing text in Bedrock vision response",
-            )
-        })?
-        .to_string();
-
-    let prompt_tokens = resp["usage"]["input_tokens"].as_i64().unwrap_or(0) as i32;
-    let completion_tokens = resp["usage"]["output_tokens"].as_i64().unwrap_or(0) as i32;
+    let image = input.image_data.as_deref().unwrap_or_default();
+    let body = bedrock_converse_body(
+        json!([bedrock_image_block(image), {"text": input.prompt}]),
+        None,
+        BedrockInference {
+            max_tokens: input.max_tokens,
+            temperature: input.temperature,
+            top_p: None,
+            stop_sequences: None,
+        },
+        input.output_schema.as_ref(),
+    );
+    let resp = bedrock_post(connection, &bedrock_converse_path(&model), body, 120_000).await?;
+    let text = bedrock_converse_text(&resp)?;
+    let usage = bedrock_converse_usage(&resp);
     let structured_output = input
         .output_schema
         .as_ref()
@@ -1820,11 +1747,7 @@ async fn vision_to_text_bedrock(
     Ok(VisionToTextOutput {
         text,
         model,
-        usage: LlmUsage {
-            prompt_tokens,
-            completion_tokens,
-            total_tokens: prompt_tokens + completion_tokens,
-        },
+        usage,
         structured_output,
     })
 }
@@ -2294,106 +2217,90 @@ async fn embed_text_bedrock(
 // Bedrock request builders
 // ============================================================================
 
-/// Build a Bedrock text-generation request body. Returns `(body, is_claude)`.
-fn build_bedrock_text_request(
-    prompt: &str,
-    system_prompt: Option<&str>,
-    model: &str,
+/// What a Bedrock Converse call is asked to generate within.
+struct BedrockInference<'a> {
     max_tokens: Option<i32>,
     temperature: Option<f64>,
     top_p: Option<f64>,
-    stop_sequences: Option<&[String]>,
-) -> Result<(Value, bool), AgentError> {
-    if model.starts_with("anthropic.claude") {
-        let messages = vec![json!({"role": "user", "content": prompt})];
-        let mut body = json!({
-            "messages": messages,
-            "max_tokens": max_tokens.unwrap_or(1024),
-            "anthropic_version": "bedrock-2023-05-31"
-        });
-        if let Some(system) = system_prompt {
-            body["system"] = json!(system);
-        }
-        if let Some(temp) = temperature {
-            body["temperature"] = json!(temp);
-        }
-        if let Some(tp) = top_p {
-            body["top_p"] = json!(tp);
-        }
-        if let Some(stop) = stop_sequences {
-            body["stop_sequences"] = json!(stop);
-        }
-        Ok((body, true))
-    } else if model.starts_with("amazon.titan") {
-        let mut text_config = json!({
-            "maxTokenCount": max_tokens.unwrap_or(1024),
-        });
-        if let Some(temp) = temperature {
-            text_config["temperature"] = json!(temp);
-        }
-        if let Some(tp) = top_p {
-            text_config["topP"] = json!(tp);
-        }
-        if let Some(stop) = stop_sequences {
-            text_config["stopSequences"] = json!(stop);
-        }
-        let full_prompt = match system_prompt {
-            Some(sys) => format!("{}\n\n{}", sys, prompt),
-            None => prompt.to_string(),
-        };
-        let body = json!({
-            "inputText": full_prompt,
-            "textGenerationConfig": text_config
-        });
-        Ok((body, false))
-    } else {
-        Err(AgentError::permanent(
-            "AI_TOOLS_UNSUPPORTED_MODEL",
-            format!("Unsupported Bedrock model: {}", model),
-        ))
-    }
+    stop_sequences: Option<&'a [String]>,
 }
 
-/// Extract (text, prompt_tokens, completion_tokens, finish_reason) from a
-/// Bedrock text-generation response.
-fn extract_bedrock_text_response(
-    resp: &Value,
-    is_claude: bool,
-) -> Result<(String, i32, i32, String), AgentError> {
-    if is_claude {
-        let text = resp["content"][0]["text"]
-            .as_str()
-            .ok_or_else(|| {
-                AgentError::permanent(
-                    "BEDROCK_INVALID_RESPONSE",
-                    "Missing text in Bedrock response",
-                )
-            })?
-            .to_string();
-        let prompt_tokens = resp["usage"]["input_tokens"].as_i64().unwrap_or(0) as i32;
-        let completion_tokens = resp["usage"]["output_tokens"].as_i64().unwrap_or(0) as i32;
-        let finish_reason = resp["stop_reason"]
-            .as_str()
-            .unwrap_or("end_turn")
-            .to_string();
-        Ok((text, prompt_tokens, completion_tokens, finish_reason))
-    } else {
-        let text = resp["results"][0]["outputText"]
-            .as_str()
-            .ok_or_else(|| {
-                AgentError::permanent(
-                    "BEDROCK_INVALID_RESPONSE",
-                    "Missing outputText in Bedrock response",
-                )
-            })?
-            .to_string();
-        let prompt_tokens = resp["inputTextTokenCount"].as_i64().unwrap_or(0) as i32;
-        let completion_tokens = resp["results"][0]["tokenCount"].as_i64().unwrap_or(0) as i32;
-        let finish_reason = resp["results"][0]["completionReason"]
-            .as_str()
-            .unwrap_or("FINISH")
-            .to_string();
-        Ok((text, prompt_tokens, completion_tokens, finish_reason))
+/// A Bedrock Converse request: one shape for every model and inference
+/// profile Bedrock serves, as `runtara-ai`'s Bedrock provider sends.
+fn bedrock_converse_body(
+    content: Value,
+    system: Option<&str>,
+    inference: BedrockInference<'_>,
+    output_schema: Option<&Value>,
+) -> Value {
+    let mut config = json!({"maxTokens": inference.max_tokens.unwrap_or(4096)});
+    if let Some(temperature) = inference.temperature {
+        config["temperature"] = json!(temperature);
+    }
+    if let Some(top_p) = inference.top_p {
+        config["topP"] = json!(top_p);
+    }
+    if let Some(stop) = inference.stop_sequences {
+        config["stopSequences"] = json!(stop);
+    }
+    let mut body = json!({
+        "messages": [{"role": "user", "content": content}],
+        "inferenceConfig": config,
+    });
+    if let Some(system) = system {
+        body["system"] = json!([{"text": system}]);
+    }
+    if let Some(schema) = output_schema
+        && let Some(Value::Object(params)) = runtara_ai::provider::structured_output_params(
+            runtara_ai::provider::PROVIDER_BEDROCK,
+            schema.clone(),
+        )
+    {
+        for (key, value) in params {
+            body[key] = value;
+        }
+    }
+    body
+}
+
+fn bedrock_converse_path(model: &str) -> String {
+    format!("/model/{model}/converse")
+}
+
+/// An image for Converse, in the format its data says it is.
+fn bedrock_image_block(image_data: &str) -> Value {
+    let format = gemini_image_mime(image_data).trim_start_matches("image/");
+    json!({"image": {"format": format, "source": {"bytes": image_data}}})
+}
+
+/// The answer's text: its text blocks, in order. Reasoning blocks are not
+/// the answer.
+fn bedrock_converse_text(resp: &Value) -> Result<String, AgentError> {
+    let text: String = resp["output"]["message"]["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|block| block["text"].as_str())
+        .collect();
+    if text.is_empty() {
+        return Err(AgentError::permanent(
+            "BEDROCK_INVALID_RESPONSE",
+            format!(
+                "no text in the response (stopReason {}): {}",
+                resp["stopReason"].as_str().unwrap_or("none"),
+                truncate(&resp.to_string(), 512)
+            ),
+        ));
+    }
+    Ok(text)
+}
+
+fn bedrock_converse_usage(resp: &Value) -> LlmUsage {
+    let count = |key: &str| resp["usage"][key].as_i64().unwrap_or(0) as i32;
+    LlmUsage {
+        prompt_tokens: count("inputTokens"),
+        completion_tokens: count("outputTokens"),
+        total_tokens: count("totalTokens"),
     }
 }
 
@@ -3108,6 +3015,7 @@ pub fn agent_info() -> runtara_dsl::agent_meta::AgentInfo {
         integration_ids: vec![
             INTEGRATION_OPENAI_API_KEY.to_string(),
             INTEGRATION_AWS_CREDENTIALS.to_string(),
+            INTEGRATION_BEDROCK_API_KEY.to_string(),
             INTEGRATION_GEMINI_API_KEY.to_string(),
             INTEGRATION_ANTHROPIC_API_KEY.to_string(),
             INTEGRATION_MISTRAL_API_KEY.to_string(),
@@ -3606,6 +3514,60 @@ mod tests {
         for status in [400, 401, 403, 404, 422, 501] {
             assert_eq!(classify_http_status(status).0, "permanent", "{status}");
         }
+    }
+
+    #[test]
+    fn a_bedrock_call_is_one_converse_request_whatever_the_model() {
+        let stop = vec!["END".to_string()];
+        let schema = json!({"type": "object", "properties": {"city": {"type": "string"}}});
+        let body = bedrock_converse_body(
+            json!([bedrock_image_block("/9j/4AAQ"), {"text": "What is this?"}]),
+            Some("Be brief."),
+            BedrockInference {
+                max_tokens: Some(100),
+                temperature: Some(0.2),
+                top_p: None,
+                stop_sequences: Some(&stop),
+            },
+            Some(&schema),
+        );
+        assert_eq!(body["system"], json!([{"text": "Be brief."}]));
+        assert_eq!(body["messages"][0]["role"], "user");
+        assert_eq!(body["messages"][0]["content"][0]["image"]["format"], "jpeg");
+        assert_eq!(
+            body["messages"][0]["content"][0]["image"]["source"]["bytes"],
+            "/9j/4AAQ"
+        );
+        assert_eq!(
+            body["inferenceConfig"],
+            json!({"maxTokens": 100, "temperature": 0.2, "stopSequences": ["END"]})
+        );
+        assert_eq!(body["outputConfig"]["textFormat"]["type"], "json_schema");
+        // An inference profile is a model id like any other.
+        assert_eq!(
+            bedrock_converse_path("global.anthropic.claude-sonnet-4-6"),
+            "/model/global.anthropic.claude-sonnet-4-6/converse"
+        );
+    }
+
+    #[test]
+    fn a_bedrock_answer_is_its_text_blocks() {
+        let resp = json!({
+            "output": {"message": {"role": "assistant", "content": [
+                {"reasoningContent": {"reasoningText": {"text": "hmm"}}},
+                {"text": "Hi "}, {"text": "there."}
+            ]}},
+            "stopReason": "end_turn",
+            "usage": {"inputTokens": 5, "outputTokens": 3, "totalTokens": 8}
+        });
+        assert_eq!(bedrock_converse_text(&resp).unwrap(), "Hi there.");
+        assert_eq!(bedrock_converse_usage(&resp).total_tokens, 8);
+        let refused = bedrock_converse_text(&json!({"stopReason": "max_tokens"})).unwrap_err();
+        assert!(
+            refused.message.contains("max_tokens"),
+            "{}",
+            refused.message
+        );
     }
 
     #[test]
