@@ -266,6 +266,16 @@ browser's validator.
 
 ### Added
 
+- **AI model catalogs from the providers' own lists.**
+  `scripts/update-ai-model-catalogs.py` lists each provider's models, keeps
+  the chat models, and asks each a chat call as runtara makes it: the
+  catalogs `GET /api/runtime/metadata/llm-models` serves (OpenAI, Anthropic,
+  Gemini, Mistral, Bedrock) list the models that answer, where they listed
+  a hand-kept few (Anthropic's stopped at Claude Sonnet 4.6, now through
+  Claude 5.5). Bedrock's says which models take tools and a schema, and
+  which the account could not yet call. The recommended models are as
+  before.
+
 - **Amazon Bedrock API key connections** (`bedrock_api_key`): a Bedrock API
   key and its region, sent by seal as a bearer token to that region's
   Bedrock runtime alone, instead of an AWS access key that signs. Every AI

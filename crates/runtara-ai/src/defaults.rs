@@ -53,6 +53,31 @@ mod tests {
         );
     }
 
+    /// A catalog that did not parse would be served empty: each embedded one
+    /// must parse, and list models.
+    #[test]
+    fn every_embedded_catalog_parses_and_lists_models() {
+        for (name, json) in [
+            ("openai", openai_models::OPENAI_MODELS_JSON),
+            ("anthropic", anthropic_models::ANTHROPIC_MODELS_JSON),
+            ("gemini", gemini_models::GEMINI_MODELS_JSON),
+            ("mistral", mistral_models::MISTRAL_MODELS_JSON),
+            ("bedrock", bedrock_models::BEDROCK_MODELS_JSON),
+        ] {
+            let catalog: Value =
+                serde_json::from_str(json).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let models = catalog["models"].as_array().expect(name);
+            assert!(!models.is_empty(), "{name}");
+            for model in models {
+                assert!(model["modelId"].is_string(), "{name}: {model}");
+                assert!(
+                    model["recommendedForAiAgent"].is_boolean(),
+                    "{name}: {model}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn bedrock_default_is_in_catalog_and_recommended() {
         assert_recommended(&bedrock_models::catalog_json(), DEFAULT_BEDROCK_MODEL);

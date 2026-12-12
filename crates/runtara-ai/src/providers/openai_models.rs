@@ -1,22 +1,23 @@
 // Copyright (C) 2025 SyncMyOrders Sp. z o.o.
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Static OpenAI model metadata for AI Agent configuration.
+//! OpenAI model metadata for AI Agent configuration: the models the server
+//! offers model pickers, and the catalog the default model in
+//! [`crate::defaults`] is held to.
 //!
-//! Counterpart of [`super::bedrock_models`]: the registry the server exposes
-//! for model pickers, and the catalog the per-provider defaults in
-//! [`crate::defaults`] are validated against.
+//! The JSON is generated from OpenAI's own model list, each model asked a
+//! chat call as runtara makes it (`scripts/update-ai-model-catalogs.py`): do
+//! not edit it by hand. Builds and runs need no OpenAI credentials.
 
-use serde_json::{Value, json};
+use serde_json::Value;
+
+pub const OPENAI_MODELS_JSON: &str = include_str!("openai_models.generated.json");
 
 pub fn catalog_json() -> Value {
-    json!({
-        "generatedAt": null,
-        "source": "static OpenAI AI Agent defaults",
-        "models": [
-            {"provider": "OpenAI", "modelName": "GPT-4.1", "modelId": "gpt-4.1", "recommendedForAiAgent": true},
-            {"provider": "OpenAI", "modelName": "GPT-4.1 Mini", "modelId": "gpt-4.1-mini", "recommendedForAiAgent": true},
-            {"provider": "OpenAI", "modelName": "GPT-4o", "modelId": "gpt-4o", "recommendedForAiAgent": true},
-            {"provider": "OpenAI", "modelName": "GPT-4o Mini", "modelId": "gpt-4o-mini", "recommendedForAiAgent": true}
-        ]
+    serde_json::from_str(OPENAI_MODELS_JSON).unwrap_or_else(|_| {
+        serde_json::json!({
+            "generatedAt": null,
+            "source": "invalid embedded OpenAI model registry",
+            "models": []
+        })
     })
 }

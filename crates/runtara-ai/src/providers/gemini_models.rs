@@ -1,21 +1,23 @@
 // Copyright (C) 2025 SyncMyOrders Sp. z o.o.
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Static Google Gemini model metadata for AI Agent configuration.
+//! Gemini model metadata for AI Agent configuration: the models the server
+//! offers model pickers, and the catalog the default model in
+//! [`crate::defaults`] is held to.
 //!
-//! Counterpart of [`super::bedrock_models`] and [`super::openai_models`]. A
-//! connection's live list comes from the provider through the `models`
-//! connection resource; this is the fallback the defaults are checked against.
+//! The JSON is generated from Gemini's own model list, each model asked a
+//! chat call as runtara makes it (`scripts/update-ai-model-catalogs.py`): do
+//! not edit it by hand. Builds and runs need no Gemini credentials.
 
-use serde_json::{Value, json};
+use serde_json::Value;
+
+pub const GEMINI_MODELS_JSON: &str = include_str!("gemini_models.generated.json");
 
 pub fn catalog_json() -> Value {
-    json!({
-        "generatedAt": null,
-        "source": "static Gemini AI Agent defaults",
-        "models": [
-            {"provider": "Google", "modelName": "Gemini 3.6 Flash", "modelId": "gemini-3.6-flash", "recommendedForAiAgent": true},
-            {"provider": "Google", "modelName": "Gemini 3.5 Flash-Lite", "modelId": "gemini-3.5-flash-lite", "recommendedForAiAgent": true},
-            {"provider": "Google", "modelName": "Gemini 3.8 Flash", "modelId": "gemini-3.8-flash", "recommendedForAiAgent": false}
-        ]
+    serde_json::from_str(GEMINI_MODELS_JSON).unwrap_or_else(|_| {
+        serde_json::json!({
+            "generatedAt": null,
+            "source": "invalid embedded Gemini model registry",
+            "models": []
+        })
     })
 }
