@@ -23,7 +23,22 @@ pub struct PersistedInstanceEvent<'a> {
     pub terminal_status: Option<crate::domain::InstanceStatus>,
 }
 
-/// Notified as guest events cross the host boundary, for a host that counts them.
+/// A managed input request whose state changed, passed to
+/// [`InstanceEventObserver::on_input_registered`] and
+/// [`InstanceEventObserver::on_input_closed`]. Every field is the stored
+/// record's, resolved under the run's authority, never the guest's word.
+#[derive(Debug, Clone, Copy)]
+pub struct ObservedInput<'a> {
+    /// Tenant that owns the request.
+    pub tenant_id: &'a str,
+    /// Root instance the request belongs to.
+    pub instance_id: &'a str,
+    /// Bounded request id (the hash of its signal id).
+    pub request_id: &'a str,
+}
+
+/// Notified as guest events cross the host boundary, for a host that counts them,
+/// and as a run's managed input requests open and close.
 ///
 /// Exists because runtara-core cannot depend on the server that aggregates
 /// these — the same dependency inversion the connections crate uses for its
@@ -42,6 +57,20 @@ pub trait InstanceEventObserver: Send + Sync {
 
     /// Optional detailed notification after an event is persisted.
     fn on_instance_event(&self, _event: &PersistedInstanceEvent<'_>) {}
+
+    /// A managed input request is open, after its registration was stored.
+    /// May be repeated for a request already reported open.
+    fn on_input_registered(&self, _input: &ObservedInput<'_>) {}
+
+    /// A managed input request was found closed without a response, after
+    /// the closure was stored. May be repeated for a request already
+    /// reported closed.
+    fn on_input_closed(
+        &self,
+        _input: &ObservedInput<'_>,
+        _reason: crate::persistence::inputs::InputClosure,
+    ) {
+    }
 }
 
 /// Shared state for instance handlers.

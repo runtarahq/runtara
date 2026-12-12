@@ -2465,11 +2465,12 @@ impl runtara_environment::launch_dispatcher::LaunchLifecycleObserver
                     )
                     .await;
                     if matches!(reason_owned.as_str(), "cancelled" | "failed" | "expired") {
-                        crate::api::services::live_events::publish_waiting_count(
+                        crate::api::services::live_events::publish_terminated_decisions_for_instance(
                             &pool,
                             Some(&client),
                             &bus,
                             &tenant,
+                            &instance,
                         )
                         .await;
                     }

@@ -1,15 +1,20 @@
-//! Non-blocking bridge from `runtara-core` instance event persistence to the
-//! Live SSE event bus.
+//! Non-blocking bridge from `runtara-core` instance event persistence, and
+//! from a run's managed input requests opening and closing, to the Live SSE
+//! event bus.
 //!
-//! `on_event_persisted` and `on_instance_event` run inline inside every event
-//! persistence call, so they perform zero locks and zero I/O: they parse tiny
-//! subtype fields if needed and push a lightweight signal onto an unbounded
-//! mpsc channel consumed asynchronously on a background worker task.
+//! The observer's methods run inline inside every event persistence call and
+//! every input registration or read, so they perform zero locks and zero I/O:
+//! they parse tiny subtype fields if needed and push a lightweight signal onto
+//! an unbounded mpsc channel consumed asynchronously on a background worker
+//! task.
 
 use std::sync::{Arc, Weak};
 
 use runtara_core::domain::InstanceStatus;
-use runtara_core::instance_handlers::{InstanceEventObserver, PersistedInstanceEvent};
+use runtara_core::instance_handlers::{
+    InstanceEventObserver, ObservedInput, PersistedInstanceEvent,
+};
+use runtara_core::persistence::inputs::InputClosure;
 use sqlx::PgPool;
 use tokio::sync::mpsc;
 
@@ -26,8 +31,15 @@ pub enum LiveInstanceSignal {
         instance_id: String,
         step_id: Option<String>,
     },
-    ExternalInputRequested {
-        instance_id: String,
+    /// A request was registered open (`decision.created`).
+    InputOpened {
+        tenant_id: String,
+        request_id: String,
+    },
+    /// A request closed without a response (`decision.closed`).
+    InputClosed {
+        tenant_id: String,
+        request_id: String,
     },
     TerminalOrSuspended {
         instance_id: String,
@@ -57,29 +69,19 @@ impl InstanceEventObserver for LiveInstanceObserver {
     }
 
     fn on_instance_event(&self, event: &PersistedInstanceEvent<'_>) {
-        if let Some(subtype) = event.subtype {
-            match subtype {
-                "step_debug_start" | "step_debug_end" => {
-                    let step_id = event
-                        .payload
-                        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).ok())
-                        .and_then(|val| {
-                            val.get("step_id")
-                                .and_then(|v| v.as_str())
-                                .map(str::to_string)
-                        });
-                    let _ = self.tx.send(LiveInstanceSignal::StepChanged {
-                        instance_id: event.instance_id.to_string(),
-                        step_id,
-                    });
-                }
-                "external_input_requested" => {
-                    let _ = self.tx.send(LiveInstanceSignal::ExternalInputRequested {
-                        instance_id: event.instance_id.to_string(),
-                    });
-                }
-                _ => {}
-            }
+        if let Some("step_debug_start" | "step_debug_end") = event.subtype {
+            let step_id = event
+                .payload
+                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).ok())
+                .and_then(|val| {
+                    val.get("step_id")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string)
+                });
+            let _ = self.tx.send(LiveInstanceSignal::StepChanged {
+                instance_id: event.instance_id.to_string(),
+                step_id,
+            });
         }
 
         if let Some(status) = event.terminal_status {
@@ -88,6 +90,25 @@ impl InstanceEventObserver for LiveInstanceObserver {
                 status,
             });
         }
+    }
+
+    fn on_input_registered(&self, input: &ObservedInput<'_>) {
+        let _ = self.tx.send(LiveInstanceSignal::InputOpened {
+            tenant_id: input.tenant_id.to_string(),
+            request_id: input.request_id.to_string(),
+        });
+    }
+
+    fn on_input_closed(&self, input: &ObservedInput<'_>, reason: InputClosure) {
+        // A request closed by its run's end is told when the run ends, with
+        // the run's other requests.
+        if reason == InputClosure::InstanceTerminated {
+            return;
+        }
+        let _ = self.tx.send(LiveInstanceSignal::InputClosed {
+            tenant_id: input.tenant_id.to_string(),
+            request_id: input.request_id.to_string(),
+        });
     }
 }
 
@@ -109,30 +130,29 @@ pub fn spawn_live_instance_consumer(
                 }
             };
 
-            let instance_id = match &signal {
+            let tenant_id = match &signal {
+                // The stored request names its tenant.
+                LiveInstanceSignal::InputOpened { tenant_id, .. }
+                | LiveInstanceSignal::InputClosed { tenant_id, .. } => tenant_id.clone(),
                 LiveInstanceSignal::StepChanged { instance_id, .. }
-                | LiveInstanceSignal::ExternalInputRequested { instance_id }
                 | LiveInstanceSignal::TerminalOrSuspended { instance_id, .. } => {
-                    instance_id.as_str()
+                    match runtara_store_postgres::tenant_scope::system(
+                        runtime_client.get_instance_info(instance_id),
+                    )
+                    .await
+                    {
+                        Ok(info) => info.tenant_id,
+                        Err(error) => {
+                            tracing::warn!(
+                                instance_id,
+                                %error,
+                                "live_observer: failed to resolve instance tenant_id; skipping signal"
+                            );
+                            continue;
+                        }
+                    }
                 }
             };
-
-            let info = match runtara_store_postgres::tenant_scope::system(
-                runtime_client.get_instance_info(instance_id),
-            )
-            .await
-            {
-                Ok(info) => info,
-                Err(error) => {
-                    tracing::warn!(
-                        instance_id,
-                        %error,
-                        "live_observer: failed to resolve instance tenant_id; skipping signal"
-                    );
-                    continue;
-                }
-            };
-            let tenant_id = info.tenant_id.clone();
             let pool_c = pool.clone();
             let rt_c = runtime_client.clone();
             let engine_arc = engine.upgrade();
@@ -155,13 +175,23 @@ pub fn spawn_live_instance_consumer(
                         )
                         .await;
                     }
-                    LiveInstanceSignal::ExternalInputRequested { instance_id } => {
-                        live_events::publish_open_decisions_for_instance(
+                    LiveInstanceSignal::InputOpened { request_id, .. } => {
+                        live_events::publish_opened_decision(
                             &pool_c,
                             Some(&rt_c),
                             &bus_c,
                             &tenant_id,
-                            &instance_id,
+                            &request_id,
+                        )
+                        .await;
+                    }
+                    LiveInstanceSignal::InputClosed { request_id, .. } => {
+                        live_events::publish_closed_decision(
+                            &pool_c,
+                            Some(&rt_c),
+                            &bus_c,
+                            &tenant_id,
+                            &request_id,
                         )
                         .await;
                     }
@@ -179,12 +209,13 @@ pub fn spawn_live_instance_consumer(
                             false,
                         )
                         .await;
-                        if matches!(status, InstanceStatus::Failed | InstanceStatus::Cancelled) {
-                            live_events::publish_waiting_count(
+                        if status.is_terminal() {
+                            live_events::publish_terminated_decisions_for_instance(
                                 &pool_c,
                                 Some(&rt_c),
                                 &bus_c,
                                 &tenant_id,
+                                &instance_id,
                             )
                             .await;
                         }
@@ -194,4 +225,48 @@ pub fn spawn_live_instance_consumer(
             .await;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn input<'a>() -> ObservedInput<'a> {
+        ObservedInput {
+            tenant_id: "t1",
+            instance_id: "inst-1",
+            request_id: "req-1",
+        }
+    }
+
+    #[test]
+    fn an_opened_request_is_signalled_with_its_tenant() {
+        let (observer, mut rx) = LiveInstanceObserver::new(None);
+        observer.on_input_registered(&input());
+        match rx.try_recv().unwrap() {
+            LiveInstanceSignal::InputOpened {
+                tenant_id,
+                request_id,
+            } => assert_eq!((tenant_id.as_str(), request_id.as_str()), ("t1", "req-1")),
+            other => panic!("unexpected signal {other:?}"),
+        }
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_request_closed_by_its_wait_is_signalled_and_one_closed_by_its_run_is_left_to_the_run_end()
+    {
+        let (observer, mut rx) = LiveInstanceObserver::new(None);
+        observer.on_input_closed(&input(), InputClosure::Expired);
+        observer.on_input_closed(&input(), InputClosure::Abandoned);
+        observer.on_input_closed(&input(), InputClosure::InstanceTerminated);
+        for _ in 0..2 {
+            assert!(matches!(
+                rx.try_recv().unwrap(),
+                LiveInstanceSignal::InputClosed { ref tenant_id, ref request_id }
+                    if tenant_id == "t1" && request_id == "req-1"
+            ));
+        }
+        assert!(rx.try_recv().is_err());
+    }
 }

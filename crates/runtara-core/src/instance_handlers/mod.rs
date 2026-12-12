@@ -43,6 +43,8 @@ pub use self::checkpoint::{
 pub use self::event::{handle_instance_event, handle_retry_attempt};
 pub use self::registration::handle_register_instance;
 pub use self::signal::{handle_poll_signals, handle_signal_ack, handle_signal_ack_decision};
-pub use self::state::{InstanceEventObserver, InstanceHandlerState, PersistedInstanceEvent};
+pub use self::state::{
+    InstanceEventObserver, InstanceHandlerState, ObservedInput, PersistedInstanceEvent,
+};
 pub use self::status::handle_get_instance_status;
 pub use self::types::*;

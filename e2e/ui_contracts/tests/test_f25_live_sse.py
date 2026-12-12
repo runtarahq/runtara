@@ -19,6 +19,7 @@ from ui_contracts.tests._helpers_m3 import (
     get_decision_for_run,
     get_workspace,
     open_sse,
+    poll_instance_status,
     require_readonly_client,
     set_sse_topics,
     uid,
@@ -45,6 +46,34 @@ def _ev_topics(ev: SseEvent) -> list[str]:
     return []
 
 
+def _await_events(sse: Any, wanted: dict[str, Any], timeout_s: float) -> tuple[dict[str, SseEvent], list[str]]:
+    """Read events until each predicate in `wanted` matched one, or the time is up."""
+    found: dict[str, SseEvent] = {}
+    seen: list[str] = []
+    deadline = time.monotonic() + timeout_s
+    while len(found) < len(wanted):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        try:
+            ev = sse.read_event(timeout=remaining)
+        except TimeoutError:
+            break
+        if ev is None:
+            break
+        seen.append(f"{_ev_type(ev)}:{ev.id}")
+        for key, matches in wanted.items():
+            if key not in found and matches(ev):
+                found[key] = ev
+    return found, seen
+
+
+def _decision_event(etype: str, run_id: str) -> Any:
+    return lambda ev: (
+        _ev_type(ev) == etype and (_ev_payload(ev).get("decision") or {}).get("runId") == run_id
+    )
+
+
 def _ev_cursor(ev: SseEvent) -> str:
     if isinstance(ev.json_data, dict) and isinstance(ev.json_data.get("cursor"), str):
         return ev.json_data["cursor"]
@@ -52,7 +81,7 @@ def _ev_cursor(ev: SseEvent) -> str:
 
 
 # ===========================================================================
-# F25 — Live SSE Stream & Topics (7 Tier 1 + 7 Tier 2 = 14 Tests)
+# F25 — Live SSE Stream & Topics (9 Tier 1 + 7 Tier 2 = 16 Tests)
 # ===========================================================================
 
 
@@ -381,6 +410,108 @@ def test_f25_t1_07_snapshot_live_cursor_monotonicity(ctx: TestContext) -> None:
     ev_cursor = _ev_cursor(ev)
     assert _CURSOR_RE.fullmatch(ev_cursor)
     assert ev_cursor > c0, f"Expected SSE cursor {ev_cursor!r} > snapshot Live-Cursor {c0!r}"
+
+
+@test(
+    id="F25-T1-08",
+    tier=1,
+    feature="F25",
+    description="A WaitForSignal past its deadline emits decision.closed (expired) and a lower waiting.count",
+)
+def test_f25_t1_08_expired_decision_emits_closed_and_waiting_count(ctx: TestContext) -> None:
+    setup = ensure_org_dimensions_and_spaces(ctx)
+    sse, cid, _ = open_sse(ctx)
+    set_sse_topics(ctx.client, cid, ["decisions:me", "decisions:team", "waiting-count"])
+
+    _, _, run_id, _ = create_compile_execute_workflow(
+        ctx,
+        ctx.client,
+        name=f"wf-sse-exp-{uid()}",
+        source=build_template_d1_choice_decision_source(
+            f"wf-sse-exp-{uid()}", action_key="sse_exp", timeout_ms=5000
+        ),
+        space_id=setup.primary_space_id,
+        inputs_data={"orderId": "ORD-SSE-EXP", "amount": 90},
+    )
+
+    opened, seen_open = _await_events(
+        sse,
+        {
+            "created": _decision_event("decision.created", run_id),
+            "count": lambda ev: _ev_type(ev) == "waiting.count" and int(_ev_payload(ev).get("team", 0)) >= 1,
+        },
+        timeout_s=15.0,
+    )
+    assert "created" in opened, f"Expected decision.created for run {run_id}; seen={seen_open}"
+    assert "count" in opened, f"Expected waiting.count (>=1); seen={seen_open}"
+    count_before = int(_ev_payload(opened["count"])["team"])
+
+    closed, seen_closed = _await_events(
+        sse,
+        {
+            "closed": _decision_event("decision.closed", run_id),
+            "count": lambda ev: _ev_type(ev) == "waiting.count"
+            and int(_ev_payload(ev).get("team", 999999)) < count_before,
+        },
+        timeout_s=30.0,
+    )
+    assert "closed" in closed, f"Expected decision.closed for run {run_id}; seen={seen_closed}"
+    decision = _ev_payload(closed["closed"])["decision"]
+    assert decision["status"] == "closed"
+    assert decision["closureReason"] == "expired"
+    assert "decisions:team" in _ev_topics(closed["closed"])
+    assert "count" in closed, f"Expected waiting.count (<{count_before}); seen={seen_closed}"
+
+
+@test(
+    id="F25-T1-09",
+    tier=1,
+    feature="F25",
+    description="Stopping a run waiting on a WaitForSignal emits decision.closed (instance_terminated) and a lower waiting.count",
+)
+def test_f25_t1_09_stopped_run_emits_closed_decision_and_waiting_count(ctx: TestContext) -> None:
+    setup = ensure_org_dimensions_and_spaces(ctx)
+    sse, cid, _ = open_sse(ctx)
+    set_sse_topics(ctx.client, cid, ["decisions:me", "decisions:team", "waiting-count"])
+
+    _, _, run_id, _ = create_compile_execute_workflow(
+        ctx,
+        ctx.client,
+        name=f"wf-sse-stop-{uid()}",
+        source=build_template_d1_choice_decision_source(f"wf-sse-stop-{uid()}", action_key="sse_stop"),
+        space_id=setup.primary_space_id,
+        inputs_data={"orderId": "ORD-SSE-STOP", "amount": 90},
+        wait_for_status="suspended",
+    )
+    opened, seen_open = _await_events(
+        sse,
+        {
+            "created": _decision_event("decision.created", run_id),
+            "count": lambda ev: _ev_type(ev) == "waiting.count" and int(_ev_payload(ev).get("team", 0)) >= 1,
+        },
+        timeout_s=15.0,
+    )
+    assert "created" in opened, f"Expected decision.created for run {run_id}; seen={seen_open}"
+    assert "count" in opened, f"Expected waiting.count (>=1); seen={seen_open}"
+    count_before = int(_ev_payload(opened["count"])["team"])
+
+    ctx.client.post(ctx.client.runtime_path(f"/workflows/instances/{run_id}/stop"), json_body={}).assert_status(200)
+    poll_instance_status(ctx.client, run_id, "cancelled")
+
+    closed, seen_closed = _await_events(
+        sse,
+        {
+            "closed": _decision_event("decision.closed", run_id),
+            "count": lambda ev: _ev_type(ev) == "waiting.count"
+            and int(_ev_payload(ev).get("team", 999999)) < count_before,
+        },
+        timeout_s=20.0,
+    )
+    assert "closed" in closed, f"Expected decision.closed for run {run_id}; seen={seen_closed}"
+    decision = _ev_payload(closed["closed"])["decision"]
+    assert decision["status"] == "closed"
+    assert decision["closureReason"] == "instance_terminated"
+    assert "count" in closed, f"Expected waiting.count (<{count_before}); seen={seen_closed}"
 
 
 @test(

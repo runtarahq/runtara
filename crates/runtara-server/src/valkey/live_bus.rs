@@ -254,6 +254,10 @@ pub enum LiveBusEventPayload {
     DecisionAnswered {
         decision: DecisionDto,
     },
+    /// A decision that can no longer be answered (its `closureReason` says why).
+    DecisionClosed {
+        decision: DecisionDto,
+    },
     WaitingCount {
         snapshot: WaitingCountSnapshot,
     },
@@ -1475,7 +1479,8 @@ pub fn render_event_for_subscriber(
             }
         }
         LiveBusEventPayload::DecisionCreated { decision }
-        | LiveBusEventPayload::DecisionAnswered { decision } => {
+        | LiveBusEventPayload::DecisionAnswered { decision }
+        | LiveBusEventPayload::DecisionClosed { decision } => {
             for t in client_topics {
                 match parse_topic(t) {
                     Some(ParsedTopic::DecisionsMe) => {
@@ -1594,6 +1599,9 @@ pub fn render_event_for_subscriber(
         }
         LiveBusEventPayload::DecisionAnswered { decision } => {
             ("decision.answered", json!({ "decision": decision }))
+        }
+        LiveBusEventPayload::DecisionClosed { decision } => {
+            ("decision.closed", json!({ "decision": decision }))
         }
         LiveBusEventPayload::WaitingCount { snapshot } => (
             "waiting.count",
@@ -1813,6 +1821,7 @@ mod tests {
             status: "open".to_string(),
             answered: None,
             run_label: None,
+            closure_reason: None,
         }
     }
 
@@ -2042,6 +2051,45 @@ mod tests {
         .unwrap();
         let v2: Value = serde_json::from_str(&rendered_u2.data_json).unwrap();
         assert_eq!(v2["data"], json!({ "me": 0, "team": 4, "all": 9 }));
+    }
+
+    #[test]
+    fn a_closed_decision_reaches_whoever_it_was_asked_of() {
+        let mut decision = dummy_decision(
+            "d3",
+            Some(DecisionAssigneeDto::Team {
+                team_id: "ops".to_string(),
+                team_name: "Ops".to_string(),
+            }),
+        );
+        decision.status = "closed".to_string();
+        decision.closure_reason = Some("expired".to_string());
+        let closed = StoredLiveEvent {
+            seq: 1,
+            cursor: "000000000001".to_string(),
+            at: Utc::now(),
+            time_ms: now_ms(),
+            payload: LiveBusEventPayload::DecisionClosed { decision },
+        };
+        let rendered = render_event_for_subscriber(
+            &closed,
+            &["decisions:team".to_string()],
+            "u1",
+            &["ops".to_string()],
+        )
+        .unwrap();
+        let v: Value = serde_json::from_str(&rendered.data_json).unwrap();
+        assert_eq!(v["type"], json!("decision.closed"));
+        assert_eq!(v["data"]["decision"]["closureReason"], json!("expired"));
+        assert!(
+            render_event_for_subscriber(
+                &closed,
+                &["decisions:team".to_string()],
+                "u1",
+                &["sales".to_string()],
+            )
+            .is_none()
+        );
     }
 
     #[tokio::test]

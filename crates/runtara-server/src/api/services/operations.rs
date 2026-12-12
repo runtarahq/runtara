@@ -962,6 +962,7 @@ mod tests {
             status: "open".into(),
             answered: None,
             run_label: None,
+            closure_reason: None,
         };
 
         let small = make_decision(150.0, "Alpha Supplies");
@@ -1122,6 +1123,7 @@ mod tests {
             status: "open".into(),
             answered: None,
             run_label: None,
+            closure_reason: None,
         };
 
         let bad_max = BTreeMap::from([("f.amount.max".into(), json!("not_a_number"))]);
