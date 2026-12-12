@@ -73,11 +73,15 @@ pub fn supports(integration_id: &str, feature: Feature, model: Option<&str>) -> 
         ("mistral_api_key", ImageGeneration | ImageEditing) => false,
         ("anthropic_api_key", Chat | VisionToText) => true,
         ("anthropic_api_key", Embeddings | ImageGeneration | ImageEditing) => false,
-        // Bedrock: vision is Claude's alone, and Claude has no embeddings.
-        // Inference profiles (`us.anthropic.claude-...`) name the same models.
+        // Bedrock: vision is Claude's and Nova's, and Claude has no
+        // embeddings. Inference profiles (`us.anthropic.claude-...`) name the
+        // same models. Images are not served: the Stability models the image
+        // calls were written for are retired, and Nova Canvas, Bedrock's
+        // image model now, speaks a request of its own.
         ("aws_credentials", VisionToText) => model.is_none_or(is_bedrock_vision),
         ("aws_credentials", Embeddings) => model.is_none_or(|model| !model.contains("anthropic.")),
-        ("aws_credentials", Chat | ImageGeneration | ImageEditing) => true,
+        ("aws_credentials", Chat) => true,
+        ("aws_credentials", ImageGeneration | ImageEditing) => false,
         _ => false,
     }
 }
@@ -86,8 +90,11 @@ pub fn supports(integration_id: &str, feature: Feature, model: Option<&str>) -> 
 /// catalog says of a capability.
 pub fn supported_by_connection(integration_id: &str, feature: Feature) -> bool {
     match (integration_id, feature) {
-        // Bedrock rules features out per model, not per connection.
-        ("aws_credentials" | "bedrock_api_key", _) => true,
+        // Bedrock rules vision and embeddings out per model, not per
+        // connection.
+        ("aws_credentials" | "bedrock_api_key", Feature::VisionToText | Feature::Embeddings) => {
+            true
+        }
         _ => supports(integration_id, feature, None),
     }
 }
@@ -236,19 +243,25 @@ mod tests {
             "aws_credentials",
             Feature::VisionToText
         ));
+        for integration in ["aws_credentials", "bedrock_api_key"] {
+            for feature in [Feature::ImageGeneration, Feature::ImageEditing] {
+                assert!(
+                    !supports(integration, feature, None),
+                    "{integration} {feature:?}"
+                );
+                assert!(
+                    !supported_by_connection(integration, feature),
+                    "{integration} {feature:?}"
+                );
+            }
+        }
     }
 
     #[test]
     fn a_catalog_lists_the_connections_a_feature_takes() {
         assert_eq!(
             integrations_supporting(Feature::ImageGeneration),
-            [
-                "openai_api_key",
-                "openai_compatible",
-                "aws_credentials",
-                "bedrock_api_key",
-                "gemini_api_key"
-            ]
+            ["openai_api_key", "openai_compatible", "gemini_api_key"]
         );
         assert_eq!(integrations_supporting(Feature::Chat), AI_INTEGRATIONS);
     }

@@ -1307,7 +1307,7 @@ pub struct ImageGenerationInput {
 
     #[field(
         display_name = "Model",
-        description = "Image generation model to use. Defaults: OpenAI = gpt-image-2, Gemini = its image model, Bedrock = stability.stable-diffusion-xl-v1",
+        description = "Image generation model to use. Defaults: OpenAI = gpt-image-2, Gemini = its image model",
         example = "gpt-image-2"
     )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1393,7 +1393,6 @@ pub async fn image_generation(
     require_feature(connection, Feature::ImageGeneration, input.model.as_deref())?;
     match provider_for_call(&input.provider, connection)? {
         PROVIDER_OPENAI => image_generation_openai(&input, connection).await,
-        PROVIDER_BEDROCK => image_generation_bedrock(&input, connection).await,
         PROVIDER_GEMINI => image_generation_gemini(&input, connection).await,
         other => Err(unsupported_provider(other)),
     }
@@ -1479,58 +1478,6 @@ async fn image_generation_openai(
         height: input.height.or(Some(1024)),
         model,
         revised_prompt,
-    })
-}
-
-async fn image_generation_bedrock(
-    input: &ImageGenerationInput,
-    connection: &RawConnection,
-) -> Result<ImageGenerationOutput, AgentError> {
-    let model = input
-        .model
-        .clone()
-        .unwrap_or_else(|| "stability.stable-diffusion-xl-v1".to_string());
-
-    let mut text_prompts = vec![json!({"text": input.prompt, "weight": 1.0})];
-    if let Some(ref neg) = input.negative_prompt {
-        text_prompts.push(json!({"text": neg, "weight": -1.0}));
-    }
-
-    let request_body = json!({
-        "text_prompts": text_prompts,
-        "cfg_scale": 7,
-        "seed": 0,
-        "steps": 30,
-        "width": input.width.unwrap_or(1024),
-        "height": input.height.unwrap_or(1024),
-    });
-
-    let path = format!("/model/{}/invoke", model);
-    let resp = bedrock_post(
-        connection,
-        &path,
-        request_body,
-        runtara_dsl::DEFAULT_STEP_TIMEOUT_MS,
-    )
-    .await?;
-
-    let image_data = resp["artifacts"][0]["base64"]
-        .as_str()
-        .ok_or_else(|| {
-            AgentError::permanent(
-                "BEDROCK_INVALID_RESPONSE",
-                "Missing base64 image in Bedrock response",
-            )
-        })?
-        .to_string();
-
-    Ok(ImageGenerationOutput {
-        image_data,
-        mime_type: "image/png".to_string(),
-        width: input.width.or(Some(1024)),
-        height: input.height.or(Some(1024)),
-        model,
-        revised_prompt: None,
     })
 }
 
@@ -1812,7 +1759,7 @@ pub struct VisionToImageInput {
 
     #[field(
         display_name = "Model",
-        description = "Image editing model to use. Defaults: OpenAI = gpt-image-2, Gemini = its image model, Bedrock = stability.stable-diffusion-xl-v1",
+        description = "Image editing model to use. Defaults: OpenAI = gpt-image-2, Gemini = its image model",
         example = "gpt-image-2"
     )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1879,7 +1826,6 @@ pub async fn vision_to_image(input: VisionToImageInput) -> Result<VisionToImageO
     require_feature(connection, Feature::ImageEditing, input.model.as_deref())?;
     match provider_for_call(&input.provider, connection)? {
         PROVIDER_OPENAI => vision_to_image_openai(&input, connection).await,
-        PROVIDER_BEDROCK => vision_to_image_bedrock(&input, connection).await,
         PROVIDER_GEMINI => vision_to_image_gemini(&input, connection).await,
         other => Err(unsupported_provider(other)),
     }
@@ -2012,53 +1958,6 @@ async fn vision_to_image_openai(
     Ok(VisionToImageOutput {
         mime_type: gemini_image_mime(&image_data).to_string(),
         image_data,
-        width: input.width.or(Some(1024)),
-        height: input.height.or(Some(1024)),
-        model,
-    })
-}
-
-async fn vision_to_image_bedrock(
-    input: &VisionToImageInput,
-    connection: &RawConnection,
-) -> Result<VisionToImageOutput, AgentError> {
-    let model = input
-        .model
-        .clone()
-        .unwrap_or_else(|| "stability.stable-diffusion-xl-v1".to_string());
-
-    let request_body = json!({
-        "text_prompts": [{"text": input.prompt, "weight": 1.0}],
-        "init_image": input.image_data,
-        "cfg_scale": 7,
-        "image_strength": 0.5,
-        "steps": 30,
-        "width": input.width.unwrap_or(1024),
-        "height": input.height.unwrap_or(1024),
-    });
-
-    let path = format!("/model/{}/invoke", model);
-    let resp = bedrock_post(
-        connection,
-        &path,
-        request_body,
-        runtara_dsl::DEFAULT_STEP_TIMEOUT_MS,
-    )
-    .await?;
-
-    let image_data = resp["artifacts"][0]["base64"]
-        .as_str()
-        .ok_or_else(|| {
-            AgentError::permanent(
-                "BEDROCK_INVALID_RESPONSE",
-                "Missing base64 image in Bedrock response",
-            )
-        })?
-        .to_string();
-
-    Ok(VisionToImageOutput {
-        image_data,
-        mime_type: "image/png".to_string(),
         width: input.width.or(Some(1024)),
         height: input.height.or(Some(1024)),
         model,

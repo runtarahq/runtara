@@ -72,8 +72,9 @@ PROVIDERS = [
      {"embed-text", "image-generation", "vision-to-image"}),
     ("gemini", "gemini_api_key", "AI_LIVE_GEMINI", set()),
     ("openai-compatible", "openai_compatible", "AI_LIVE_COMPATIBLE", set()),
-    ("bedrock", "aws_credentials", "AI_LIVE_BEDROCK", set()),
-    ("bedrock-api-key", "bedrock_api_key", "AI_LIVE_BEDROCK_API_KEY", set()),
+    ("bedrock", "aws_credentials", "AI_LIVE_BEDROCK", {"image-generation", "vision-to-image"}),
+    ("bedrock-api-key", "bedrock_api_key", "AI_LIVE_BEDROCK_API_KEY",
+     {"image-generation", "vision-to-image"}),
 ]
 # The implementation each serves, and one it does not.
 SERVED_BY = {

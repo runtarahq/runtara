@@ -230,7 +230,11 @@ browser's validator.
   (`global.anthropic...`, which current Claude models need) and Amazon Nova
   were refused; they now use Converse, as `chat-turn` does. Tools are no
   longer declared `strict`, which Nova refuses the call for, and Nova but
-  Micro may read images.
+  Micro may read images. Image generation and editing on Bedrock are
+  refused as unsupported (`AI_TOOLS_UNSUPPORTED_FEATURE`), before any call:
+  they were written for Stability's retired models, and every call failed
+  with "The provided model identifier is invalid". Nova Canvas, Bedrock's
+  image model now, takes a request of its own and is not yet served.
 - **OpenAI images on current models.** `image-generation` defaulted to
   DALL·E 3 and sent `response_format`, which OpenAI now refuses; it
   defaults to `gpt-image-2`, with DALL·E's parameters sent only to a DALL·E
