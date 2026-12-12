@@ -711,11 +711,15 @@ mod tests {
             Some("Wawel order desk")
         );
 
+        // Streamed: a reasoning piece says nothing, and is not the answer.
         let mut gathered = Gathered::default();
+        let thinking = r#"{"choices":[{"delta":{"content":[{"type":"thinking","thinking":[{"type":"text","text":"The user"}]}]}}]}"#;
+        assert_eq!(gathered.take(thinking).unwrap(), None);
         let said = gathered
             .take(r#"{"choices":[{"delta":{"content":[{"type":"text","text":"Hi"}]}}]}"#)
             .unwrap();
         assert_eq!(said.as_deref(), Some("Hi"));
+        assert_eq!(gathered.text, "Hi");
     }
 
     #[test]
