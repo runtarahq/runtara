@@ -27,14 +27,6 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   SQLX_OFFLINE: "true"
-  # Full DWARF costs ~25% of compile wall-clock and inflates the target dir from
-  # 19 GB to 54 GB (measured, `--workspace --all-targets --features GATE_FEATURES`).
-  # rust-cache then compresses ~900 MB per job instead of ~320 MB, and ten of those
-  # blow the 10 GB per-repo cache cap, which is what evicted the build and lint
-  # caches on every run. line-tables-only keeps file/line in panics and backtraces
-  # and only drops the variable-level DWARF a debugger would attach for. Set here
-  # rather than in [profile.dev] so local builds keep full debug info.
-  CARGO_PROFILE_DEV_DEBUG: line-tables-only
   # Every marker feature that gates a [[test]] target via required-features.
   # Used by the lint and build jobs so `--all-targets` really
   # means all targets. Static value — no workflow-context interpolation.
@@ -285,6 +277,11 @@ jobs:
   test-server:
     runs-on: ubuntu-latest
 
+    env:
+      # One feature set for every runtara-server step of this job, so the
+      # server compiles once: a step selects its tests with filters instead.
+      SERVER_TEST_FEATURES: db-integration-tests,valkey-integration-tests,valkey-tls-integration-tests
+
     services:
       postgres:
         image: pgvector/pgvector:pg16
@@ -352,7 +349,10 @@ jobs:
 
       - name: Run runtara-server tests
         # Explicit features include the Postgres and plaintext-Valkey suites;
-        # both fail closed when their required services are unavailable.
+        # both fail closed when their required services are unavailable. The
+        # TLS-only Valkey suite (valkey_tls::) is compiled in too, so the TLS
+        # step below reuses this build, and is skipped here: it runs against
+        # its own container there.
         env:
           TEST_RUNTARA_SERVER_DATABASE_URL: postgres://postgres:postgres@localhost:5432/runtara_test
           # Runtime-schema integration tests (control_service, operations,
@@ -368,7 +368,7 @@ jobs:
           TEST_RUNTARA_DATABASE_URL: postgres://postgres:postgres@localhost:5432/runtara_runtime_test
           VALKEY_HOST: localhost
           VALKEY_PORT: "6379"
-        run: cargo test -p runtara-server --features db-integration-tests,valkey-integration-tests -- --test-threads=1
+        run: cargo test -p runtara-server --features "$SERVER_TEST_FEATURES" -- --test-threads=1 --skip valkey_tls::
 
       - name: Run database PostgreSQL integration tests
         env:
@@ -376,6 +376,8 @@ jobs:
         run: cargo test -p runtara-database --features db-integration-tests --test native_database -- --test-threads=1
 
       - name: Run TLS-only Valkey integration tests
+        env:
+          VALKEY_TLS_TEST_FEATURES: ${{ env.SERVER_TEST_FEATURES }}
         run: scripts/test-valkey-tls.sh
 
   test-environment:

@@ -1,5 +1,5 @@
-#[path = "../build_metadata.rs"]
-mod build_metadata;
+#[path = "../../build_metadata.rs"]
+mod metadata;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -56,7 +56,7 @@ fn watches_the_symbolic_ref_that_changes_on_same_branch_commits() {
 
     let symbolic_ref = git(repo.path(), &["symbolic-ref", "HEAD"]);
     let ref_path = repo.path().join(".git").join(&symbolic_ref);
-    let paths = build_metadata::git_rerun_paths(repo.path());
+    let paths = metadata::git_rerun_paths(repo.path());
     assert!(contains_path(&paths, repo.path().join(".git/HEAD")));
     assert!(contains_path(&paths, &ref_path));
     assert_eq!(fs::read_to_string(&ref_path).unwrap().trim(), first_commit);
@@ -72,11 +72,11 @@ fn watches_head_for_detached_checkouts_and_packed_refs_for_packed_branches() {
     let commit_id = commit(repo.path(), "one", "first");
     git(repo.path(), &["pack-refs", "--all"]);
 
-    let paths = build_metadata::git_rerun_paths(repo.path());
+    let paths = metadata::git_rerun_paths(repo.path());
     assert!(contains_path(&paths, repo.path().join(".git/packed-refs")));
 
     git(repo.path(), &["checkout", "--detach", &commit_id]);
-    let detached_paths = build_metadata::git_rerun_paths(repo.path());
+    let detached_paths = metadata::git_rerun_paths(repo.path());
     assert!(contains_path(
         &detached_paths,
         repo.path().join(".git/HEAD")

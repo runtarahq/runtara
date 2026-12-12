@@ -4,6 +4,10 @@
 #
 # Run the fail-closed TLS Valkey integration suite against an isolated
 # TLS-only container. Requires Docker and OpenSSL.
+#
+# VALKEY_TLS_TEST_FEATURES (default valkey-tls-integration-tests) are the
+# runtara-server features to build with: CI passes the set its other server
+# steps use, so the server is not compiled a second time.
 
 set -euo pipefail
 
@@ -88,6 +92,6 @@ VALKEY_TLS=1 \
 VALKEY_TLS_CA_CERT="$tls_dir/ca.crt" \
 VALKEY_TLS_WRONG_CA="$tls_dir/wrong.crt" \
 cargo test -p runtara-server \
-    --features valkey-tls-integration-tests \
-    --test valkey_tls \
+    --features "${VALKEY_TLS_TEST_FEATURES:-valkey-tls-integration-tests}" \
+    --test it valkey_tls:: \
     -- --test-threads=1
