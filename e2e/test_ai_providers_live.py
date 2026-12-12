@@ -7,6 +7,11 @@ against the real APIs, through a running server: a sealed connection, the
 `ai-tools` component, and the outbound path. A provider runs when its
 credentials are given and is skipped otherwise; nothing runs with none.
 
+It is run by hand. CI and `run_all.sh` do not run it: they have no
+provider's credentials, and a provider's answers are no CI's to wait on.
+What it finds becomes a case of the conformance suite, which CI does run,
+from the provider's recorded answer (`runtara-ai/fixtures/recorded`).
+
 Each provider is enabled by a file (never printed or logged):
 
     AI_LIVE_OPENAI       OpenAI API key
