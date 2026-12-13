@@ -763,6 +763,9 @@ pub struct ApplyRequest {
     pub decisions: BTreeMap<String, UpgradeDecision>,
     /// Who asked for it.
     pub asked_by: Option<String>,
+    /// How long after the move a run woken to run a step wakes: a bulk
+    /// upgrade spreads the wakes of the runs it moves.
+    pub wake_delay: Duration,
 }
 
 impl RunUpgrades {
@@ -1247,11 +1250,13 @@ impl RunUpgrades {
         let woken = !decided.plans.is_empty();
         if woken {
             sqlx::query(
-                "UPDATE instances SET sleep_until = NOW(), \
+                "UPDATE instances SET \
+                     sleep_until = NOW() + make_interval(secs => $2::double precision / 1000), \
                      wake_reason = COALESCE(wake_reason, 'timer') \
                  WHERE instance_id = $1",
             )
             .bind(&request.instance_id)
+            .bind(request.wake_delay.as_millis() as f64)
             .execute(&mut *tx)
             .await?;
         }

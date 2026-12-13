@@ -530,6 +530,11 @@ impl EnvironmentClient {
         self.state.run_upgrades()
     }
 
+    /// Bulk upgrades of workflows' parked runs.
+    pub(crate) fn run_upgrade_jobs(&self) -> runtara_environment::run_upgrade_jobs::RunUpgradeJobs {
+        self.state.run_upgrade_jobs()
+    }
+
     fn instances(&self) -> InstanceRepository {
         self.state.instances()
     }

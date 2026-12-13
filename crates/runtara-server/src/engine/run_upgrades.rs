@@ -9,6 +9,11 @@
 //! (its record, `workflow_approvals`): its approved image, and a definition
 //! that is still the one approved. Whether each capability has side effects
 //! is the engine's agent catalog's to say.
+//!
+//! A bulk upgrade moves a workflow's parked runs in the background
+//! (`runtara_environment::run_upgrade_jobs`): the engine works through each
+//! tenant's jobs ([`work_jobs`]), deciding a step that needs a decision as
+//! the target version's header says (`:on-upgrade`).
 
 use std::collections::BTreeMap;
 
@@ -16,6 +21,7 @@ use runtara_dsl::agent_meta::AgentCatalog;
 use runtara_environment::run_upgrade::{
     ApplyRequest, CheckRequest, UpgradeApplied, UpgradeCheck, UpgradeDecision,
 };
+use runtara_environment::run_upgrade_jobs::{UpgradeJob, UpgradeJobView};
 use serde::{Deserialize, Serialize};
 
 use crate::runtime_client::RuntimeClient;
@@ -83,6 +89,17 @@ async fn target_image(
         .map_err(|error| ExecutionError::RuntimeError(error.to_string()))?
         .ok_or_else(|| ExecutionError::NotFound(format!("run {instance_id}")))?;
     let workflow_id = image_name.split(':').next().unwrap_or_default().to_owned();
+    Ok(approved_image(tenant_id, &workflow_id, version).await?.0)
+}
+
+/// The image of `version` (or the current one) of `workflow_id`, as the
+/// engine approved it to run, with the version.
+async fn approved_image(
+    tenant_id: &str,
+    workflow_id: &str,
+    version: Option<i32>,
+) -> Result<(String, i32), ExecutionError> {
+    let workflow_id = workflow_id.to_owned();
     let approvals = super::approvals::installed()
         .ok_or_else(|| ExecutionError::NotConnected("the engine keeps no approvals here".into()))?;
     let version = match version {
@@ -115,7 +132,7 @@ async fn target_image(
     if verdict != super::approvals::Verdict::Run {
         return Err(not_compiled());
     }
-    Ok(image)
+    Ok((image, version))
 }
 
 fn environment_error(error: runtara_environment::Error) -> ExecutionError {
@@ -171,9 +188,127 @@ pub(crate) async fn apply(
             fingerprint: request.fingerprint,
             decisions: request.decisions,
             asked_by: super::approvals::asker(),
+            wake_delay: std::time::Duration::ZERO,
         })
         .await
         .map_err(environment_error)
+}
+
+/// What a bulk upgrade is asked.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UpgradeRunsRequest {
+    /// The version to move the workflow's runs onto; its current version
+    /// where none is named.
+    #[serde(default)]
+    pub version: Option<i32>,
+}
+
+/// What the target version's header says a run does at a step that needs a
+/// decision.
+async fn on_upgrade(
+    pool: &sqlx::PgPool,
+    tenant_id: &str,
+    workflow_id: &str,
+    version: i32,
+) -> Result<Option<runtara_dsl::OnUpgrade>, ExecutionError> {
+    let saved = crate::api::repositories::workflows::WorkflowRepository::new(pool.clone())
+        .get_lisp_source(tenant_id, workflow_id, Some(version))
+        .await
+        .map_err(|error| ExecutionError::DatabaseError(error.to_string()))?
+        .ok_or_else(|| {
+            ExecutionError::WorkflowNotFound(format!("{workflow_id} version {version}"))
+        })?;
+    let workflow = runtara_dsl::lisp_steps::parse_workflow(&saved.source).map_err(|error| {
+        ExecutionError::ValidationError(format!("version {version} does not parse: {error}"))
+    })?;
+    runtara_dsl::lisp_steps::settings::read_settings(&workflow)
+        .map(|settings| settings.on_upgrade)
+        .map_err(|error| ExecutionError::ValidationError(error.to_string()))
+}
+
+/// Ask for `workflow_id`'s parked runs to move onto the version asked for.
+pub(crate) async fn start_job(
+    runtime: &RuntimeClient,
+    pool: &sqlx::PgPool,
+    tenant_id: &str,
+    workflow_id: &str,
+    request: UpgradeRunsRequest,
+) -> Result<UpgradeJob, ExecutionError> {
+    let (image, version) = approved_image(tenant_id, workflow_id, request.version).await?;
+    let on_upgrade = on_upgrade(pool, tenant_id, workflow_id, version).await?;
+    runtime
+        .run_upgrade_jobs()
+        .start(
+            tenant_id,
+            workflow_id,
+            version,
+            &image,
+            on_upgrade,
+            super::approvals::asker(),
+        )
+        .await
+        .map_err(environment_error)
+}
+
+/// A bulk upgrade of `workflow_id`, with the runs it worked on.
+pub(crate) async fn get_job(
+    runtime: &RuntimeClient,
+    tenant_id: &str,
+    workflow_id: &str,
+    job_id: uuid::Uuid,
+) -> Result<UpgradeJobView, ExecutionError> {
+    runtime
+        .run_upgrade_jobs()
+        .get(tenant_id, job_id)
+        .await
+        .map_err(environment_error)?
+        .filter(|view| view.job.workflow_id == workflow_id)
+        .ok_or_else(|| ExecutionError::NotFound(format!("upgrade job {job_id}")))
+}
+
+/// Stop a bulk upgrade of `workflow_id`: the runs it moved stay moved.
+pub(crate) async fn cancel_job(
+    runtime: &RuntimeClient,
+    tenant_id: &str,
+    workflow_id: &str,
+    job_id: uuid::Uuid,
+) -> Result<UpgradeJobView, ExecutionError> {
+    get_job(runtime, tenant_id, workflow_id, job_id).await?;
+    runtime
+        .run_upgrade_jobs()
+        .cancel(tenant_id, job_id)
+        .await
+        .map_err(environment_error)?;
+    get_job(runtime, tenant_id, workflow_id, job_id).await
+}
+
+/// How long the worker waits when a tenant has no job to work.
+const IDLE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Work `tenant_id`'s bulk upgrades, a batch at a time, until `shutdown`.
+/// Runs in the tenant's scope.
+pub async fn work_jobs(
+    runtime: std::sync::Arc<RuntimeClient>,
+    catalog: std::sync::Arc<AgentCatalog>,
+    tenant_id: String,
+    shutdown: crate::shutdown::ShutdownSignal,
+) {
+    let jobs = runtime.run_upgrade_jobs();
+    let known = side_effects(Some(&catalog));
+    while !shutdown.is_shutting_down() {
+        match jobs.work(&tenant_id, &known).await {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(tenant = %tenant_id, %error, "a bulk upgrade could not be worked");
+            }
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(IDLE) => {}
+            _ = shutdown.clone().wait() => break,
+        }
+    }
 }
 
 #[cfg(test)]

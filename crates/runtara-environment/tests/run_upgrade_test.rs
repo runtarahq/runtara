@@ -158,6 +158,7 @@ const DUE: u64 = 4_000_000_000_000;
 
 struct Fixture {
     tenant_id: String,
+    workflow: String,
     v1: String,
     v2: String,
     instance_id: String,
@@ -174,6 +175,68 @@ fn steps(extra: Value) -> Value {
         steps.extend(extra);
     }
     json!({"workflow": {"lispModule": {"steps": steps}}})
+}
+
+/// A run of `v1` parked until [`DUE`], with the records `records`.
+async fn parked_run(
+    pool: &PgPool,
+    tenant_id: &str,
+    workflow: &str,
+    v1: &str,
+    records: &[(&str, Vec<u8>)],
+) -> String {
+    let instance_id = Uuid::new_v4().to_string();
+    let outcome = LaunchRepository::new(pool.clone())
+        .claim_initial(InitialLaunchRequest {
+            run_label: None,
+            parent: None,
+            launch: EnqueueRequest::immediate(
+                Uuid::new_v4().to_string(),
+                &instance_id,
+                tenant_id,
+                v1,
+                LaunchKind::Start,
+                Duration::from_secs(60),
+            )
+            .with_workflow_scope(workflow, false)
+            .with_label_policy(LabelConcurrency::Allow, false),
+            input: None,
+            lifetime_seconds: None,
+            env: None,
+            timeout_seconds: None,
+            shared_child_steps: Default::default(),
+        })
+        .await
+        .expect("claim");
+    assert!(matches!(outcome, InitialLaunchOutcome::Enqueued(_)));
+    sqlx::query("UPDATE instance_launches SET state = 'completed' WHERE instance_id = $1")
+        .bind(&instance_id)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE instances SET status = 'suspended'::instance_status, \
+             termination_reason = 'sleeping', wake_reason = 'timer', \
+             sleep_until = to_timestamp($2::double precision / 1000) \
+         WHERE instance_id = $1",
+    )
+    .bind(&instance_id)
+    .bind(DUE as f64)
+    .execute(pool)
+    .await
+    .unwrap();
+    for (key, state) in records {
+        sqlx::query(
+            "INSERT INTO checkpoints (instance_id, checkpoint_id, state) VALUES ($1, $2, $3)",
+        )
+        .bind(&instance_id)
+        .bind(key)
+        .bind(state)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    instance_id
 }
 
 /// A run of `v1` parked until [`DUE`], with the records `records`, and a
@@ -210,57 +273,7 @@ async fn fixture(
             .await
             .unwrap();
     }
-    let instance_id = Uuid::new_v4().to_string();
-    let outcome = LaunchRepository::new(context.pool.clone())
-        .claim_initial(InitialLaunchRequest {
-            run_label: None,
-            parent: None,
-            launch: EnqueueRequest::immediate(
-                Uuid::new_v4().to_string(),
-                &instance_id,
-                &tenant_id,
-                &v1,
-                LaunchKind::Start,
-                Duration::from_secs(60),
-            )
-            .with_workflow_scope(&workflow, false)
-            .with_label_policy(LabelConcurrency::Allow, false),
-            input: None,
-            lifetime_seconds: None,
-            env: None,
-            timeout_seconds: None,
-            shared_child_steps: Default::default(),
-        })
-        .await
-        .expect("claim");
-    assert!(matches!(outcome, InitialLaunchOutcome::Enqueued(_)));
-    sqlx::query("UPDATE instance_launches SET state = 'completed' WHERE instance_id = $1")
-        .bind(&instance_id)
-        .execute(&context.pool)
-        .await
-        .unwrap();
-    sqlx::query(
-        "UPDATE instances SET status = 'suspended'::instance_status, \
-             termination_reason = 'sleeping', wake_reason = 'timer', \
-             sleep_until = to_timestamp($2::double precision / 1000) \
-         WHERE instance_id = $1",
-    )
-    .bind(&instance_id)
-    .bind(DUE as f64)
-    .execute(&context.pool)
-    .await
-    .unwrap();
-    for (key, state) in records {
-        sqlx::query(
-            "INSERT INTO checkpoints (instance_id, checkpoint_id, state) VALUES ($1, $2, $3)",
-        )
-        .bind(&instance_id)
-        .bind(key)
-        .bind(state)
-        .execute(&context.pool)
-        .await
-        .unwrap();
-    }
+    let instance_id = parked_run(&context.pool, &tenant_id, &workflow, &v1, records).await;
     let runner = Scripted {
         mock: MockRunner::default(),
         scripts: HashMap::from([
@@ -272,6 +285,7 @@ async fn fixture(
         upgrades: RunUpgrades::new(context.pool.clone(), Arc::new(runner), Arc::new(store)),
         pool: context.pool.clone(),
         tenant_id,
+        workflow,
         v1,
         v2,
         instance_id,
@@ -313,6 +327,7 @@ impl Fixture {
             fingerprint,
             decisions,
             asked_by: Some("tester".into()),
+            wake_delay: Duration::ZERO,
         }
     }
 
@@ -678,4 +693,193 @@ async fn another_workflows_image_is_refused() {
     let check = fixture.upgrades.check(request).await.unwrap();
     assert_eq!(check.verdict, Verdict::Refused);
     assert!(check.reasons[0].contains("another workflow"));
+}
+
+/// A workflow whose version 2 adds a step nothing reads, and three runs of
+/// version 1 parked before it.
+async fn three_runs(context: &TestContext) -> (Fixture, Vec<String>) {
+    let fixture = fixture(
+        context,
+        base_script(),
+        vec![
+            Op::Step("fetch", "shop", "get"),
+            Op::Step("notify", "mail", "send"),
+            Op::ParkAt(DUE),
+        ],
+        json!([{"stepId": "notify", "kind": "Agent", "effect": "mail/send", "resultUsed": false}]),
+        &[("fetch", record("Agent:shop/get"))],
+    )
+    .await;
+    let mut runs = vec![fixture.instance_id.clone()];
+    for _ in 0..2 {
+        runs.push(
+            parked_run(
+                &fixture.pool,
+                &fixture.tenant_id,
+                &fixture.workflow,
+                &fixture.v1,
+                &[("fetch", record("Agent:shop/get"))],
+            )
+            .await,
+        );
+    }
+    runs.sort();
+    (fixture, runs)
+}
+
+fn jobs(fixture: &Fixture) -> runtara_environment::run_upgrade_jobs::RunUpgradeJobs {
+    runtara_environment::run_upgrade_jobs::RunUpgradeJobs::new(
+        fixture.pool.clone(),
+        fixture.upgrades.clone(),
+    )
+}
+
+async fn bound_to(pool: &PgPool, instance_id: &str) -> String {
+    sqlx::query_scalar("SELECT image_id FROM instance_images WHERE instance_id = $1")
+        .bind(instance_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_job_moves_every_run_the_header_decides_for() {
+    use runtara_dsl::OnUpgrade;
+    let context = TestContext::new().await.expect("context");
+    let (fixture, runs) = three_runs(&context).await;
+    let jobs = jobs(&fixture);
+    let job = jobs
+        .start(
+            &fixture.tenant_id,
+            &fixture.workflow,
+            2,
+            &fixture.v2,
+            Some(OnUpgrade::Skip),
+            Some("tester".into()),
+        )
+        .await
+        .unwrap();
+    // One job at a time works on a workflow's runs.
+    let second = jobs
+        .start(
+            &fixture.tenant_id,
+            &fixture.workflow,
+            2,
+            &fixture.v2,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(second, runtara_environment::Error::Conflict(_)),
+        "{second}"
+    );
+    assert!(
+        jobs.work(&fixture.tenant_id, &side_effects())
+            .await
+            .unwrap()
+    );
+    let view = jobs.get(&fixture.tenant_id, job.id).await.unwrap().unwrap();
+    assert_eq!(view.job.state, "done");
+    assert_eq!(
+        (view.job.checked, view.job.moved, view.job.stayed),
+        (3, 3, 0)
+    );
+    for run in &runs {
+        assert_eq!(bound_to(&fixture.pool, run).await, fixture.v2);
+    }
+    // Nothing is left for it.
+    assert!(
+        !jobs
+            .work(&fixture.tenant_id, &side_effects())
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn a_run_needing_a_decision_the_header_does_not_make_stays() {
+    let context = TestContext::new().await.expect("context");
+    let (fixture, runs) = three_runs(&context).await;
+    let jobs = jobs(&fixture);
+    let job = jobs
+        .start(
+            &fixture.tenant_id,
+            &fixture.workflow,
+            2,
+            &fixture.v2,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    jobs.work(&fixture.tenant_id, &side_effects())
+        .await
+        .unwrap();
+    let view = jobs.get(&fixture.tenant_id, job.id).await.unwrap().unwrap();
+    assert_eq!((view.job.moved, view.job.stayed), (0, 3));
+    assert!(
+        view.runs
+            .iter()
+            .all(|run| run.verdict == Verdict::Decision && !run.moved)
+    );
+    for run in &runs {
+        assert_eq!(bound_to(&fixture.pool, run).await, fixture.v1);
+    }
+}
+
+#[tokio::test]
+async fn a_job_wakes_the_runs_it_runs_a_step_for_apart() {
+    use runtara_dsl::OnUpgrade;
+    let context = TestContext::new().await.expect("context");
+    let (fixture, runs) = three_runs(&context).await;
+    let jobs = jobs(&fixture);
+    jobs.start(
+        &fixture.tenant_id,
+        &fixture.workflow,
+        2,
+        &fixture.v2,
+        Some(OnUpgrade::Run),
+        None,
+    )
+    .await
+    .unwrap();
+    jobs.work(&fixture.tenant_id, &side_effects())
+        .await
+        .unwrap();
+    let mut wakes: Vec<f64> = Vec::new();
+    for run in &runs {
+        wakes.push(
+            sqlx::query_scalar(
+                "SELECT extract(epoch FROM sleep_until)::double precision FROM instances \
+                 WHERE instance_id = $1",
+            )
+            .bind(run)
+            .fetch_one(&fixture.pool)
+            .await
+            .unwrap(),
+        );
+    }
+    wakes.sort_by(f64::total_cmp);
+    assert!(wakes[2] - wakes[0] >= 0.4, "{wakes:?}");
+}
+
+#[tokio::test]
+async fn a_header_that_pins_its_runs_starts_no_job() {
+    use runtara_dsl::OnUpgrade;
+    let context = TestContext::new().await.expect("context");
+    let (fixture, _) = three_runs(&context).await;
+    let pinned = jobs(&fixture)
+        .start(
+            &fixture.tenant_id,
+            &fixture.workflow,
+            2,
+            &fixture.v2,
+            Some(OnUpgrade::Pin),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(pinned.to_string().contains("pins"), "{pinned}");
 }

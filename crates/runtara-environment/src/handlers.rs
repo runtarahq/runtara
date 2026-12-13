@@ -188,6 +188,11 @@ impl EnvironmentHandlerState {
         )
     }
 
+    /// Bulk upgrades: a workflow's parked runs moved in the background.
+    pub fn run_upgrade_jobs(&self) -> crate::run_upgrade_jobs::RunUpgradeJobs {
+        crate::run_upgrade_jobs::RunUpgradeJobs::new(self.pool.clone(), self.run_upgrades())
+    }
+
     /// The repository that owns the durable launch queue.
     pub fn launches(&self) -> LaunchRepository {
         LaunchRepository::new(self.pool.clone())

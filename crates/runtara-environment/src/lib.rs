@@ -230,6 +230,8 @@ pub mod record_removal;
 /// run columns and paths into state.
 pub mod run_query;
 pub mod run_upgrade;
+// Moving a workflow's parked runs in the background.
+pub mod run_upgrade_jobs;
 /// Filters over a run's published state.
 pub mod state_filter;
 

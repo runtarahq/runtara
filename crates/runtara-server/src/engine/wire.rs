@@ -349,6 +349,28 @@ operations! {
     |engine, op| for Some(&op.tenant_id) =>
         engine.apply_upgrade(&op.tenant_id, &op.instance_id, op.request).await;
 
+    // A bulk upgrade moves runs, as a move does; reading one reads runs.
+    StartRunUpgrades {
+        tenant_id: String,
+        workflow_id: String,
+        request: super::run_upgrades::UpgradeRunsRequest,
+    } -> Result<runtara_environment::run_upgrade_jobs::UpgradeJob, ExecutionError>,
+    needs [WorkflowExecute],
+    |engine, op| for Some(&op.tenant_id) =>
+        engine.start_run_upgrades(&op.tenant_id, &op.workflow_id, op.request).await;
+
+    GetRunUpgrades { tenant_id: String, workflow_id: String, job_id: Uuid }
+        -> Result<runtara_environment::run_upgrade_jobs::UpgradeJobView, ExecutionError>,
+    needs [InvocationHistoryRead],
+    |engine, op| for Some(&op.tenant_id) =>
+        engine.get_run_upgrades(&op.tenant_id, &op.workflow_id, op.job_id).await;
+
+    CancelRunUpgrades { tenant_id: String, workflow_id: String, job_id: Uuid }
+        -> Result<runtara_environment::run_upgrade_jobs::UpgradeJobView, ExecutionError>,
+    needs [WorkflowExecute],
+    |engine, op| for Some(&op.tenant_id) =>
+        engine.cancel_run_upgrades(&op.tenant_id, &op.workflow_id, op.job_id).await;
+
     RetryInstance { tenant_id: String, instance_id: String, from_step: i32 }
         -> Result<WorkflowInstanceDto, ExecutionError>,
     needs [WorkflowExecute],

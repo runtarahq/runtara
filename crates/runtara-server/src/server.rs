@@ -82,6 +82,9 @@ use runtime_client::RuntimeClient;
         api::handlers::workflows::resume_instance_handler,
         api::handlers::workflows::check_upgrade_handler,
         api::handlers::workflows::apply_upgrade_handler,
+        api::handlers::workflows::start_run_upgrades_handler,
+        api::handlers::workflows::get_run_upgrades_handler,
+        api::handlers::workflows::cancel_run_upgrades_handler,
         api::handlers::workflows::replay_instance_handler,
         api::handlers::workflows::retry_instance_handler,
         api::handlers::workflows::validate_graph_handler,
@@ -984,6 +987,18 @@ fn api_app(parts: ApiParts) -> Router {
         .route(
             "/api/runtime/workflows/instances/{instanceId}/upgrade",
             post(api::handlers::workflows::apply_upgrade_handler),
+        )
+        .route(
+            "/api/runtime/workflows/{id}/upgrade-runs",
+            post(api::handlers::workflows::start_run_upgrades_handler),
+        )
+        .route(
+            "/api/runtime/workflows/{id}/upgrade-runs/{jobId}",
+            get(api::handlers::workflows::get_run_upgrades_handler),
+        )
+        .route(
+            "/api/runtime/workflows/{id}/upgrade-runs/{jobId}/cancel",
+            post(api::handlers::workflows::cancel_run_upgrades_handler),
         )
         .route(
             "/api/runtime/workflows/instances/{instanceId}/replay",
@@ -3682,6 +3697,28 @@ async fn start_as_platform(
                             let _ = consumer.await;
                         }
                     })
+                },
+            );
+        }
+
+        // Each served tenant's bulk upgrades (a workflow's parked runs moved
+        // onto a newer version) are worked through in its scope.
+        if let Some(upgrade_runtime) = runtime_client.clone() {
+            let upgrade_catalog = agent_catalog.clone();
+            workers.per_tenant(
+                crate::roles::Role::Engine,
+                "run upgrade worker",
+                &shutdown_coordinator,
+                move |tenant_id, tenant_shutdown| {
+                    scoped(
+                        tenant_id.clone(),
+                        crate::engine::run_upgrades::work_jobs(
+                            upgrade_runtime.clone(),
+                            upgrade_catalog.clone(),
+                            tenant_id,
+                            tenant_shutdown,
+                        ),
+                    )
                 },
             );
         }

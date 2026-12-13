@@ -792,6 +792,48 @@ impl Engine for RemoteEngine {
         .await
     }
 
+    async fn start_run_upgrades(
+        &self,
+        tenant_id: &str,
+        workflow_id: &str,
+        request: super::run_upgrades::UpgradeRunsRequest,
+    ) -> Result<runtara_environment::run_upgrade_jobs::UpgradeJob, ExecutionError> {
+        self.ask(wire::StartRunUpgrades {
+            tenant_id: tenant_id.to_owned(),
+            workflow_id: workflow_id.to_owned(),
+            request,
+        })
+        .await
+    }
+
+    async fn get_run_upgrades(
+        &self,
+        tenant_id: &str,
+        workflow_id: &str,
+        job_id: uuid::Uuid,
+    ) -> Result<runtara_environment::run_upgrade_jobs::UpgradeJobView, ExecutionError> {
+        self.ask(wire::GetRunUpgrades {
+            tenant_id: tenant_id.to_owned(),
+            workflow_id: workflow_id.to_owned(),
+            job_id,
+        })
+        .await
+    }
+
+    async fn cancel_run_upgrades(
+        &self,
+        tenant_id: &str,
+        workflow_id: &str,
+        job_id: uuid::Uuid,
+    ) -> Result<runtara_environment::run_upgrade_jobs::UpgradeJobView, ExecutionError> {
+        self.ask(wire::CancelRunUpgrades {
+            tenant_id: tenant_id.to_owned(),
+            workflow_id: workflow_id.to_owned(),
+            job_id,
+        })
+        .await
+    }
+
     async fn retry_instance(
         &self,
         tenant_id: &str,
@@ -2437,6 +2479,20 @@ mod tests {
                 "ApplyUpgrade",
                 vec![post(
                     "/api/runtime/workflows/instances/{instanceId}/upgrade",
+                )],
+            ),
+            (
+                "StartRunUpgrades",
+                vec![post("/api/runtime/workflows/{id}/upgrade-runs")],
+            ),
+            (
+                "GetRunUpgrades",
+                vec![get("/api/runtime/workflows/{id}/upgrade-runs/{jobId}")],
+            ),
+            (
+                "CancelRunUpgrades",
+                vec![post(
+                    "/api/runtime/workflows/{id}/upgrade-runs/{jobId}/cancel",
                 )],
             ),
             ("RemoveRecords", vec![post("/api/runtime/runs/remove")]),

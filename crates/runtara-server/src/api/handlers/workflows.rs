@@ -2692,6 +2692,104 @@ pub async fn apply_upgrade_handler(
     }
 }
 
+/// Move a workflow's parked runs onto a newer version, in the background
+///
+/// Starts a bulk upgrade: the engine checks and moves each parked run of the
+/// workflow onto the version named (or its current one), a few at a time. A
+/// step that needs a decision is decided as the version's header says
+/// (`:on-upgrade :skip` or `:run`); a run any other step needs one for
+/// stays, as does a run that cannot be moved. Refused while another bulk
+/// upgrade works on the workflow, and for a version that pins its runs
+/// (`:on-upgrade :pin`).
+#[utoipa::path(
+    post,
+    path = "/api/runtime/workflows/{id}/upgrade-runs",
+    params(("id" = String, Path, description = "Workflow ID")),
+    request_body = crate::engine::run_upgrades::UpgradeRunsRequest,
+    responses(
+        (status = 202, description = "The bulk upgrade was started", body = ApiResponse<Object>),
+        (status = 400, description = "Refused", body = ErrorResponse),
+        (status = 404, description = "Workflow or version not found", body = ErrorResponse),
+        (status = 500, description = "Internal server error", body = ErrorResponse)
+    ),
+    tag = "workflow-controller"
+)]
+#[instrument(skip(engine, request), fields(workflow_id = %workflow_id))]
+pub async fn start_run_upgrades_handler(
+    crate::middleware::tenant_auth::OrgId(tenant_id): crate::middleware::tenant_auth::OrgId,
+    State(engine): State<Arc<dyn Engine>>,
+    Path(workflow_id): Path<String>,
+    Json(request): Json<crate::engine::run_upgrades::UpgradeRunsRequest>,
+) -> (StatusCode, Json<Value>) {
+    match engine
+        .start_run_upgrades(&tenant_id, &workflow_id, request)
+        .await
+    {
+        Ok(job) => (StatusCode::ACCEPTED, Json(json!(ApiResponse::success(job)))),
+        Err(e) => execution_error_response_with(&e, json!({ "workflowId": workflow_id })),
+    }
+}
+
+/// A bulk upgrade of a workflow's runs, with what it did with each
+#[utoipa::path(
+    get,
+    path = "/api/runtime/workflows/{id}/upgrade-runs/{job_id}",
+    params(
+        ("id" = String, Path, description = "Workflow ID"),
+        ("job_id" = uuid::Uuid, Path, description = "Bulk upgrade ID")
+    ),
+    responses(
+        (status = 200, description = "The bulk upgrade", body = ApiResponse<Object>),
+        (status = 404, description = "Not found", body = ErrorResponse),
+        (status = 500, description = "Internal server error", body = ErrorResponse)
+    ),
+    tag = "workflow-controller"
+)]
+#[instrument(skip(engine), fields(workflow_id = %workflow_id, job_id = %job_id))]
+pub async fn get_run_upgrades_handler(
+    crate::middleware::tenant_auth::OrgId(tenant_id): crate::middleware::tenant_auth::OrgId,
+    State(engine): State<Arc<dyn Engine>>,
+    Path((workflow_id, job_id)): Path<(String, uuid::Uuid)>,
+) -> (StatusCode, Json<Value>) {
+    match engine
+        .get_run_upgrades(&tenant_id, &workflow_id, job_id)
+        .await
+    {
+        Ok(view) => (StatusCode::OK, Json(json!(ApiResponse::success(view)))),
+        Err(e) => execution_error_response_with(&e, json!({ "workflowId": workflow_id })),
+    }
+}
+
+/// Stop a bulk upgrade: the runs it moved stay moved
+#[utoipa::path(
+    post,
+    path = "/api/runtime/workflows/{id}/upgrade-runs/{job_id}/cancel",
+    params(
+        ("id" = String, Path, description = "Workflow ID"),
+        ("job_id" = uuid::Uuid, Path, description = "Bulk upgrade ID")
+    ),
+    responses(
+        (status = 200, description = "The bulk upgrade, stopped", body = ApiResponse<Object>),
+        (status = 404, description = "Not found", body = ErrorResponse),
+        (status = 500, description = "Internal server error", body = ErrorResponse)
+    ),
+    tag = "workflow-controller"
+)]
+#[instrument(skip(engine), fields(workflow_id = %workflow_id, job_id = %job_id))]
+pub async fn cancel_run_upgrades_handler(
+    crate::middleware::tenant_auth::OrgId(tenant_id): crate::middleware::tenant_auth::OrgId,
+    State(engine): State<Arc<dyn Engine>>,
+    Path((workflow_id, job_id)): Path<(String, uuid::Uuid)>,
+) -> (StatusCode, Json<Value>) {
+    match engine
+        .cancel_run_upgrades(&tenant_id, &workflow_id, job_id)
+        .await
+    {
+        Ok(view) => (StatusCode::OK, Json(json!(ApiResponse::success(view)))),
+        Err(e) => execution_error_response_with(&e, json!({ "workflowId": workflow_id })),
+    }
+}
+
 /// Retry a failed workflow instance from a specific 1-based step number.
 #[utoipa::path(
     post,
