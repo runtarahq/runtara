@@ -107,6 +107,9 @@ fn version_four() -> String {
 }
 
 struct Harness {
+    /// Where workflows published as agents are staged, as a server stages
+    /// them: a compile finds them beside the built agents.
+    staged: tempfile::TempDir,
     runner: Arc<dyn Runner>,
     persistence: Arc<dyn Persistence>,
     pool: sqlx::PgPool,
@@ -118,6 +121,12 @@ struct Harness {
 }
 
 async fn harness() -> Harness {
+    harness_with(|_| HostServices::default()).await
+}
+
+/// A harness whose runs reach the services `services` makes over its
+/// persistence.
+async fn harness_with(services: impl FnOnce(Arc<PostgresPersistence>) -> HostServices) -> Harness {
     let database_url = std::env::var("TEST_ENVIRONMENT_DATABASE_URL")
         .expect("this suite needs TEST_ENVIRONMENT_DATABASE_URL");
     let pool = sqlx::PgPool::connect(&database_url)
@@ -126,10 +135,11 @@ async fn harness() -> Harness {
     runtara_environment::migrations::run(&pool)
         .await
         .expect("migrations");
-    let persistence: Arc<dyn Persistence> = Arc::new(PostgresPersistence::new(pool.clone()));
+    let store = Arc::new(PostgresPersistence::new(pool.clone()));
+    let persistence: Arc<dyn Persistence> = store.clone();
     let test = TestRunner::start_with(
         Settings::default(),
-        HostServices::default(),
+        services(store),
         Some(persistence.clone()),
     )
     .await;
@@ -144,6 +154,7 @@ async fn harness() -> Harness {
         tenant: format!("upgrade-e2e-{}", Uuid::new_v4().simple()),
         workflow: format!("order-{}", Uuid::new_v4().simple()),
         dir: tempfile::tempdir().expect("tempdir"),
+        staged: tempfile::tempdir().expect("tempdir"),
         test,
     }
 }
@@ -160,8 +171,11 @@ impl Harness {
     /// register its image.
     async fn image(&self, version: i32, source: &str) -> Image {
         let components = components_dir();
-        let catalog = runtara_dsl::agent_meta::AgentCatalog::from_meta_dir(&components)
+        let mut catalog = runtara_dsl::agent_meta::AgentCatalog::from_meta_dir(&components)
             .expect("the built agents' catalog");
+        let staged = runtara_dsl::agent_meta::AgentCatalog::from_meta_dir(self.staged.path())
+            .expect("the staged agents' catalog");
+        catalog.merge(staged.agents().to_vec());
         let built = compile_lisp_workflow_direct(
             LispCompilationInput {
                 tenant_id: self.tenant.clone(),
@@ -175,7 +189,7 @@ impl Harness {
             runtara_workflows::DirectWorkflowCompileOptions {
                 output_dir: self.dir.path().join(format!("v{version}")),
                 components_dir: components,
-                extra_component_dirs: Vec::new(),
+                extra_component_dirs: vec![self.staged.path().to_owned()],
                 source_checksum: None,
             },
         )
@@ -211,6 +225,96 @@ impl Harness {
         .await
         .expect("register the image");
         Image { id, digest }
+    }
+
+    /// Publish `source` as the agent `slug`, which runs version 1 of the
+    /// workflow `workflow_id` as a child run: compiled as a server compiles
+    /// a workflow it publishes, and staged as a server stages it.
+    fn publish(&self, slug: &str, workflow_id: &str, source: &str, inputs: Value) {
+        use runtara_dsl::agent_meta::{WorkflowRunTarget, with_workflow_run, workflow_agent_info};
+        let components = components_dir();
+        let catalog = runtara_dsl::agent_meta::AgentCatalog::from_meta_dir(&components)
+            .expect("the built agents' catalog");
+        let published =
+            runtara_workflows::compile_request::compile_lisp_published_agent_as_component(
+                LispCompilationInput {
+                    tenant_id: self.tenant.clone(),
+                    workflow_id: workflow_id.to_owned(),
+                    version: 1,
+                    lisp_source: source.to_owned(),
+                    child_workflows: Vec::new(),
+                    agent_catalog: Some(Arc::new(catalog)),
+                    agent_slug: Some(slug.to_owned()),
+                },
+                runtara_workflows::DirectWorkflowCompileOptions {
+                    output_dir: self.dir.path().join(format!("published-{slug}")),
+                    components_dir: components,
+                    extra_component_dirs: Vec::new(),
+                    source_checksum: None,
+                },
+            )
+            .unwrap_or_else(|error| panic!("{slug} publishes: {error}"));
+        let snake = slug.replace('-', "_");
+        std::fs::copy(
+            &published.wasm_path,
+            self.staged
+                .path()
+                .join(format!("runtara_agent_{snake}.wasm")),
+        )
+        .expect("the published artifact is staged");
+        let inputs = serde_json::from_value(inputs).expect("an input schema");
+        let info = with_workflow_run(
+            workflow_agent_info(slug, slug, "", &inputs, &Default::default()),
+            WorkflowRunTarget {
+                workflow_id: workflow_id.to_owned(),
+                version: 1,
+                parks: true,
+            },
+        );
+        std::fs::write(
+            self.staged
+                .path()
+                .join(format!("runtara_agent_{snake}.meta.json")),
+            serde_json::to_vec(&info).expect("metadata"),
+        )
+        .expect("the metadata is staged");
+    }
+
+    /// Whether the run reported starting `step_id` (a step its records
+    /// served is not reported).
+    async fn started(&self, instance_id: &str, step_id: &str) -> i64 {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM instance_events WHERE instance_id = $1 \
+               AND subtype = 'step_debug_start' \
+               AND convert_from(payload, 'UTF8')::jsonb ->> 'step_id' = $2",
+        )
+        .bind(instance_id)
+        .bind(step_id)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    /// Move the run onto `target` as `check` allowed, with `decisions`.
+    async fn apply(
+        &self,
+        instance_id: &str,
+        target: &Image,
+        check: &UpgradeCheck,
+        decisions: BTreeMap<String, UpgradeDecision>,
+    ) -> runtara_environment::run_upgrade::UpgradeApplied {
+        self.upgrades
+            .apply(ApplyRequest {
+                tenant_id: self.tenant.clone(),
+                instance_id: instance_id.to_owned(),
+                target_image_id: target.id.clone(),
+                fingerprint: check.fingerprint.clone(),
+                decisions,
+                asked_by: Some("e2e".into()),
+                wake_delay: Duration::ZERO,
+            })
+            .await
+            .expect("the run moves")
     }
 
     /// Launch `instance_id` on `digest`, and wait until it ends.
@@ -474,4 +578,476 @@ async fn a_run_waiting_for_an_answer_parks_on_the_same_wait() {
     );
     assert_eq!(wakes, &check.target.as_ref().unwrap().wakes);
     assert!(check.target.as_ref().unwrap().new_waits.is_empty());
+}
+
+/// A version with `steps` (a `let` body, each binding on its line) before
+/// the pause, answering `output`.
+fn with_steps(steps: &str, output: &str) -> String {
+    format!(
+        r#"(ns up.order
+  (:require [runtara.core :as wf]
+            [crypto :as crypto]
+            [text :as text]))
+
+(defn run [data]
+  (let [digest (crypto/hash {{:data (:text data) :algorithm "sha256"}})
+        {steps}
+        _ (wf/delay {PAUSE_MS} {{:id "pause"}})]
+    {output}))"#
+    )
+}
+
+/// A new step whose value nothing reads is skipped: the run is moved
+/// without running it, and finishes on the new version without it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_skipped_step_never_runs() {
+    let h = harness().await;
+    let v1 = h.image(1, &version_one()).await;
+    let v2 = h
+        .image(
+            2,
+            &with_steps(
+                r#"note (text/slugify {:text "Order Received"})"#,
+                r#"{:hash (:hash digest) :version 2}"#,
+            ),
+        )
+        .await;
+    let run = h.start(&v1, json!({"text": "abc"})).await;
+
+    let check = h.check(&run, &v2, BTreeMap::new()).await;
+    assert_eq!(check.verdict, Verdict::Decision, "{check:#?}");
+    let needed = &check.decisions[0];
+    assert!(needed.choices.contains(&"skip".to_owned()), "{needed:?}");
+    let skip = BTreeMap::from([(needed.key.clone(), UpgradeDecision::Skip)]);
+    let decided = h.check(&run, &v2, skip.clone()).await;
+    assert_eq!(decided.verdict, Verdict::Pass, "{decided:#?}");
+    let applied = h.apply(&run, &v2, &decided, skip).await;
+    assert!(!applied.woken);
+
+    h.wake(&run, &v2.digest).await;
+    let finished = h.status(&run).await;
+    assert_eq!(finished.status, InstanceStatus::Completed, "{finished:?}");
+    let output: Value = serde_json::from_slice(finished.output.as_deref().unwrap()).unwrap();
+    assert_eq!(output["version"], 2, "{output}");
+    assert_eq!(output["hash"], sha256("abc"), "{output}");
+    // The run reported its steps; the skipped one never started.
+    assert!(h.started(&run, "digest").await > 0);
+    assert_eq!(h.started(&run, &needed.step_id).await, 0);
+}
+
+/// A step renamed takes the record of its old name: what the run did under
+/// the old name is not done again, and its value is the recorded one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_renamed_step_takes_its_record() {
+    let h = harness().await;
+    let v1 = h
+        .image(
+            1,
+            &with_steps(
+                r#"send-welcome (text/slugify {:text "Welcome Aboard"})"#,
+                r#"{:hash (:hash digest) :welcome send-welcome}"#,
+            ),
+        )
+        .await;
+    let v2 = h
+        .image(
+            2,
+            &with_steps(
+                r#"welcome-email (text/slugify {:text "Welcome Aboard"})"#,
+                r#"{:hash (:hash digest) :welcome welcome-email :version 2}"#,
+            ),
+        )
+        .await;
+    let run = h.start(&v1, json!({"text": "abc"})).await;
+    let old = h.records(&run).await;
+    assert!(old.contains_key("send-welcome"), "{old:?}");
+
+    let check = h.check(&run, &v2, BTreeMap::new()).await;
+    assert_eq!(check.verdict, Verdict::Decision, "{check:#?}");
+    let needed = &check.decisions[0];
+    assert_eq!(needed.key, "welcome-email", "{needed:?}");
+    assert_eq!(needed.map_from, ["send-welcome"], "{needed:?}");
+    let map = BTreeMap::from([(
+        needed.key.clone(),
+        UpgradeDecision::Map {
+            from: "send-welcome".into(),
+        },
+    )]);
+    let decided = h.check(&run, &v2, map.clone()).await;
+    assert_eq!(decided.verdict, Verdict::Pass, "{decided:#?}");
+    h.apply(&run, &v2, &decided, map).await;
+    let moved = h.records(&run).await;
+    assert_eq!(moved.get("welcome-email"), old.get("send-welcome"));
+    assert!(!moved.contains_key("send-welcome"));
+
+    h.wake(&run, &v2.digest).await;
+    let finished = h.status(&run).await;
+    assert_eq!(finished.status, InstanceStatus::Completed, "{finished:?}");
+    let output: Value = serde_json::from_slice(finished.output.as_deref().unwrap()).unwrap();
+    assert_eq!(output["version"], 2, "{output}");
+    assert_eq!(output["welcome"], "welcome-aboard", "{output}");
+    assert_eq!(h.started(&run, "welcome-email").await, 0);
+}
+
+/// A bulk upgrade moves every parked run of the workflow the target's
+/// header decides for, and each finishes on the new version.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_bulk_upgrade_moves_the_workflows_parked_runs() {
+    use runtara_environment::run_upgrade_jobs::RunUpgradeJobs;
+    let h = harness().await;
+    let v1 = h.image(1, &version_one()).await;
+    let v2 = h
+        .image(
+            2,
+            &with_steps(
+                r#"note (text/slugify {:text "Order Received"})"#,
+                r#"{:hash (:hash digest) :version 2}"#,
+            ),
+        )
+        .await;
+    let runs = [
+        h.start(&v1, json!({"text": "abc"})).await,
+        h.start(&v1, json!({"text": "xyz"})).await,
+    ];
+    let jobs = RunUpgradeJobs::new(h.pool.clone(), h.upgrades.clone());
+    let job = jobs
+        .start(
+            &h.tenant,
+            &h.workflow,
+            2,
+            &v2.id,
+            Some(runtara_dsl::OnUpgrade::Skip),
+            Some("e2e".into()),
+        )
+        .await
+        .expect("the job starts");
+    assert!(
+        jobs.work(&h.tenant, &side_effects())
+            .await
+            .expect("a batch")
+    );
+    let view = jobs.get(&h.tenant, job.id).await.unwrap().unwrap();
+    assert_eq!(view.job.state, "done", "{view:#?}");
+    assert_eq!((view.job.moved, view.job.stayed), (2, 0), "{view:#?}");
+
+    for (run, text) in runs.iter().zip(["abc", "xyz"]) {
+        assert_eq!(h.bound(run).await, v2.id);
+        h.wake(run, &v2.digest).await;
+        let finished = h.status(run).await;
+        assert_eq!(finished.status, InstanceStatus::Completed, "{finished:?}");
+        let output: Value = serde_json::from_slice(finished.output.as_deref().unwrap()).unwrap();
+        assert_eq!(output, json!({"hash": sha256(text), "version": 2}));
+    }
+}
+
+/// The child runs a published workflow starts: each is registered as a
+/// running child of its caller, and runs until the test says otherwise.
+struct Children {
+    persistence: Arc<PostgresPersistence>,
+    started: std::sync::Mutex<HashMap<String, String>>,
+}
+
+#[async_trait::async_trait]
+impl runtara_component_host::control_host::ControlHost for Children {
+    async fn start(
+        &self,
+        authority: &runtara_component_host::control_host::ControlAuthority,
+        request: runtara_component_host::control_host::StartRequest,
+    ) -> Result<
+        runtara_component_host::control_host::StartResult,
+        runtara_component_host::control_host::ControlError,
+    > {
+        let operation = authority.operation.clone().expect("a start names its call");
+        let caller = authority.caller.clone().expect("a child has a parent");
+        let known = self.started.lock().unwrap().get(&operation).cloned();
+        let replayed = known.is_some();
+        let id = match known {
+            Some(id) => id,
+            None => {
+                let id = format!("{caller}-child");
+                let link = runtara_core::persistence::ParentLink {
+                    parent_instance_id: caller.clone(),
+                    parent_close_policy: "cancel".into(),
+                    admitted_at: chrono::Utc::now(),
+                };
+                self.persistence
+                    .try_register_child_instance(&id, &authority.tenant, None, None, &link)
+                    .await
+                    .expect("register the child");
+                self.persistence
+                    .update_instance_status(&id, InstanceStatus::Running, None)
+                    .await
+                    .expect("the child runs");
+                self.started.lock().unwrap().insert(operation, id.clone());
+                id
+            }
+        };
+        Ok(runtara_component_host::control_host::StartResult {
+            instance_id: id,
+            workflow_id: request.workflow_id,
+            version: request.version.unwrap_or(1),
+            run_label: None,
+            replayed,
+        })
+    }
+
+    async fn get(
+        &self,
+        _: &runtara_component_host::control_host::ControlAuthority,
+        instance_id: String,
+    ) -> Result<
+        runtara_component_host::control_host::InstanceDetail,
+        runtara_component_host::control_host::ControlError,
+    > {
+        use runtara_component_host::control_host::{
+            InstanceDetail, InstanceStatus as Status, InstanceSummary, TerminalResult,
+        };
+        let stored = self
+            .persistence
+            .get_instance(&instance_id)
+            .await
+            .expect("read the child")
+            .expect("the child");
+        let (status, output) = match stored.status {
+            InstanceStatus::Completed => (Status::Completed, stored.output.clone()),
+            _ => (Status::Running, None),
+        };
+        Ok(InstanceDetail {
+            instance: InstanceSummary {
+                instance_id,
+                workflow_id: "nap".into(),
+                version: Some(1),
+                run_label: None,
+                parent_instance_id: stored
+                    .parent
+                    .as_ref()
+                    .map(|link| link.parent_instance_id.clone()),
+                status,
+                suspension_reason: None,
+                termination_reason: None,
+                created_at_ms: 0,
+                started_at_ms: None,
+                finished_at_ms: None,
+            },
+            terminal: TerminalResult {
+                output_bytes: output.as_ref().map(|output| output.len() as u64),
+                output,
+                output_omitted: false,
+                error: None,
+                error_omitted: false,
+            },
+        })
+    }
+}
+
+/// The store's waits for other runs, as the server keeps them.
+struct StoreWaits {
+    persistence: Arc<PostgresPersistence>,
+}
+
+fn poll_of(
+    view: runtara_core::persistence::waits::WaitView,
+) -> runtara_component_host::instance_wait_host::InstanceWaitPoll {
+    use runtara_component_host::instance_wait_host::{
+        InstanceWaitMode, InstanceWaitOutcome, InstanceWaitPoll, InstanceWaitResolution,
+        InstanceWaitStatus,
+    };
+    use runtara_core::persistence::waits::{WaitMode, WaitResolution};
+    InstanceWaitPoll {
+        mode: match view.record.mode {
+            WaitMode::All => InstanceWaitMode::All,
+            WaitMode::Any => InstanceWaitMode::Any,
+        },
+        resolution: view.resolution().map(|resolution| match resolution {
+            WaitResolution::Satisfied => InstanceWaitResolution::Satisfied,
+            WaitResolution::Deadline => InstanceWaitResolution::Deadline,
+            WaitResolution::Empty => InstanceWaitResolution::Empty,
+        }),
+        finished: view
+            .finished
+            .iter()
+            .map(|target| InstanceWaitOutcome {
+                instance_id: target.instance_id.clone(),
+                status: InstanceWaitStatus::Completed,
+                finished_at_ms: None,
+                output: None,
+                output_bytes: None,
+                output_omitted: false,
+                error: None,
+                error_omitted: false,
+            })
+            .collect(),
+        remaining: view
+            .remaining
+            .iter()
+            .map(|target| target.instance_id.clone())
+            .collect(),
+        deadline_ms: view
+            .record
+            .deadline
+            .map(|deadline| deadline.timestamp_millis() as u64),
+    }
+}
+
+#[async_trait::async_trait]
+impl runtara_component_host::instance_wait_host::InstanceWaitHost for StoreWaits {
+    async fn register(
+        &self,
+        authority: &runtara_component_host::instance_wait_host::InstanceWaitAuthority,
+        wait_id: &str,
+        request: runtara_component_host::instance_wait_host::InstanceWaitRequest,
+    ) -> Result<
+        runtara_component_host::instance_wait_host::InstanceWaitPoll,
+        runtara_component_host::instance_wait_host::InstanceWaitError,
+    > {
+        use runtara_component_host::instance_wait_host::InstanceWaitMode;
+        use runtara_core::persistence::waits::{WaitMode, WaitSpec};
+        let mode = match request.mode {
+            InstanceWaitMode::All => WaitMode::All,
+            InstanceWaitMode::Any => WaitMode::Any,
+        };
+        let deadline = request
+            .deadline_ms
+            .and_then(|ms| chrono::DateTime::from_timestamp_millis(ms as i64));
+        self.persistence
+            .instance_waits()
+            .unwrap()
+            .register_or_evaluate(
+                &authority.tenant,
+                &authority.caller,
+                wait_id,
+                &WaitSpec::new(request.instance_ids, mode, deadline),
+            )
+            .await
+            .map(poll_of)
+            .map_err(|_| wait_error())
+    }
+
+    async fn poll(
+        &self,
+        authority: &runtara_component_host::instance_wait_host::InstanceWaitAuthority,
+        wait_id: &str,
+    ) -> Result<
+        runtara_component_host::instance_wait_host::InstanceWaitPoll,
+        runtara_component_host::instance_wait_host::InstanceWaitError,
+    > {
+        self.persistence
+            .instance_waits()
+            .unwrap()
+            .poll_wait(&authority.tenant, &authority.caller, wait_id)
+            .await
+            .map(poll_of)
+            .map_err(|_| wait_error())
+    }
+}
+
+fn wait_error() -> runtara_component_host::instance_wait_host::InstanceWaitError {
+    runtara_component_host::instance_wait_host::InstanceWaitError::new(
+        runtara_component_host::instance_wait_host::InstanceWaitErrorCode::Unavailable,
+        "wait store",
+    )
+}
+
+/// A workflow to publish as an agent: it naps.
+const NAP: &str = r#"(ns workflow.nap (:require [runtara.core :as wf]))
+(def config {:name "nap" :inputs {:ms {:type :integer :required true}}})
+(defn run [data]
+  (do (wf/delay (:ms data) {:id "sleep"})
+      {:slept (:ms data)}))"#;
+
+/// A version that calls the published workflow (a child run) after the
+/// hash, answering `output`.
+fn calling_a_child(output: &str) -> String {
+    format!(
+        r#"(ns up.order
+  (:require [runtara.core :as wf]
+            [crypto :as crypto]
+            [nap :as nap]))
+
+(defn run [data]
+  (let [digest (crypto/hash {{:data (:text data) :algorithm "sha256"}})
+        rest (nap/run {{:ms 1000}} {{:id "rest" :max-retries 0}})]
+    {output}))"#
+    )
+}
+
+/// A run parked on its child run is checked where it is: both replays reach
+/// the call it is making and stop there, so the target passes; the check
+/// starts no child. Moved, it carries on with the same child: when the
+/// child ends, the run takes its output on the new version.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_run_parked_on_its_child_run_is_moved_and_takes_the_childs_output() {
+    let children: Arc<std::sync::Mutex<Option<Arc<Children>>>> = Arc::default();
+    let made = children.clone();
+    let h = harness_with(move |persistence| {
+        let control = Arc::new(Children {
+            persistence: persistence.clone(),
+            started: Default::default(),
+        });
+        *made.lock().unwrap() = Some(control.clone());
+        HostServices {
+            control_host: Some(control),
+            instance_waits: Some(Arc::new(StoreWaits { persistence })),
+            ..Default::default()
+        }
+    })
+    .await;
+    let children = children.lock().unwrap().clone().unwrap();
+    h.publish(
+        "nap",
+        "wf-nap",
+        NAP,
+        json!({"ms": {"type": "integer", "required": true}}),
+    );
+    let v1 = h
+        .image(
+            1,
+            &calling_a_child("{:hash (:hash digest) :slept (:slept rest)}"),
+        )
+        .await;
+    let v2 = h
+        .image(
+            2,
+            &calling_a_child("{:hash (:hash digest) :slept (:slept rest) :version 2}"),
+        )
+        .await;
+    let run = h.start(&v1, json!({"text": "abc"})).await;
+    let parked = h.status(&run).await;
+    assert_eq!(parked.status, InstanceStatus::Suspended, "{parked:?}");
+    assert_eq!(
+        parked.termination_reason.as_deref(),
+        Some("waiting_instances"),
+        "{parked:?}"
+    );
+    let child = format!("{run}-child");
+    assert_eq!(children.started.lock().unwrap().len(), 1);
+
+    let check = h.check(&run, &v2, BTreeMap::new()).await;
+    assert_eq!(check.verdict, Verdict::Pass, "{check:#?}");
+    assert_eq!(check.baseline.as_ref().unwrap().ended, "inFlight");
+    assert_eq!(check.target.as_ref().unwrap().wakes, ["call:rest"]);
+    // The check started no child.
+    assert_eq!(children.started.lock().unwrap().len(), 1);
+    h.apply(&run, &v2, &check, BTreeMap::new()).await;
+
+    // The child ends; the run, woken, takes its output on version 2.
+    h.persistence
+        .complete_instance(
+            runtara_core::persistence::CompleteInstanceParams::new(
+                &child,
+                InstanceStatus::Completed,
+            )
+            .with_output(br#"{"slept":1000}"#),
+        )
+        .await
+        .expect("the child completes");
+    h.launch(&run, &v2.digest, LaunchKind::Wake).await;
+    let finished = h.status(&run).await;
+    assert_eq!(finished.status, InstanceStatus::Completed, "{finished:?}");
+    let output: Value = serde_json::from_slice(finished.output.as_deref().unwrap()).unwrap();
+    assert_eq!(
+        output,
+        json!({"hash": sha256("abc"), "slept": 1000, "version": 2})
+    );
+    assert_eq!(children.started.lock().unwrap().len(), 1, "one child, ever");
 }
