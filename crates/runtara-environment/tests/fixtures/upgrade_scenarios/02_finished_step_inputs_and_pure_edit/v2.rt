@@ -1,0 +1,17 @@
+(ns upgrade.finished-inputs
+  (:require [runtara.core :as wf]
+            [testkit :as tk]))
+
+(def config {:name "Finished step inputs v2"})
+
+(defn run [data]
+  (let [order    (tk/return-input {:value {:id (:id data) :email "buyer@example.test" :total (:total data)}} {:id "get-order"})
+        ;; New pure computations before the wait: recomputed on replay.
+        tier     (if (>= (:total order) 100) "gold" "standard")
+        discount (if (= tier "gold") 15 0)
+        ;; Finished step's inputs changed: v1's record is served as it is.
+        welcome  (tk/return-input {:value {:messageId (str "msg:" (str "Welcome v2 (" tier ")"))}} {:id "send-welcome"})
+        _        (wf/delay PAUSE_MS {:id "wait-followup"})]
+    {:welcome (:messageId welcome)
+     :tier tier
+     :payable (- (:total order) discount)}))

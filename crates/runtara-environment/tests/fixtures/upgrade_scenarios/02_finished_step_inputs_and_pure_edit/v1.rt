@@ -1,0 +1,12 @@
+(ns upgrade.finished-inputs
+  (:require [runtara.core :as wf]
+            [testkit :as tk]))
+
+(def config {:name "Finished step inputs v1"})
+
+(defn run [data]
+  (let [order   (tk/return-input {:value {:id (:id data) :email "buyer@example.test" :total (:total data)}} {:id "get-order"})
+        welcome (tk/return-input {:value {:messageId (str "msg:" "Welcome v1")}} {:id "send-welcome"})
+        _       (wf/delay PAUSE_MS {:id "wait-followup"})]
+    {:welcome (:messageId welcome)
+     :total (:total order)}))

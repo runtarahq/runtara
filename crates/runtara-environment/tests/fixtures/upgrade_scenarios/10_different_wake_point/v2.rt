@@ -1,0 +1,14 @@
+(ns upgrade.different-wake
+  (:require [runtara.core :as wf]
+            [testkit :as tk]))
+
+(def config {:name "Different wake point v2"})
+
+(defn run [data]
+  (let [charge   (tk/return-input {:value {:chargeId (str "ch-" (:amount data))}} {:id "charge-deposit"})
+        ;; A new wait for a signal before the original delay: a different wake.
+        approval (wf/wait-for-signal {:id "wait-approval" :timeout-ms 600000
+                                       :response-schema {:approver {:type :string :required true}}})
+        _        (wf/delay PAUSE_MS {:id "wait-followup"})
+        ship     (tk/return-input {:value {:trackingId (str "trk-" (:chargeId charge))}} {:id "create-shipment"})]
+    {:charge (:chargeId charge) :approvedBy (:approver approval) :shipment (:trackingId ship)}))

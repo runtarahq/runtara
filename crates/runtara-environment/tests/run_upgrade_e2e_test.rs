@@ -441,6 +441,11 @@ fn side_effects() -> BTreeMap<String, bool> {
         ("crypto/hash".to_owned(), false),
         ("crypto/hmac".to_owned(), false),
         ("text/slugify".to_owned(), true),
+        // The compiler's upgrade cases call the test agent where its demo
+        // host has mock agents with side effects.
+        ("testkit/return-input".to_owned(), true),
+        ("testkit/return-input-string".to_owned(), true),
+        ("testkit/park".to_owned(), true),
     ])
 }
 
@@ -1208,4 +1213,380 @@ async fn a_run_parked_on_parallel_child_runs_is_compared_at_each() {
         2,
         "two children, ever"
     );
+}
+
+// ---------------------------------------------------------------------------
+// The Runtara Lisp compiler's upgrade cases (`examples/upgrade-scenarios`),
+// run on Runtara: `tests/fixtures/upgrade_scenarios`.
+// ---------------------------------------------------------------------------
+
+/// How long each case's pause is.
+const SCENARIO_PAUSE_MS: u64 = 30_000;
+
+macro_rules! scenario {
+    ($case:literal) => {
+        (
+            include_str!(concat!("fixtures/upgrade_scenarios/", $case, "/v1.rt"))
+                .replace("PAUSE_MS", &SCENARIO_PAUSE_MS.to_string()),
+            include_str!(concat!("fixtures/upgrade_scenarios/", $case, "/v2.rt"))
+                .replace("PAUSE_MS", &SCENARIO_PAUSE_MS.to_string()),
+        )
+    };
+}
+
+/// A run of a case's v1 with `data`, parked, and the case's two images.
+async fn scenario_run(
+    h: &Harness,
+    sources: (String, String),
+    data: Value,
+) -> (Image, Image, String) {
+    let v1 = h.image(1, &sources.0).await;
+    let v2 = h.image(2, &sources.1).await;
+    let run = h.start(&v1, data).await;
+    let parked = h.status(&run).await;
+    assert_eq!(parked.status, InstanceStatus::Suspended, "{parked:?}");
+    (v1, v2, run)
+}
+
+/// The run's output once it completed.
+async fn completed_output(h: &Harness, run: &str) -> Value {
+    let finished = h.status(run).await;
+    assert_eq!(finished.status, InstanceStatus::Completed, "{finished:?}");
+    serde_json::from_slice(finished.output.as_deref().unwrap()).unwrap()
+}
+
+/// 01: only what follows the wait changed. Pass; on wake v2's later steps run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn scenario_01_post_wait_change() {
+    let h = harness().await;
+    let (_, v2, run) = scenario_run(
+        &h,
+        scenario!("01_post_wait_change"),
+        json!({"id": "o-1", "total": 150}),
+    )
+    .await;
+    let check = h.check(&run, &v2, BTreeMap::new()).await;
+    assert_eq!(check.verdict, Verdict::Pass, "{check:#?}");
+    h.apply(&run, &v2, &check, BTreeMap::new()).await;
+    h.wake(&run, &v2.digest).await;
+    let output = completed_output(&h, &run).await;
+    assert_eq!(
+        output,
+        json!({
+            "version": 2,
+            "welcome": "msg:Welcome",
+            "reminder": "msg:Reminder v2 (improved)",
+            "crm": "crm:msg:Reminder v2 (improved)",
+        })
+    );
+    assert_eq!(h.started(&run, "send-welcome").await, 1, "not sent again");
+}
+
+/// 02: a finished step's inputs changed and new pure steps before the wait.
+/// Pass; the finished step's record is served as it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn scenario_02_finished_step_inputs_and_pure_edit() {
+    let h = harness().await;
+    let (_, v2, run) = scenario_run(
+        &h,
+        scenario!("02_finished_step_inputs_and_pure_edit"),
+        json!({"id": "o-2", "total": 150}),
+    )
+    .await;
+    let check = h.check(&run, &v2, BTreeMap::new()).await;
+    assert_eq!(check.verdict, Verdict::Pass, "{check:#?}");
+    h.apply(&run, &v2, &check, BTreeMap::new()).await;
+    h.wake(&run, &v2.digest).await;
+    let output = completed_output(&h, &run).await;
+    assert_eq!(
+        output,
+        json!({"welcome": "msg:Welcome v1", "tier": "gold", "payable": 135})
+    );
+    assert_eq!(h.started(&run, "send-welcome").await, 1, "not sent again");
+}
+
+/// 03: parallel bodies reordered inside a loop. Pass: their keys are their
+/// step ids, not their places.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn scenario_03_parallel_reordered_in_loop() {
+    let h = harness().await;
+    let (_, v2, run) = scenario_run(
+        &h,
+        scenario!("03_parallel_reordered_in_loop"),
+        json!({"ids": [1, 2]}),
+    )
+    .await;
+    let check = h.check(&run, &v2, BTreeMap::new()).await;
+    assert_eq!(check.verdict, Verdict::Pass, "{check:#?}");
+    h.apply(&run, &v2, &check, BTreeMap::new()).await;
+    h.wake(&run, &v2.digest).await;
+    let output = completed_output(&h, &run).await;
+    assert_eq!(output["version"], 2, "{output}");
+    assert_eq!(output["count"], 2, "{output}");
+    assert_eq!(
+        output["rows"],
+        json!([
+            {"order": 1, "msg": "msg:Order 1"},
+            {"order": 2, "msg": "msg:Order 2"},
+        ])
+    );
+}
+
+/// 04a: a new pure branch before the wait whose taken arm is v1's step.
+/// Pass.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn scenario_04a_new_pure_branch_matching_arm() {
+    let h = harness().await;
+    let (_, v2, run) = scenario_run(
+        &h,
+        scenario!("04a_new_pure_branch_matching_arm"),
+        json!({"amount": 50}),
+    )
+    .await;
+    let check = h.check(&run, &v2, BTreeMap::new()).await;
+    assert_eq!(check.verdict, Verdict::Pass, "{check:#?}");
+    h.apply(&run, &v2, &check, BTreeMap::new()).await;
+    h.wake(&run, &v2.digest).await;
+    let output = completed_output(&h, &run).await;
+    assert_eq!(
+        output,
+        json!({"fraud": false, "charge": "ch-50", "shipment": "trk-ch-50"})
+    );
+    assert_eq!(h.started(&run, "flag-fraud").await, 0);
+}
+
+/// 04b: a pure change flips a branch, leaving a step v1 ran behind. Warn,
+/// naming the record left behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn scenario_04b_pure_branch_flipped_orphaned_effect() {
+    let h = harness().await;
+    let (_, v2, run) = scenario_run(
+        &h,
+        scenario!("04b_pure_branch_flipped_orphaned_effect"),
+        json!({"total": 150, "customer": "c-1"}),
+    )
+    .await;
+    let check = h.check(&run, &v2, BTreeMap::new()).await;
+    assert_eq!(check.verdict, Verdict::Warn, "{check:#?}");
+    assert!(
+        check
+            .orphaned
+            .iter()
+            .any(|record| record.key == "add-vip-tag"),
+        "{check:#?}"
+    );
+    let applied = h.apply(&run, &v2, &check, BTreeMap::new()).await;
+    assert!(!applied.woken, "it parks where it parked");
+    h.wake(&run, &v2.digest).await;
+    let output = completed_output(&h, &run).await;
+    assert_eq!(output, json!({"vip": false, "shipment": "trk-c-1"}));
+}
+
+/// 05: a new step with side effects whose value nothing reads. Decision:
+/// run or skip; skipped, it never runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn scenario_05_new_side_effect_unused_result() {
+    let h = harness().await;
+    let (_, v2, run) = scenario_run(
+        &h,
+        scenario!("05_new_side_effect_unused_result"),
+        json!({"id": "o-5", "amount": 70}),
+    )
+    .await;
+    let check = h.check(&run, &v2, BTreeMap::new()).await;
+    assert_eq!(check.verdict, Verdict::Decision, "{check:#?}");
+    let needed = &check.decisions[0];
+    assert_eq!(needed.key, "notify-sales", "{needed:?}");
+    assert!(needed.choices.contains(&"run".to_owned()), "{needed:?}");
+    assert!(needed.choices.contains(&"skip".to_owned()), "{needed:?}");
+    let skip = BTreeMap::from([("notify-sales".to_owned(), UpgradeDecision::Skip)]);
+    let decided = h.check(&run, &v2, skip.clone()).await;
+    assert_eq!(decided.verdict, Verdict::Pass, "{decided:#?}");
+    h.apply(&run, &v2, &decided, skip).await;
+    h.wake(&run, &v2.digest).await;
+    let output = completed_output(&h, &run).await;
+    assert_eq!(output, json!({"charge": "ch-70", "shipment": "trk-ch-70"}));
+    assert_eq!(h.started(&run, "notify-sales").await, 0, "never run");
+}
+
+/// 06: a new step with side effects whose value is read after the wait.
+/// Decision without skip; run on wake, its value reaches the later steps.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn scenario_06_new_side_effect_used_result() {
+    let h = harness().await;
+    let (_, v2, run) = scenario_run(
+        &h,
+        scenario!("06_new_side_effect_used_result"),
+        json!({"id": "o-6", "amount": 80, "email": "buyer@example.test"}),
+    )
+    .await;
+    let check = h.check(&run, &v2, BTreeMap::new()).await;
+    assert_eq!(check.verdict, Verdict::Decision, "{check:#?}");
+    let needed = &check.decisions[0];
+    assert_eq!(needed.key, "create-ticket", "{needed:?}");
+    assert!(!needed.choices.contains(&"skip".to_owned()), "{needed:?}");
+    let run_it = BTreeMap::from([("create-ticket".to_owned(), UpgradeDecision::Run)]);
+    let decided = h.check(&run, &v2, run_it.clone()).await;
+    assert_eq!(decided.verdict, Verdict::Warn, "{decided:#?}");
+    assert!(h.apply(&run, &v2, &decided, run_it).await.woken);
+    h.launch(&run, &v2.digest, LaunchKind::Wake).await;
+    assert_eq!(h.status(&run).await.status, InstanceStatus::Suspended);
+    h.wake(&run, &v2.digest).await;
+    let output = completed_output(&h, &run).await;
+    assert_eq!(
+        output,
+        json!({
+            "charge": "ch-80",
+            "ticket": "tkt-ch-80",
+            "reminder": "msg:Ticket tkt-ch-80 for ch-80",
+        })
+    );
+}
+
+/// 07: a step renamed. Decision; mapped, it takes its old record and is not
+/// sent again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn scenario_07_step_renamed_map_record() {
+    let h = harness().await;
+    let (_, v2, run) = scenario_run(
+        &h,
+        scenario!("07_step_renamed_map_record"),
+        json!({"email": "buyer@example.test"}),
+    )
+    .await;
+    let check = h.check(&run, &v2, BTreeMap::new()).await;
+    assert_eq!(check.verdict, Verdict::Decision, "{check:#?}");
+    let needed = &check.decisions[0];
+    assert_eq!(needed.key, "welcome-email", "{needed:?}");
+    assert_eq!(needed.map_from, ["send-welcome"], "{needed:?}");
+    let map = BTreeMap::from([(
+        "welcome-email".to_owned(),
+        UpgradeDecision::Map {
+            from: "send-welcome".into(),
+        },
+    )]);
+    let decided = h.check(&run, &v2, map.clone()).await;
+    assert_eq!(decided.verdict, Verdict::Pass, "{decided:#?}");
+    h.apply(&run, &v2, &decided, map).await;
+    h.wake(&run, &v2.digest).await;
+    let output = completed_output(&h, &run).await;
+    assert_eq!(
+        output,
+        json!({"welcome": "msg:Welcome", "followup": "msg:Re: msg:Welcome"})
+    );
+    assert_eq!(h.started(&run, "welcome-email").await, 0, "not sent again");
+}
+
+/// 08: the same step id calls another capability, inside a try. Refused:
+/// the record is of another call, which no try catches.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn scenario_08_capability_changed_same_id() {
+    let h = harness().await;
+    let (v1, v2, run) = scenario_run(
+        &h,
+        scenario!("08_capability_changed_same_id"),
+        json!({"amount": 90}),
+    )
+    .await;
+    let check = h.check(&run, &v2, BTreeMap::new()).await;
+    assert_eq!(check.verdict, Verdict::Fail, "{check:#?}");
+    assert!(
+        format!("{:?}", check.reasons).contains("RECORD_PROVENANCE_MISMATCH"),
+        "{check:#?}"
+    );
+    assert_eq!(h.bound(&run).await, v1.id);
+}
+
+/// 09: a record in a legacy or corrupt format, read inside a try. Refused:
+/// it is not read as absent, nor caught.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn scenario_09_legacy_or_corrupt_record() {
+    let h = harness().await;
+    let (v1, v2, run) = scenario_run(
+        &h,
+        scenario!("09_legacy_or_corrupt_record"),
+        json!({"amount": 95}),
+    )
+    .await;
+    // The record of `charge-deposit` as a store before versioned records
+    // kept it: the bare value.
+    let rewritten = sqlx::query(
+        "UPDATE checkpoints SET state = $3 WHERE instance_id = $1 AND checkpoint_id = $2",
+    )
+    .bind(&run)
+    .bind("charge-deposit")
+    .bind(br#"{"chargeId":"ch-legacy"}"#.to_vec())
+    .execute(&h.pool)
+    .await
+    .unwrap()
+    .rows_affected();
+    assert_eq!(rewritten, 1);
+    let check = h.check(&run, &v2, BTreeMap::new()).await;
+    assert_eq!(check.verdict, Verdict::Fail, "{check:#?}");
+    assert!(
+        format!("{:?}", check.reasons).contains("RECORD_FORMAT_INCOMPATIBLE"),
+        "{check:#?}"
+    );
+    assert_eq!(h.bound(&run).await, v1.id);
+}
+
+/// 10: a new wait for a signal before the original pause. Warn: it parks on
+/// another wake; moved, it is woken at once and waits for the signal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn scenario_10_different_wake_point() {
+    let h = harness().await;
+    let (_, v2, run) = scenario_run(
+        &h,
+        scenario!("10_different_wake_point"),
+        json!({"amount": 99}),
+    )
+    .await;
+    let check = h.check(&run, &v2, BTreeMap::new()).await;
+    assert_eq!(check.verdict, Verdict::Warn, "{check:#?}");
+    let target = check.target.as_ref().unwrap();
+    assert!(
+        target.wakes.iter().any(|wake| wake.starts_with("signal:")),
+        "{check:#?}"
+    );
+    assert_ne!(target.wakes, check.baseline.as_ref().unwrap().wakes);
+    assert!(h.apply(&run, &v2, &check, BTreeMap::new()).await.woken);
+    h.launch(&run, &v2.digest, LaunchKind::Wake).await;
+    let parked = h.status(&run).await;
+    assert_eq!(parked.status, InstanceStatus::Suspended, "{parked:?}");
+    assert_eq!(
+        parked.termination_reason.as_deref(),
+        Some("waiting_signal"),
+        "{parked:?}"
+    );
+}
+
+/// 11: a step under way when the run parks (a call of an agent that
+/// suspends), with a new effect in an untaken branch before it. Pass; the
+/// step carries on and finishes under v2.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn scenario_11_in_progress_step() {
+    let h = harness().await;
+    let wake = chrono::Utc::now().timestamp_millis() + SCENARIO_PAUSE_MS as i64;
+    let (_, v2, run) = scenario_run(
+        &h,
+        scenario!("11_in_progress_step_and_required_input"),
+        json!({"total": 21, "wake": wake}),
+    )
+    .await;
+    let check = h.check(&run, &v2, BTreeMap::new()).await;
+    assert_eq!(check.verdict, Verdict::Pass, "{check:#?}");
+    assert!(
+        check
+            .baseline
+            .as_ref()
+            .unwrap()
+            .wakes
+            .contains(&"call:order".to_owned()),
+        "{check:#?}"
+    );
+    h.apply(&run, &v2, &check, BTreeMap::new()).await;
+    h.wake(&run, &v2.digest).await;
+    let output = completed_output(&h, &run).await;
+    assert_eq!(output, json!({"version": 2, "total": 42}));
+    assert_eq!(h.started(&run, "audit-mail").await, 0);
 }

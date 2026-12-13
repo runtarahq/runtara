@@ -1,0 +1,11 @@
+(ns upgrade.step-renamed
+  (:require [runtara.core :as wf]
+            [testkit :as tk]))
+
+(def config {:name "Step renamed v1"})
+
+(defn run [data]
+  (let [welcome (tk/return-input {:value {:messageId (str "msg:" "Welcome")}} {:id "send-welcome"})
+        _       (wf/delay PAUSE_MS {:id "wait-followup"})
+        follow  (tk/return-input {:value {:messageId (str "msg:" (str "Re: " (:messageId welcome)))}} {:id "send-followup"})]
+    {:welcome (:messageId welcome) :followup (:messageId follow)}))
