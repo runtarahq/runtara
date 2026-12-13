@@ -71,6 +71,14 @@ pub struct LaunchSlot {
     /// A compile run on a compiler elsewhere (M7.15): the components it may
     /// fetch and what it made. `None` for every other launch.
     compile: Option<CompileWork>,
+    /// True when this launch is an upgrade check's shadow replay. Stored
+    /// immutably on the slot so the shadow allowlist fails closed even if
+    /// `runtime` is dropped on cancellation before `finish` runs.
+    shadow: bool,
+    /// True when this launch was created with a live [`RuntimeHost`]. If its
+    /// `Weak` later expires, `launch_state` fences the launch rather than
+    /// treating it as active.
+    had_runtime: bool,
     /// Instance waits this launch registered whose last read was pending.
     /// A suspension it posts wakes on them too, as the old ABI's host
     /// attached them to the run's result.
@@ -209,7 +217,11 @@ impl ApiLaunches {
                 binding.launch_id
             ));
         }
-        let run_state_override = runtime.upgrade().and_then(|r| r.run_state_override());
+        let upgraded = runtime.upgrade();
+        let run_state_override = upgraded.as_ref().and_then(|r| r.run_state_override());
+        let shadow = upgraded.as_ref().is_some_and(|r| r.is_shadow());
+        let had_runtime = upgraded.is_some();
+        drop(upgraded);
         slots.insert(
             binding.launch_id.clone(),
             Arc::new(LaunchSlot {
@@ -225,6 +237,8 @@ impl ApiLaunches {
                 standalone: None,
                 run_state_override,
                 compile: None,
+                shadow,
+                had_runtime,
                 pending_waits: Mutex::default(),
                 lease_checked: Mutex::default(),
                 events: Mutex::new(crate::event_budget::EventBudget::new(
@@ -294,6 +308,8 @@ impl ApiLaunches {
                 standalone: Some(control),
                 run_state_override: None,
                 compile: None,
+                shadow: false,
+                had_runtime: false,
                 pending_waits: Mutex::default(),
                 lease_checked: Mutex::default(),
                 events: Mutex::new(crate::event_budget::EventBudget::new(
@@ -357,7 +373,11 @@ impl ApiLaunches {
         // A guest that is a workflow of one step asks what a run asks (its
         // checkpoints, whether it was told to stop): a call has a runtime of
         // its own for that, which keeps nothing.
-        slot.run_state_override = runtime.upgrade().and_then(|r| r.run_state_override());
+        let upgraded = runtime.upgrade();
+        slot.run_state_override = upgraded.as_ref().and_then(|r| r.run_state_override());
+        slot.shadow = upgraded.as_ref().is_some_and(|r| r.is_shadow());
+        slot.had_runtime = upgraded.is_some();
+        drop(upgraded);
         slot.runtime = runtime;
         Ok(())
     }
@@ -676,24 +696,27 @@ impl ApiLaunches {
                             "a compile launch is served only its run, input, outcome and artifacts",
                         ));
                     }
-                    if let Some(check) = slot
-                        .as_ref()
-                        .and_then(|slot| slot.runtime.upgrade())
-                        .filter(|runtime| runtime.is_shadow())
-                        && !crate::upgrade_check::served_to_a_check(
+                    if let Some(shadow_slot) = slot.as_ref().filter(|slot| slot.shadow) {
+                        let Some(check) = shadow_slot.runtime.upgrade() else {
+                            return runtara_workflow_api::server::error_response(&ApiError::new(
+                                ErrorCode::Denied,
+                                "the upgrade check has ended",
+                            ));
+                        };
+                        if !crate::upgrade_check::served_to_a_check(
                             request.method(),
                             request.uri().path(),
-                        )
-                    {
-                        check.shadow_violation(format!(
-                            "{} {}",
-                            request.method(),
-                            request.uri().path()
-                        ));
-                        return runtara_workflow_api::server::error_response(&ApiError::new(
-                            ErrorCode::Denied,
-                            "an upgrade check is served only the run's own calls",
-                        ));
+                        ) {
+                            check.shadow_violation(format!(
+                                "{} {}",
+                                request.method(),
+                                request.uri().path()
+                            ));
+                            return runtara_workflow_api::server::error_response(&ApiError::new(
+                                ErrorCode::Denied,
+                                "an upgrade check is served only the run's own calls",
+                            ));
+                        }
                     }
                     next.run(request).await
                 }
@@ -1348,6 +1371,9 @@ impl WorkflowApiBackend for Backend {
             return Ok(LaunchState::Fenced);
         };
         let runtime = slot.runtime.upgrade();
+        if slot.had_runtime && runtime.is_none() {
+            return Ok(LaunchState::Fenced);
+        }
         // Nor does one whose writes the store refused for another owner.
         if runtime.as_ref().is_some_and(|runtime| runtime.superseded()) {
             return Ok(LaunchState::Fenced);
@@ -1800,9 +1826,12 @@ impl WorkflowApiBackend for Backend {
             .runtime(binding)?
             .dry_run_instance_wait(&wait_id, Some(&request))
         {
-            return answer
-                .map_err(wait_error)
-                .and_then(|poll| wait_read(&wait_id, &poll));
+            return answer.map_err(wait_error).and_then(|poll| {
+                if let Some(slot) = self.0.slot(binding) {
+                    slot.track_wait(&wait_id, &poll);
+                }
+                wait_read(&wait_id, &poll)
+            });
         }
         let (host, authority) = self.wait_service(binding)?;
         match host.register(&authority, &wait_id, request).await {
@@ -1964,6 +1993,13 @@ impl WorkflowApiBackend for Backend {
         binding: &Binding,
         connection_id: &str,
     ) -> Result<Vec<u8>, ApiError> {
+        let slot = self.0.slot(binding).ok_or_else(not_serving)?;
+        if slot.shadow {
+            return Err(ApiError::new(
+                ErrorCode::Denied,
+                "an upgrade check is served only the run's own calls",
+            ));
+        }
         self.resolver(binding)?
             .describe(connection_id.to_string())
             .await
@@ -1977,7 +2013,13 @@ impl WorkflowApiBackend for Backend {
         operation: SqlOperation,
         request: Vec<u8>,
     ) -> Result<Vec<u8>, ApiError> {
-        self.0.slot(binding).ok_or_else(not_serving)?;
+        let slot = self.0.slot(binding).ok_or_else(not_serving)?;
+        if slot.shadow {
+            return Err(ApiError::new(
+                ErrorCode::Denied,
+                "an upgrade check is served only the run's own calls",
+            ));
+        }
         let database = database_for_run(self.0.database.get(), Some(&binding.tenant_id))
             .map_err(|e| ApiError::new(ErrorCode::Unavailable, e))?;
         let operation = match operation {
@@ -1997,7 +2039,13 @@ impl WorkflowApiBackend for Backend {
         meta: OutboundMeta,
         body: Option<Vec<u8>>,
     ) -> Result<Result<OutboundReply, (OutboundFailure, Vec<u8>)>, ApiError> {
-        self.0.slot(binding).ok_or_else(not_serving)?;
+        let slot = self.0.slot(binding).ok_or_else(not_serving)?;
+        if slot.shadow {
+            return Err(ApiError::new(
+                ErrorCode::Denied,
+                "an upgrade check is served only the run's own calls",
+            ));
+        }
         // A launch outside any run has no instance.
         let host = crate::outbound_http::for_run(
             self.0.outbound_http.get(),
@@ -2053,7 +2101,13 @@ impl WorkflowApiBackend for Backend {
         Result<runtara_workflow_api::server::StreamedReply, (OutboundFailure, Vec<u8>)>,
         ApiError,
     > {
-        self.0.slot(binding).ok_or_else(not_serving)?;
+        let slot = self.0.slot(binding).ok_or_else(not_serving)?;
+        if slot.shadow {
+            return Err(ApiError::new(
+                ErrorCode::Denied,
+                "an upgrade check is served only the run's own calls",
+            ));
+        }
         // A launch outside any run has no instance.
         let host = crate::outbound_http::for_run(
             self.0.outbound_http.get(),
@@ -2237,7 +2291,13 @@ impl WorkflowApiBackend for Backend {
         connection_id: &str,
         request: runtara_workflow_api::PresignRequest,
     ) -> Result<runtara_workflow_api::PresignResponse, ApiError> {
-        self.0.slot(binding).ok_or_else(not_serving)?;
+        let slot = self.0.slot(binding).ok_or_else(not_serving)?;
+        if slot.shadow {
+            return Err(ApiError::new(
+                ErrorCode::Denied,
+                "an upgrade check is served only the run's own calls",
+            ));
+        }
         let host = self.0.presign.get().cloned().ok_or_else(|| {
             ApiError::new(
                 ErrorCode::Unsupported,
@@ -3623,5 +3683,86 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::Invalid);
+    }
+
+    #[tokio::test]
+    async fn shadow_launch_denies_external_paths_and_fails_closed_after_host_drop() {
+        use crate::upgrade_check::{ShadowHost, ShadowSetup};
+        use tower::ServiceExt as _;
+
+        let launches = Arc::new(ApiLaunches::default());
+        let host = Arc::new(ShadowHost::new(ShadowSetup {
+            instance_id: "run-shadow".into(),
+            clock_ms: 5_000,
+            max_reads: 10,
+            ..ShadowSetup::default()
+        }));
+        let runtime: Arc<dyn RuntimeHost> = host.clone();
+        let b = Binding {
+            tenant_id: "tenant-a".into(),
+            instance_id: String::new(),
+            launch_id: "check-shadow-1".into(),
+            root_lease_epoch: 0,
+        };
+        launches
+            .begin_test(
+                b.clone(),
+                b"{}".to_vec(),
+                StandaloneControl::Denied,
+                Arc::downgrade(&runtime),
+            )
+            .unwrap();
+        let router = launches.router();
+        let call = |method: &str, uri: &str| {
+            let mut request = axum::http::Request::builder()
+                .method(method)
+                .uri(uri)
+                .body(axum::body::Body::empty())
+                .unwrap();
+            request.extensions_mut().insert(b.clone());
+            router.clone().oneshot(request)
+        };
+
+        // Allowed path succeeds while host is alive.
+        let ok = call("GET", "/v1/time").await.unwrap();
+        assert_eq!(ok.status(), axum::http::StatusCode::OK);
+
+        // External paths are denied and recorded as violations.
+        for (method, uri) in [
+            ("POST", "/v1/http"),
+            ("GET", "/v1/connections/c1"),
+            ("POST", "/v1/connections/c1/sql/query"),
+            ("GET", "/v1/artifacts/abc"),
+        ] {
+            let denied = call(method, uri).await.unwrap();
+            assert_eq!(
+                denied.status(),
+                axum::http::StatusCode::FORBIDDEN,
+                "{method} {uri}"
+            );
+        }
+        assert_eq!(host.report().violations.len(), 4);
+
+        // Dropping the ShadowHost (as on async cancellation) must fail closed
+        // even before `launches.finish` runs: middleware denies every path and
+        // `launch_state` fences the launch.
+        drop(runtime);
+        drop(host);
+        assert_eq!(
+            launches.backend().launch_state(&b).await.unwrap(),
+            LaunchState::Fenced
+        );
+        for (method, uri) in [
+            ("POST", "/v1/http"),
+            ("GET", "/v1/connections/c1"),
+            ("GET", "/v1/time"),
+        ] {
+            let denied = call(method, uri).await.unwrap();
+            assert_eq!(
+                denied.status(),
+                axum::http::StatusCode::FORBIDDEN,
+                "after drop: {method} {uri}"
+            );
+        }
     }
 }

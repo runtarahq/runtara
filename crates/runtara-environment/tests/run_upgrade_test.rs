@@ -125,6 +125,11 @@ impl Runner for Scripted {
     }
     async fn shadow_elsewhere(&self, run: ShadowRun) -> Option<Result<ShadowEnd, String>> {
         let script = self.scripts.get(run.artifact.as_str())?;
+        // An image with no script stands for one the runner never finishes
+        // replaying: it is lost, or runs past its time.
+        if script.is_empty() {
+            return Some(Err("the upgrade check ran past its time".into()));
+        }
         Some(Ok(play(run.host.as_ref(), script).await))
     }
     async fn try_launch_detached(
@@ -446,7 +451,16 @@ async fn a_new_side_effect_needs_a_decision_and_a_skip_moves_it() {
         ("notify", "mail/send")
     );
     assert_eq!(needed.choices, ["run", "skip", "map", "stay"]);
-    // A move is refused until the step is decided.
+    // A move is refused until the step is decided (even with the check's fingerprint).
+    let refused = fixture
+        .upgrades
+        .apply(fixture.apply(check.fingerprint.clone(), BTreeMap::new()))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(refused, runtara_environment::Error::InvalidRequest(_)),
+        "{refused}"
+    );
     let skip = BTreeMap::from([("notify".to_owned(), UpgradeDecision::Skip)]);
     let decided = fixture
         .upgrades
@@ -616,6 +630,59 @@ async fn a_wait_renamed_parks_elsewhere() {
     assert_eq!(check.verdict, Verdict::Warn, "{:?}", check.reasons);
     assert_eq!(check.baseline.unwrap().wakes, ["signal:approve_w"]);
     assert_eq!(check.target.unwrap().wakes, ["signal:review_w"]);
+    // Moving a run whose target parks elsewhere wakes it immediately so it
+    // re-parks on the target's waits instead of staying stranded.
+    let applied = fixture
+        .upgrades
+        .apply(fixture.apply(check.fingerprint, BTreeMap::new()))
+        .await
+        .unwrap();
+    assert!(applied.woken);
+}
+
+#[tokio::test]
+async fn an_acknowledged_pause_signal_does_not_block_upgrading_a_paused_run() {
+    let context = TestContext::new().await.expect("context");
+    let fixture = fixture(
+        &context,
+        base_script(),
+        base_script(),
+        json!([]),
+        &[("fetch", record("Agent:shop/get"))],
+    )
+    .await;
+    // Simulate a run paused via `handle_pause_instance`: suspended with no
+    // termination/wake reason and an acknowledged `'pause'` row in
+    // `pending_signals`.
+    sqlx::query(
+        "UPDATE instances SET termination_reason = NULL, wake_reason = NULL, sleep_until = NULL \
+         WHERE instance_id = $1",
+    )
+    .bind(&fixture.instance_id)
+    .execute(&fixture.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO pending_signals (instance_id, signal_type, payload, created_at, acknowledged_at) \
+         VALUES ($1, 'pause', ''::bytea, NOW(), NOW())",
+    )
+    .bind(&fixture.instance_id)
+    .execute(&fixture.pool)
+    .await
+    .unwrap();
+    let check = fixture
+        .upgrades
+        .check(fixture.check(BTreeMap::new()))
+        .await
+        .unwrap();
+    assert!(check.paused);
+    assert_eq!(check.verdict, Verdict::Pass, "{:?}", check.reasons);
+    let applied = fixture
+        .upgrades
+        .apply(fixture.apply(check.fingerprint, BTreeMap::new()))
+        .await
+        .unwrap();
+    assert!(!applied.woken);
 }
 
 #[tokio::test]
@@ -994,4 +1061,53 @@ async fn a_workflows_jobs_are_listed_latest_first() {
             .unwrap()
             .is_empty()
     );
+}
+
+/// A run the runner never finishes replaying for the target is tried a few
+/// times, then stays: the job goes on and ends.
+#[tokio::test]
+async fn a_run_that_always_fails_to_replay_stays_and_the_job_ends() {
+    use runtara_environment::run_upgrade_jobs::MAX_RUN_ATTEMPTS;
+    let context = TestContext::new().await.expect("context");
+    let fixture = fixture(
+        &context,
+        base_script(),
+        Vec::new(),
+        json!([]),
+        &[("fetch", record("Agent:shop/get"))],
+    )
+    .await;
+    let jobs = jobs(&fixture);
+    let job = jobs
+        .start(
+            &fixture.tenant_id,
+            &fixture.workflow,
+            2,
+            &fixture.v2,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let mut passes = 0;
+    loop {
+        passes += 1;
+        assert!(passes <= 10, "the job never ended");
+        // A failed attempt is an error of the pass; the job goes on later.
+        let _ = jobs.work(&fixture.tenant_id, &side_effects()).await;
+        let view = jobs.get(&fixture.tenant_id, job.id).await.unwrap().unwrap();
+        if view.job.state == "done" {
+            assert_eq!((view.job.moved, view.job.stayed), (0, 1), "{view:#?}");
+            assert!(
+                view.runs[0]
+                    .reasons
+                    .iter()
+                    .any(|reason| reason.contains("gave up")),
+                "{view:#?}"
+            );
+            break;
+        }
+    }
+    assert_eq!(passes, MAX_RUN_ATTEMPTS as usize);
+    assert_eq!(fixture.bound().await, fixture.v1);
 }

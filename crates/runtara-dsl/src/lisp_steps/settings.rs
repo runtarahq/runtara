@@ -6,8 +6,9 @@
 //! The language keeps a workflow's name, description, inputs, outputs and
 //! variables, and hands every other key over as it was written. These are
 //! Runtara's: whether a run is recorded, the shape of its state, how runs
-//! with the same label behave, and its time limits. A key that is neither
-//! the language's nor one of these is refused.
+//! with the same label behave, how parked runs behave on upgrade
+//! (`:on-upgrade`), and its time limits. A key that is neither the language's
+//! nor one of these is refused.
 
 use std::collections::{BTreeMap, HashSet};
 

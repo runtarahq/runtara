@@ -40,8 +40,9 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use runtara_artifact_store::{ArtifactStore, Digest};
+use runtara_component_host::instance_wait_host::InstanceWaitMode;
 use runtara_component_host::upgrade_check::{
-    SeededInput, ShadowReport, ShadowSetup, ShadowStop, StepPlan,
+    ExpectedWait, SeededInput, ShadowReport, ShadowSetup, ShadowStop, StepPlan,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -57,8 +58,16 @@ pub const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
 pub const CHECK_MEMORY_BYTES: u64 = 128 * 1024 * 1024;
 /// How many records a replay of a check may read.
 pub const CHECK_MAX_READS: u64 = 100_000;
-/// How many replays run at once, so checks never take the room of runs.
+/// How many replays run at once across the process, so checks never take the
+/// room of runs.
 pub const CHECK_CONCURRENCY: usize = 4;
+/// Most concurrent replays a single tenant may hold at once, so one tenant
+/// cannot starve every other tenant's upgrade checks and bulk jobs.
+pub const CHECK_PER_TENANT_CONCURRENCY: usize = 2;
+/// How long a check waits for a replay permit before returning `Busy`.
+pub const CHECK_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a verified check approval stays valid for `apply`.
+pub const CHECK_APPROVAL_TTL_SECS: i64 = 1_800;
 /// How long before its next wake a run may still be checked: the pinned
 /// clock stays this far before it, and a run due sooner is about to run.
 pub const WAKE_MARGIN_MS: i64 = 2_000;
@@ -333,8 +342,10 @@ impl CheckedImage {
 /// A wait for a signal of the run, as it stands.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 struct InputRow {
+    request_id: String,
     signal_id: String,
     state: String,
+    on_timeout: String,
     #[serde(skip)]
     payload: Option<Vec<u8>>,
     closure_reason: Option<String>,
@@ -346,6 +357,8 @@ struct InputRow {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 struct WaitRow {
     wait_id: String,
+    mode: String,
+    targets: Vec<String>,
     state: String,
     resolution: Option<String>,
     deadline: Option<DateTime<Utc>>,
@@ -370,6 +383,8 @@ pub struct RunSnapshot {
     custom_signals: Vec<String>,
     lifecycle_signals: i64,
     active_launches: i64,
+    input_wake_scheduled: bool,
+    wait_target_wake_pending: bool,
 }
 
 impl RunSnapshot {
@@ -397,22 +412,28 @@ impl RunSnapshot {
             .map(|at| at.timestamp_millis().to_string())
             .unwrap_or_default()
             .as_bytes());
+        put(&(self.checkpoints.len() as u64).to_le_bytes());
         for (key, state) in &self.checkpoints {
             put(key.as_bytes());
             put(&Sha256::digest(state));
         }
         put(Value::Object(self.state.clone()).to_string().as_bytes());
+        put(&(self.inputs.len() as u64).to_le_bytes());
         for input in &self.inputs {
             put(serde_json::to_string(input).unwrap_or_default().as_bytes());
         }
+        put(&(self.waits.len() as u64).to_le_bytes());
         for wait in &self.waits {
             put(serde_json::to_string(wait).unwrap_or_default().as_bytes());
         }
+        put(&(self.custom_signals.len() as u64).to_le_bytes());
         for signal in &self.custom_signals {
             put(signal.as_bytes());
         }
         put(&self.lifecycle_signals.to_le_bytes());
         put(&self.active_launches.to_le_bytes());
+        put(&[u8::from(self.input_wake_scheduled)]);
+        put(&[u8::from(self.wait_target_wake_pending)]);
         hash.finalize()
             .iter()
             .map(|byte| format!("{byte:02x}"))
@@ -433,7 +454,11 @@ impl RunSnapshot {
         if self.lifecycle_signals > 0 {
             return Some("the run has a pause, resume or cancel waiting for it".into());
         }
-        if !self.custom_signals.is_empty() || self.inputs.iter().any(|input| input.wake_pending) {
+        if self.input_wake_scheduled
+            || self.wait_target_wake_pending
+            || !self.custom_signals.is_empty()
+            || self.inputs.iter().any(|input| input.wake_pending)
+        {
             return Some("an answer is waiting for the run, which is about to wake".into());
         }
         if self.waits.iter().any(|wait| wait.state == "resolved") {
@@ -452,7 +477,7 @@ impl RunSnapshot {
         let inputs = self
             .inputs
             .iter()
-            .filter(|input| input.state == "open")
+            .filter(|input| input.state == "open" && input.on_timeout != "remind")
             .filter_map(|input| input.deadline);
         let waits = self
             .waits
@@ -464,6 +489,37 @@ impl RunSnapshot {
             .chain(inputs)
             .chain(waits)
             .min()
+    }
+
+    /// The run's pending waits for other runs, for replay target/mode checking.
+    fn pending_waits(&self) -> BTreeMap<String, ExpectedWait> {
+        self.waits
+            .iter()
+            .filter(|wait| wait.state == "pending")
+            .map(|wait| {
+                let mode = if wait.mode == "any" {
+                    InstanceWaitMode::Any
+                } else {
+                    InstanceWaitMode::All
+                };
+                (
+                    wait.wait_id.clone(),
+                    ExpectedWait {
+                        mode,
+                        instance_ids: wait.targets.clone(),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    /// The run's waits for other runs that are already closed.
+    fn closed_waits(&self) -> BTreeSet<String> {
+        self.waits
+            .iter()
+            .filter(|wait| wait.state == "closed")
+            .map(|wait| wait.wait_id.clone())
+            .collect()
     }
 
     /// The pinned clock of a replay: now, kept before the run's next wake.
@@ -508,15 +564,29 @@ struct Decided {
     plans: BTreeMap<String, StepPlan>,
 }
 
-/// The decision a step allows, by its kind and whether its value is read.
-fn choices_for(step: Option<&ModuleStep>) -> Vec<String> {
-    let mut choices = vec!["run".to_owned()];
+/// The decision a step allows, by its kind, whether its value is read, and
+/// whether the run is paused.
+fn choices_for(step: Option<&ModuleStep>, paused: bool) -> Vec<String> {
+    let mut choices = Vec::new();
+    if !paused {
+        choices.push("run".to_owned());
+    }
     if step.is_some_and(skippable) {
         choices.push("skip".into());
     }
     choices.push("map".into());
     choices.push("stay".into());
     choices
+}
+
+/// Canonical digest of a decisions map so a verified check binds the exact
+/// decisions `apply` receives.
+pub(crate) fn decisions_hash(decisions: &BTreeMap<String, UpgradeDecision>) -> String {
+    let bytes = serde_json::to_vec(decisions).unwrap_or_default();
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// Whether a step may be recorded as skipped: nothing reads its value, and
@@ -635,11 +705,25 @@ fn position(end: &ShadowEnd, report: &ShadowReport) -> Position {
         (Some(ShadowStop::NewStep { .. } | ShadowStop::RunOnWake { .. }), _) => {
             position.ended = "stopped".into();
         }
+        (Some(ShadowStop::InFlightMismatch { key, was, now }), _) => {
+            position.ended = "failed".into();
+            position.error = Some(json!({
+                "code": "UPGRADE_CHECK_IN_FLIGHT_MISMATCH",
+                "message": format!("in-flight step `{key}` changed capability from `{was}` to `{now}`"),
+            }));
+        }
         (Some(ShadowStop::TooManyReads { reads }), _) => {
             position.ended = "failed".into();
             position.error = Some(json!({
                 "code": "UPGRADE_CHECK_TOO_MANY_READS",
                 "message": format!("the replay read {reads} records"),
+            }));
+        }
+        (Some(ShadowStop::MemoryLimit { bytes }), _) => {
+            position.ended = "failed".into();
+            position.error = Some(json!({
+                "code": "UPGRADE_CHECK_MEMORY_LIMIT",
+                "message": format!("the replay wrote {bytes} ephemeral bytes"),
             }));
         }
         (None, ShadowEnd::Parked(wakes)) => {
@@ -659,13 +743,15 @@ fn position(end: &ShadowEnd, report: &ShadowReport) -> Position {
 }
 
 /// The verdict of a check from its two replays. `orphaned` are the run's
-/// records the baseline read and the target did not.
+/// records the baseline read and the target did not. Returns `(verdict,
+/// reasons, decisions, wakes_changed)`.
 fn judge(
     baseline: (&ShadowEnd, &ShadowReport),
     target: (&ShadowEnd, &ShadowReport),
     target_steps: &[ModuleStep],
     orphaned: &[OrphanedRecord],
-) -> (Verdict, Vec<String>, Vec<NeededDecision>) {
+    paused: bool,
+) -> (Verdict, Vec<String>, Vec<NeededDecision>, bool) {
     let mut reasons = Vec::new();
     let base = position(baseline.0, baseline.1);
     if !baseline.1.violations.is_empty() || !target.1.violations.is_empty() {
@@ -678,7 +764,7 @@ fn judge(
         reasons.push(format!(
             "a replay called what a check does not allow: {violations:?}"
         ));
-        return (Verdict::Fail, reasons, Vec::new());
+        return (Verdict::Fail, reasons, Vec::new(), false);
     }
     if !matches!(base.ended.as_str(), "parked" | "inFlight") {
         reasons.push(format!(
@@ -690,10 +776,17 @@ fn judge(
                 .map(|error| format!(": {error}"))
                 .unwrap_or_default()
         ));
-        return (Verdict::Fail, reasons, Vec::new());
+        return (Verdict::Fail, reasons, Vec::new(), false);
     }
     let moved = position(target.0, target.1);
     match &target.1.stop {
+        Some(ShadowStop::InFlightMismatch { key, was, now }) => {
+            reasons.push(format!(
+                "in-flight step `{key}` changed capability from `{was}` to `{now}`: \
+                 the run cannot move onto this version while that call is under way"
+            ));
+            return (Verdict::Fail, reasons, Vec::new(), false);
+        }
         Some(ShadowStop::NewStep {
             key,
             step_id,
@@ -701,9 +794,22 @@ fn judge(
             input,
         }) => {
             let step = target_steps.iter().find(|step| &step.step_id == step_id);
+            let target_ids: BTreeSet<&str> = target_steps
+                .iter()
+                .map(|step| step.step_id.as_str())
+                .collect();
             let map_from = orphaned
                 .iter()
                 .filter(|record| {
+                    // Do not suggest mapping from a downstream step that still
+                    // exists in the target workflow and was only unreached
+                    // because replay stopped early at this new step.
+                    if group_step(&record.key)
+                        .as_deref()
+                        .is_some_and(|id| target_ids.contains(id))
+                    {
+                        return false;
+                    }
                     let meta = step.map(|step| {
                         runtara_plug_durable::group_meta(&step.kind, step.effect.as_deref())
                     });
@@ -724,9 +830,10 @@ fn judge(
                     step_id: step_id.clone(),
                     capability: capability.clone(),
                     input: input.clone(),
-                    choices: choices_for(step),
+                    choices: choices_for(step, paused),
                     map_from,
                 }],
+                false,
             );
         }
         Some(ShadowStop::RunOnWake { key, .. }) => {
@@ -734,7 +841,7 @@ fn judge(
                 "`{key}` runs when the run wakes, which it does at once; what follows it \
                  is not checked"
             ));
-            return (Verdict::Warn, reasons, Vec::new());
+            return (Verdict::Warn, reasons, Vec::new(), false);
         }
         _ => {}
     }
@@ -742,7 +849,7 @@ fn judge(
         "parked" | "inFlight" => {}
         "completed" => {
             reasons.push("the target completes on replay instead of parking".into());
-            return (Verdict::Fail, reasons, Vec::new());
+            return (Verdict::Fail, reasons, Vec::new(), false);
         }
         _ => {
             reasons.push(format!(
@@ -753,14 +860,24 @@ fn judge(
                     .map(|error| format!(": {error}"))
                     .unwrap_or_default()
             ));
-            return (Verdict::Fail, reasons, Vec::new());
+            return (Verdict::Fail, reasons, Vec::new(), false);
         }
     }
     let mut verdict = Verdict::Pass;
-    if moved.wakes != base.wakes {
+    let wakes_changed = moved.wakes != base.wakes;
+    if wakes_changed {
+        if paused {
+            reasons.push(format!(
+                "the run is paused and the target parks elsewhere (on {:?}, where the run \
+                 parks on {:?}): resume it before moving so it can re-park on the new waits",
+                moved.wakes, base.wakes
+            ));
+            return (Verdict::Fail, reasons, Vec::new(), true);
+        }
         verdict = Verdict::Warn;
         reasons.push(format!(
-            "the target parks elsewhere: on {:?}, where the run parks on {:?}",
+            "the target parks elsewhere: on {:?}, where the run parks on {:?}; moving \
+             will wake the run so it re-parks on the target's waits",
             moved.wakes, base.wakes
         ));
     }
@@ -772,22 +889,44 @@ fn judge(
             orphaned.len()
         ));
     }
-    (verdict, reasons, Vec::new())
+    (verdict, reasons, Vec::new(), wakes_changed)
 }
 
 /// The run's records the baseline read and the target did not, with the
-/// effect each says it is of.
+/// effect each says it is of. When the target stopped early (e.g. at a
+/// `NewStep` or `RunOnWake`), downstream records whose step id still exists in
+/// `target_steps` are excluded because the target simply did not reach them
+/// yet.
 fn orphaned_records(
     baseline: &ShadowReport,
     target: &ShadowReport,
+    target_steps: &[ModuleStep],
     records: &BTreeMap<String, Vec<u8>>,
     moved: &BTreeMap<String, String>,
 ) -> Vec<OrphanedRecord> {
     let moved: BTreeSet<&String> = moved.values().collect();
+    let stopped_early = matches!(
+        target.stop,
+        Some(ShadowStop::NewStep { .. } | ShadowStop::RunOnWake { .. })
+    );
+    let target_ids: BTreeSet<&str> = if stopped_early {
+        target_steps
+            .iter()
+            .map(|step| step.step_id.as_str())
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
     baseline
         .read
         .iter()
         .filter(|key| !target.read.contains(*key) && !moved.contains(key))
+        .filter(|key| {
+            !stopped_early
+                || !group_step(key)
+                    .as_deref()
+                    .is_some_and(|id| target_ids.contains(id))
+        })
         .map(|key| OrphanedRecord {
             key: key.clone(),
             effect: records
@@ -809,6 +948,21 @@ pub struct RunUpgrades {
 fn replays() -> &'static tokio::sync::Semaphore {
     static REPLAYS: std::sync::OnceLock<tokio::sync::Semaphore> = std::sync::OnceLock::new();
     REPLAYS.get_or_init(|| tokio::sync::Semaphore::new(CHECK_CONCURRENCY))
+}
+
+fn tenant_replays(tenant_id: &str) -> Arc<tokio::sync::Semaphore> {
+    static TENANTS: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Semaphore>>>,
+    > = std::sync::OnceLock::new();
+    let map = TENANTS.get_or_init(Default::default);
+    let mut guard = map
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    Arc::clone(
+        guard
+            .entry(tenant_id.to_owned())
+            .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(CHECK_PER_TENANT_CONCURRENCY))),
+    )
 }
 
 /// What a check is asked.
@@ -893,7 +1047,7 @@ impl RunUpgrades {
                     i.sleep_until, i.input, ii.image_id \
              FROM instances i JOIN instance_images ii ON ii.instance_id = i.instance_id \
              WHERE i.instance_id = $1 AND i.tenant_id = $2{}",
-            if lock { " FOR UPDATE OF i" } else { "" }
+            if lock { " FOR UPDATE OF i, ii" } else { "" }
         );
         let row = sqlx::query(&sql)
             .bind(instance_id)
@@ -924,16 +1078,20 @@ impl RunUpgrades {
         .and_then(|text| serde_json::from_str::<Map<String, Value>>(&text).ok())
         .unwrap_or_default();
         let inputs = sqlx::query(
-            "SELECT signal_id, state, accepted_payload, closure_reason, deadline, wake_pending \
-             FROM instance_input_requests WHERE instance_id = $1 ORDER BY signal_id",
+            "SELECT request_id, signal_id, state, on_timeout, accepted_payload, closure_reason, \
+                    deadline, wake_pending \
+             FROM instance_input_requests WHERE instance_id = $1 \
+             ORDER BY signal_id, created_at, request_id",
         )
         .bind(instance_id)
         .fetch_all(&mut **tx)
         .await?
         .into_iter()
         .map(|row| InputRow {
+            request_id: row.get("request_id"),
             signal_id: row.get("signal_id"),
             state: row.get("state"),
+            on_timeout: row.get("on_timeout"),
             payload: row.get("accepted_payload"),
             closure_reason: row.get("closure_reason"),
             deadline: row.get("deadline"),
@@ -941,7 +1099,7 @@ impl RunUpgrades {
         })
         .collect();
         let waits = sqlx::query(
-            "SELECT wait_id, state, resolution, deadline FROM instance_waits \
+            "SELECT wait_id, mode, targets, state, resolution, deadline FROM instance_waits \
              WHERE waiter_instance_id = $1 ORDER BY wait_id",
         )
         .bind(instance_id)
@@ -950,6 +1108,8 @@ impl RunUpgrades {
         .into_iter()
         .map(|row| WaitRow {
             wait_id: row.get("wait_id"),
+            mode: row.get("mode"),
+            targets: row.get("targets"),
             state: row.get("state"),
             resolution: row.get("resolution"),
             deadline: row.get("deadline"),
@@ -962,11 +1122,27 @@ impl RunUpgrades {
         .bind(instance_id)
         .fetch_all(&mut **tx)
         .await?;
-        let lifecycle_signals: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM pending_signals WHERE instance_id = $1")
-                .bind(instance_id)
-                .fetch_one(&mut **tx)
-                .await?;
+        let lifecycle_signals: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pending_signals \
+             WHERE instance_id = $1 AND acknowledged_at IS NULL",
+        )
+        .bind(instance_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        let input_wake_scheduled: bool = sqlx::query_scalar(
+            "SELECT COALESCE(bool_or(wake_scheduled), FALSE) \
+             FROM instance_input_parks WHERE instance_id = $1",
+        )
+        .bind(instance_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        let wait_target_wake_pending: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM instance_wait_targets \
+             WHERE waiter_instance_id = $1 AND wake_pending)",
+        )
+        .bind(instance_id)
+        .fetch_one(&mut **tx)
+        .await?;
         let active: Vec<&str> = crate::launch_queue::LaunchState::OWNED
             .iter()
             .map(|state| state.as_str())
@@ -995,6 +1171,8 @@ impl RunUpgrades {
             custom_signals,
             lifecycle_signals,
             active_launches,
+            input_wake_scheduled,
+            wait_target_wake_pending,
         })
     }
 
@@ -1037,8 +1215,9 @@ impl RunUpgrades {
              JOIN instance_images ii ON ii.instance_id = i.instance_id \
              JOIN images im ON im.image_id = ii.image_id \
              WHERE i.tenant_id = $1 AND split_part(im.name, ':', 1) = $2 \
-               AND ii.image_id <> $3 AND i.status = 'suspended' AND i.instance_id > $4 \
-             ORDER BY i.instance_id LIMIT $5",
+               AND ii.image_id <> $3 AND i.status = 'suspended' \
+               AND i.instance_id COLLATE \"C\" > $4 \
+             ORDER BY i.instance_id COLLATE \"C\" LIMIT $5",
         )
         .bind(tenant_id)
         .bind(workflow_id)
@@ -1148,9 +1327,15 @@ impl RunUpgrades {
     ) -> Result<(ShadowEnd, ShadowReport)> {
         let artifact = Digest::parse(digest).map_err(|error| Error::Other(error.to_string()))?;
         let host = Arc::new(ShadowHost::new(setup));
-        let _permit = replays()
-            .acquire()
+        let tenant_sem = tenant_replays(tenant_id);
+        let _tenant_permit =
+            tokio::time::timeout(CHECK_ACQUIRE_TIMEOUT, tenant_sem.acquire_owned())
+                .await
+                .map_err(|_| Error::Busy("too many upgrade checks running for this tenant".into()))?
+                .map_err(|_| Error::Busy("the upgrade checks are shutting down".into()))?;
+        let _permit = tokio::time::timeout(CHECK_ACQUIRE_TIMEOUT, replays().acquire())
             .await
+            .map_err(|_| Error::Busy("upgrade check capacity is busy; try again shortly".into()))?
             .map_err(|_| Error::Busy("the upgrade checks are shutting down".into()))?;
         let end = self
             .runner
@@ -1232,6 +1417,8 @@ impl RunUpgrades {
             state: snapshot.state.clone(),
             inputs: snapshot.seeded_inputs(),
             settled_waits: BTreeMap::new(),
+            pending_waits: snapshot.pending_waits(),
+            closed_waits: snapshot.closed_waits(),
             side_effects: request.side_effects.clone(),
             in_flight: None,
             plans: BTreeMap::new(),
@@ -1245,9 +1432,11 @@ impl RunUpgrades {
                 base_setup.clone(),
             )
             .await?;
-        let in_flight: BTreeSet<String> = match &baseline.1.stop {
-            Some(ShadowStop::InFlight { key, .. }) => BTreeSet::from([key.clone()]),
-            _ => BTreeSet::new(),
+        let in_flight: BTreeMap<String, String> = match &baseline.1.stop {
+            Some(ShadowStop::InFlight { key, capability }) => {
+                BTreeMap::from([(key.clone(), capability.clone())])
+            }
+            _ => BTreeMap::new(),
         };
         let mut checkpoints = snapshot.checkpoints.clone();
         checkpoints.extend(decided.added.clone());
@@ -1266,14 +1455,47 @@ impl RunUpgrades {
                 target_setup,
             )
             .await?;
-        let orphaned =
-            orphaned_records(&baseline.1, &moved.1, &snapshot.checkpoints, &decided.moved);
-        let (verdict, reasons, decisions) = judge(
+        let orphaned = orphaned_records(
+            &baseline.1,
+            &moved.1,
+            &target_steps,
+            &snapshot.checkpoints,
+            &decided.moved,
+        );
+        let (verdict, reasons, decisions, wakes_changed) = judge(
             (&baseline.0, &baseline.1),
             (&moved.0, &moved.1),
             &target_steps,
             &orphaned,
+            paused,
         );
+        if verdict.allows_move() {
+            let verdict_str = match verdict {
+                Verdict::Pass => "pass",
+                Verdict::Warn => "warn",
+                _ => unreachable!(),
+            };
+            let d_hash = decisions_hash(&request.decisions);
+            sqlx::query(
+                "INSERT INTO instance_upgrade_checks \
+                     (tenant_id, instance_id, target_image_id, fingerprint, decisions_hash, \
+                      verdict, wakes_changed, created_at) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, clock_timestamp()) \
+                 ON CONFLICT (instance_id, target_image_id, fingerprint, decisions_hash) \
+                 DO UPDATE SET verdict = EXCLUDED.verdict, \
+                               wakes_changed = EXCLUDED.wakes_changed, \
+                               created_at = clock_timestamp()",
+            )
+            .bind(&snapshot.tenant_id)
+            .bind(&snapshot.instance_id)
+            .bind(&target.image_id)
+            .bind(&check.fingerprint)
+            .bind(&d_hash)
+            .bind(verdict_str)
+            .bind(wakes_changed)
+            .execute(&self.pool)
+            .await?;
+        }
         check.verdict = verdict;
         check.reasons = reasons;
         check.decisions = decisions;
@@ -1291,6 +1513,7 @@ impl RunUpgrades {
         let target_image = crate::image_registry::ImageRegistry::new(self.pool.clone())
             .get(&request.target_image_id)
             .await?
+            .filter(|image| image.tenant_id == request.tenant_id)
             .ok_or_else(|| Error::ImageNotFound(request.target_image_id.clone()))?;
         let shared = match crate::image_registry::inspect_current_workflow_image(
             &target_image,
@@ -1324,6 +1547,37 @@ impl RunUpgrades {
             .target(&mut tx, &snapshot, &request.target_image_id)
             .await?
             .map_err(Error::InvalidRequest)?;
+        // Require a recent passing check for this exact run state, target
+        // image, and decisions. This prevents applying after a Fail/Decision
+        // check, applying to a different version, or modifying decisions
+        // without re-checking.
+        let d_hash = decisions_hash(&request.decisions);
+        let wakes_changed: bool = sqlx::query_scalar(
+            "SELECT wakes_changed FROM instance_upgrade_checks \
+             WHERE tenant_id = $1 AND instance_id = $2 AND target_image_id = $3 \
+               AND fingerprint = $4 AND decisions_hash = $5 \
+               AND created_at >= clock_timestamp() - make_interval(secs => $6::double precision)",
+        )
+        .bind(&request.tenant_id)
+        .bind(&request.instance_id)
+        .bind(&target.image_id)
+        .bind(&request.fingerprint)
+        .bind(&d_hash)
+        .bind(CHECK_APPROVAL_TTL_SECS as f64)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| {
+            Error::InvalidRequest(
+                "no passing upgrade check matches this run, target version, and decisions: \
+                 run a check first"
+                    .into(),
+            )
+        })?;
+        if wakes_changed && snapshot.paused() {
+            return Err(Error::InvalidRequest(
+                "the run is paused and the target parks elsewhere: resume it before moving".into(),
+            ));
+        }
         let decided = decide(
             &request.decisions,
             &target.steps().unwrap_or_default(),
@@ -1412,7 +1666,13 @@ impl RunUpgrades {
         .bind(event.to_string().into_bytes())
         .execute(&mut *tx)
         .await?;
-        let woken = !decided.plans.is_empty();
+        // Consume verified check approvals for this run now that its state
+        // and image binding have moved.
+        sqlx::query("DELETE FROM instance_upgrade_checks WHERE instance_id = $1")
+            .bind(&request.instance_id)
+            .execute(&mut *tx)
+            .await?;
+        let woken = !decided.plans.is_empty() || wakes_changed;
         if woken {
             sqlx::query(
                 "UPDATE instances SET \
@@ -1539,14 +1799,23 @@ mod tests {
         use runtara_workflow_api::Wake;
         let report = ShadowReport::default();
         let at = parked(&[Wake::At(9_000)]);
-        let (verdict, reasons, _) = judge((&at, &report), (&at, &report), &[], &[]);
+        let (verdict, reasons, _, wakes_changed) =
+            judge((&at, &report), (&at, &report), &[], &[], false);
         assert_eq!(verdict, Verdict::Pass, "{reasons:?}");
+        assert!(!wakes_changed);
         let elsewhere = parked(&[Wake::At(8_000)]);
-        let (verdict, _, _) = judge((&at, &report), (&elsewhere, &report), &[], &[]);
+        let (verdict, _, _, wakes_changed) =
+            judge((&at, &report), (&elsewhere, &report), &[], &[], false);
         assert_eq!(verdict, Verdict::Warn);
+        assert!(wakes_changed);
+        // A paused run cannot wake to re-park on a different wake.
+        let (verdict, _, _, wakes_changed) =
+            judge((&at, &report), (&elsewhere, &report), &[], &[], true);
+        assert_eq!(verdict, Verdict::Fail);
+        assert!(wakes_changed);
         let done = ShadowEnd::Completed(b"{}".to_vec());
         assert_eq!(
-            judge((&at, &report), (&done, &report), &[], &[]).0,
+            judge((&at, &report), (&done, &report), &[], &[], false).0,
             Verdict::Fail
         );
         let mismatch = ShadowEnd::Failed {
@@ -1554,7 +1823,7 @@ mod tests {
             message: "found another".into(),
         };
         assert_eq!(
-            judge((&at, &report), (&mismatch, &report), &[], &[]).0,
+            judge((&at, &report), (&mismatch, &report), &[], &[], false).0,
             Verdict::Fail
         );
     }
@@ -1577,15 +1846,131 @@ mod tests {
             }),
             ..ShadowReport::default()
         };
-        let steps = [step("welcome-email", "Agent", Some("mail/send"), false)];
-        let orphaned = [OrphanedRecord {
-            key: "send-welcome".into(),
-            effect: Some("Agent:mail/send".into()),
-        }];
-        let (verdict, _, decisions) = judge((&at, &base), (&stopped, &target), &steps, &orphaned);
+        let steps = [
+            step("welcome-email", "Agent", Some("mail/send"), false),
+            step("still-present", "Agent", Some("mail/send"), false),
+        ];
+        let orphaned = [
+            OrphanedRecord {
+                key: "send-welcome".into(),
+                effect: Some("Agent:mail/send".into()),
+            },
+            OrphanedRecord {
+                key: "still-present".into(),
+                effect: Some("Agent:mail/send".into()),
+            },
+        ];
+        let (verdict, _, decisions, _) =
+            judge((&at, &base), (&stopped, &target), &steps, &orphaned, false);
         assert_eq!(verdict, Verdict::Decision);
         assert_eq!(decisions[0].choices, ["run", "skip", "map", "stay"]);
+        // Downstream step still present in target is NOT suggested as a map source.
         assert_eq!(decisions[0].map_from, ["send-welcome"]);
+        // Paused run omits `"run"` from choices.
+        let (verdict, _, decisions, _) =
+            judge((&at, &base), (&stopped, &target), &steps, &orphaned, true);
+        assert_eq!(verdict, Verdict::Decision);
+        assert_eq!(decisions[0].choices, ["skip", "map", "stay"]);
+    }
+
+    #[test]
+    fn in_flight_capability_mismatch_fails_the_check() {
+        let base_report = ShadowReport {
+            stop: Some(ShadowStop::InFlight {
+                key: "rest".into(),
+                capability: "nap/run".into(),
+            }),
+            ..ShadowReport::default()
+        };
+        let target_report = ShadowReport {
+            stop: Some(ShadowStop::InFlightMismatch {
+                key: "rest".into(),
+                was: "nap/run".into(),
+                now: "pay/charge".into(),
+            }),
+            ..ShadowReport::default()
+        };
+        let trapped = ShadowEnd::Failed {
+            code: "TRAPPED".into(),
+            message: "stopped".into(),
+        };
+        let (verdict, reasons, _, _) = judge(
+            (&trapped, &base_report),
+            (&trapped, &target_report),
+            &[],
+            &[],
+            false,
+        );
+        assert_eq!(verdict, Verdict::Fail);
+        assert!(reasons[0].contains("changed capability"));
+    }
+
+    #[test]
+    fn early_stop_does_not_mark_existing_downstream_steps_orphaned() {
+        let base = ShadowReport {
+            read: BTreeSet::from(["old-step".into(), "step3".into()]),
+            ..ShadowReport::default()
+        };
+        let target = ShadowReport {
+            stop: Some(ShadowStop::NewStep {
+                key: "step2".into(),
+                step_id: "step2".into(),
+                capability: "mail/send".into(),
+                input: json!({}),
+            }),
+            ..ShadowReport::default()
+        };
+        let steps = [
+            step("step2", "Agent", Some("mail/send"), false),
+            step("step3", "Agent", Some("mail/send"), false),
+        ];
+        let sent = runtara_plug_durable::encode_value("Agent:mail/send", b"{}");
+        let records = BTreeMap::from([("old-step".into(), sent.clone()), ("step3".into(), sent)]);
+        let orphaned = orphaned_records(&base, &target, &steps, &records, &BTreeMap::new());
+        assert_eq!(orphaned.len(), 1);
+        assert_eq!(orphaned[0].key, "old-step");
+    }
+
+    #[test]
+    fn remind_timeout_does_not_block_upgrades_past_deadline() {
+        let now = Utc::now();
+        let past = now - chrono::Duration::minutes(10);
+        let snapshot = RunSnapshot {
+            tenant_id: "t".into(),
+            instance_id: "r".into(),
+            status: "suspended".into(),
+            termination_reason: Some("waiting_signal".into()),
+            wake_reason: None,
+            sleep_until: None,
+            input: Vec::new(),
+            image: CheckedImage {
+                image_id: "im".into(),
+                tenant_id: "t".into(),
+                name: "wf:1".into(),
+                digest: None,
+                metadata: None,
+            },
+            checkpoints: BTreeMap::new(),
+            state: Map::new(),
+            inputs: vec![InputRow {
+                request_id: "req-1".into(),
+                signal_id: "approve_w".into(),
+                state: "open".into(),
+                on_timeout: "remind".into(),
+                payload: None,
+                closure_reason: None,
+                deadline: Some(past),
+                wake_pending: false,
+            }],
+            waits: Vec::new(),
+            custom_signals: Vec::new(),
+            lifecycle_signals: 0,
+            active_launches: 0,
+            input_wake_scheduled: false,
+            wait_target_wake_pending: false,
+        };
+        assert_eq!(snapshot.earliest_due(), None);
+        assert_eq!(snapshot.refusal(now), None);
     }
 
     #[test]
@@ -1596,7 +1981,7 @@ mod tests {
         };
         let report = ShadowReport::default();
         assert_eq!(
-            judge((&failed, &report), (&failed, &report), &[], &[]).0,
+            judge((&failed, &report), (&failed, &report), &[], &[], false).0,
             Verdict::Fail
         );
     }
@@ -1610,7 +1995,14 @@ mod tests {
             ..ShadowReport::default()
         };
         assert_eq!(
-            judge((&at, &ShadowReport::default()), (&at, &report), &[], &[]).0,
+            judge(
+                (&at, &ShadowReport::default()),
+                (&at, &report),
+                &[],
+                &[],
+                false
+            )
+            .0,
             Verdict::Fail
         );
     }

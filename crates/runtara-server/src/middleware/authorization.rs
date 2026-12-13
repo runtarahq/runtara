@@ -1756,6 +1756,15 @@ mod tests {
                 Method::POST,
                 "/api/runtime/operations/requests/submit-batch",
             ),
+            (
+                Method::POST,
+                "/api/runtime/workflows/instances/{instanceId}/upgrade",
+            ),
+            (Method::POST, "/api/runtime/workflows/{id}/upgrade-runs"),
+            (
+                Method::POST,
+                "/api/runtime/workflows/{id}/upgrade-runs/{jobId}/cancel",
+            ),
             // API-key routes are deliberately NOT in this list: they are personal credentials
             // gated by ownership in the handler (filter on `issuing_user_id`), not by role.
         ];

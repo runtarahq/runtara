@@ -38,6 +38,26 @@ pub const WAKE_PACE: Duration = Duration::from_millis(250);
 const MAX_DECISIONS: usize = 16;
 /// How many runs a job's view lists.
 const LISTED_RUNS: i64 = 200;
+/// How long a worker's lease on a bulk upgrade job lasts before another
+/// worker may reclaim it after a crash.
+const JOB_LEASE_SECS: f64 = 120.0;
+
+/// How often a run that fails for a reason that may pass is tried before
+/// the job records it as staying and goes on.
+pub const MAX_RUN_ATTEMPTS: i32 = 3;
+
+fn is_transient_upgrade_error(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::Database(_)
+            | Error::Io(_)
+            | Error::Runner(_)
+            | Error::Core(_)
+            | Error::Busy(_)
+            | Error::Timeout(_)
+            | Error::Other(_)
+    )
+}
 
 /// A bulk upgrade.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,8 +191,15 @@ impl RunUpgrades {
                     decisions: decisions.clone(),
                 })
                 .await?;
-            if check.verdict != Verdict::Decision || decisions.len() >= MAX_DECISIONS {
+            if check.verdict != Verdict::Decision {
                 break check;
+            }
+            if decisions.len() >= MAX_DECISIONS {
+                let mut capped = check;
+                capped.reasons.push(format!(
+                    "stopped after {MAX_DECISIONS} automatic step decisions"
+                ));
+                break capped;
             }
             let Some(needed) = check.decisions.first() else {
                 break check;
@@ -316,9 +343,11 @@ impl RunUpgradeJobs {
         };
         let runs = sqlx::query(
             "SELECT instance_id, verdict, moved, reasons::text AS reasons FROM upgrade_job_runs \
-             WHERE job_id = $1 ORDER BY created_at DESC, instance_id LIMIT $2",
+             WHERE job_id = $1 AND tenant_id = $2 \
+             ORDER BY created_at DESC, instance_id LIMIT $3",
         )
         .bind(id)
+        .bind(tenant_id)
         .bind(LISTED_RUNS)
         .fetch_all(&self.pool)
         .await?
@@ -363,7 +392,7 @@ impl RunUpgradeJobs {
     pub async fn cancel(&self, tenant_id: &str, id: Uuid) -> Result<bool> {
         Ok(sqlx::query(
             "UPDATE upgrade_jobs SET state = 'cancelled', finished_at = clock_timestamp(), \
-                 updated_at = clock_timestamp() \
+                 lease_owner = NULL, leased_until = NULL, updated_at = clock_timestamp() \
              WHERE id = $1 AND tenant_id = $2 AND state IN ('pending', 'running')",
         )
         .bind(id)
@@ -374,47 +403,121 @@ impl RunUpgradeJobs {
             == 1)
     }
 
+    async fn release_lease(&self, tenant_id: &str, job_id: Uuid, lease_owner: &str) {
+        let _ = sqlx::query(
+            "UPDATE upgrade_jobs SET lease_owner = NULL, leased_until = NULL, \
+                 updated_at = clock_timestamp() \
+             WHERE id = $1 AND tenant_id = $2 AND lease_owner = $3",
+        )
+        .bind(job_id)
+        .bind(tenant_id)
+        .bind(lease_owner)
+        .execute(&self.pool)
+        .await;
+    }
+
     /// Work one batch of `tenant_id`'s oldest active job: `false` when it
-    /// has none. Each run is checked and moved on its own; a run that fails
-    /// to be is recorded as staying. A job with no runs left is done.
+    /// has none. Each run is checked and moved on its own outside the job row
+    /// lock so cancellations and shutdown are responsive and DB connections
+    /// are never held across external replays. Transient infrastructure errors
+    /// release the lease without advancing the cursor.
     pub async fn work(
         &self,
         tenant_id: &str,
         side_effects: &BTreeMap<String, bool>,
     ) -> Result<bool> {
-        let mut tx = self.pool.begin().await?;
-        let Some(row) = sqlx::query(&format!(
-            "SELECT {JOB_COLUMNS}, cursor FROM upgrade_jobs \
-             WHERE tenant_id = $1 AND state IN ('pending', 'running') \
-             ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED"
-        ))
-        .bind(tenant_id)
-        .fetch_optional(&mut *tx)
-        .await?
-        else {
-            return Ok(false);
+        self.work_until(tenant_id, side_effects, || false).await
+    }
+
+    /// Like [`Self::work`], stopping early between runs when `stop()` returns
+    /// `true` (e.g. graceful shutdown).
+    pub async fn work_until(
+        &self,
+        tenant_id: &str,
+        side_effects: &BTreeMap<String, bool>,
+        stop: impl Fn() -> bool,
+    ) -> Result<bool> {
+        // Phase 1: Claim an active job with a short-lived lease and select the
+        // next batch of runs, then commit immediately so no row lock or DB
+        // connection is held across external shadow replays.
+        let lease_owner = Uuid::new_v4().to_string();
+        let (job, runs, mut next_wake_at) = {
+            let mut tx = self.pool.begin().await?;
+            let Some(row) = sqlx::query(&format!(
+                "SELECT {JOB_COLUMNS}, cursor, next_wake_at FROM upgrade_jobs \
+                 WHERE tenant_id = $1 AND state IN ('pending', 'running') \
+                   AND (leased_until IS NULL OR leased_until < clock_timestamp()) \
+                 ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED"
+            ))
+            .bind(tenant_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            else {
+                return Ok(false);
+            };
+            let job = job_of(&row);
+            let cursor: Option<String> = row.get("cursor");
+            let next_wake_at: Option<DateTime<Utc>> = row.get("next_wake_at");
+            sqlx::query(
+                "UPDATE upgrade_jobs SET \
+                     state = 'running', \
+                     lease_owner = $2, \
+                     leased_until = clock_timestamp() + make_interval(secs => $3::double precision), \
+                     updated_at = clock_timestamp() \
+                 WHERE id = $1 AND tenant_id = $4",
+            )
+            .bind(job.id)
+            .bind(&lease_owner)
+            .bind(JOB_LEASE_SECS)
+            .bind(tenant_id)
+            .execute(&mut *tx)
+            .await?;
+            let runs: Vec<String> = sqlx::query_scalar(
+                "SELECT i.instance_id FROM instances i \
+                 JOIN instance_images ii ON ii.instance_id = i.instance_id \
+                 JOIN images im ON im.image_id = ii.image_id \
+                 WHERE i.tenant_id = $1 AND split_part(im.name, ':', 1) = $2 \
+                   AND ii.image_id <> $3 AND i.status = 'suspended' \
+                   AND i.instance_id COLLATE \"C\" > $4 \
+                 ORDER BY i.instance_id COLLATE \"C\" LIMIT $5",
+            )
+            .bind(tenant_id)
+            .bind(&job.workflow_id)
+            .bind(&job.to_image_id)
+            .bind(cursor.as_deref().unwrap_or(""))
+            .bind(BATCH)
+            .fetch_all(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            (job, runs, next_wake_at)
         };
-        let job = job_of(&row);
-        let cursor: Option<String> = row.get("cursor");
-        let runs: Vec<String> = sqlx::query_scalar(
-            "SELECT i.instance_id FROM instances i \
-             JOIN instance_images ii ON ii.instance_id = i.instance_id \
-             JOIN images im ON im.image_id = ii.image_id \
-             WHERE i.tenant_id = $1 AND split_part(im.name, ':', 1) = $2 \
-               AND ii.image_id <> $3 AND i.status = 'suspended' \
-               AND i.instance_id > $4 \
-             ORDER BY i.instance_id LIMIT $5",
-        )
-        .bind(tenant_id)
-        .bind(&job.workflow_id)
-        .bind(&job.to_image_id)
-        .bind(cursor.as_deref().unwrap_or(""))
-        .bind(BATCH)
-        .fetch_all(&mut *tx)
-        .await?;
-        let mut woken = job.woken;
-        let mut counts = (0, 0, 0, 0);
+
+        // Phase 2: Process each run outside any job transaction, checking for
+        // cancellation / shutdown and persisting progress after every run.
         for instance_id in &runs {
+            if stop() {
+                self.release_lease(tenant_id, job.id, &lease_owner).await;
+                return Ok(false);
+            }
+            let still_running = sqlx::query(
+                "UPDATE upgrade_jobs SET \
+                     leased_until = clock_timestamp() + make_interval(secs => $4::double precision), \
+                     updated_at = clock_timestamp() \
+                 WHERE id = $1 AND tenant_id = $2 AND state = 'running' AND lease_owner = $3",
+            )
+            .bind(job.id)
+            .bind(tenant_id)
+            .bind(&lease_owner)
+            .bind(JOB_LEASE_SECS)
+            .execute(&self.pool)
+            .await?
+            .rows_affected();
+            if still_running != 1 {
+                return Ok(true);
+            }
+            let now = Utc::now();
+            let wake_at = next_wake_at.filter(|at| *at > now).unwrap_or(now);
+            let wake_delay = (wake_at - now).to_std().unwrap_or(Duration::ZERO);
             let upgraded = self
                 .upgrades
                 .upgrade_one(
@@ -424,23 +527,41 @@ impl RunUpgradeJobs {
                         target_image_id: &job.to_image_id,
                         on_upgrade: job.on_upgrade,
                         asked_by: job.asked_by.clone(),
-                        wake_delay: WAKE_PACE * u32::try_from(woken).unwrap_or(0),
+                        wake_delay,
                     },
                     side_effects,
                 )
                 .await;
             let (verdict, moved, reasons, was_woken) = match upgraded {
                 Ok(run) => (run.check.verdict, run.moved, run.check.reasons, run.woken),
+                Err(error) if is_transient_upgrade_error(&error) => {
+                    // Tried again on a later pass, a few times: a run that
+                    // always fails so (a target that never parks runs past
+                    // its time) stays, and the job goes on.
+                    let attempts = self
+                        .record_attempt(job.id, tenant_id, instance_id, &error)
+                        .await?;
+                    if attempts < MAX_RUN_ATTEMPTS {
+                        self.release_lease(tenant_id, job.id, &lease_owner).await;
+                        return Err(error);
+                    }
+                    (
+                        Verdict::Fail,
+                        false,
+                        vec![
+                            error.to_string(),
+                            format!("gave up after {attempts} attempts"),
+                        ],
+                        false,
+                    )
+                }
                 Err(error) => (Verdict::Fail, false, vec![error.to_string()], false),
             };
-            woken += i32::from(was_woken);
-            counts.0 += 1;
-            if moved {
-                counts.1 += 1;
-            } else {
-                counts.2 += 1;
+            if was_woken {
+                let pace = chrono::Duration::from_std(WAKE_PACE).unwrap_or_default();
+                next_wake_at = Some(wake_at + pace);
             }
-            counts.3 += i32::from(was_woken);
+            let mut tx = self.pool.begin().await?;
             sqlx::query(
                 "INSERT INTO upgrade_job_runs (job_id, tenant_id, instance_id, verdict, moved, \
                      reasons) \
@@ -461,28 +582,79 @@ impl RunUpgradeJobs {
             .bind(serde_json::to_string(&reasons)?)
             .execute(&mut *tx)
             .await?;
+            sqlx::query(
+                "UPDATE upgrade_jobs SET \
+                     cursor = $4, \
+                     checked = checked + 1, \
+                     moved = moved + $5, \
+                     stayed = stayed + $6, \
+                     woken = woken + $7, \
+                     next_wake_at = $8, \
+                     updated_at = clock_timestamp() \
+                 WHERE id = $1 AND tenant_id = $2 \
+                   AND (lease_owner = $3 OR state = 'cancelled')",
+            )
+            .bind(job.id)
+            .bind(tenant_id)
+            .bind(&lease_owner)
+            .bind(instance_id)
+            .bind(i32::from(moved))
+            .bind(i32::from(!moved))
+            .bind(i32::from(was_woken))
+            .bind(next_wake_at)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
         }
+
+        // Phase 3: Finish the job if this was the last page, or release the
+        // lease for the next pass.
         let done = runs.len() < BATCH as usize;
-        sqlx::query(
-            "UPDATE upgrade_jobs SET \
-                 state = CASE WHEN $2 THEN 'done' ELSE 'running' END, \
-                 cursor = COALESCE($3, cursor), \
-                 checked = checked + $4, moved = moved + $5, stayed = stayed + $6, \
-                 woken = woken + $7, updated_at = clock_timestamp(), \
-                 finished_at = CASE WHEN $2 THEN clock_timestamp() END \
-             WHERE id = $1",
-        )
-        .bind(job.id)
-        .bind(done)
-        .bind(runs.last())
-        .bind(counts.0)
-        .bind(counts.1)
-        .bind(counts.2)
-        .bind(counts.3)
-        .execute(&mut *tx)
-        .await?;
-        tx.commit().await?;
+        if done {
+            sqlx::query(
+                "UPDATE upgrade_jobs SET \
+                     state = CASE WHEN state = 'running' THEN 'done' ELSE state END, \
+                     finished_at = CASE WHEN state = 'running' THEN clock_timestamp() ELSE finished_at END, \
+                     lease_owner = NULL, leased_until = NULL, \
+                     updated_at = clock_timestamp() \
+                 WHERE id = $1 AND tenant_id = $2 \
+                   AND (lease_owner = $3 OR state = 'cancelled')",
+            )
+            .bind(job.id)
+            .bind(tenant_id)
+            .bind(&lease_owner)
+            .execute(&self.pool)
+            .await?;
+        } else {
+            self.release_lease(tenant_id, job.id, &lease_owner).await;
+        }
         Ok(true)
+    }
+
+    /// Note a failed attempt at a run that may pass, and say how many there
+    /// have been.
+    async fn record_attempt(
+        &self,
+        job_id: Uuid,
+        tenant_id: &str,
+        instance_id: &str,
+        error: &Error,
+    ) -> Result<i32> {
+        let reasons = serde_json::to_string(&[error.to_string(), "it is tried again".to_owned()])?;
+        Ok(sqlx::query_scalar(
+            "INSERT INTO upgrade_job_runs (job_id, tenant_id, instance_id, verdict, moved, \
+                 reasons, attempts) \
+             VALUES ($1, $2, $3, 'fail', FALSE, $4::text::jsonb, 1) \
+             ON CONFLICT (job_id, instance_id) DO UPDATE SET \
+                 attempts = upgrade_job_runs.attempts + 1, reasons = EXCLUDED.reasons \
+             RETURNING attempts",
+        )
+        .bind(job_id)
+        .bind(tenant_id)
+        .bind(instance_id)
+        .bind(reasons)
+        .fetch_one(&self.pool)
+        .await?)
     }
 }
 

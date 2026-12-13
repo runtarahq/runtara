@@ -225,12 +225,12 @@ pub mod operations;
 /// Removing a workflow's records: a label's next generation.
 pub mod record_removal;
 
-// Moving a parked run onto another version of its workflow.
 /// Queries over one workflow's runs: filters, groups and aggregates by
 /// run columns and paths into state.
 pub mod run_query;
+/// Moving a parked run onto another version of its workflow.
 pub mod run_upgrade;
-// Moving a workflow's parked runs in the background.
+/// Moving a workflow's parked runs in the background.
 pub mod run_upgrade_jobs;
 /// Filters over a run's published state.
 pub mod state_filter;

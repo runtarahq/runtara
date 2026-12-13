@@ -54,6 +54,14 @@ pub enum SeededInput {
     Closed { reason: String },
 }
 
+/// A pending wait for other runs, as it stood when the check began.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExpectedWait {
+    pub mode: crate::instance_wait_host::InstanceWaitMode,
+    pub instance_ids: Vec<String>,
+}
+
 /// What a check does with a step that has no record and is not the call the
 /// run was making when it parked.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,19 +94,27 @@ pub struct ShadowSetup {
     /// The run's waits for signals, by signal id.
     #[serde(default)]
     pub inputs: BTreeMap<String, SeededInput>,
-    /// The run's waits for other runs that have settled, by wait id. Any
-    /// other is pending.
+    /// The run's waits for other runs that have settled (or closed), by wait
+    /// id.
     #[serde(default)]
     pub settled_waits: BTreeMap<String, InstanceWaitPoll>,
-    /// Whether each capability (`agent/capability`) has side effects. One
-    /// missing is taken to have them.
+    /// The run's pending waits for other runs, by wait id: targets and mode
+    /// must match on replay just as the live wait host enforces.
+    #[serde(default)]
+    pub pending_waits: BTreeMap<String, ExpectedWait>,
+    /// The run's waits for other runs that have already been closed/released.
+    #[serde(default)]
+    pub closed_waits: BTreeSet<String>,
+    /// Whether each capability (`agent/capability`) has side effects or
+    /// reaches outside the replay. One missing is taken to do so.
     #[serde(default)]
     pub side_effects: BTreeMap<String, bool>,
-    /// The record keys of the calls the run was making when it parked, as
-    /// the replay of its own version found them. `None` for that replay:
-    /// every call it reaches with no record is one.
+    /// The record keys of the calls the run was making when it parked, mapped
+    /// to their canonical capability (`agent/capability`), as the replay of
+    /// its own version found them. `None` for that replay: every call it
+    /// reaches with no record is one.
     #[serde(default)]
-    pub in_flight: Option<BTreeSet<String>>,
+    pub in_flight: Option<BTreeMap<String, String>>,
     /// Steps a decision says to run on wake, by record key.
     #[serde(default)]
     pub plans: BTreeMap<String, StepPlan>,
@@ -113,6 +129,13 @@ pub enum ShadowStop {
     /// The call the run was making when it parked: a call under way, a
     /// child run. The replay reached where the run is.
     InFlight { key: String, capability: String },
+    /// The target reached the same key as an in-flight call, but with a
+    /// different capability.
+    InFlightMismatch {
+        key: String,
+        was: String,
+        now: String,
+    },
     /// A step with side effects that has no record and that the run was not
     /// making: one the target version adds, or one renamed.
     NewStep {
@@ -125,6 +148,8 @@ pub enum ShadowStop {
     RunOnWake { key: String, capability: String },
     /// The replay read more records than it may.
     TooManyReads { reads: u64 },
+    /// The replay wrote more ephemeral checkpoint bytes than a check allows.
+    MemoryLimit { bytes: usize },
 }
 
 /// One agent call the replay reached with no record.
@@ -162,10 +187,21 @@ pub struct ShadowReport {
     pub steps: Vec<String>,
 }
 
+/// Maximum total bytes a shadow replay may write to its ephemeral checkpoint
+/// layer before the check stops it.
+pub const MAX_WRITTEN_BYTES: usize = 32 * 1024 * 1024;
+/// Maximum violations kept in a [`ShadowReport`].
+const MAX_VIOLATIONS: usize = 64;
+/// Maximum byte length of a single recorded violation string.
+const MAX_VIOLATION_BYTES: usize = 256;
+/// Maximum entries kept in unbounded shadow tracking maps/sets/logs.
+const MAX_TRACKED_ENTRIES: usize = 10_000;
+
 #[derive(Default)]
 struct Shadow {
     clock_ms: u64,
     reads: u64,
+    written_bytes: usize,
     /// The group record key last looked up and missed, by step id.
     missed: BTreeMap<String, String>,
     written: BTreeMap<String, Vec<u8>>,
@@ -178,14 +214,6 @@ pub struct ShadowHost {
     setup: ShadowSetup,
     run_state: Arc<EphemeralRunStateHost>,
     shadow: Mutex<Shadow>,
-}
-
-/// The codes a check's replay ends with of itself.
-pub mod codes {
-    /// The replay reached a call it does not make (see [`super::ShadowStop`]).
-    pub const STOPPED: &str = "UPGRADE_CHECK_STOPPED";
-    /// The replay tried what a check does not allow.
-    pub const DENIED: &str = "UPGRADE_CHECK_DENIED";
 }
 
 /// The group record key a lookup of `key` would be, with the id of its
@@ -230,8 +258,39 @@ impl ShadowHost {
     }
 
     /// Record what the launch tried that a check does not allow.
-    pub fn violation(&self, what: String) {
-        self.lock().report.violations.push(what);
+    pub fn violation(&self, mut what: String) {
+        let mut shadow = self.lock();
+        if shadow.report.violations.len() >= MAX_VIOLATIONS {
+            return;
+        }
+        if what.len() > MAX_VIOLATION_BYTES {
+            let mut end = MAX_VIOLATION_BYTES;
+            while !what.is_char_boundary(end) {
+                end -= 1;
+            }
+            what.truncate(end);
+        }
+        shadow.report.violations.push(what);
+    }
+
+    fn write_ephemeral(shadow: &mut Shadow, key: String, state: Vec<u8>) -> Result<(), String> {
+        let prev = shadow.written.get(&key).map_or(0, Vec::len);
+        let next_bytes = shadow
+            .written_bytes
+            .saturating_sub(prev)
+            .saturating_add(state.len());
+        if next_bytes > MAX_WRITTEN_BYTES {
+            return Err(Self::stop(
+                shadow,
+                ShadowStop::MemoryLimit { bytes: next_bytes },
+            ));
+        }
+        if let Some(step_id) = group_record(&key) {
+            shadow.missed.remove(&step_id);
+        }
+        shadow.written_bytes = next_bytes;
+        shadow.written.insert(key, state);
+        Ok(())
     }
 
     fn stop(shadow: &mut Shadow, stop: ShadowStop) -> String {
@@ -259,7 +318,9 @@ impl ShadowHost {
             shadow.report.read.insert(key.to_owned());
             return Ok(Some(found.clone()));
         }
-        if let Some(step_id) = group_record(key) {
+        if let Some(step_id) = group_record(key)
+            && shadow.missed.len() < MAX_TRACKED_ENTRIES
+        {
             shadow.missed.insert(step_id, key.to_owned());
         }
         Ok(None)
@@ -267,10 +328,8 @@ impl ShadowHost {
 
     /// The record key of the step a call names: the group key its lookup
     /// missed, or one made from its scope.
-    fn key_of(shadow: &Shadow, request: &AnswerRequest) -> (String, String) {
-        let Some(step) = &request.step else {
-            return (String::new(), String::new());
-        };
+    fn key_of(shadow: &Shadow, request: &AnswerRequest) -> Option<(String, String)> {
+        let step = request.step.as_ref()?;
         let key = shadow
             .missed
             .get(&step.step_id)
@@ -279,7 +338,7 @@ impl ShadowHost {
                 Some(scope) if !scope.is_empty() => format!("{scope}.{}", step.step_id),
                 _ => step.step_id.clone(),
             });
-        (key, step.step_id.clone())
+        Some((key, step.step_id.clone()))
     }
 
     fn answer(&self, request: AnswerRequest) -> Result<Answer, String> {
@@ -292,7 +351,15 @@ impl ShadowHost {
             runtara_dsl::agent_meta::canonical_agent_id(&request.agent_id),
             request.capability_id
         );
-        let (key, step_id) = Self::key_of(&shadow, &request);
+        let Some((key, step_id)) = Self::key_of(&shadow, &request) else {
+            if shadow.report.violations.len() < MAX_VIOLATIONS {
+                shadow
+                    .report
+                    .violations
+                    .push(format!("call without step metadata: {known}"));
+            }
+            return Err(format!("call without step metadata: {known}"));
+        };
         let side_effects = self
             .setup
             .side_effects
@@ -307,24 +374,39 @@ impl ShadowHost {
             answered: "real".into(),
         };
         if !side_effects {
-            shadow.report.calls.push(call);
+            if shadow.report.calls.len() < MAX_TRACKED_ENTRIES {
+                shadow.report.calls.push(call);
+            }
             return Ok(Answer::Real(true));
         }
         call.answered = "stopped".into();
-        shadow.report.calls.push(call);
+        if shadow.report.calls.len() < MAX_TRACKED_ENTRIES {
+            shadow.report.calls.push(call);
+        }
         let stop = if self.setup.plans.contains_key(&key) {
             ShadowStop::RunOnWake { key, capability }
         } else {
             match &self.setup.in_flight {
-                None => ShadowStop::InFlight { key, capability },
-                Some(in_flight) if in_flight.contains(&key) => {
-                    ShadowStop::InFlight { key, capability }
-                }
-                Some(_) => ShadowStop::NewStep {
+                None => ShadowStop::InFlight {
                     key,
-                    step_id,
-                    capability,
-                    input: strip_platform_fields(request.input),
+                    capability: known,
+                },
+                Some(in_flight) => match in_flight.get(&key) {
+                    Some(was) if was == &known => ShadowStop::InFlight {
+                        key,
+                        capability: known,
+                    },
+                    Some(was) => ShadowStop::InFlightMismatch {
+                        key,
+                        was: was.clone(),
+                        now: known,
+                    },
+                    None => ShadowStop::NewStep {
+                        key,
+                        step_id,
+                        capability,
+                        input: strip_platform_fields(request.input),
+                    },
                 },
             }
         };
@@ -342,10 +424,13 @@ impl ShadowHost {
             return;
         };
         let step = match payload.get("scope_id").and_then(Value::as_str) {
-            Some(scope) => format!("{scope}.{step_id}"),
-            None => step_id.to_owned(),
+            Some(scope) if !scope.is_empty() => format!("{scope}.{step_id}"),
+            _ => step_id.to_owned(),
         };
-        self.lock().report.steps.push(step);
+        let mut shadow = self.lock();
+        if shadow.report.steps.len() < MAX_TRACKED_ENTRIES {
+            shadow.report.steps.push(step);
+        }
     }
 }
 
@@ -410,9 +495,12 @@ impl RuntimeHost for ShadowHost {
             .ok_or("managed input descriptor names no signal_id")?
             .to_owned();
         let mut shadow = self.lock();
-        shadow.report.inputs.insert(signal_id.clone());
+        if shadow.report.inputs.len() < MAX_TRACKED_ENTRIES {
+            shadow.report.inputs.insert(signal_id.clone());
+        }
         if !self.setup.inputs.contains_key(&signal_id)
             && !shadow.registered.contains_key(&signal_id)
+            && shadow.registered.len() < MAX_TRACKED_ENTRIES
         {
             shadow.report.new_inputs.push(signal_id.clone());
             shadow.registered.insert(signal_id, SeededInput::Open);
@@ -421,7 +509,9 @@ impl RuntimeHost for ShadowHost {
     }
     async fn poll_input(&self, signal_id: String) -> Result<RuntimeInputState, String> {
         let mut shadow = self.lock();
-        shadow.report.inputs.insert(signal_id.clone());
+        if shadow.report.inputs.len() < MAX_TRACKED_ENTRIES {
+            shadow.report.inputs.insert(signal_id.clone());
+        }
         let seeded = self
             .setup
             .inputs
@@ -443,6 +533,8 @@ impl RuntimeHost for ShadowHost {
         let mut shadow = self.lock();
         self.find(&mut shadow, &checkpoint_id)
     }
+    /// Always `Some(true)` so the guest SDK never skips `get_checkpoint`
+    /// lookups (which track missed group keys and enforce `max_reads`).
     async fn has_checkpoints(&self) -> Result<Option<bool>, String> {
         Ok(Some(true))
     }
@@ -454,7 +546,7 @@ impl RuntimeHost for ShadowHost {
         let mut shadow = self.lock();
         let found = self.find(&mut shadow, &checkpoint_id)?;
         if found.is_none() {
-            shadow.written.insert(checkpoint_id, state);
+            Self::write_ephemeral(&mut shadow, checkpoint_id, state)?;
         }
         Ok(RuntimeCheckpointResult {
             found: found.is_some(),
@@ -484,8 +576,8 @@ impl RuntimeHost for ShadowHost {
         state: Vec<u8>,
         _ms: u64,
     ) -> Result<(), String> {
-        self.lock().written.insert(checkpoint_id, state);
-        Ok(())
+        let mut shadow = self.lock();
+        Self::write_ephemeral(&mut shadow, checkpoint_id, state)
     }
     /// A call under way when the run parked keeps its continuation with the
     /// run: the replay stops at such a call before it gets here.
@@ -513,29 +605,34 @@ impl RuntimeHost for ShadowHost {
     fn now_ms(&self) -> Result<u64, String> {
         Ok(self.lock().clock_ms)
     }
-    /// What waits in the launch (less than the run parks for) ends at once,
-    /// the pinned clock moved on by as much.
-    fn virtual_sleep(&self, ms: u64) -> bool {
-        let mut shadow = self.lock();
-        shadow.clock_ms = shadow.clock_ms.saturating_add(ms);
-        true
-    }
     fn is_dry_run(&self) -> bool {
         true
     }
     async fn dry_run_answer(&self, request: AnswerRequest) -> Result<Answer, String> {
         self.answer(request)
     }
-    /// A wait for other runs reads as it stood: settled if it had, else
-    /// pending, which parks the replay on it.
+    /// A wait for other runs reads as it stood: settled if it had, validated
+    /// against its recorded mode/targets if already pending, else pending so
+    /// the replay parks on it.
     fn dry_run_instance_wait(
         &self,
         wait_id: &str,
         request: Option<&InstanceWaitRequest>,
     ) -> Option<Result<InstanceWaitPoll, InstanceWaitError>> {
-        self.lock().report.waits.insert(wait_id.to_owned());
+        {
+            let mut shadow = self.lock();
+            if shadow.report.waits.len() < MAX_TRACKED_ENTRIES {
+                shadow.report.waits.insert(wait_id.to_owned());
+            }
+        }
         if let Some(settled) = self.setup.settled_waits.get(wait_id) {
             return Some(Ok(settled.clone()));
+        }
+        if self.setup.closed_waits.contains(wait_id) {
+            return Some(Err(InstanceWaitError::new(
+                crate::instance_wait_host::InstanceWaitErrorCode::Closed,
+                "the wait was closed",
+            )));
         }
         let Some(request) = request else {
             return Some(Err(InstanceWaitError::new(
@@ -543,6 +640,24 @@ impl RuntimeHost for ShadowHost {
                 "the check registered no such wait",
             )));
         };
+        if let Some(expected) = self.setup.pending_waits.get(wait_id) {
+            let mut requested_ids = request.instance_ids.clone();
+            requested_ids.sort();
+            requested_ids.dedup();
+            let mut expected_ids = expected.instance_ids.clone();
+            expected_ids.sort();
+            expected_ids.dedup();
+            if request.mode != expected.mode || requested_ids != expected_ids {
+                return Some(Err(InstanceWaitError::new(
+                    crate::instance_wait_host::InstanceWaitErrorCode::ReplayConflict,
+                    format!(
+                        "wait `{wait_id}` targets or mode changed since the run parked \
+                         (was {:?} {:?}, target asks {:?} {:?})",
+                        expected.mode, expected_ids, request.mode, requested_ids
+                    ),
+                )));
+            }
+        }
         Some(Ok(InstanceWaitPoll {
             mode: request.mode,
             resolution: None,
@@ -557,12 +672,11 @@ impl RuntimeHost for ShadowHost {
 /// calls (its run, input and outcome, checkpoints, clock, events, waits,
 /// state) and the dry-run interception. Nothing that reaches outside the
 /// replay: no HTTP, SQL or connection, no trusted call, no other run, no
-/// child run, no operation.
-pub fn served_to_a_check(method: &http::Method, path: &str) -> bool {
-    let read = method == http::Method::GET;
+/// child run, no operation, no artifacts.
+pub fn served_to_a_check(_method: &http::Method, path: &str) -> bool {
     matches!(
         path,
-        "/v1/run" | "/v1/run/input" | "/v1/run/outcome" | "/v1/run/deadline" | "/v1/run/alarm"
+        "/v1/run" | "/v1/run/input" | "/v1/run/outcome" | "/v1/run/deadline"
     ) || path == "/v1/time"
         || path == "/v1/time/sleep"
         || path == "/v1/heartbeat"
@@ -573,7 +687,6 @@ pub fn served_to_a_check(method: &http::Method, path: &str) -> bool {
         || path.starts_with("/v1/inputs/")
         || path.starts_with("/v1/waits/")
         || path.starts_with("/v1/state/")
-        || (read && path.starts_with("/v1/artifacts/"))
 }
 
 #[cfg(test)]
@@ -582,7 +695,7 @@ mod tests {
     use runtara_workflow_api::dry_run::AnswerStep;
     use serde_json::json;
 
-    fn setup(in_flight: Option<&[&str]>) -> ShadowSetup {
+    fn setup(in_flight: Option<&[(&str, &str)]>) -> ShadowSetup {
         ShadowSetup {
             instance_id: "run-1".into(),
             clock_ms: 1_000,
@@ -591,7 +704,12 @@ mod tests {
                 ("text/upper".into(), false),
                 ("mail/send".into(), true),
             ]),
-            in_flight: in_flight.map(|keys| keys.iter().map(|k| (*k).to_owned()).collect()),
+            in_flight: in_flight.map(|entries| {
+                entries
+                    .iter()
+                    .map(|(k, cap)| ((*k).to_owned(), (*cap).to_owned()))
+                    .collect()
+            }),
             max_reads: 100,
             ..ShadowSetup::default()
         }
@@ -694,7 +812,7 @@ mod tests {
             Some(ShadowStop::InFlight { .. })
         ));
         // The target version: the same call is the same one.
-        let target = ShadowHost::new(setup(Some(&["charge"])));
+        let target = ShadowHost::new(setup(Some(&[("charge", "mail/send")])));
         assert!(
             target
                 .dry_run_answer(call("charge", "mail", "send"))
@@ -705,6 +823,84 @@ mod tests {
             target.report().stop,
             Some(ShadowStop::InFlight { .. })
         ));
+        // The target version: a different capability at the same key is a mismatch.
+        let changed = ShadowHost::new(setup(Some(&[("charge", "mail/send")])));
+        assert!(
+            changed
+                .dry_run_answer(call("charge", "pay", "refund"))
+                .await
+                .is_err()
+        );
+        assert!(matches!(
+            changed.report().stop,
+            Some(ShadowStop::InFlightMismatch {
+                ref key,
+                ref was,
+                ref now
+            }) if key == "charge" && was == "mail/send" && now == "pay/refund"
+        ));
+    }
+
+    #[tokio::test]
+    async fn pending_wait_mode_or_target_change_is_a_replay_conflict() {
+        use crate::instance_wait_host::{InstanceWaitErrorCode, InstanceWaitMode};
+        let mut seeded = setup(Some(&[]));
+        seeded.pending_waits.insert(
+            "w1".into(),
+            ExpectedWait {
+                mode: InstanceWaitMode::All,
+                instance_ids: vec!["child-a".into(), "child-b".into()],
+            },
+        );
+        let host = ShadowHost::new(seeded);
+        let same = InstanceWaitRequest {
+            mode: InstanceWaitMode::All,
+            instance_ids: vec!["child-b".into(), "child-a".into()],
+            deadline_ms: None,
+        };
+        assert!(
+            host.dry_run_instance_wait("w1", Some(&same))
+                .unwrap()
+                .is_ok()
+        );
+        let wrong_mode = InstanceWaitRequest {
+            mode: InstanceWaitMode::Any,
+            instance_ids: vec!["child-a".into(), "child-b".into()],
+            deadline_ms: None,
+        };
+        let err = host
+            .dry_run_instance_wait("w1", Some(&wrong_mode))
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(err.code, InstanceWaitErrorCode::ReplayConflict);
+        let wrong_targets = InstanceWaitRequest {
+            mode: InstanceWaitMode::All,
+            instance_ids: vec!["child-a".into()],
+            deadline_ms: None,
+        };
+        let err = host
+            .dry_run_instance_wait("w1", Some(&wrong_targets))
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(err.code, InstanceWaitErrorCode::ReplayConflict);
+    }
+
+    #[tokio::test]
+    async fn ephemeral_writes_and_violations_are_bounded() {
+        let host = ShadowHost::new(setup(Some(&[])));
+        let big = vec![0u8; MAX_WRITTEN_BYTES + 1];
+        assert!(host.checkpoint("huge".into(), big).await.is_err());
+        assert!(matches!(
+            host.report().stop,
+            Some(ShadowStop::MemoryLimit { .. })
+        ));
+        for i in 0..(MAX_VIOLATIONS + 10) {
+            host.violation(format!("POST /v1/http/{i}"));
+        }
+        assert_eq!(host.report().violations.len(), MAX_VIOLATIONS);
+        // Pinned clock does not virtual-advance on sleep.
+        assert!(!host.virtual_sleep(5_000));
+        assert_eq!(host.now_ms().unwrap(), 1_000);
     }
 
     #[tokio::test]
@@ -760,7 +956,9 @@ mod tests {
             (&get, "/v1/tasks/t/outcome"),
             (&post, "/v1/operations"),
             (&post, "/v1/runs/query"),
+            (&get, "/v1/artifacts/abc"),
             (&http::Method::PUT, "/v1/artifacts/abc"),
+            (&post, "/v1/run/alarm"),
         ] {
             assert!(!served_to_a_check(method, path), "{method} {path}");
         }

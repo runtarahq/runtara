@@ -3617,6 +3617,28 @@ async fn start_as_platform(
                 Arc::new(api::repositories::trigger_stream::TriggerStreamPublisher::new(m, config))
             });
 
+    // Each served tenant's bulk upgrades (a workflow's parked runs moved
+    // onto a newer version) poll PostgreSQL only and do not depend on Valkey.
+    if let Some(upgrade_runtime) = runtime_client.clone() {
+        let upgrade_catalog = agent_catalog.clone();
+        workers.per_tenant(
+            crate::roles::Role::Engine,
+            "run upgrade worker",
+            &shutdown_coordinator,
+            move |tenant_id, tenant_shutdown| {
+                scoped(
+                    tenant_id.clone(),
+                    crate::engine::run_upgrades::work_jobs(
+                        upgrade_runtime.clone(),
+                        upgrade_catalog.clone(),
+                        tenant_id,
+                        tenant_shutdown,
+                    ),
+                )
+            },
+        );
+    }
+
     if let Some(ref config) = valkey_config {
         println!("Valkey configuration detected, starting workers...");
 
@@ -3704,28 +3726,6 @@ async fn start_as_platform(
                             let _ = consumer.await;
                         }
                     })
-                },
-            );
-        }
-
-        // Each served tenant's bulk upgrades (a workflow's parked runs moved
-        // onto a newer version) are worked through in its scope.
-        if let Some(upgrade_runtime) = runtime_client.clone() {
-            let upgrade_catalog = agent_catalog.clone();
-            workers.per_tenant(
-                crate::roles::Role::Engine,
-                "run upgrade worker",
-                &shutdown_coordinator,
-                move |tenant_id, tenant_shutdown| {
-                    scoped(
-                        tenant_id.clone(),
-                        crate::engine::run_upgrades::work_jobs(
-                            upgrade_runtime.clone(),
-                            upgrade_catalog.clone(),
-                            tenant_id,
-                            tenant_shutdown,
-                        ),
-                    )
                 },
             );
         }

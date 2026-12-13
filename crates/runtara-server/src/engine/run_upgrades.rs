@@ -57,20 +57,24 @@ pub struct UpgradeApplyRequest {
     pub decisions: BTreeMap<String, UpgradeDecision>,
 }
 
-/// Whether each capability (`agent/capability`) has side effects, as the
-/// catalog says. One it does not know is taken to have them.
+/// Whether each capability (`agent/capability`) must stop a shadow replay
+/// instead of running for real: true for any capability with side effects,
+/// external connections/integrations, suspension, child-workflow execution, or
+/// platform control access. Only pure local WASM capabilities return `false`;
+/// anything missing from the map is taken to be `true`.
 fn side_effects(catalog: Option<&AgentCatalog>) -> BTreeMap<String, bool> {
     let mut known = BTreeMap::new();
     for agent in catalog.map(AgentCatalog::agents).unwrap_or_default() {
+        let canonical = runtara_dsl::agent_meta::canonical_agent_id(&agent.id);
+        let agent_reaches_outside = agent.supports_connections
+            || !agent.integration_ids.is_empty()
+            || canonical == "control";
         for capability in &agent.capabilities {
-            known.insert(
-                format!(
-                    "{}/{}",
-                    runtara_dsl::agent_meta::canonical_agent_id(&agent.id),
-                    capability.id
-                ),
-                capability.has_side_effects,
-            );
+            let blocks_shadow = capability.has_side_effects
+                || agent_reaches_outside
+                || capability.suspends
+                || capability.workflow_run.is_some();
+            known.insert(format!("{canonical}/{}", capability.id), blocks_shadow);
         }
     }
     known
@@ -88,19 +92,23 @@ async fn target_image(
         .run_upgrades()
         .bound_image(tenant_id, instance_id)
         .await
-        .map_err(|error| ExecutionError::RuntimeError(error.to_string()))?
+        .map_err(environment_error)?
         .ok_or_else(|| ExecutionError::NotFound(format!("run {instance_id}")))?;
-    let workflow_id = image_name.split(':').next().unwrap_or_default().to_owned();
+    let workflow_id = image_name
+        .rsplit_once(':')
+        .map(|(workflow, _)| workflow)
+        .unwrap_or(&image_name)
+        .to_owned();
     Ok(approved_image(tenant_id, &workflow_id, version).await?.0)
 }
 
 /// The image of `version` (or the current one) of `workflow_id`, as the
-/// engine approved it to run, with the version.
+/// engine approved it to run, with the version and approved source checksum.
 async fn approved_image(
     tenant_id: &str,
     workflow_id: &str,
     version: Option<i32>,
-) -> Result<(String, i32), ExecutionError> {
+) -> Result<(String, i32, String), ExecutionError> {
     let workflow_id = workflow_id.to_owned();
     let approvals = super::approvals::installed()
         .ok_or_else(|| ExecutionError::NotConnected("the engine keeps no approvals here".into()))?;
@@ -121,12 +129,12 @@ async fn approved_image(
         version,
         compilation_queued: false,
     };
-    let image = approvals
+    let approval = approvals
         .approval(tenant_id, &workflow_id, version)
         .await
         .map_err(ExecutionError::DatabaseError)?
-        .and_then(|approval| approval.image_id)
         .ok_or_else(not_compiled)?;
+    let image = approval.image_id.clone().ok_or_else(not_compiled)?;
     let verdict = approvals
         .verdict(tenant_id, &workflow_id, version, Some(&image))
         .await
@@ -134,7 +142,7 @@ async fn approved_image(
     if verdict != super::approvals::Verdict::Run {
         return Err(not_compiled());
     }
-    Ok((image, version))
+    Ok((image, version, approval.source.checksum))
 }
 
 fn environment_error(error: runtara_environment::Error) -> ExecutionError {
@@ -145,8 +153,11 @@ fn environment_error(error: runtara_environment::Error) -> ExecutionError {
         runtara_environment::Error::ImageNotFound(id) => {
             ExecutionError::NotFound(format!("image {id}"))
         }
-        runtara_environment::Error::InvalidRequest(reason)
-        | runtara_environment::Error::Conflict(reason) => ExecutionError::ValidationError(reason),
+        runtara_environment::Error::InvalidRequest(reason) => {
+            ExecutionError::ValidationError(reason)
+        }
+        runtara_environment::Error::Conflict(reason) => ExecutionError::Conflict(reason),
+        runtara_environment::Error::Busy(reason) => ExecutionError::NotConnected(reason),
         other => ExecutionError::RuntimeError(other.to_string()),
     }
 }
@@ -207,12 +218,14 @@ pub struct UpgradeRunsRequest {
 }
 
 /// What the target version's header says a run does at a step that needs a
-/// decision.
+/// decision, verified against the approved source checksum so a tampered
+/// server-DB definition cannot alter `:on-upgrade`.
 async fn on_upgrade(
     pool: &sqlx::PgPool,
     tenant_id: &str,
     workflow_id: &str,
     version: i32,
+    approved_checksum: &str,
 ) -> Result<Option<runtara_dsl::OnUpgrade>, ExecutionError> {
     let saved = crate::api::repositories::workflows::WorkflowRepository::new(pool.clone())
         .get_lisp_source(tenant_id, workflow_id, Some(version))
@@ -221,6 +234,13 @@ async fn on_upgrade(
         .ok_or_else(|| {
             ExecutionError::WorkflowNotFound(format!("{workflow_id} version {version}"))
         })?;
+    if saved.checksum != approved_checksum {
+        return Err(ExecutionError::NotCompiled {
+            workflow_id: workflow_id.to_owned(),
+            version,
+            compilation_queued: false,
+        });
+    }
     let workflow = runtara_dsl::lisp_steps::parse_workflow(&saved.source).map_err(|error| {
         ExecutionError::ValidationError(format!("version {version} does not parse: {error}"))
     })?;
@@ -237,8 +257,9 @@ pub(crate) async fn start_job(
     workflow_id: &str,
     request: UpgradeRunsRequest,
 ) -> Result<UpgradeJob, ExecutionError> {
-    let (image, version) = approved_image(tenant_id, workflow_id, request.version).await?;
-    let on_upgrade = on_upgrade(pool, tenant_id, workflow_id, version).await?;
+    let (image, version, checksum) =
+        approved_image(tenant_id, workflow_id, request.version).await?;
+    let on_upgrade = on_upgrade(pool, tenant_id, workflow_id, version, &checksum).await?;
     runtime
         .run_upgrade_jobs()
         .start(
@@ -276,8 +297,13 @@ pub(crate) async fn cancel_job(
     workflow_id: &str,
     job_id: uuid::Uuid,
 ) -> Result<UpgradeJobView, ExecutionError> {
-    get_job(runtime, tenant_id, workflow_id, job_id).await?;
-    runtime
+    let before = get_job(runtime, tenant_id, workflow_id, job_id).await?;
+    if before.job.state == "done" {
+        return Err(ExecutionError::Conflict(format!(
+            "upgrade job {job_id} has already completed"
+        )));
+    }
+    let _ = runtime
         .run_upgrade_jobs()
         .cancel(tenant_id, job_id)
         .await
@@ -323,7 +349,7 @@ pub(crate) async fn upgradable_runs(
     workflow_id: &str,
     query: UpgradableRunsQuery,
 ) -> Result<UpgradableRunsPage, ExecutionError> {
-    let (image, version) = approved_image(tenant_id, workflow_id, query.version).await?;
+    let (image, version, _) = approved_image(tenant_id, workflow_id, query.version).await?;
     let page = runtime
         .run_upgrades()
         .upgradable(
@@ -369,7 +395,10 @@ pub async fn work_jobs(
     let jobs = runtime.run_upgrade_jobs();
     let known = side_effects(Some(&catalog));
     while !shutdown.is_shutting_down() {
-        match jobs.work(&tenant_id, &known).await {
+        match jobs
+            .work_until(&tenant_id, &known, || shutdown.is_shutting_down())
+            .await
+        {
             Ok(true) => continue,
             Ok(false) => {}
             Err(error) => {
@@ -393,6 +422,80 @@ mod tests {
             serde_json::from_value(serde_json::json!({"agents": []})).unwrap_or_default();
         assert!(side_effects(Some(&catalog)).is_empty());
         assert!(side_effects(None).is_empty());
+    }
+
+    #[test]
+    fn read_only_external_capabilities_block_shadow_replay_while_pure_local_ones_run() {
+        let catalog: AgentCatalog = serde_json::from_value(serde_json::json!({
+            "agents": [
+                {
+                    "id": "text",
+                    "name": "Text",
+                    "description": "Pure text",
+                    "hasSideEffects": false,
+                    "supportsConnections": false,
+                    "integrationIds": [],
+                    "capabilities": [{
+                        "id": "upper",
+                        "name": "upper",
+                        "inputType": "TextInput",
+                        "inputs": [],
+                        "output": {"type": "String", "nullable": false},
+                        "hasSideEffects": false,
+                        "isIdempotent": true,
+                        "rateLimited": false
+                    }]
+                },
+                {
+                    "id": "postgres",
+                    "name": "Postgres",
+                    "description": "SQL",
+                    "hasSideEffects": true,
+                    "supportsConnections": true,
+                    "integrationIds": ["postgres"],
+                    "capabilities": [{
+                        "id": "query",
+                        "name": "query",
+                        "inputType": "QueryInput",
+                        "inputs": [],
+                        "output": {"type": "Json", "nullable": false},
+                        "hasSideEffects": false,
+                        "isIdempotent": true,
+                        "rateLimited": false
+                    }]
+                },
+                {
+                    "id": "control",
+                    "name": "Control",
+                    "description": "Control",
+                    "hasSideEffects": true,
+                    "supportsConnections": false,
+                    "integrationIds": [],
+                    "capabilities": [{
+                        "id": "get_instance",
+                        "name": "get_instance",
+                        "inputType": "GetInput",
+                        "inputs": [],
+                        "output": {"type": "Json", "nullable": false},
+                        "hasSideEffects": false,
+                        "isIdempotent": true,
+                        "rateLimited": false
+                    }]
+                }
+            ]
+        }))
+        .unwrap();
+        let map = side_effects(Some(&catalog));
+        assert_eq!(map.get("text/upper"), Some(&false));
+        assert_eq!(map.get("postgres/query"), Some(&true));
+        assert_eq!(map.get("control/get_instance"), Some(&true));
+    }
+
+    #[test]
+    fn conflict_errors_map_to_http_409() {
+        let err = environment_error(runtara_environment::Error::Conflict("stale".into()));
+        assert_eq!(err.http_status(), axum::http::StatusCode::CONFLICT);
+        assert_eq!(err.code(), "conflict");
     }
 
     #[test]

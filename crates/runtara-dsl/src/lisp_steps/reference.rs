@@ -47,7 +47,9 @@ pub fn language_reference() -> String {
          Beside the language's own keys, `(def config {...})` takes: `:execution-timeout-ms` \
          (time spent working, at most the server's limit, 1 hour by default; time parked in a \
          wait or a delay does not count), `:max-lifetime` (how long a run may last, waits \
-         included, e.g. `\"3d\"`), `:durable`, and a `:state` schema, written as `:inputs` is.\n\n\
+         included, e.g. `\"3d\"`), `:durable`, `:on-upgrade` (`:skip`, `:run`, or `:pin`, \
+         controlling how bulk run upgrades handle new side-effecting steps), and a `:state` \
+         schema, written as `:inputs` is.\n\n\
          ## Steps\n\n\
          Every call is a durable step: an agent call `(alias/capability {args} {opts})`, and \
          the `wf/` steps below, from `(:require [runtara.core :as wf])`. Agent options: \

@@ -770,11 +770,14 @@ impl Engine for RemoteEngine {
         instance_id: &str,
         request: super::run_upgrades::UpgradeCheckRequest,
     ) -> Result<runtara_environment::run_upgrade::UpgradeCheck, ExecutionError> {
-        self.ask(wire::CheckUpgrade {
-            tenant_id: tenant_id.to_owned(),
-            instance_id: instance_id.to_owned(),
-            request,
-        })
+        self.ask_within(
+            wire::CheckUpgrade {
+                tenant_id: tenant_id.to_owned(),
+                instance_id: instance_id.to_owned(),
+                request,
+            },
+            HELD,
+        )
         .await
     }
 

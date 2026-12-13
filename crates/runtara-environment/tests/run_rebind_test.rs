@@ -1,8 +1,8 @@
 // Copyright (C) 2026 SyncMyOrders Sp. z o.o.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! A run moved to another image of its workflow while it is parked (a run
-//! upgrade). Nothing rebinds a run yet; these tests write the binding as a
-//! rebind will, and hold what has to follow it:
+//! upgrade). These tests exercise the low-level binding invariants that every
+//! rebind (`run_upgrade`) relies on:
 //! - a wake or a resume launches the image the run is bound to when the
 //!   launch is queued (`LaunchImage::Bound`), not one read before;
 //! - the run's key (`run_keys`) names the new image, in the same generation;

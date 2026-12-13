@@ -3136,13 +3136,14 @@ fn runtara_s_settings_are_written_in_the_header() {
         base,
         json!({"op": "updateWorkflowConfig", "durable": false, "carryStateForward": true,
                "keepLatestPerLabel": true, "labelConcurrency": "queue", "labelRequired": true,
+               "onUpgrade": "skip",
                "executionTimeoutMs": 30000, "rateLimitBudgetMs": 5000}),
     );
     assert!(
         flat(&set).contains(
             "{:name \"Settings\" :max-lifetime \"30d\" :durable false :carry-state-forward true \
              :keep-latest-per-label true :label-concurrency :queue :label-required true \
-             :execution-timeout-ms 30000 :rate-limit-budget-ms 5000}"
+             :on-upgrade :skip :execution-timeout-ms 30000 :rate-limit-budget-ms 5000}"
         ),
         "{set}"
     );
@@ -3150,11 +3151,13 @@ fn runtara_s_settings_are_written_in_the_header() {
     assert_eq!(read.durable, Some(false));
     assert_eq!(read.max_lifetime.as_deref(), Some("30d"));
     assert_eq!(read.label_concurrency, Some(LabelConcurrency::Queue));
+    assert_eq!(read.on_upgrade, Some(crate::OnUpgrade::Skip));
 
     // A setting given as null is removed; the budget a workflow has anyway is not written.
     let cleared = edited(
         &set,
         json!({"op": "updateWorkflowConfig", "durable": null, "labelConcurrency": null,
+               "onUpgrade": null,
                "executionTimeoutMs": null, "rateLimitBudgetMs": 60000,
                "carryStateForward": false}),
     );
@@ -3164,6 +3167,12 @@ fn runtara_s_settings_are_written_in_the_header() {
              :keep-latest-per-label true :label-required true}"
         ),
         "{cleared}"
+    );
+    assert_eq!(
+        read_settings(&parse_workflow(&cleared).unwrap())
+            .unwrap()
+            .on_upgrade,
+        None
     );
 
     let refused = edit(

@@ -2635,6 +2635,7 @@ pub async fn resume_instance_handler(
         (status = 200, description = "What the check found", body = ApiResponse<runtara_environment::run_upgrade::UpgradeCheck>),
         (status = 400, description = "Invalid request", body = ErrorResponse),
         (status = 404, description = "Instance not found", body = ErrorResponse),
+        (status = 409, description = "Target version is not compiled or approved", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse)
     ),
     tag = "workflow-controller"
@@ -2670,8 +2671,9 @@ pub async fn check_upgrade_handler(
     request_body = crate::engine::run_upgrades::UpgradeApplyRequest,
     responses(
         (status = 200, description = "The run was moved", body = ApiResponse<runtara_environment::run_upgrade::UpgradeApplied>),
-        (status = 400, description = "Refused: the run changed, or is not movable", body = ErrorResponse),
+        (status = 400, description = "Refused: no matching check or invalid decisions", body = ErrorResponse),
         (status = 404, description = "Instance not found", body = ErrorResponse),
+        (status = 409, description = "Conflict: the run changed since it was checked, or target version is not approved", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse)
     ),
     tag = "workflow-controller"
@@ -2710,6 +2712,7 @@ pub async fn apply_upgrade_handler(
         (status = 202, description = "The bulk upgrade was started", body = ApiResponse<runtara_environment::run_upgrade_jobs::UpgradeJob>),
         (status = 400, description = "Refused", body = ErrorResponse),
         (status = 404, description = "Workflow or version not found", body = ErrorResponse),
+        (status = 409, description = "Conflict: another bulk upgrade is active, or target version is not compiled/approved", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse)
     ),
     tag = "workflow-controller"
@@ -2767,7 +2770,8 @@ pub async fn list_run_upgrades_handler(
     ),
     responses(
         (status = 200, description = "A page of runs", body = ApiResponse<crate::engine::run_upgrades::UpgradableRunsPage>),
-        (status = 400, description = "The version is not one that runs", body = ErrorResponse),
+        (status = 400, description = "Invalid request", body = ErrorResponse),
+        (status = 409, description = "The version is not compiled or approved to run", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse)
     ),
     tag = "workflow-controller"
@@ -2831,6 +2835,7 @@ pub async fn get_run_upgrades_handler(
     responses(
         (status = 200, description = "The bulk upgrade, stopped", body = ApiResponse<runtara_environment::run_upgrade_jobs::UpgradeJobView>),
         (status = 404, description = "Not found", body = ErrorResponse),
+        (status = 409, description = "The bulk upgrade has already completed", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse)
     ),
     tag = "workflow-controller"
