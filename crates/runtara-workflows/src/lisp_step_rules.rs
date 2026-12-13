@@ -16,6 +16,11 @@
 //! state value that is written fits its field, and a step in a wait's
 //! `:on-wait` shares no id with one around the wait (E152).
 //!
+//! And one warning about what a run parked for long needs of its steps:
+//! an unnamed step before a long wait (W083), whose synthetic id can change
+//! when a step is added or removed above it, so a parked run moved to a new
+//! version of its workflow would not find the step's record.
+//!
 //! A rule is here because a run does what it says, or cannot do what it
 //! refuses. What a run does without one has none: a step among a step's
 //! values is run as a step of its own, and `try` handlers nest as deep as
@@ -25,7 +30,7 @@
 //! expansion makes (the `try` a wait's `:on-timeout` becomes) is taken for
 //! what the author wrote.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use runtara_dsl::agent_meta::{AgentCatalog, CONTROL_AGENT_ID, canonical_agent_id};
 use runtara_dsl::lisp_steps::model::{AgentExpr, Await, Effect, StepNode};
@@ -53,6 +58,27 @@ struct Scope {
     /// `:on-wait`'s. The language's analysis reports an id used twice within
     /// one; an id shared between two is reported here.
     ids_of: usize,
+    /// The loops (`loop`, `each`) this stands in, outermost first, by their
+    /// number in [`Rules::loops`].
+    loops: Vec<usize>,
+}
+
+/// A wait of at least this long, written, parks a run for long enough to
+/// see its workflow change (W083). A shorter one, and a retry's backoff,
+/// does not.
+const LONG_WAIT_MS: i64 = 60 * 60 * 1000;
+
+/// A step that keeps a record, as W083 sees it.
+#[derive(Debug)]
+struct Mark {
+    at: Span,
+    /// [`Scope::ids_of`]: the function whose steps it is among.
+    function: usize,
+    loops: Vec<usize>,
+    /// Neither `:id` nor a `let` name.
+    unnamed: bool,
+    /// The run may park here for long.
+    long_wait: bool,
 }
 
 /// The ids of the steps at one position, each with where it was first used
@@ -64,6 +90,10 @@ struct Rules<'a> {
     catalog: Option<&'a AgentCatalog>,
     found: Vec<Diagnostic>,
     on_waits: usize,
+    /// How many loops have been entered.
+    loops: usize,
+    /// The steps that keep a record, in the order they are written.
+    marks: Vec<Mark>,
 }
 
 /// What `workflow`'s steps may not do where they stand, and what is worth a
@@ -79,6 +109,8 @@ pub(crate) fn steps_where_they_stand(
         catalog,
         found: Vec::new(),
         on_waits: 0,
+        loops: 0,
+        marks: Vec::new(),
     };
     let scope = Scope {
         durable: settings.durable.unwrap_or(true),
@@ -88,14 +120,17 @@ pub(crate) fn steps_where_they_stand(
         handler_depth: 0,
         in_on_wait: false,
         ids_of: 0,
+        loops: Vec::new(),
     };
     rules.walk(&workflow.body, None, &scope, &mut Ids::new());
+    rules.unnamed_before_long_waits();
     rules.found
 }
 
 impl Rules<'_> {
     fn walk(&mut self, expr: &Spanned<Expr>, bound_as: Option<&str>, scope: &Scope, ids: &mut Ids) {
         self.step_id(expr, bound_as, scope, ids);
+        self.mark(expr, bound_as, scope);
         match &expr.node {
             Expr::Nil
             | Expr::Bool(_)
@@ -213,6 +248,7 @@ impl Rules<'_> {
                 self.walk(&split.collection, None, scope, ids);
                 let mut body = scope.clone();
                 body.in_loop = true;
+                body.loops.push(self.enter_loop());
                 if match split.parallelism {
                     Some(Parallelism::Unlimited) => true,
                     Some(Parallelism::Bounded(n)) => n.get() > 1,
@@ -229,6 +265,7 @@ impl Rules<'_> {
                 }
                 let mut body = scope.clone();
                 body.in_loop = true;
+                body.loops.push(self.enter_loop());
                 self.walk(&looped.body, None, &body, &mut Ids::new());
             }
             Expr::Fn { body, .. } => self.walk(body, None, scope, ids),
@@ -320,6 +357,113 @@ impl Rules<'_> {
                 .with_hint("give each checkpointed step (including steps inside `:on-wait`) a unique binding name or `:id`"),
             );
         }
+    }
+
+    fn enter_loop(&mut self) -> usize {
+        self.loops += 1;
+        self.loops
+    }
+
+    /// Note a step that keeps a record, for W083. A workflow that is not
+    /// durable keeps none, and neither does a call that says it is not
+    /// durable. A journaled value (`wf/now`, `wf/rand`), a state read, a log
+    /// and a `fail` are left out: served another's record, nothing is done
+    /// twice or left undone.
+    fn mark(&mut self, expr: &Spanned<Expr>, bound_as: Option<&str>, scope: &Scope) {
+        if !scope.durable {
+            return;
+        }
+        // The step's own `:id`, wherever its form takes it (a wait takes it
+        // in its one map), and whether the run may park here for long.
+        let (own_id, long_wait) = match &expr.node {
+            Expr::Split(_) => (None, false),
+            Expr::Loop(looped) if looped.is_effectful() => (None, false),
+            Expr::Call(call) => match read_step(call, expr.span) {
+                Ok(StepNode::Await(Await::Delay(delay))) => {
+                    let long = match constant(&delay.duration_ms.node).and_then(|ms| ms.as_i64()) {
+                        Some(ms) => ms >= LONG_WAIT_MS,
+                        // Computed: it may be long.
+                        None => true,
+                    };
+                    (delay.id, long)
+                }
+                Ok(StepNode::Await(Await::WaitForSignal(wait))) => (wait.id, true),
+                Ok(StepNode::Await(Await::WaitForInstances(wait))) => (wait.id, true),
+                Ok(StepNode::Effect(Effect::Agent(agent))) => {
+                    if agent.durable == Some(false) {
+                        return;
+                    }
+                    let suspends = self.catalog.is_some_and(|catalog| {
+                        catalog.capability_suspends(&agent.agent_id, &agent.capability_id)
+                    });
+                    (agent.id, suspends)
+                }
+                Ok(StepNode::Effect(Effect::EmbedWorkflow(child))) => (child.id, false),
+                Ok(StepNode::Effect(Effect::SetState(set))) => (set.id, false),
+                _ => return,
+            },
+            _ => return,
+        };
+        let named = own_id.is_some() || expr.node.explicit_id().or(bound_as).is_some();
+        self.marks.push(Mark {
+            at: expr.span,
+            function: scope.ids_of,
+            loops: scope.loops.clone(),
+            unnamed: !named,
+            long_wait,
+        });
+    }
+
+    /// W083: a step without an id of its own, before a long wait of its
+    /// function or in a loop that holds one, and such a wait itself. A run
+    /// parked at the wait finds the step's record by the step's id; a
+    /// synthetic id changes when a step is added or removed above it.
+    /// Source order stands in for "before": across branches it may flag a
+    /// step that never runs before the wait, which a warning can afford.
+    fn unnamed_before_long_waits(&mut self) {
+        let functions: HashSet<usize> = self.marks.iter().map(|mark| mark.function).collect();
+        let mut found = Vec::new();
+        for function in functions {
+            let marks: Vec<&Mark> = self
+                .marks
+                .iter()
+                .filter(|mark| mark.function == function)
+                .collect();
+            let Some(last_wait) = marks
+                .iter()
+                .filter(|mark| mark.long_wait)
+                .map(|mark| mark.at.start)
+                .max()
+            else {
+                continue;
+            };
+            let loops_that_wait: HashSet<usize> = marks
+                .iter()
+                .filter(|mark| mark.long_wait)
+                .flat_map(|mark| mark.loops.iter().copied())
+                .collect();
+            for mark in marks.iter().filter(|mark| mark.unnamed) {
+                if mark.long_wait
+                    || mark.at.start < last_wait
+                    || mark.loops.iter().any(|l| loops_that_wait.contains(l))
+                {
+                    found.push(
+                        Diagnostic::warning(
+                            "W083",
+                            if mark.long_wait {
+                                "unnamed long wait: a run parked here is found by this step's id, which changes when a step is added or removed above it"
+                            } else {
+                                "unnamed step before a long wait: a run parked at the wait finds this step's record by its id, which changes when a step is added or removed above it"
+                            },
+                            mark.at,
+                        )
+                        .with_hint("give it a `:id` (or bind it with `let`)"),
+                    );
+                }
+            }
+        }
+        found.sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));
+        self.found.extend(found);
     }
 
     fn step(&mut self, step: &StepNode<Expr>, at: Span, scope: &Scope) {
@@ -638,12 +782,35 @@ mod tests {
         check_lisp_workflow_against(&workflow, catalog)
     }
 
-    /// The codes found in a workflow with `config` as its header, in order.
+    /// The codes found in a workflow with `config` as its header, in order,
+    /// but W083, which the tests at the end judge on their own: most of these
+    /// write unnamed waits.
     fn codes_in(config: &str, body: &str) -> Vec<String> {
         check(config, body, Some(&catalog()))
             .into_iter()
             .map(|found| found.code)
+            .filter(|code| code != "W083")
             .collect()
+    }
+
+    /// Where W083 is found, as the text it is found on.
+    fn unnamed_in(config: &str, body: &str) -> Vec<String> {
+        let source = format!("{REQUIRES}\n(def config {config})\n(defn run [data]\n  {body})");
+        check(config, body, Some(&catalog()))
+            .into_iter()
+            .filter(|found| found.code == "W083")
+            .map(|found| {
+                let text = &source[found.span.start..found.span.end];
+                text.split_whitespace()
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned()
+            })
+            .collect()
+    }
+
+    fn unnamed(body: &str) -> Vec<String> {
+        unnamed_in(r#"{:name "x"}"#, body)
     }
 
     /// The codes found in a durable workflow.
@@ -914,5 +1081,60 @@ mod tests {
             )
             .is_empty()
         );
+    }
+    const SIGNAL: &str = r#"(wf/wait-for-signal {:id "approve"})"#;
+
+    #[test]
+    fn an_unnamed_step_before_a_long_wait_is_warned() {
+        let body = format!(
+            r#"(do (http/http-request {{:url "a"}}) {SIGNAL} (http/http-request {{:url "b"}}))"#
+        );
+        // The first call, not the one after the wait; the wait is named.
+        assert_eq!(unnamed(&body), ["(http/http-request"]);
+    }
+
+    #[test]
+    fn a_named_or_bound_step_is_not_warned() {
+        let named = format!(r#"(do (http/http-request {{:url "a"}} {{:id "fetch"}}) {SIGNAL})"#);
+        assert!(unnamed(&named).is_empty(), "{:?}", unnamed(&named));
+        let bound = format!(r#"(let [fetched (http/http-request {{:url "a"}})] {SIGNAL})"#);
+        assert!(unnamed(&bound).is_empty(), "{:?}", unnamed(&bound));
+        // `_` names nothing: the step's id is still synthetic.
+        let wildcard = format!(r#"(let [_ (http/http-request {{:url "a"}})] {SIGNAL})"#);
+        assert_eq!(unnamed(&wildcard), ["(http/http-request"]);
+    }
+
+    #[test]
+    fn an_unnamed_long_wait_is_warned_itself() {
+        assert_eq!(unnamed("(wf/wait-for-signal {})"), ["(wf/wait-for-signal"]);
+        assert_eq!(
+            unnamed("(waiter/park-until {} {:timeout-ms 5000})"),
+            ["(waiter/park-until"]
+        );
+    }
+
+    #[test]
+    fn only_a_long_delay_is_a_long_wait() {
+        let short = r#"(do (http/http-request {:url "a"}) (wf/delay 5000 {:id "pause"}))"#;
+        assert!(unnamed(short).is_empty(), "{:?}", unnamed(short));
+        let long = r#"(do (http/http-request {:url "a"}) (wf/delay 7200000 {:id "pause"}))"#;
+        assert_eq!(unnamed(long), ["(http/http-request"]);
+        let computed = r#"(do (http/http-request {:url "a"}) (wf/delay (:ms data) {:id "pause"}))"#;
+        assert_eq!(unnamed(computed), ["(http/http-request"]);
+    }
+
+    #[test]
+    fn an_unnamed_step_in_a_loop_that_waits_is_warned() {
+        let body = format!(
+            r#"(mapv (fn [item] (do {SIGNAL} (http/http-request {{:url "a"}}))) (:items data))"#
+        );
+        // The loop too: every record inside it is found under its id.
+        assert_eq!(unnamed(&body), ["(mapv", "(http/http-request"]);
+    }
+
+    #[test]
+    fn a_workflow_that_is_not_durable_is_not_warned() {
+        let body = format!(r#"(do (http/http-request {{:url "a"}}) {SIGNAL})"#);
+        assert!(unnamed_in(r#"{:name "x" :durable false}"#, &body).is_empty());
     }
 }

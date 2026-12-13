@@ -11,6 +11,7 @@
 pub fn core_namespace_doc() -> String {
     [
         "runtara.core — durable workflow primitives (bind each call in `let`, or give it `{:id \"...\"}`).",
+        "  Name every step before a long wait (a signal, a wait for instances, a delay of an hour or more): a parked run finds its steps' records by those names, and an unnamed step's changes when a step is added or removed above it (W083).",
         "  (wf/delay ms) — durable sleep",
         "  (wf/now) — epoch ms; (wf/rand) — double in [0,1); (wf/rand-int n) — long in [0,n); (wf/random-uuid) — recorded once, replayed on resume",
         "  (wf/wait-for-signal {:message \"...\" :response-schema {...} :timeout-ms ms} {:id \"...\" :on-wait (fn [request] ...) :on-timeout (fn [] value)}) — waits for an answer; with no answer by :timeout-ms it gives :on-timeout's value (without one it fails with WAIT_TIMEOUT)",
