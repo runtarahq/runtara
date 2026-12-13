@@ -1167,9 +1167,11 @@ impl LaunchDispatcher {
         }
 
         // One read of the binding row, not two. `image_id`, `env` and
-        // `timeout_seconds` are columns of the same `instance_images` row and
-        // are all immutable after `claim_initial` writes it, so reading them
-        // together is the same answer the two queries gave.
+        // `timeout_seconds` are columns of the same `instance_images` row.
+        // `env` and `timeout_seconds` never change after `claim_initial`
+        // writes it; `image_id` changes only when a parked run with no active
+        // launch is moved to another version of its workflow, so a launch
+        // whose image is not the binding's is one that should not run.
         let binding = self
             .instances
             .image_binding(&launch.instance_id)
