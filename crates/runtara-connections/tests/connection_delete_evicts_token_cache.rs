@@ -18,40 +18,26 @@ use runtara_connections::repository::connections::ConnectionRepository;
 use runtara_connections::service::connections::{ConnectionService, ServiceError};
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use testcontainers::ContainerAsync;
-use testcontainers::runners::AsyncRunner;
-use testcontainers_modules::postgres::Postgres;
 use wiremock::matchers::{body_string_contains, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
+
+mod pg_support;
+use pg_support::TestPostgresDb;
 
 const TENANT_ID: &str = "tenant-delete-evicts";
 
 struct PgFixture {
     pool: PgPool,
-    _container: ContainerAsync<Postgres>,
+    _db: TestPostgresDb,
 }
 
 impl PgFixture {
     /// A Postgres holding a single connection row for `connection_id`.
     async fn start(connection_id: &str) -> Self {
-        let container = Postgres::default()
-            .start()
-            .await
-            .expect("required Docker Postgres container must start");
-        let host = container.get_host().await.expect("required Postgres host");
-        let port = container
-            .get_host_port_ipv4(5432)
-            .await
-            .expect("required Postgres port");
-        let url = format!("postgres://postgres:postgres@{host}:{port}/postgres");
-        let pool = PgPool::connect(&url)
-            .await
-            .expect("required Postgres connection");
         // Minimal schema: the columns the delete path reads and writes. `integration_id`
         // stays NULL so the best-effort provider revocation short-circuits — this test is
         // about cache eviction, not about the revoke call.
-        sqlx::query(
-            r#"
+        let db = TestPostgresDb::with_sql(&[r#"
             CREATE TABLE connection_data_entity (
                 id VARCHAR(255) PRIMARY KEY,
                 tenant_id VARCHAR(255) NOT NULL,
@@ -61,21 +47,16 @@ impl PgFixture {
                 credential_format TEXT NOT NULL DEFAULT 'cipher',
                 rate_limit_config JSONB DEFAULT NULL
             )
-            "#,
-        )
-        .execute(&pool)
-        .await
-        .expect("create required connection table");
+            "#])
+        .await;
         sqlx::query("INSERT INTO connection_data_entity (id, tenant_id) VALUES ($1, $2)")
             .bind(connection_id)
             .bind(TENANT_ID)
-            .execute(&pool)
+            .execute(&db.pool)
             .await
             .expect("seed the connection row");
-        Self {
-            pool,
-            _container: container,
-        }
+        let pool = db.pool.clone();
+        Self { pool, _db: db }
     }
 
     fn service(&self) -> ConnectionService {
@@ -174,7 +155,7 @@ async fn resolve_bearer(connection_id: &str, params: &Value, api: &MockServer) -
 
 #[tokio::test]
 async fn deleting_a_connection_evicts_its_cached_access_token() {
-    unsafe { std::env::set_var("RUNTARA_PROXY_ALLOWED_HOSTS", "127.0.0.1,localhost") };
+    runtara_connections::net::allow_loopback_private_hosts_for_tests();
     let connection_id = "conn-delete-evicts";
     let server = token_endpoint().await;
     let params = client_credentials_params(&server);
@@ -211,7 +192,7 @@ async fn one_connection_still_caches_its_grants_separately() {
     // Carrying the connection id on the key must not stop the rest of the key from
     // discriminating: one connection can mint several tokens (per scope, endpoint, base
     // URL), and collapsing them onto one entry would serve a token for the wrong scope.
-    unsafe { std::env::set_var("RUNTARA_PROXY_ALLOWED_HOSTS", "127.0.0.1,localhost") };
+    runtara_connections::net::allow_loopback_private_hosts_for_tests();
     let connection_id = "conn-per-scope";
     let server = MockServer::start().await;
     for scope in ["read", "write"] {
@@ -258,7 +239,7 @@ async fn a_delete_that_matches_no_row_leaves_the_cache_alone() {
     // Eviction runs only after the guarded delete reports a row actually gone. A delete
     // scoped to the wrong tenant matches nothing, so it must not discard the credentials
     // of a connection that is still live.
-    unsafe { std::env::set_var("RUNTARA_PROXY_ALLOWED_HOSTS", "127.0.0.1,localhost") };
+    runtara_connections::net::allow_loopback_private_hosts_for_tests();
     let connection_id = "conn-delete-noop";
     let server = token_endpoint().await;
     let params = client_credentials_params(&server);

@@ -16,7 +16,6 @@
 use std::collections::BTreeSet;
 
 use runtara_server::runtime_types::TerminationReason;
-use sqlx::PgPool;
 
 /// Every variant. The match fails to compile when a variant is added, so it
 /// has to join this list too.
@@ -51,38 +50,6 @@ fn every_variant() -> Vec<TerminationReason> {
         }
     }
     all
-}
-
-/// A database beside the runtime test database, created on first use and
-/// migrated with the combined core and Environment migrations.
-async fn migrated_pool() -> PgPool {
-    use sqlx::{ConnectOptions, Executor};
-    let url = std::env::var("TEST_RUNTARA_DATABASE_URL")
-        .or_else(|_| std::env::var("RUNTARA_DATABASE_URL"))
-        .expect("db-integration-tests requires TEST_RUNTARA_DATABASE_URL");
-    let base: sqlx::postgres::PgConnectOptions =
-        url.parse().expect("TEST_RUNTARA_DATABASE_URL must parse");
-    let name = format!(
-        "{}_termination_reasons",
-        base.get_database().unwrap_or("runtara_test")
-    );
-    // A duplicate-database error means an earlier run created it already.
-    let mut admin = base
-        .clone()
-        .database("postgres")
-        .connect()
-        .await
-        .expect("the test database server must accept connections");
-    let _ = admin
-        .execute(format!("CREATE DATABASE \"{name}\"").as_str())
-        .await;
-    let pool = PgPool::connect_with(base.database(&name))
-        .await
-        .expect("the derived test database must accept connections");
-    runtara_environment::migrations::run(&pool)
-        .await
-        .expect("core and Environment migrations must succeed");
-    pool
 }
 
 /// Labels the core and Environment sources write as SQL literals, such as
@@ -123,10 +90,11 @@ fn labels_written_by_sql() -> BTreeSet<String> {
 
 #[tokio::test]
 async fn termination_reason_matches_the_migrated_enum() {
-    let pool = migrated_pool().await;
+    let db = runtara_server::test_db::runtime_db().await;
+    let pool = &db.pool;
     let enum_labels: BTreeSet<String> =
         sqlx::query_scalar("SELECT unnest(enum_range(NULL::termination_reason))::text")
-            .fetch_all(&pool)
+            .fetch_all(pool)
             .await
             .expect("the enum must be readable")
             .into_iter()
@@ -154,5 +122,4 @@ async fn termination_reason_matches_the_migrated_enum() {
             "SQL writes termination_reason `{label}`, which the enum does not hold"
         );
     }
-    pool.close().await;
 }

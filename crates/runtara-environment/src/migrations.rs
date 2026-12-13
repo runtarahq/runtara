@@ -29,7 +29,7 @@ use std::borrow::Cow;
 /// These use timestamp-style version numbers after the core migrations
 /// (001, 002, ...). The 20250101000000 version is intentionally avoided
 /// because runtara-server's initial schema uses it.
-static ENV_MIGRATOR: Migrator = sqlx::migrate!("./migrations");
+pub static ENV_MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 
 /// Combined migrator with both core and environment migrations.
 ///

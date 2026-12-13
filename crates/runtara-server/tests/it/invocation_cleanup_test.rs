@@ -14,33 +14,12 @@ use runtara_server::shutdown::ShutdownSignal;
 use runtara_server::workers::invocation_cleanup_worker::{
     InvocationCleanupWorker, InvocationCleanupWorkerConfig,
 };
+use runtara_store_postgres::test_db::TestDatabase;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-macro_rules! skip_if_no_db {
-    () => {
-        assert!(
-            std::env::var("TEST_RUNTARA_SERVER_DATABASE_URL").is_ok()
-                || std::env::var("RUNTARA_SERVER_DATABASE_URL").is_ok(),
-            "db-integration-tests requires TEST_RUNTARA_SERVER_DATABASE_URL or RUNTARA_SERVER_DATABASE_URL"
-        );
-    };
-}
-
-static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
-
-async fn get_test_pool() -> Option<PgPool> {
-    let url = std::env::var("TEST_RUNTARA_SERVER_DATABASE_URL")
-        .or_else(|_| std::env::var("RUNTARA_SERVER_DATABASE_URL"))
-        .expect("db-integration-tests requires a server database URL");
-    let pool = PgPool::connect(&url)
-        .await
-        .expect("required server test database must accept connections");
-    MIGRATOR
-        .run(&pool)
-        .await
-        .expect("required server migrations must succeed");
-    Some(pool)
+async fn get_test_db() -> TestDatabase {
+    runtara_server::test_db::server_db().await
 }
 
 async fn insert_workflow(pool: &PgPool, tenant_id: &str, workflow_id: &str) {
@@ -124,8 +103,8 @@ async fn cleanup_tenant(pool: &PgPool, tenant_id: &str) {
 
 #[tokio::test]
 async fn test_cleanup_once_prunes_old_metrics_respecting_metrics_ttl() {
-    skip_if_no_db!();
-    let pool = get_test_pool().await.expect("pool");
+    let db = get_test_db().await;
+    let pool = db.pool.clone();
     let tenant_id = format!("test-{}", Uuid::new_v4());
     let workflow_id = format!("wf-{}", Uuid::new_v4());
     insert_workflow(&pool, &tenant_id, &workflow_id).await;
@@ -153,8 +132,8 @@ async fn test_cleanup_once_prunes_old_metrics_respecting_metrics_ttl() {
 
 #[tokio::test]
 async fn test_run_loop_exits_on_coordinator_shutdown() {
-    skip_if_no_db!();
-    let pool = get_test_pool().await.expect("pool");
+    let db = get_test_db().await;
+    let pool = db.pool.clone();
 
     // Exercise the worker through the coordinator used by server shutdown.
     let coord = std::sync::Arc::new(runtara_server::shutdown::ShutdownCoordinator::new(
@@ -193,8 +172,8 @@ async fn test_run_loop_exits_on_coordinator_shutdown() {
 /// (and time out at 5s with a clear regression message).
 #[tokio::test]
 async fn test_run_performs_eager_cleanup_on_startup() {
-    skip_if_no_db!();
-    let pool = get_test_pool().await.expect("pool");
+    let db = get_test_db().await;
+    let pool = db.pool.clone();
     let tenant_id = format!("test-eager-{}", Uuid::new_v4());
     let expired_state = format!("st-eager-{}", Uuid::new_v4());
 
@@ -263,8 +242,8 @@ async fn test_run_performs_eager_cleanup_on_startup() {
 /// by the cleanup cycle.
 #[tokio::test]
 async fn test_cleanup_once_purges_expired_oauth_state() {
-    skip_if_no_db!();
-    let pool = get_test_pool().await.expect("pool");
+    let db = get_test_db().await;
+    let pool = db.pool.clone();
     let tenant_id = format!("test-{}", Uuid::new_v4());
     let expired_state = format!("st-exp-{}", Uuid::new_v4());
     let live_state = format!("st-live-{}", Uuid::new_v4());

@@ -915,13 +915,11 @@ mod tests {
 
     #[tokio::test]
     async fn mcp_401_carries_www_authenticate_when_configured() {
+        use crate::api::handlers::oidc_discovery::{
+            ProtectedResourceEnv, with_test_protected_resource_env,
+        };
         use axum::{Router, body::Body, middleware::from_fn_with_state, routing::post};
         use tower::ServiceExt;
-
-        let _lock = crate::test_env::ENV_MUTEX.lock().await;
-        let mut guard = crate::test_env::EnvGuard::new();
-        guard.set("MCP_RESOURCE_BASE_URL", "https://mcp.example.com");
-        guard.set("OAUTH2_ISSUER", "https://idp.example.com/");
 
         let mcp_state = state_for_door(
             crate::auth::presented::Door::Mcp,
@@ -946,18 +944,25 @@ mod tests {
             app,
         );
 
+        let configured = ProtectedResourceEnv {
+            resource_uri: None,
+            resource_base_url: Some("https://mcp.example.com".to_string()),
+            issuer_uri: Some("https://idp.example.com/".to_string()),
+        };
+
         // /mcp/{tenant} without credentials → 401 with WWW-Authenticate.
-        let mcp_resp = app
-            .clone()
-            .oneshot(
+        let mcp_resp = with_test_protected_resource_env(
+            configured.clone(),
+            app.clone().oneshot(
                 axum::http::Request::builder()
                     .method("POST")
                     .uri("/mcp/acme")
                     .body(Body::empty())
                     .unwrap(),
-            )
-            .await
-            .unwrap();
+            ),
+        )
+        .await
+        .unwrap();
         assert_eq!(mcp_resp.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(
             mcp_resp
@@ -970,17 +975,18 @@ mod tests {
         );
 
         // /api/runtime/{tenant}/workflows without credentials → 401 WITHOUT WWW-Authenticate.
-        let api_resp = app
-            .clone()
-            .oneshot(
+        let api_resp = with_test_protected_resource_env(
+            configured,
+            app.clone().oneshot(
                 axum::http::Request::builder()
                     .method("POST")
                     .uri("/api/runtime/acme/workflows")
                     .body(Body::empty())
                     .unwrap(),
-            )
-            .await
-            .unwrap();
+            ),
+        )
+        .await
+        .unwrap();
         assert_eq!(api_resp.status(), StatusCode::UNAUTHORIZED);
         assert!(
             api_resp
@@ -991,17 +997,23 @@ mod tests {
         );
 
         // Unconfigured (MCP_RESOURCE_BASE_URL unset) → 401 WITHOUT WWW-Authenticate.
-        guard.remove("MCP_RESOURCE_BASE_URL");
-        let unconfigured_resp = app
-            .oneshot(
+        let unconfigured = ProtectedResourceEnv {
+            resource_uri: None,
+            resource_base_url: None,
+            issuer_uri: Some("https://idp.example.com/".to_string()),
+        };
+        let unconfigured_resp = with_test_protected_resource_env(
+            unconfigured,
+            app.oneshot(
                 axum::http::Request::builder()
                     .method("POST")
                     .uri("/mcp/acme")
                     .body(Body::empty())
                     .unwrap(),
-            )
-            .await
-            .unwrap();
+            ),
+        )
+        .await
+        .unwrap();
         assert_eq!(unconfigured_resp.status(), StatusCode::UNAUTHORIZED);
         assert!(
             unconfigured_resp
@@ -1139,17 +1151,20 @@ mod tests {
 
     #[tokio::test]
     async fn per_call_mcp_without_credentials_points_at_the_bare_resource() {
-        let _lock = crate::test_env::ENV_MUTEX.lock().await;
-        let mut guard = crate::test_env::EnvGuard::new();
-        guard.remove("MCP_RESOURCE_URI");
-        guard.set("MCP_RESOURCE_BASE_URL", "https://mcp.example.com");
-        guard.set("OAUTH2_ISSUER", "https://idp.example.com/");
+        use crate::api::handlers::oidc_discovery::{
+            ProtectedResourceEnv, with_test_protected_resource_env,
+        };
+        let env = ProtectedResourceEnv {
+            resource_uri: None,
+            resource_base_url: Some("https://mcp.example.com".to_string()),
+            issuer_uri: Some("https://idp.example.com/".to_string()),
+        };
 
         let st = state_for_door(
             crate::auth::presented::Door::Mcp,
             Arc::new(SignedIn("auth0|u")),
         );
-        let resp = post_mcp(per_call_app(st), None).await;
+        let resp = with_test_protected_resource_env(env, post_mcp(per_call_app(st), None)).await;
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(
             resp.headers()
@@ -1180,10 +1195,14 @@ mod tests {
 
     #[tokio::test]
     async fn mcp_403_omits_www_authenticate() {
-        let _lock = crate::test_env::ENV_MUTEX.lock().await;
-        let mut guard = crate::test_env::EnvGuard::new();
-        guard.set("MCP_RESOURCE_BASE_URL", "https://mcp.example.com");
-        guard.set("OAUTH2_ISSUER", "https://idp.example.com/");
+        use crate::api::handlers::oidc_discovery::{
+            ProtectedResourceEnv, with_test_protected_resource_env,
+        };
+        let env = ProtectedResourceEnv {
+            resource_uri: None,
+            resource_base_url: Some("https://mcp.example.com".to_string()),
+            issuer_uri: Some("https://idp.example.com/".to_string()),
+        };
 
         let st = state_for_door(
             crate::auth::presented::Door::Mcp,
@@ -1196,7 +1215,9 @@ mod tests {
             Some("acme".into()),
             true,
         );
-        let resp = verify(&st, &presented).await.unwrap_err();
+        let resp = with_test_protected_resource_env(env, verify(&st, &presented))
+            .await
+            .unwrap_err();
         assert_eq!(resp.status(), StatusCode::FORBIDDEN);
         assert!(
             resp.headers()

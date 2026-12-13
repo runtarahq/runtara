@@ -24,7 +24,6 @@ use runtara_connections::{
     IntegrationCompatibility,
 };
 use runtara_server::api::services::outbound_http::NativeOutboundHttp;
-use runtara_server::config::Config;
 use serde_json::json;
 use sqlx::PgPool;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -35,48 +34,35 @@ use tokio_rustls::rustls::{
 };
 use uuid::Uuid;
 
-static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
-
-fn database_url() -> String {
-    std::env::var("TEST_RUNTARA_SERVER_DATABASE_URL")
-        .or_else(|_| std::env::var("RUNTARA_SERVER_DATABASE_URL"))
-        .expect("db-integration-tests requires TEST_RUNTARA_SERVER_DATABASE_URL or RUNTARA_SERVER_DATABASE_URL")
-}
-
-async fn test_pool() -> PgPool {
-    let pool = PgPool::connect(&database_url())
-        .await
-        .expect("required server test database must accept connections");
-    MIGRATOR
-        .run(&pool)
-        .await
-        .expect("required server migrations must succeed");
-    pool
+async fn test_db() -> runtara_store_postgres::test_db::TestDatabase {
+    runtara_server::test_db::server_db().await
 }
 
 fn allow_local_egress_for_this_test_binary() {
     static ONCE: Once = Once::new();
-    ONCE.call_once(|| unsafe {
-        // Both the service's preflight gate and the DNS-guarded outbound client
-        // must allow the local test TLS server. This is a separate test binary,
-        // so the read-once production guards cannot leak elsewhere.
-        std::env::set_var("RUNTARA_CONNECTION_ALLOW_HTTP_HOSTS", "127.0.0.1");
-        std::env::set_var("RUNTARA_PROXY_ALLOWED_HOSTS", "127.0.0.1");
-        std::env::set_var("RUNTARA_PROXY_ALLOW_HTTP_HOSTS", "127.0.0.1");
-        std::env::set_var("TENANT_ID", "native_outbound_test");
-        // Databases a test reaches are its own, on loopback.
-        std::env::set_var("RUNTARA_DATABASE_CONNECTION_GUARD", "off");
-        std::env::set_var("RUNTARA_MCP_SESSION_STORE", "local");
-        std::env::set_var("ADAPTIVE_RATE_LIMITING", "true");
-        std::env::set_var("RUNTARA_ENDPOINT_REF_SECRET", "synthetic-outbound-ref-key");
+    ONCE.call_once(|| {
+        // Allow loopback egress and plain HTTP on loopback without mutating
+        // process environment variables.
+        runtara_connections::net::allow_loopback_for_tests();
+        runtara_server::api::services::outbound_http::allow_proxy_http_loopback_for_tests();
+        runtara_server::api::services::endpoint_ref::EndpointRefKeyring::init_for_tests(
+            runtara_server::api::services::endpoint_ref::EndpointRefKeyring::new(
+                "1",
+                b"synthetic-outbound-ref-key".to_vec(),
+            ),
+        );
+        runtara_server::config::init_with_overrides(&[
+            ("TENANT_ID", "native_outbound_test"),
+            // Databases a test reaches are its own, on loopback.
+            ("RUNTARA_DATABASE_CONNECTION_GUARD", "off"),
+            ("RUNTARA_MCP_SESSION_STORE", "local"),
+            ("ADAPTIVE_RATE_LIMITING", "true"),
+        ]);
     });
 }
 
 fn init_server_config() {
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        runtara_server::config::init(Config::from_env().expect("build test server configuration"));
-    });
+    allow_local_egress_for_this_test_binary();
 }
 
 fn compatibility() -> Arc<IntegrationCompatibility> {
@@ -192,7 +178,8 @@ async fn mtls_fixture() -> MtlsFixture {
 async fn an_mtls_connections_certificates_are_checked_at_save_and_its_key_is_sealed() {
     allow_local_egress_for_this_test_binary();
     init_server_config();
-    let pool = test_pool().await;
+    let _db = test_db().await;
+    let pool = _db.pool.clone();
     let tenant_id = format!("mtls-{}", Uuid::new_v4());
     let MtlsFixture {
         base_url,
@@ -296,7 +283,8 @@ async fn real_http_component_uses_stored_credentials_without_internal_listener()
     use std::sync::atomic::{AtomicUsize, Ordering};
     allow_local_egress_for_this_test_binary();
     init_server_config();
-    let pool = test_pool().await;
+    let _db = test_db().await;
+    let pool = _db.pool.clone();
     let tenant = format!("outbound-{}", Uuid::new_v4());
     let seen = Arc::new(AtomicUsize::new(0));
     let app = Router::new().route(
@@ -466,8 +454,9 @@ async fn public_signed_urls_statuses_body_deadlines_and_client_reuse() -> anyhow
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let base = format!("http://{}", listener.local_addr()?);
     let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    let _db = test_db().await;
     let outbound = NativeOutboundHttp {
-        facade: Arc::new(facade(test_pool().await, compatibility())),
+        facade: Arc::new(facade(_db.pool.clone(), compatibility())),
         client: runtara_connections::net::build_hardened_client(),
     };
     let context = OutboundContext {
@@ -500,10 +489,8 @@ async fn public_signed_urls_statuses_body_deadlines_and_client_reuse() -> anyhow
 #[tokio::test]
 async fn request_deadline_includes_waiting_for_connection_lookup() -> anyhow::Result<()> {
     allow_local_egress_for_this_test_binary();
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(1)
-        .connect(&database_url())
-        .await?;
+    let db = runtara_server::test_db::server_db_with_max_connections(1).await;
+    let pool = db.pool.clone();
     let held_connection = pool.acquire().await?;
     let outbound = NativeOutboundHttp {
         facade: Arc::new(facade(pool.clone(), compatibility())),
@@ -599,7 +586,8 @@ async fn native_destination_controls_pin_urls_and_verify_endpoint_bindings() -> 
     use wiremock::{Mock, MockServer, ResponseTemplate};
     allow_local_egress_for_this_test_binary();
     init_server_config();
-    let pool = test_pool().await;
+    let _db = test_db().await;
+    let pool = _db.pool.clone();
     let provider = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/bound/v3/conversations/fixture/activities"))
@@ -703,7 +691,8 @@ async fn native_outbound_refreshes_oauth_and_persists_rotation_before_reuse() ->
     use wiremock::{Mock, MockServer, ResponseTemplate};
     allow_local_egress_for_this_test_binary();
     init_server_config();
-    let pool = test_pool().await;
+    let _db = test_db().await;
+    let pool = _db.pool.clone();
     let provider = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/oauth/token"))
@@ -825,7 +814,8 @@ async fn native_outbound_signs_exact_binary_payload_for_aws_and_azure() -> anyho
     use wiremock::{Mock, MockServer, ResponseTemplate};
     allow_local_egress_for_this_test_binary();
     init_server_config();
-    let pool = test_pool().await;
+    let _db = test_db().await;
+    let pool = _db.pool.clone();
     let provider = MockServer::start().await;
     let payload = vec![0, 255, 1, 128, 10];
     let tenant = format!("signing-outbound-{}", Uuid::new_v4());
@@ -942,8 +932,9 @@ async fn native_public_egress_rejects_oversize_stream_and_does_not_follow_redire
         .expect(1)
         .mount(&provider)
         .await;
+    let _db = test_db().await;
     let outbound = NativeOutboundHttp {
-        facade: Arc::new(facade(test_pool().await, compatibility())),
+        facade: Arc::new(facade(_db.pool.clone(), compatibility())),
         client: runtara_connections::net::build_hardened_client(),
     };
     let context = OutboundContext {
@@ -979,7 +970,8 @@ async fn native_preflight_rate_limit_returns_retry_headers_without_provider_io()
         .expect("valkey-integration-tests requires VALKEY_HOST");
     let mut manager =
         redis::aio::ConnectionManager::new(redis::Client::open(config.connection_url())?).await?;
-    let pool = test_pool().await;
+    let _db = test_db().await;
+    let pool = _db.pool.clone();
     let provider = MockServer::start().await;
     Mock::given(any())
         .respond_with(ResponseTemplate::new(200))
@@ -1052,7 +1044,8 @@ async fn native_outbound_sends_a_sealed_connections_request_through_seal() -> an
     use wiremock::{Mock, MockServer, ResponseTemplate};
     allow_local_egress_for_this_test_binary();
     init_server_config();
-    let pool = test_pool().await;
+    let _db = test_db().await;
+    let pool = _db.pool.clone();
     let provider = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/sealed/orders"))
@@ -1185,7 +1178,8 @@ async fn native_outbound_has_seal_sign_a_sealed_storage_connections_request() ->
     use wiremock::{Mock, MockServer, ResponseTemplate};
     allow_local_egress_for_this_test_binary();
     init_server_config();
-    let pool = test_pool().await;
+    let _db = test_db().await;
+    let pool = _db.pool.clone();
     let provider = MockServer::start().await;
     Mock::given(method("PUT"))
         .respond_with(ResponseTemplate::new(201))
@@ -1321,7 +1315,8 @@ async fn a_sealed_storage_connections_presigned_url_comes_from_seal() -> anyhow:
     use runtara_workflow_api::PresignRequest;
     allow_local_egress_for_this_test_binary();
     init_server_config();
-    let pool = test_pool().await;
+    let _db = test_db().await;
+    let pool = _db.pool.clone();
     let account_key = base64::engine::general_purpose::STANDARD.encode("synthetic-account-key");
     let sealed = Arc::new(
         SealedCredentials::in_process(
@@ -1447,7 +1442,8 @@ async fn native_outbound_has_seal_present_a_sealed_client_certificate() -> anyho
     use runtara_connections::sealed::{Allowances, SealedCredentials, is_sealed};
     allow_local_egress_for_this_test_binary();
     init_server_config();
-    let pool = test_pool().await;
+    let _db = test_db().await;
+    let pool = _db.pool.clone();
     let tenant_id = format!("sealed-mtls-{}", Uuid::new_v4());
     let MtlsFixture {
         base_url,
@@ -1583,7 +1579,8 @@ async fn native_outbound_presents_a_token_got_with_a_sealed_client_secret() -> a
     use wiremock::{Mock, MockServer, ResponseTemplate};
     allow_local_egress_for_this_test_binary();
     init_server_config();
-    let pool = test_pool().await;
+    let _db = test_db().await;
+    let pool = _db.pool.clone();
     let provider = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/oauth/token"))
@@ -1764,7 +1761,8 @@ async fn native_outbound_hands_on_a_streamed_answer_as_it_arrives() -> anyhow::R
     use runtara_connections::sealed::{Allowances, SealedCredentials};
     allow_local_egress_for_this_test_binary();
     init_server_config();
-    let pool = test_pool().await;
+    let _db = test_db().await;
+    let pool = _db.pool.clone();
     let (port, served) = slow_provider(2).await;
     let base = format!("http://127.0.0.1:{port}");
     let sealed = Arc::new(

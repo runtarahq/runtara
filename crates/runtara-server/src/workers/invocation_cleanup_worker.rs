@@ -56,19 +56,17 @@ impl InvocationCleanupWorkerConfig {
     /// - `RUNTARA_INVOCATION_CLEANUP_METRICS_MAX_AGE_DAYS`: days before metrics are deleted (default: 365)
     /// - `RUNTARA_INVOCATION_CLEANUP_BATCH_SIZE`: max executions per batch (default: 500)
     pub fn from_env() -> Self {
-        let enabled = parse_enabled(
-            std::env::var("RUNTARA_INVOCATION_CLEANUP_ENABLED")
-                .ok()
-                .as_deref(),
-        );
+        Self::from_lookup(|k| std::env::var(k).ok())
+    }
 
-        let poll_interval_secs = std::env::var("RUNTARA_INVOCATION_CLEANUP_POLL_INTERVAL_SECS")
-            .ok()
+    pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Self {
+        let enabled = parse_enabled(get("RUNTARA_INVOCATION_CLEANUP_ENABLED").as_deref());
+
+        let poll_interval_secs = get("RUNTARA_INVOCATION_CLEANUP_POLL_INTERVAL_SECS")
             .and_then(|v| v.parse().ok())
             .unwrap_or(3600);
 
-        let metrics_max_age_days = std::env::var("RUNTARA_INVOCATION_CLEANUP_METRICS_MAX_AGE_DAYS")
-            .ok()
+        let metrics_max_age_days = get("RUNTARA_INVOCATION_CLEANUP_METRICS_MAX_AGE_DAYS")
             .and_then(|v| v.parse::<u64>().ok())
             .unwrap_or(365);
 
@@ -224,17 +222,7 @@ mod tests {
 
     #[test]
     fn test_config_from_env_defaults_when_unset() {
-        // Ensure env vars aren't set in the test's address space
-        // (best effort — these might bleed across threads but the test still exercises defaults)
-        unsafe {
-            std::env::remove_var("RUNTARA_INVOCATION_CLEANUP_ENABLED");
-            std::env::remove_var("RUNTARA_INVOCATION_CLEANUP_POLL_INTERVAL_SECS");
-            std::env::remove_var("RUNTARA_INVOCATION_CLEANUP_MAX_AGE_DAYS");
-            std::env::remove_var("RUNTARA_INVOCATION_CLEANUP_METRICS_MAX_AGE_DAYS");
-            std::env::remove_var("RUNTARA_INVOCATION_CLEANUP_BATCH_SIZE");
-        }
-
-        let config = InvocationCleanupWorkerConfig::from_env();
+        let config = InvocationCleanupWorkerConfig::from_lookup(|_| None);
         assert!(config.enabled, "Enabled-by-default expected");
         assert_eq!(config.metrics_max_age.as_secs() / 86400, 365);
     }

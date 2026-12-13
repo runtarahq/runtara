@@ -11,7 +11,10 @@ categories = ["asynchronous", "database"]
 
 [features]
 # Runs runtara-core's conformance suite against this backend. Needs a database.
-db-integration-tests = ["runtara-core/test-support"]
+db-integration-tests = ["runtara-core/test-support", "test-support"]
+# Exposes isolated per-test Postgres database helpers (template DB cloning) for
+# integration tests across workspace crates. Dev-dependency use only.
+test-support = []
 
 [dependencies]
 runtara-tenant-scope = { path = "../runtara-tenant-scope" }

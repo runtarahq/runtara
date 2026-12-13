@@ -114,6 +114,10 @@ impl EndpointRefKeyring {
     /// verification (kid "0") during a rotation window.
     pub fn from_env() -> Result<&'static Self, EndpointRefError> {
         static KEYRING: OnceLock<Option<EndpointRefKeyring>> = OnceLock::new();
+        #[cfg(any(test, feature = "db-integration-tests"))]
+        if let Some(keyring) = TEST_KEYRING.get() {
+            return Ok(keyring);
+        }
         KEYRING
             .get_or_init(|| {
                 let current = std::env::var("RUNTARA_ENDPOINT_REF_SECRET").ok()?;
@@ -128,7 +132,17 @@ impl EndpointRefKeyring {
             .as_ref()
             .ok_or(EndpointRefError::MissingSecret)
     }
+
+    /// Install a test-only process-wide keyring without mutating
+    /// `RUNTARA_ENDPOINT_REF_SECRET` in process env.
+    #[cfg(any(test, feature = "db-integration-tests"))]
+    pub fn init_for_tests(keyring: EndpointRefKeyring) {
+        let _ = TEST_KEYRING.set(keyring);
+    }
 }
+
+#[cfg(any(test, feature = "db-integration-tests"))]
+static TEST_KEYRING: OnceLock<EndpointRefKeyring> = OnceLock::new();
 
 /// Mint an endpoint ref for `binding`, signed with the keyring's current key.
 pub fn sign(keyring: &EndpointRefKeyring, binding: &EndpointBinding) -> String {

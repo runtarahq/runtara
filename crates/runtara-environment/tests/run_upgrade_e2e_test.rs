@@ -16,6 +16,8 @@
 //! `runtara-run` built beside the test binary (`cargo build -p
 //! runtara-run`), and `TEST_ENVIRONMENT_DATABASE_URL`.
 
+mod common;
+
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -113,6 +115,7 @@ struct Harness {
     runner: Arc<dyn Runner>,
     persistence: Arc<dyn Persistence>,
     pool: sqlx::PgPool,
+    _db: runtara_store_postgres::test_db::TestDatabase,
     tenant: String,
     workflow: String,
     dir: tempfile::TempDir,
@@ -127,14 +130,8 @@ async fn harness() -> Harness {
 /// A harness whose runs reach the services `services` makes over its
 /// persistence.
 async fn harness_with(services: impl FnOnce(Arc<PostgresPersistence>) -> HostServices) -> Harness {
-    let database_url = std::env::var("TEST_ENVIRONMENT_DATABASE_URL")
-        .expect("this suite needs TEST_ENVIRONMENT_DATABASE_URL");
-    let pool = sqlx::PgPool::connect(&database_url)
-        .await
-        .expect("the test database accepts connections");
-    runtara_environment::migrations::run(&pool)
-        .await
-        .expect("migrations");
+    let db = common::isolated_env_db().await;
+    let pool = db.pool.clone();
     let store = Arc::new(PostgresPersistence::new(pool.clone()));
     let persistence: Arc<dyn Persistence> = store.clone();
     let test = TestRunner::start_with(
@@ -151,6 +148,7 @@ async fn harness_with(services: impl FnOnce(Arc<PostgresPersistence>) -> HostSer
         runner,
         persistence,
         pool,
+        _db: db,
         tenant: format!("upgrade-e2e-{}", Uuid::new_v4().simple()),
         workflow: format!("order-{}", Uuid::new_v4().simple()),
         dir: tempfile::tempdir().expect("tempdir"),

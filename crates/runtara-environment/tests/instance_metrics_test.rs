@@ -6,6 +6,8 @@
 //! time and captured stderr are the runner's observations, and Core never reads
 //! any of them back to decide anything.
 
+mod common;
+
 use runtara_core::persistence::Persistence;
 use runtara_environment::metrics;
 use runtara_store_postgres::PostgresPersistence;
@@ -22,17 +24,8 @@ macro_rules! skip_if_no_db {
     };
 }
 
-async fn test_pool() -> PgPool {
-    let database_url = std::env::var("TEST_ENVIRONMENT_DATABASE_URL")
-        .or_else(|_| std::env::var("RUNTARA_ENVIRONMENT_DATABASE_URL"))
-        .expect("db-integration-tests requires an environment database URL");
-    let pool = PgPool::connect(&database_url)
-        .await
-        .expect("required environment test database must accept connections");
-    runtara_environment::migrations::run(&pool)
-        .await
-        .expect("required combined core/environment migrations must succeed");
-    pool
+async fn test_db() -> runtara_store_postgres::test_db::TestDatabase {
+    common::isolated_env_db().await
 }
 
 async fn registered_instance(pool: &PgPool, kind: &str) -> String {
@@ -50,7 +43,8 @@ async fn registered_instance(pool: &PgPool, kind: &str) -> String {
 #[tokio::test]
 async fn resource_metrics_keep_the_first_observation() {
     skip_if_no_db!();
-    let pool = test_pool().await;
+    let _db = test_db().await;
+    let pool = _db.pool.clone();
     let instance_id = registered_instance(&pool, "resources").await;
 
     metrics::record_resources_returning_status(
@@ -104,7 +98,8 @@ async fn resource_metrics_keep_the_first_observation() {
 #[tokio::test]
 async fn recording_no_resources_leaves_the_columns_null() {
     skip_if_no_db!();
-    let pool = test_pool().await;
+    let _db = test_db().await;
+    let pool = _db.pool.clone();
     let instance_id = registered_instance(&pool, "noop").await;
 
     let observed = metrics::record_resources_returning_status(&pool, &instance_id, None, None)
@@ -134,7 +129,8 @@ async fn recording_no_resources_leaves_the_columns_null() {
 #[tokio::test]
 async fn stderr_keeps_the_first_capture() {
     skip_if_no_db!();
-    let pool = test_pool().await;
+    let _db = test_db().await;
+    let pool = _db.pool.clone();
     let instance_id = registered_instance(&pool, "stderr").await;
 
     metrics::record_instance_stderr(&pool, &instance_id, "Error: something went wrong\n")
@@ -167,7 +163,8 @@ async fn stderr_keeps_the_first_capture() {
 #[tokio::test]
 async fn returning_status_reports_the_guest_status() {
     skip_if_no_db!();
-    let pool = test_pool().await;
+    let _db = test_db().await;
+    let pool = _db.pool.clone();
     let instance_id = registered_instance(&pool, "returning").await;
 
     let observed =

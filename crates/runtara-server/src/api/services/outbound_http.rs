@@ -41,9 +41,24 @@ pub(crate) fn proxy_strict_mode() -> ProxyStrictMode {
     })
 }
 
+#[cfg(any(test, feature = "db-integration-tests"))]
+static TEST_ALLOW_PROXY_HTTP_LOOPBACK: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Test-only escape hatch allowing `http://127.0.0.1` / `http://localhost`
+/// proxy base URLs without mutating `RUNTARA_PROXY_ALLOW_HTTP_HOSTS`.
+#[cfg(any(test, feature = "db-integration-tests"))]
+pub fn allow_proxy_http_loopback_for_tests() {
+    TEST_ALLOW_PROXY_HTTP_LOOPBACK.store(true, std::sync::atomic::Ordering::Release);
+}
+
 /// Hosts allowed to use an `http://` (non-TLS) base URL
 /// (`RUNTARA_PROXY_ALLOW_HTTP_HOSTS`). Empty = https-only.
 pub(crate) fn proxy_allow_http_hosts() -> Vec<String> {
+    #[cfg(any(test, feature = "db-integration-tests"))]
+    if TEST_ALLOW_PROXY_HTTP_LOOPBACK.load(std::sync::atomic::Ordering::Acquire) {
+        return vec!["127.0.0.1".to_string(), "localhost".to_string()];
+    }
     static HOSTS: OnceLock<Vec<String>> = OnceLock::new();
     HOSTS
         .get_or_init(|| {
@@ -491,6 +506,34 @@ fn apply_endpoint_ref_override(
     let Some(token) = endpoint_ref else {
         return Ok(());
     };
+    let keyring =
+        crate::api::services::endpoint_ref::EndpointRefKeyring::from_env().map_err(|e| {
+            (
+                500,
+                json!({ "error": format!("Endpoint reference key unavailable: {e}") }),
+            )
+        })?;
+    apply_endpoint_ref_override_with_keyring(
+        Some(token),
+        tenant_id,
+        connection_id,
+        agent_url,
+        resolved,
+        keyring,
+    )
+}
+
+fn apply_endpoint_ref_override_with_keyring(
+    endpoint_ref: Option<&str>,
+    tenant_id: &str,
+    connection_id: &str,
+    agent_url: &str,
+    resolved: &mut ResolvedConnectionAuth,
+    keyring: &crate::api::services::endpoint_ref::EndpointRefKeyring,
+) -> Result<(), (u16, Value)> {
+    let Some(token) = endpoint_ref else {
+        return Ok(());
+    };
     let reject = |msg: &str| {
         tracing::warn!(
             target: "proxy",
@@ -504,13 +547,6 @@ fn apply_endpoint_ref_override(
         )
     };
 
-    let keyring =
-        crate::api::services::endpoint_ref::EndpointRefKeyring::from_env().map_err(|e| {
-            (
-                500,
-                json!({ "error": format!("Endpoint reference key unavailable: {e}") }),
-            )
-        })?;
     let binding = crate::api::services::endpoint_ref::verify(keyring, token)
         .map_err(|e| reject(&e.to_string()))?;
 
@@ -1945,32 +1981,34 @@ mod tests {
         }
     }
 
-    fn set_ref_secret() {
-        static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(|| unsafe {
-            std::env::set_var("RUNTARA_ENDPOINT_REF_SECRET", "internal-proxy-test-secret");
-        });
-    }
-
     #[test]
     fn endpoint_ref_noop_without_ref() {
         let mut resolved = empty_resolved();
-        apply_endpoint_ref_override(None, "tenant-a", "conn-1", "/v3/x", &mut resolved).unwrap();
+        apply_endpoint_ref_override_with_keyring(
+            None,
+            "tenant-a",
+            "conn-1",
+            "/v3/x",
+            &mut resolved,
+            &ref_keyring(),
+        )
+        .unwrap();
         assert_eq!(resolved.base_url, None);
     }
 
     #[test]
     fn endpoint_ref_pins_base_url_and_then_joins_under_service_url() {
-        set_ref_secret();
-        let token = sign(&ref_keyring(), &teams_binding("tenant-a", "conn-1"));
+        let keyring = ref_keyring();
+        let token = sign(&keyring, &teams_binding("tenant-a", "conn-1"));
         let agent_url = teams_agent_url();
         let mut resolved = empty_resolved();
-        apply_endpoint_ref_override(
+        apply_endpoint_ref_override_with_keyring(
             Some(&token),
             "tenant-a",
             "conn-1",
             &agent_url,
             &mut resolved,
+            &keyring,
         )
         .expect("valid ref accepted");
         assert_eq!(resolved.base_url.as_deref(), Some(SVC_URL));
@@ -1993,15 +2031,16 @@ mod tests {
 
     #[test]
     fn endpoint_ref_rejects_tenant_mismatch() {
-        set_ref_secret();
-        let token = sign(&ref_keyring(), &teams_binding("tenant-a", "conn-1"));
+        let keyring = ref_keyring();
+        let token = sign(&keyring, &teams_binding("tenant-a", "conn-1"));
         let mut resolved = empty_resolved();
-        let err = apply_endpoint_ref_override(
+        let err = apply_endpoint_ref_override_with_keyring(
             Some(&token),
             "tenant-B",
             "conn-1",
             &teams_agent_url(),
             &mut resolved,
+            &keyring,
         )
         .expect_err("foreign tenant rejected");
         assert_eq!(err.0, 403);
@@ -2010,15 +2049,16 @@ mod tests {
 
     #[test]
     fn endpoint_ref_rejects_connection_mismatch() {
-        set_ref_secret();
-        let token = sign(&ref_keyring(), &teams_binding("tenant-a", "conn-1"));
+        let keyring = ref_keyring();
+        let token = sign(&keyring, &teams_binding("tenant-a", "conn-1"));
         let mut resolved = empty_resolved();
-        let err = apply_endpoint_ref_override(
+        let err = apply_endpoint_ref_override_with_keyring(
             Some(&token),
             "tenant-a",
             "conn-OTHER",
             &teams_agent_url(),
             &mut resolved,
+            &keyring,
         )
         .expect_err("foreign connection rejected");
         assert_eq!(err.0, 403);
@@ -2026,16 +2066,17 @@ mod tests {
 
     #[test]
     fn endpoint_ref_rejects_forged_signature() {
-        set_ref_secret();
+        let keyring = ref_keyring();
         let forged = EndpointRefKeyring::new("1", b"attacker-secret".to_vec());
         let token = sign(&forged, &teams_binding("tenant-a", "conn-1"));
         let mut resolved = empty_resolved();
-        let err = apply_endpoint_ref_override(
+        let err = apply_endpoint_ref_override_with_keyring(
             Some(&token),
             "tenant-a",
             "conn-1",
             &teams_agent_url(),
             &mut resolved,
+            &keyring,
         )
         .expect_err("forged signature rejected");
         assert_eq!(err.0, 403);
@@ -2043,17 +2084,18 @@ mod tests {
 
     #[test]
     fn endpoint_ref_rejects_conversation_id_not_in_path() {
-        set_ref_secret();
-        let token = sign(&ref_keyring(), &teams_binding("tenant-a", "conn-1"));
+        let keyring = ref_keyring();
+        let token = sign(&keyring, &teams_binding("tenant-a", "conn-1"));
         let mut resolved = empty_resolved();
         // A ref for CONV_ID used to POST to a different conversation.
         let wrong_path = "/v3/conversations/19:zzz@thread.tacv2/activities";
-        let err = apply_endpoint_ref_override(
+        let err = apply_endpoint_ref_override_with_keyring(
             Some(&token),
             "tenant-a",
             "conn-1",
             wrong_path,
             &mut resolved,
+            &keyring,
         )
         .expect_err("conversation-path mismatch rejected");
         assert_eq!(err.0, 403);
@@ -2064,18 +2106,19 @@ mod tests {
         // The substring-check bypass: address a DIFFERENT conversation but slip
         // the bound id into the activity-id position so the old `contains` test
         // passed. The exact-segment check must reject this.
-        set_ref_secret();
-        let token = sign(&ref_keyring(), &teams_binding("tenant-a", "conn-1"));
+        let keyring = ref_keyring();
+        let token = sign(&keyring, &teams_binding("tenant-a", "conn-1"));
         let mut resolved = empty_resolved();
         let evil = urlencoding::encode("19:evil@thread.tacv2");
         let bound = urlencoding::encode(CONV_ID);
         let sneaky_path = format!("/v3/conversations/{evil}/activities/{bound}");
-        let err = apply_endpoint_ref_override(
+        let err = apply_endpoint_ref_override_with_keyring(
             Some(&token),
             "tenant-a",
             "conn-1",
             &sneaky_path,
             &mut resolved,
+            &keyring,
         )
         .expect_err("bound id in a non-conversation segment must be rejected");
         assert_eq!(err.0, 403);
@@ -2085,14 +2128,20 @@ mod tests {
     fn endpoint_ref_rejects_prefix_conversation_id() {
         // A conversation whose id merely has the bound id as a prefix must not
         // be accepted (exact match, not prefix/substring).
-        set_ref_secret();
-        let token = sign(&ref_keyring(), &teams_binding("tenant-a", "conn-1"));
+        let keyring = ref_keyring();
+        let token = sign(&keyring, &teams_binding("tenant-a", "conn-1"));
         let mut resolved = empty_resolved();
         let longer = urlencoding::encode(&format!("{CONV_ID}-attacker")).into_owned();
         let path = format!("/v3/conversations/{longer}/activities");
-        let err =
-            apply_endpoint_ref_override(Some(&token), "tenant-a", "conn-1", &path, &mut resolved)
-                .expect_err("prefix conversation id must be rejected");
+        let err = apply_endpoint_ref_override_with_keyring(
+            Some(&token),
+            "tenant-a",
+            "conn-1",
+            &path,
+            &mut resolved,
+            &keyring,
+        )
+        .expect_err("prefix conversation id must be rejected");
         assert_eq!(err.0, 403);
     }
 

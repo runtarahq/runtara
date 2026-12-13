@@ -1,74 +1,159 @@
 // Copyright (C) 2025 SyncMyOrders Sp. z o.o.
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Common test infrastructure for runtara-environment E2E tests.
+//! Common test infrastructure for runtara-environment integration tests.
 //!
-//! Provides TestContext for setting up an isolated database and data directory.
-//! Automatically spins up a PostgreSQL container using testcontainers when
-//! TEST_RUNTARA_DATABASE_URL is not set.
+//! Provides [`isolated_db`] and [`TestContext`] backed by per-test PostgreSQL
+//! databases cloned from a single pre-migrated environment template database
+//! (`runtara_tmpl_env_<hash>`). Automatically starts one shared Postgres 16
+//! testcontainer per test binary when no database URL env var is set.
 
 #![allow(dead_code)]
 
 use std::path::PathBuf;
+use std::sync::{OnceLock, mpsc};
 
+use runtara_store_postgres::test_db::{DEFAULT_TEST_MAX_CONNECTIONS, TemplateDb, TestDatabase};
 use sqlx::PgPool;
-use testcontainers::ContainerAsync;
 use testcontainers::ImageExt;
 use testcontainers::runners::AsyncRunner;
 use testcontainers_modules::postgres::Postgres;
 use uuid::Uuid;
 
-/// Test context that manages database, server, and HTTP client for E2E tests.
+/// Image tag for the fallback Postgres container.
+const POSTGRES_TEST_IMAGE_TAG: &str = "16-alpine";
+
+/// Environment schema template (core + environment migrations).
+static ENV_TEMPLATE: TemplateDb = TemplateDb::new("env", 0x5254_454E_5600_0001);
+
+fn fallback_postgres_url() -> &'static str {
+    static FALLBACK_URL: OnceLock<String> = OnceLock::new();
+    FALLBACK_URL.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<String>();
+        std::thread::Builder::new()
+            .name("env-it-pg-owner".to_string())
+            .spawn(move || {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("build background tokio runtime for environment test Postgres");
+                rt.block_on(async move {
+                    let container = Postgres::default()
+                        .with_tag(POSTGRES_TEST_IMAGE_TAG)
+                        .start()
+                        .await
+                        .expect("required Docker Postgres container must start");
+                    let host = container
+                        .get_host()
+                        .await
+                        .expect("required Postgres container host");
+                    let port = container
+                        .get_host_port_ipv4(5432)
+                        .await
+                        .expect("required Postgres container port");
+                    let url = format!("postgres://postgres:postgres@{host}:{port}/postgres");
+                    tx.send(url).expect("send Postgres URL");
+                    std::future::pending::<()>().await;
+                    drop(container);
+                });
+            })
+            .expect("spawn environment Postgres owner thread");
+        rx.recv()
+            .expect("environment Postgres owner thread failed before becoming ready")
+    })
+}
+
+async fn resolve_base_database_url() -> String {
+    if let Ok(url) = std::env::var("TEST_RUNTARA_DATABASE_URL")
+        .or_else(|_| std::env::var("TEST_ENVIRONMENT_DATABASE_URL"))
+        .or_else(|_| std::env::var("RUNTARA_ENVIRONMENT_DATABASE_URL"))
+    {
+        return url;
+    }
+    tokio::task::spawn_blocking(fallback_postgres_url)
+        .await
+        .expect("join fallback Postgres init")
+        .to_owned()
+}
+
+/// Clone an isolated PostgreSQL database pre-migrated with core + environment
+/// migrations. Requires `TEST_ENVIRONMENT_DATABASE_URL` or
+/// `RUNTARA_ENVIRONMENT_DATABASE_URL` (fails closed without one, matching CI's
+/// `db-integration-tests` contract).
+pub async fn isolated_env_db() -> TestDatabase {
+    isolated_env_db_with_max_connections(DEFAULT_TEST_MAX_CONNECTIONS).await
+}
+
+/// Like [`isolated_env_db`], with an explicit per-test pool size.
+pub async fn isolated_env_db_with_max_connections(max_connections: u32) -> TestDatabase {
+    let base_url = std::env::var("TEST_ENVIRONMENT_DATABASE_URL")
+        .or_else(|_| std::env::var("RUNTARA_ENVIRONMENT_DATABASE_URL"))
+        .expect(
+            "db-integration-tests requires TEST_ENVIRONMENT_DATABASE_URL \
+             or RUNTARA_ENVIRONMENT_DATABASE_URL",
+        );
+    clone_env_db(&base_url, max_connections).await
+}
+
+/// Clone an isolated PostgreSQL database, falling back to a shared Docker
+/// Postgres container when no database URL env var is set.
+pub async fn isolated_db_or_container() -> TestDatabase {
+    let base_url = resolve_base_database_url().await;
+    clone_env_db(&base_url, DEFAULT_TEST_MAX_CONNECTIONS).await
+}
+
+async fn clone_env_db(base_url: &str, max_connections: u32) -> TestDatabase {
+    ENV_TEMPLATE
+        .create_db_with_max_connections(
+            base_url,
+            &[
+                &runtara_store_postgres::migrations::POSTGRES,
+                &runtara_environment::migrations::ENV_MIGRATOR,
+            ],
+            max_connections,
+            |pool| async move {
+                sqlx::query("CREATE EXTENSION IF NOT EXISTS pgcrypto")
+                    .execute(&pool)
+                    .await
+                    .expect("pgcrypto extension must be available");
+                runtara_environment::migrations::run(&pool)
+                    .await
+                    .expect("required combined core/environment migrations must succeed");
+            },
+        )
+        .await
+}
+
+/// Test context that manages an isolated database and data directory for E2E tests.
 pub struct TestContext {
     pub pool: PgPool,
     pub data_dir: PathBuf,
     _temp_dir: tempfile::TempDir,
-    /// Tenant IDs used by this test context (for isolated cleanup).
+    /// Tenant IDs used by this test context (kept for API compatibility).
     tenant_ids: std::sync::Mutex<Vec<String>>,
-    /// Container handle - keeps the container alive for the duration of the test.
-    /// When this is dropped, the container is automatically stopped and removed.
-    _container: Option<ContainerAsync<Postgres>>,
+    /// Isolated per-test database; dropped automatically when `TestContext` drops.
+    _db: TestDatabase,
 }
 
 impl TestContext {
-    /// Create a new test context.
+    /// Create a new test context backed by its own isolated PostgreSQL database.
     pub async fn new() -> Result<Self, String> {
-        // Get database URL - either from env or start a container
-        let (database_url, container) = get_database_url().await?;
-
-        // Connect to test database
-        let pool = PgPool::connect(&database_url)
-            .await
-            .map_err(|e| format!("Failed to connect to database: {}", e))?;
-
-        // Enable pgcrypto extension (required for gen_random_uuid())
-        sqlx::query("CREATE EXTENSION IF NOT EXISTS pgcrypto")
-            .execute(&pool)
-            .await
-            .map_err(|e| format!("Failed to create pgcrypto extension: {}", e))?;
-
-        // Run migrations (core + environment)
-        runtara_environment::migrations::run(&pool)
-            .await
-            .map_err(|e| format!("Failed to run migrations: {}", e))?;
-
-        // Create temp directory for data
+        let db = isolated_db_or_container().await;
         let temp_dir =
             tempfile::TempDir::new().map_err(|e| format!("Failed to create temp dir: {}", e))?;
         let data_dir = temp_dir.path().to_path_buf();
+        let pool = db.pool.clone();
 
         Ok(Self {
             pool,
             data_dir,
             _temp_dir: temp_dir,
             tenant_ids: std::sync::Mutex::new(Vec::new()),
-            _container: container,
+            _db: db,
         })
     }
 
     /// Clean up any existing data for a tenant before starting the test.
-    /// Call this at the start of tests to ensure a clean slate.
     pub async fn cleanup_tenant(&self, tenant_id: &str) {
-        // Track tenant_id for final cleanup
         {
             let mut ids = self.tenant_ids.lock().unwrap();
             if !ids.contains(&tenant_id.to_string()) {
@@ -76,7 +161,6 @@ impl TestContext {
             }
         }
 
-        // Delete existing data for this tenant
         sqlx::query("DELETE FROM container_registry WHERE tenant_id = $1")
             .bind(tenant_id)
             .execute(&self.pool)
@@ -104,7 +188,6 @@ impl TestContext {
 
     /// Create a test image in the database.
     pub async fn create_test_image(&self, tenant_id: &str, name: &str) -> Uuid {
-        // Track tenant_id for cleanup
         {
             let mut ids = self.tenant_ids.lock().unwrap();
             if !ids.contains(&tenant_id.to_string()) {
@@ -140,7 +223,6 @@ impl TestContext {
 
     /// Get instance status from database.
     pub async fn get_instance_status(&self, instance_id: &str) -> Option<String> {
-        // Cast enum to text for proper sqlx binding
         let row: Option<(String,)> =
             sqlx::query_as(r#"SELECT status::text FROM instances WHERE instance_id = $1"#)
                 .bind(instance_id)
@@ -162,7 +244,6 @@ impl TestContext {
     }
 
     /// Clean up test data for tenant_ids used by this context only.
-    /// This ensures parallel tests don't interfere with each other.
     pub async fn cleanup(&self) {
         let tenant_ids = self.tenant_ids.lock().unwrap().clone();
         if tenant_ids.is_empty() {
@@ -170,22 +251,18 @@ impl TestContext {
         }
 
         for tenant_id in &tenant_ids {
-            // Delete from tables with tenant_id column
             sqlx::query("DELETE FROM container_registry WHERE tenant_id = $1")
                 .bind(tenant_id)
                 .execute(&self.pool)
                 .await
                 .ok();
 
-            // Delete from tables that reference instance_id (use subquery)
-            // Delete instance_images (environment-specific)
             sqlx::query("DELETE FROM instance_images WHERE tenant_id = $1")
                 .bind(tenant_id)
                 .execute(&self.pool)
                 .await
                 .ok();
 
-            // Delete instances (cascades to checkpoints, signals, etc.)
             sqlx::query("DELETE FROM instances WHERE tenant_id = $1")
                 .bind(tenant_id)
                 .execute(&self.pool)
@@ -201,61 +278,6 @@ impl TestContext {
     }
 }
 
-/// Image tag for the fallback Postgres container.
-const POSTGRES_TEST_IMAGE_TAG: &str = "16-alpine";
-
-/// Get database URL - either from environment or by starting a testcontainer.
-///
-/// `TEST_RUNTARA_DATABASE_URL` names a database to use as-is. Otherwise
-/// `TEST_ENVIRONMENT_DATABASE_URL` — the variable CI actually sets for this
-/// crate — is used, with `_it` appended, and the database is created on first
-/// use. Reading neither meant every `TestContext` started its own Docker
-/// Postgres beside the service container CI had already provisioned: under
-/// `--test-threads=1`, one container per test, for a suite that had a database
-/// waiting for it the whole time.
-///
-/// The suffix is not cosmetic. Nine of this crate's test files open
-/// `TEST_ENVIRONMENT_DATABASE_URL` directly, while `TestContext` backs only
-/// `launch_queue_test` and `workflow_launch_lease_test` — and those drive the
-/// dispatcher, whose scan counts every dispatchable row in the database.
-/// Pointing both groups at one database makes a launch enqueued by any other
-/// file show up in `dispatch_once`, so the two are kept apart exactly as
-/// `test_support` keeps the inline unit tests on a `_unit` database of their
-/// own.
-async fn get_database_url() -> Result<(String, Option<ContainerAsync<Postgres>>), String> {
-    if let Ok(url) = std::env::var("TEST_RUNTARA_DATABASE_URL") {
-        return Ok((url, None));
-    }
-
-    if let Ok(url) = std::env::var("TEST_ENVIRONMENT_DATABASE_URL") {
-        return integration_database(&url).await.map(|url| (url, None));
-    }
-
-    // Otherwise, start a PostgreSQL container. `Postgres::default()` ships
-    // `postgres:11-alpine`, and PostgreSQL 11 refuses `ALTER TYPE ... ADD VALUE`
-    // inside a transaction block, which the core migrations rely on. Pin a
-    // modern tag matching the version CI runs against.
-    let container = Postgres::default()
-        .with_tag(POSTGRES_TEST_IMAGE_TAG)
-        .start()
-        .await
-        .map_err(|e| format!("Failed to start PostgreSQL container: {}", e))?;
-
-    let host = container
-        .get_host()
-        .await
-        .map_err(|e| format!("Failed to get container host: {}", e))?;
-
-    let port = container
-        .get_host_port_ipv4(5432)
-        .await
-        .map_err(|e| format!("Failed to get container port: {}", e))?;
-
-    let url = format!("postgres://postgres:postgres@{}:{}/postgres", host, port);
-
-    Ok((url, Some(container)))
-}
-
 /// Helper macro to skip tests if database URL is not set.
 /// Note: This is kept for backward compatibility, but tests now auto-start containers.
 #[macro_export]
@@ -263,30 +285,6 @@ macro_rules! skip_if_no_env_db {
     () => {
         // No-op: tests now auto-start containers if no DB URL is set
     };
-}
-
-/// Derive and create this suite's own database beside the one the variable
-/// names, so it never shares a table with the files that open that variable
-/// directly. Mirrors how `test_support` provisions its `_unit` database.
-async fn integration_database(base_url: &str) -> Result<String, String> {
-    use sqlx::ConnectOptions;
-
-    let base: sqlx::postgres::PgConnectOptions = base_url
-        .parse()
-        .map_err(|e| format!("TEST_ENVIRONMENT_DATABASE_URL must parse: {e}"))?;
-    let name = format!("{}_it", base.get_database().unwrap_or("runtara_test"));
-
-    // Created on first use so a developer provisions only the one database the
-    // suite already documents. A duplicate-database error means a concurrent
-    // test binary won the race, which is success by another route.
-    if let Ok(mut conn) = base.clone().database("postgres").connect().await {
-        use sqlx::Executor;
-        let _ = conn
-            .execute(format!("CREATE DATABASE \"{name}\"").as_str())
-            .await;
-    }
-
-    Ok(base.database(&name).to_url_lossy().to_string())
 }
 
 /// The bytes of every image `create_test_image` registers.

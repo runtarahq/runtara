@@ -966,14 +966,26 @@ pub async fn email_invitations(
     tenant: &str,
     made: &[(Invitation, String)],
 ) -> Vec<bool> {
-    use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
     let (Ok(url), Ok(from)) = (
         std::env::var("RUNTARA_SMTP_URL"),
         std::env::var("RUNTARA_MAIL_FROM"),
     ) else {
         return vec![false; made.len()];
     };
-    let transport = match AsyncSmtpTransport::<Tokio1Executor>::from_url(&url) {
+    email_invitations_with_smtp(pool, tenant, made, &url, &from).await
+}
+
+/// Like [`email_invitations`], taking SMTP relay URL and sender address
+/// explicitly so tests never mutate `RUNTARA_SMTP_URL` / `RUNTARA_MAIL_FROM`.
+pub async fn email_invitations_with_smtp(
+    pool: &PgPool,
+    tenant: &str,
+    made: &[(Invitation, String)],
+    url: &str,
+    from: &str,
+) -> Vec<bool> {
+    use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
+    let transport = match AsyncSmtpTransport::<Tokio1Executor>::from_url(url) {
         Ok(builder) => builder.timeout(Some(SMTP_TIMEOUT)).build(),
         Err(_) => {
             tracing::error!(

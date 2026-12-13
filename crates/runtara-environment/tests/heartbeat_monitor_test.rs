@@ -71,18 +71,9 @@ macro_rules! skip_if_no_db {
     };
 }
 
-/// Get a database pool for testing
-async fn get_test_pool() -> PgPool {
-    let database_url = std::env::var("TEST_ENVIRONMENT_DATABASE_URL")
-        .or_else(|_| std::env::var("RUNTARA_ENVIRONMENT_DATABASE_URL"))
-        .expect("db-integration-tests requires an environment database URL");
-    let pool = PgPool::connect(&database_url)
-        .await
-        .expect("required environment test database must accept connections");
-    runtara_environment::migrations::run(&pool)
-        .await
-        .expect("required combined core/environment migrations must succeed");
-    pool
+/// Get an isolated database cloned from the environment template.
+async fn get_test_db() -> runtara_store_postgres::test_db::TestDatabase {
+    common::isolated_env_db().await
 }
 
 /// Create a test image in the database with a unique name
@@ -125,15 +116,6 @@ async fn create_env_instance(
     .await
     .expect("Failed to create test instance");
 }
-
-/// Serializes the tests that run a real HeartbeatMonitor.
-///
-/// The monitor sweeps every running instance in the database, not just the one
-/// a test created, so two of them running at once act on each other's fixtures:
-/// one test's orphan sweep suspends another's instance before that test has
-/// asserted on it. Each is correct alone; the shared database is what makes
-/// them collide, so they take turns.
-static MONITOR_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Read back how an instance was marked for recovery.
 ///
@@ -599,8 +581,8 @@ fn test_heartbeat_monitor_config_debug() {
 #[tokio::test]
 async fn test_heartbeat_monitor_shutdown() {
     skip_if_no_db!();
-    let _monitor = MONITOR_LOCK.lock().await;
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let persistence = Arc::new(MockPersistence::new());
     let config = HeartbeatMonitorConfig {
@@ -646,8 +628,8 @@ async fn test_heartbeat_monitor_shutdown() {
 #[tokio::test]
 async fn a_draining_monitor_does_not_fail_a_stale_instance() {
     skip_if_no_db!();
-    let _monitor = MONITOR_LOCK.lock().await;
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let tenant_id = format!("test-tenant-drain-{}", Uuid::new_v4());
     let image_id = create_test_image(&pool, &tenant_id).await;
@@ -699,8 +681,8 @@ async fn a_draining_monitor_does_not_fail_a_stale_instance() {
 #[tokio::test]
 async fn test_stale_container_no_heartbeat() {
     skip_if_no_db!();
-    let _monitor = MONITOR_LOCK.lock().await;
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let tenant_id = format!("test-tenant-stale-{}", Uuid::new_v4());
     let image_id = create_test_image(&pool, &tenant_id).await;
@@ -752,8 +734,8 @@ async fn test_stale_container_no_heartbeat() {
 #[tokio::test]
 async fn test_stale_container_old_heartbeat() {
     skip_if_no_db!();
-    let _monitor = MONITOR_LOCK.lock().await;
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let tenant_id = format!("test-tenant-old-hb-{}", Uuid::new_v4());
     let image_id = create_test_image(&pool, &tenant_id).await;
@@ -806,8 +788,8 @@ async fn test_stale_container_old_heartbeat() {
 #[tokio::test]
 async fn test_container_with_recent_heartbeat_not_stale() {
     skip_if_no_db!();
-    let _monitor = MONITOR_LOCK.lock().await;
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let tenant_id = format!("test-tenant-fresh-{}", Uuid::new_v4());
     let image_id = create_test_image(&pool, &tenant_id).await;
@@ -862,8 +844,8 @@ async fn test_container_with_recent_heartbeat_not_stale() {
 #[tokio::test]
 async fn test_orphaned_instance_detected() {
     skip_if_no_db!();
-    let _monitor = MONITOR_LOCK.lock().await;
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let tenant_id = format!("test-tenant-orphan-{}", Uuid::new_v4());
     let instance_id = Uuid::new_v4().to_string();
@@ -916,8 +898,8 @@ async fn test_orphaned_instance_detected() {
 #[tokio::test]
 async fn test_tracked_instance_not_orphaned() {
     skip_if_no_db!();
-    let _monitor = MONITOR_LOCK.lock().await;
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let tenant_id = format!("test-tenant-tracked-{}", Uuid::new_v4());
     let image_id = create_test_image(&pool, &tenant_id).await;
@@ -975,8 +957,8 @@ async fn test_tracked_instance_not_orphaned() {
 #[tokio::test]
 async fn test_recent_instance_not_immediately_orphaned() {
     skip_if_no_db!();
-    let _monitor = MONITOR_LOCK.lock().await;
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let tenant_id = format!("test-tenant-recent-{}", Uuid::new_v4());
     let instance_id = Uuid::new_v4().to_string();
@@ -1029,8 +1011,8 @@ async fn test_recent_instance_not_immediately_orphaned() {
 #[tokio::test]
 async fn test_orphan_with_live_launch_lease_is_left_alone() {
     skip_if_no_db!();
-    let _monitor = MONITOR_LOCK.lock().await;
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let tenant_id = format!("test-tenant-leased-orphan-{}", Uuid::new_v4());
     let image_id = create_test_image(&pool, &tenant_id).await;
@@ -1094,8 +1076,8 @@ async fn test_orphan_with_live_launch_lease_is_left_alone() {
 #[tokio::test]
 async fn test_multiple_orphaned_instances() {
     skip_if_no_db!();
-    let _monitor = MONITOR_LOCK.lock().await;
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let tenant_id = format!("test-tenant-multi-{}", Uuid::new_v4());
     let instance1 = Uuid::new_v4().to_string();
@@ -1167,8 +1149,8 @@ async fn test_multiple_orphaned_instances() {
 #[tokio::test]
 async fn test_no_instances_to_check() {
     skip_if_no_db!();
-    let _monitor = MONITOR_LOCK.lock().await;
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     // Empty persistence - no running instances
     let persistence = Arc::new(MockPersistence::new());
@@ -1209,8 +1191,8 @@ async fn test_no_instances_to_check() {
 #[tokio::test]
 async fn test_completed_instance_in_core_not_flagged() {
     skip_if_no_db!();
-    let _monitor = MONITOR_LOCK.lock().await;
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let tenant_id = format!("test-tenant-completed-{}", Uuid::new_v4());
     let instance_id = Uuid::new_v4().to_string();
@@ -1290,8 +1272,8 @@ async fn test_completed_instance_in_core_not_flagged() {
 #[tokio::test]
 async fn test_checkpoint_event_counts_as_activity() {
     skip_if_no_db!();
-    let _monitor = MONITOR_LOCK.lock().await;
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let tenant_id = format!("test-tenant-checkpoint-{}", Uuid::new_v4());
     let image_id = create_test_image(&pool, &tenant_id).await;
@@ -1351,8 +1333,8 @@ async fn test_checkpoint_event_counts_as_activity() {
 #[tokio::test]
 async fn test_any_event_type_counts_as_activity() {
     skip_if_no_db!();
-    let _monitor = MONITOR_LOCK.lock().await;
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let tenant_id = format!("test-tenant-anyevent-{}", Uuid::new_v4());
     let image_id = create_test_image(&pool, &tenant_id).await;
@@ -1410,8 +1392,8 @@ async fn test_any_event_type_counts_as_activity() {
 #[tokio::test]
 async fn test_multiple_events_uses_most_recent() {
     skip_if_no_db!();
-    let _monitor = MONITOR_LOCK.lock().await;
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let tenant_id = format!("test-tenant-multi-events-{}", Uuid::new_v4());
     let image_id = create_test_image(&pool, &tenant_id).await;
@@ -1473,8 +1455,8 @@ async fn test_multiple_events_uses_most_recent() {
 #[tokio::test]
 async fn test_freshly_woken_instance_is_not_stale_despite_old_events() {
     skip_if_no_db!();
-    let _monitor = MONITOR_LOCK.lock().await;
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let tenant_id = format!("test-tenant-woken-{}", Uuid::new_v4());
     let image_id = create_test_image(&pool, &tenant_id).await;
@@ -1543,8 +1525,8 @@ async fn test_freshly_woken_instance_is_not_stale_despite_old_events() {
 #[tokio::test]
 async fn cleanup_generation_refuses_to_remove_a_replacement_container() {
     skip_if_no_db!();
-    let _monitor = MONITOR_LOCK.lock().await;
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
     let tenant_id = format!("test-tenant-generation-{}", Uuid::new_v4());
     let image_id = create_test_image(&pool, &tenant_id).await;
     let instance_id = Uuid::new_v4().to_string();
@@ -1620,8 +1602,8 @@ async fn cleanup_generation_refuses_to_remove_a_replacement_container() {
 #[tokio::test]
 async fn test_long_running_instance_with_old_events_is_still_stale() {
     skip_if_no_db!();
-    let _monitor = MONITOR_LOCK.lock().await;
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let tenant_id = format!("test-tenant-hung-{}", Uuid::new_v4());
     let image_id = create_test_image(&pool, &tenant_id).await;

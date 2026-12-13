@@ -7,34 +7,16 @@
 //! Requires the explicit `db-integration-tests` feature and a live Postgres.
 
 use runtara_store_postgres::tenant_scope::{scoped, scoping, system};
+use runtara_store_postgres::test_db::TestDatabase;
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use uuid::Uuid;
-
-static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 
 /// Tables with no tenant: the migration record, the platform's OAuth apps
 /// (which tenants may use one is each tenant's row's to say, and each holds
 /// its secret sealed), and the list of tenants itself. Anything else must be
 /// policed.
 const GLOBAL: &[&str] = &["_sqlx_migrations", "platform_oauth_app", "tenants"];
-
-fn url() -> String {
-    std::env::var("TEST_RUNTARA_SERVER_DATABASE_URL")
-        .or_else(|_| std::env::var("RUNTARA_SERVER_DATABASE_URL"))
-        .expect("db-integration-tests requires TEST_RUNTARA_SERVER_DATABASE_URL")
-}
-
-async fn admin() -> PgPool {
-    let pool = PgPool::connect(&url())
-        .await
-        .expect("required server test database must accept connections");
-    MIGRATOR
-        .run(&pool)
-        .await
-        .expect("required server migrations must succeed");
-    pool
-}
 
 /// A pool scoped as the server's is, connecting as a plain role (neither
 /// superuser nor BYPASSRLS, which the test database's own may be).
@@ -45,7 +27,8 @@ struct Restricted {
 }
 
 impl Restricted {
-    async fn new(admin: &PgPool) -> Self {
+    async fn new(db: &TestDatabase) -> Self {
+        let admin = &db.pool;
         let role = format!("rls_probe_{}", Uuid::new_v4().simple());
         for statement in [
             format!("CREATE ROLE {role} NOLOGIN NOSUPERUSER NOBYPASSRLS"),
@@ -57,7 +40,7 @@ impl Restricted {
         ] {
             sqlx::query(&statement).execute(admin).await.unwrap();
         }
-        let options: PgConnectOptions = url().parse().unwrap();
+        let options: PgConnectOptions = db.url.parse().unwrap();
         let pool = scoping(PgPoolOptions::new().max_connections(1).min_connections(0))
             .connect_with(options.options([("role", role.as_str())]))
             .await
@@ -80,31 +63,17 @@ impl Restricted {
     }
 }
 
-/// A database of its own, migrated: the shared test database also holds
-/// tables other tests make (object-model tables, for one).
-async fn fresh() -> (PgPool, String) {
-    let admin = PgPool::connect(&url()).await.unwrap();
-    let name = format!("rls_guard_{}", Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE DATABASE {name}"))
-        .execute(&admin)
-        .await
-        .unwrap();
-    let options: PgConnectOptions = url().parse().unwrap();
-    let pool = PgPool::connect_with(options.database(&name)).await.unwrap();
-    MIGRATOR.run(&pool).await.expect("migrations");
-    (pool, name)
-}
-
 #[tokio::test]
 async fn every_table_is_policed_by_tenant_or_global_by_design() {
-    let (pool, name) = fresh().await;
+    let db = runtara_server::test_db::server_db().await;
+    let pool = &db.pool;
     let unpoliced: Vec<String> = sqlx::query_scalar(
         "SELECT c.relname::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
          WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') \
            AND NOT (c.relrowsecurity AND c.relforcerowsecurity) \
          ORDER BY 1",
     )
-    .fetch_all(&pool)
+    .fetch_all(pool)
     .await
     .unwrap();
     let unexpected: Vec<&String> = unpoliced
@@ -133,22 +102,16 @@ async fn every_table_is_policed_by_tenant_or_global_by_design() {
                   AND p.policyname <> 'runtara_tenant') \
          ORDER BY 1",
     )
-    .fetch_all(&pool)
+    .fetch_all(pool)
     .await
     .unwrap();
     assert!(loose.is_empty(), "tables policed otherwise: {loose:?}");
-
-    pool.close().await;
-    let admin = PgPool::connect(&url()).await.unwrap();
-    sqlx::query(&format!("DROP DATABASE {name}"))
-        .execute(&admin)
-        .await
-        .unwrap();
 }
 
 #[tokio::test]
 async fn a_scoped_connection_reaches_only_its_tenants_rows() {
-    let admin = admin().await;
+    let db = runtara_server::test_db::server_db().await;
+    let admin = db.pool.clone();
     let tag = Uuid::new_v4().simple().to_string();
     let (a, b) = (format!("rls-a-{tag}"), format!("rls-b-{tag}"));
     for tenant in [&a, &b] {
@@ -167,7 +130,7 @@ async fn a_scoped_connection_reaches_only_its_tenants_rows() {
         .await
         .unwrap();
     }
-    let restricted = Restricted::new(&admin).await;
+    let restricted = Restricted::new(&db).await;
     let pool = restricted.pool.clone();
     assert!(
         !runtara_store_postgres::tenant_scope::escapes_row_security(&pool)
@@ -273,7 +236,8 @@ async fn a_scoped_connection_reaches_only_its_tenants_rows() {
 
 #[tokio::test]
 async fn an_outbox_row_takes_its_requests_tenant() {
-    let admin = admin().await;
+    let db = runtara_server::test_db::server_db().await;
+    let admin = db.pool.clone();
     let tenant = format!("rls-outbox-{}", Uuid::new_v4().simple());
     let request = Uuid::new_v4();
     sqlx::query(
@@ -313,10 +277,11 @@ async fn an_outbox_row_takes_its_requests_tenant() {
 #[tokio::test]
 async fn the_platforms_seal_key_is_reached_from_inside_a_tenants_scope() {
     use runtara_connections::sealed::{Allowances, SealedCredentials, keys::PgKeySource};
-    let admin = admin().await;
+    let db = runtara_server::test_db::server_db().await;
+    let admin = db.pool.clone();
     const COUNT: &str = "SELECT count(*) FROM seal_wrapped_key WHERE keyset = 't-platform'";
     let before: i64 = sqlx::query_scalar(COUNT).fetch_one(&admin).await.unwrap();
-    let restricted = Restricted::new(&admin).await;
+    let restricted = Restricted::new(&db).await;
     let sealed = SealedCredentials::in_process(
         std::sync::Arc::new(PgKeySource::new(restricted.pool.clone())),
         &[7_u8; 32],

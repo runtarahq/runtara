@@ -8,8 +8,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 #[tokio::test]
 async fn hardened_client_does_not_follow_redirects() {
-    // Allow loopback egress for this process (read-once env, set before first use).
-    unsafe { std::env::set_var("RUNTARA_PROXY_ALLOWED_HOSTS", "127.0.0.1,localhost") };
+    runtara_connections::net::allow_loopback_private_hosts_for_tests();
 
     let server = MockServer::start().await;
     Mock::given(method("POST"))

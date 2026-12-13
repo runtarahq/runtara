@@ -186,20 +186,82 @@ mod tests {
     /// makes it runs, no other may be working across tenants as a plain role.
     static ROLES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+    /// Cluster-wide advisory lock key coordinating tests that inspect or mutate
+    /// the cluster-global `runtara_system` role across concurrent test binaries.
+    const RUNTARA_SYSTEM_ROLE_LOCK: i64 = 0x5254_524F_4C45_0001;
+
+    /// Unwind-safe guard that drops temporary cluster-global roles via the
+    /// background cleaner (queued after the test database drop when declared
+    /// before `db`).
+    struct RoleCleanupGuard {
+        admin_url: String,
+        roles: Vec<String>,
+        disarmed: bool,
+    }
+
+    impl RoleCleanupGuard {
+        fn new(admin_url: String, roles: Vec<String>) -> Self {
+            Self {
+                admin_url,
+                roles,
+                disarmed: false,
+            }
+        }
+
+        fn disarm(&mut self) {
+            self.disarmed = true;
+        }
+    }
+
+    impl Drop for RoleCleanupGuard {
+        fn drop(&mut self) {
+            if !self.disarmed {
+                let statements = self
+                    .roles
+                    .iter()
+                    .map(|role| format!("DROP ROLE IF EXISTS {role}"))
+                    .collect();
+                crate::test_db::schedule_cleanup_sql(self.admin_url.clone(), statements);
+            }
+        }
+    }
+
+    /// Acquire a session-scoped Postgres advisory lock on the `postgres` admin
+    /// database; dropping the returned pool releases the lock automatically.
+    async fn lock_cluster_roles(base_url: &str) -> sqlx::PgPool {
+        let admin_url = crate::test_db::replace_database_in_url(base_url, "postgres");
+        let pool = PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&admin_url)
+            .await
+            .expect("connect to postgres admin DB for role lock");
+        sqlx::query("SELECT pg_advisory_lock($1)")
+            .bind(RUNTARA_SYSTEM_ROLE_LOCK)
+            .execute(&pool)
+            .await
+            .expect("acquire cluster role advisory lock");
+        pool
+    }
+
     /// One connection, so every scope reuses it: the tenant it names is the
     /// current scope's, never one left behind by the last.
     #[tokio::test]
     async fn a_shared_pool_serves_each_scope_its_own_tenant() {
         let _roles = ROLES.lock().await;
-        let url = std::env::var("TEST_RUNTARA_DATABASE_URL")
+        let base_url = std::env::var("TEST_RUNTARA_DATABASE_URL")
             .expect("db-integration-tests requires TEST_RUNTARA_DATABASE_URL");
-        let admin = sqlx::PgPool::connect(&url).await.unwrap();
-        crate::migrations::POSTGRES
-            .run(&admin)
-            .await
-            .expect("migrations");
-        let as_admin = PostgresPersistence::new(admin.clone());
+        let _cluster_lock = lock_cluster_roles(&base_url).await;
         let tag = Uuid::new_v4().simple().to_string();
+        let role = format!("scope_probe_{tag}");
+        // Declared before `db` so on panic `db` drops first (releasing DB-level
+        // grants) and then the role drop runs in FIFO order.
+        let mut role_guard = RoleCleanupGuard::new(
+            crate::test_db::replace_database_in_url(&base_url, "postgres"),
+            vec![role.clone()],
+        );
+        let db = crate::test_db::create_core_test_db(&base_url).await;
+        let admin = db.pool.clone();
+        let as_admin = PostgresPersistence::new(admin.clone());
         let (a, b) = (format!("scope-a-{tag}"), format!("scope-b-{tag}"));
         let (ia, ib) = (format!("scope-ia-{tag}"), format!("scope-ib-{tag}"));
         as_admin.register_instance(&ia, &a).await.unwrap();
@@ -207,7 +269,6 @@ mod tests {
 
         // Row-level security binds neither a superuser nor a BYPASSRLS role,
         // which the test database's own may be: act as a plain role.
-        let role = format!("scope_probe_{tag}");
         for statement in [
             format!("CREATE ROLE {role} NOLOGIN NOSUPERUSER NOBYPASSRLS"),
             format!("GRANT USAGE ON SCHEMA public TO {role}"),
@@ -218,7 +279,7 @@ mod tests {
         ] {
             sqlx::query(&statement).execute(&admin).await.unwrap();
         }
-        let options: sqlx::postgres::PgConnectOptions = url.parse().unwrap();
+        let options: sqlx::postgres::PgConnectOptions = db.url.parse().unwrap();
         let pool = scoping(PgPoolOptions::new().max_connections(1).min_connections(0))
             .connect_with(options.options([("role", role.as_str())]))
             .await
@@ -298,13 +359,8 @@ mod tests {
         for statement in [format!("DROP OWNED BY {role}"), format!("DROP ROLE {role}")] {
             sqlx::query(&statement).execute(&admin).await.unwrap();
         }
-        for instance in [&ia, &ib] {
-            sqlx::query("DELETE FROM instances WHERE instance_id = $1")
-                .bind(instance)
-                .execute(&admin)
-                .await
-                .unwrap();
-        }
+        role_guard.disarm();
+        db.close().await;
     }
 
     /// Until a role named `runtara_system` exists, any role may work across
@@ -313,13 +369,19 @@ mod tests {
     #[tokio::test]
     async fn only_members_of_runtara_system_work_across_tenants_once_it_exists() {
         let _roles = ROLES.lock().await;
-        let url = std::env::var("TEST_RUNTARA_DATABASE_URL")
+        let base_url = std::env::var("TEST_RUNTARA_DATABASE_URL")
             .expect("db-integration-tests requires TEST_RUNTARA_DATABASE_URL");
-        let admin = sqlx::PgPool::connect(&url).await.unwrap();
-        crate::migrations::POSTGRES
-            .run(&admin)
-            .await
-            .expect("migrations");
+        let _cluster_lock = lock_cluster_roles(&base_url).await;
+        let tag = Uuid::new_v4().simple().to_string();
+        let role = format!("member_probe_{tag}");
+        // Declared before `db` so on panic `db` drops first and then both roles
+        // are dropped without leaving `runtara_system` behind.
+        let mut role_guard = RoleCleanupGuard::new(
+            crate::test_db::replace_database_in_url(&base_url, "postgres"),
+            vec![role.clone(), "runtara_system".to_owned()],
+        );
+        let db = crate::test_db::create_core_test_db(&base_url).await;
+        let admin = db.pool.clone();
         let existed: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'runtara_system')",
         )
@@ -330,14 +392,12 @@ mod tests {
             !existed,
             "this test makes and drops the role `runtara_system`; the test cluster already has one"
         );
-        let tag = Uuid::new_v4().simple().to_string();
         let tenant = format!("member-t-{tag}");
         let instance = format!("member-i-{tag}");
         PostgresPersistence::new(admin.clone())
             .register_instance(&instance, &tenant)
             .await
             .unwrap();
-        let role = format!("member_probe_{tag}");
         for statement in [
             format!("CREATE ROLE {role} NOLOGIN NOSUPERUSER NOBYPASSRLS"),
             format!("GRANT USAGE ON SCHEMA public TO {role}"),
@@ -345,7 +405,7 @@ mod tests {
         ] {
             sqlx::query(&statement).execute(&admin).await.unwrap();
         }
-        let options: sqlx::postgres::PgConnectOptions = url.parse().unwrap();
+        let options: sqlx::postgres::PgConnectOptions = db.url.parse().unwrap();
         let pool = scoping(PgPoolOptions::new().max_connections(1).min_connections(0))
             .connect_with(options.options([("role", role.as_str())]))
             .await
@@ -394,11 +454,8 @@ mod tests {
         ] {
             sqlx::query(&statement).execute(&admin).await.unwrap();
         }
-        sqlx::query("DELETE FROM instances WHERE instance_id = $1")
-            .bind(&instance)
-            .execute(&admin)
-            .await
-            .unwrap();
+        role_guard.disarm();
+        db.close().await;
 
         assert_eq!(before.unwrap(), 1, "with no such role, any role may");
         let refused = outsider.expect_err("a role outside runtara_system may not");

@@ -21,7 +21,7 @@ const SECRET: &str = "client-secret-CANARY";
 const TOKEN: &str = "access-token-CANARY";
 
 fn allow_loopback() {
-    unsafe { std::env::set_var("RUNTARA_PROXY_ALLOWED_HOSTS", "127.0.0.1,localhost") };
+    runtara_connections::net::allow_loopback_private_hosts_for_tests();
 }
 
 fn sealed_for(server: &MockServer, stand_in_for: &[&str]) -> SealedCredentials {

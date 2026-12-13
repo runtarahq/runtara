@@ -60,9 +60,45 @@ pub fn is_private_ip(ip: &IpAddr) -> bool {
     }
 }
 
+#[cfg(any(test, feature = "test-util"))]
+static TEST_ALLOW_LOOPBACK_PRIVATE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(any(test, feature = "test-util"))]
+static TEST_ALLOW_LOOPBACK_HTTP: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Test-only escape hatch enabling loopback (`127.0.0.1`, `localhost`) for
+/// private-host egress without mutating process env (`std::env::set_var`).
+#[cfg(any(test, feature = "test-util"))]
+pub fn allow_loopback_private_hosts_for_tests() {
+    TEST_ALLOW_LOOPBACK_PRIVATE.store(true, std::sync::atomic::Ordering::Release);
+}
+
+/// Test-only escape hatch enabling plain `http://` and private-IP literals on
+/// loopback (`127.0.0.1`, `localhost`) without mutating process env.
+#[cfg(any(test, feature = "test-util"))]
+pub fn allow_loopback_http_hosts_for_tests() {
+    TEST_ALLOW_LOOPBACK_HTTP.store(true, std::sync::atomic::Ordering::Release);
+}
+
+/// Test-only convenience helper enabling both loopback private-host egress and
+/// plain HTTP on loopback without mutating process env.
+#[cfg(any(test, feature = "test-util"))]
+pub fn allow_loopback_for_tests() {
+    allow_loopback_private_hosts_for_tests();
+    allow_loopback_http_hosts_for_tests();
+}
+
 /// Dev/test escape hatch for private-host egress (`RUNTARA_PROXY_ALLOWED_HOSTS`,
 /// comma-separated, host or host:port). Empty = fail closed. Read once.
 pub fn allowed_private_hosts() -> &'static [String] {
+    #[cfg(any(test, feature = "test-util"))]
+    if TEST_ALLOW_LOOPBACK_PRIVATE.load(std::sync::atomic::Ordering::Acquire) {
+        static LOOPBACK: std::sync::LazyLock<Vec<String>> =
+            std::sync::LazyLock::new(|| vec!["127.0.0.1".to_string(), "localhost".to_string()]);
+        return LOOPBACK.as_slice();
+    }
     static HOSTS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
     HOSTS
         .get_or_init(|| {
@@ -318,6 +354,13 @@ pub fn validate_public_url(
 /// allowed without disabling TLS enforcement globally. Empty = https-only
 /// (fail-closed default). Read once.
 pub fn connection_http_allowed(host: &str) -> bool {
+    let h = host.to_ascii_lowercase();
+    #[cfg(any(test, feature = "test-util"))]
+    if TEST_ALLOW_LOOPBACK_HTTP.load(std::sync::atomic::Ordering::Acquire)
+        && (h == "127.0.0.1" || h == "localhost")
+    {
+        return true;
+    }
     static HOSTS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
     let list = HOSTS.get_or_init(|| {
         std::env::var("RUNTARA_CONNECTION_ALLOW_HTTP_HOSTS")
@@ -327,7 +370,6 @@ pub fn connection_http_allowed(host: &str) -> bool {
             .filter(|s| !s.is_empty())
             .collect()
     });
-    let h = host.to_ascii_lowercase();
     list.iter().any(|entry| entry == &h)
 }
 

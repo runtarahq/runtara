@@ -23,31 +23,9 @@ macro_rules! skip_if_no_db {
     };
 }
 
-/// Serializes every test that sweeps the shared tables.
-///
-/// The cleanup worker deletes by age across the WHOLE table -- it has no
-/// tenant or instance scoping -- so two of these running at once wipe each
-/// other's fixtures: a test asserting "my 35-day-old instance is still here"
-/// fails because a rival test's worker legitimately swept it. Each test is
-/// correct in isolation; it is the shared database that makes them mutually
-/// destructive, so they take turns.
-///
-/// Held across the whole test body, not just the sweep, because the fixtures
-/// are created before the worker runs and asserted after it stops.
-static SWEEP_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-/// Get a database pool for testing
-async fn get_test_pool() -> Option<PgPool> {
-    let database_url = std::env::var("TEST_ENVIRONMENT_DATABASE_URL")
-        .or_else(|_| std::env::var("RUNTARA_ENVIRONMENT_DATABASE_URL"))
-        .expect("db-integration-tests requires an environment database URL");
-    let pool = PgPool::connect(&database_url)
-        .await
-        .expect("required environment test database must accept connections");
-    runtara_environment::migrations::run(&pool)
-        .await
-        .expect("required combined core/environment migrations must succeed");
-    Some(pool)
+/// Get an isolated database cloned from the environment template.
+async fn get_test_db() -> runtara_store_postgres::test_db::TestDatabase {
+    common::isolated_env_db().await
 }
 
 /// Create a test image in the database with a unique name
@@ -188,8 +166,8 @@ async fn cleanup_test_data(pool: &PgPool, instance_ids: &[&str], image_id: &str)
 #[tokio::test]
 async fn test_cleanup_old_terminal_instances() {
     skip_if_no_db!();
-    let _sweep = SWEEP_LOCK.lock().await;
-    let pool = get_test_pool().await.expect("Failed to get test pool");
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
     let persistence = Arc::new(PostgresPersistence::new(pool.clone()));
     let tenant_id = format!("test-tenant-{}", Uuid::new_v4());
     let image_id = create_test_image(&pool, &tenant_id).await;
@@ -304,8 +282,8 @@ async fn test_cleanup_old_terminal_instances() {
 #[tokio::test]
 async fn test_cleanup_disabled_by_default() {
     skip_if_no_db!();
-    let _sweep = SWEEP_LOCK.lock().await;
-    let pool = get_test_pool().await.expect("Failed to get test pool");
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
     let persistence = Arc::new(PostgresPersistence::new(pool.clone()));
     let tenant_id = format!("test-tenant-{}", Uuid::new_v4());
     let image_id = create_test_image(&pool, &tenant_id).await;
@@ -456,8 +434,8 @@ async fn count_instances(pool: &PgPool, tenant_id: &str) -> i64 {
 #[tokio::test]
 async fn test_e2e_cascade_deletion_checkpoints_and_events() {
     skip_if_no_db!();
-    let _sweep = SWEEP_LOCK.lock().await;
-    let pool = get_test_pool().await.expect("Failed to get test pool");
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
     let persistence = Arc::new(PostgresPersistence::new(pool.clone()));
     let tenant_id = format!("test-tenant-{}", Uuid::new_v4());
     let image_id = create_test_image(&pool, &tenant_id).await;
@@ -538,8 +516,8 @@ async fn test_e2e_cascade_deletion_checkpoints_and_events() {
 #[tokio::test]
 async fn test_e2e_batch_processing() {
     skip_if_no_db!();
-    let _sweep = SWEEP_LOCK.lock().await;
-    let pool = get_test_pool().await.expect("Failed to get test pool");
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
     let persistence = Arc::new(PostgresPersistence::new(pool.clone()));
     let tenant_id = format!("test-tenant-{}", Uuid::new_v4());
     let image_id = create_test_image(&pool, &tenant_id).await;
@@ -607,8 +585,8 @@ async fn test_e2e_batch_processing() {
 #[tokio::test]
 async fn test_e2e_cancelled_instances_deleted() {
     skip_if_no_db!();
-    let _sweep = SWEEP_LOCK.lock().await;
-    let pool = get_test_pool().await.expect("Failed to get test pool");
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
     let persistence = Arc::new(PostgresPersistence::new(pool.clone()));
     let tenant_id = format!("test-tenant-{}", Uuid::new_v4());
     let image_id = create_test_image(&pool, &tenant_id).await;
@@ -664,8 +642,8 @@ async fn test_e2e_cancelled_instances_deleted() {
 #[tokio::test]
 async fn test_e2e_suspended_instances_not_deleted() {
     skip_if_no_db!();
-    let _sweep = SWEEP_LOCK.lock().await;
-    let pool = get_test_pool().await.expect("Failed to get test pool");
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
     let persistence = Arc::new(PostgresPersistence::new(pool.clone()));
     let tenant_id = format!("test-tenant-{}", Uuid::new_v4());
     let image_id = create_test_image(&pool, &tenant_id).await;
@@ -723,8 +701,8 @@ async fn test_e2e_suspended_instances_not_deleted() {
 #[tokio::test]
 async fn test_e2e_pending_instances_not_deleted() {
     skip_if_no_db!();
-    let _sweep = SWEEP_LOCK.lock().await;
-    let pool = get_test_pool().await.expect("Failed to get test pool");
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
     let persistence = Arc::new(PostgresPersistence::new(pool.clone()));
     let tenant_id = format!("test-tenant-{}", Uuid::new_v4());
     let image_id = create_test_image(&pool, &tenant_id).await;
@@ -831,8 +809,8 @@ async fn count_events(pool: &PgPool, instance_id: &str, subtype: Option<&str>) -
 #[tokio::test]
 async fn debug_events_age_out_before_their_instance_does() {
     skip_if_no_db!();
-    let _sweep = SWEEP_LOCK.lock().await;
-    let pool = get_test_pool().await.expect("test pool");
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
     let persistence = Arc::new(PostgresPersistence::new(pool.clone()));
 
     let tenant_id = format!("debug-sweep-{}", Uuid::new_v4());
@@ -900,8 +878,8 @@ async fn debug_events_age_out_before_their_instance_does() {
 #[tokio::test]
 async fn debug_sweep_is_off_when_no_window_is_configured() {
     skip_if_no_db!();
-    let _sweep = SWEEP_LOCK.lock().await;
-    let pool = get_test_pool().await.expect("test pool");
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
     let persistence = Arc::new(PostgresPersistence::new(pool.clone()));
 
     let tenant_id = format!("debug-sweep-off-{}", Uuid::new_v4());
@@ -940,9 +918,9 @@ async fn debug_sweep_is_off_when_no_window_is_configured() {
 #[tokio::test]
 async fn pinned_children_are_read_once_per_pass() {
     skip_if_no_db!();
-    let _sweep = SWEEP_LOCK.lock().await;
     const PINNED: i64 = 100_000;
-    let pool = get_test_pool().await.expect("Failed to get test pool");
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
     let persistence = Arc::new(PostgresPersistence::new(pool.clone()));
     let tenant_id = format!("pinned-{}", Uuid::new_v4());
     let parent = format!("{tenant_id}-parent");
@@ -1079,8 +1057,8 @@ async fn pinned_children_are_read_once_per_pass() {
 async fn images_held_by_launches_do_not_starve_cleanup() {
     use runtara_environment::image_cleanup_worker::{ImageCleanupWorker, ImageCleanupWorkerConfig};
     skip_if_no_db!();
-    let _sweep = SWEEP_LOCK.lock().await;
-    let pool = get_test_pool().await.expect("Failed to get test pool");
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
     let tenant_id = format!("image-starve-{}", Uuid::new_v4());
     let mut held = Vec::new();
     for i in 0..5 {
@@ -1187,9 +1165,9 @@ type PrunedRow = (
 #[tokio::test]
 async fn pinned_children_are_pruned_after_deletion_with_a_cursor() {
     skip_if_no_db!();
-    let _sweep = SWEEP_LOCK.lock().await;
     const PINNED: usize = 5;
-    let pool = get_test_pool().await.expect("Failed to get test pool");
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
     let persistence = Arc::new(PostgresPersistence::new(pool.clone()));
     let tenant_id = format!("prune-{}", Uuid::new_v4());
     let parent = format!("{tenant_id}-parent");
@@ -1347,8 +1325,8 @@ async fn pinned_children_are_pruned_after_deletion_with_a_cursor() {
 #[tokio::test]
 async fn retention_keeps_each_labels_latest_run_where_the_workflow_asks() {
     skip_if_no_db!();
-    let _sweep = SWEEP_LOCK.lock().await;
-    let pool = get_test_pool().await.unwrap();
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
     let tenant = format!("keep-latest-{}", Uuid::new_v4());
     let (keep_wf, plain_wf) = (
         format!("keep-{}", Uuid::new_v4().simple()),
@@ -1467,8 +1445,8 @@ async fn retention_keeps_each_labels_latest_run_where_the_workflow_asks() {
 #[tokio::test]
 async fn retention_drains_and_purges_removed_records() {
     skip_if_no_db!();
-    let _sweep = SWEEP_LOCK.lock().await;
-    let pool = get_test_pool().await.unwrap();
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
     let tenant = format!("removed-records-{}", Uuid::new_v4());
     let wf = format!("records-{}", Uuid::new_v4().simple());
     sqlx::query(

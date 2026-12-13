@@ -12,12 +12,12 @@
 use runtara_core::persistence::conformance::run_conformance_sequence;
 
 use sqlx::PgPool;
-use testcontainers::ContainerAsync;
 use testcontainers::ImageExt;
 use testcontainers::runners::AsyncRunner;
 use testcontainers_modules::postgres::Postgres;
 
 use runtara_store_postgres::PostgresPersistence;
+use runtara_store_postgres::test_db::{TestDatabase, create_core_test_db_with_max_connections};
 
 /// Image tag for the fallback Postgres container.
 ///
@@ -76,63 +76,59 @@ async fn postgres_backend_leases_a_batch_without_stranding_it() {
     runtara_core::persistence::conformance::run_batch_claim_never_strands_sequence(backend).await;
 }
 
-/// Obtain a Postgres pool. Prefers `TEST_RUNTARA_DATABASE_URL` (for CI and
-/// local setups that already have a database running), then falls back to a
-/// fresh testcontainers-managed container. Infrastructure failures are test
-/// failures, never successful early returns.
-///
-/// When a container is returned, keeping its handle alive keeps the
-/// container running; callers hold it in a `_container` bind.
-async fn postgres_test_pool() -> (PgPool, Option<ContainerAsync<Postgres>>) {
-    if let Ok(url) = std::env::var("TEST_RUNTARA_DATABASE_URL") {
-        let pool = PgPool::connect(&url)
-            .await
-            .expect("required core conformance database must accept connections");
-        // IF NOT EXISTS still races on pg_extension's unique index when fresh
-        // database tests initialize concurrently. Serialize this shared setup;
-        // each fallback container below remains independently initialized.
-        static EXTENSION_READY: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
-        EXTENSION_READY
-            .get_or_init(|| async {
-                sqlx::query("CREATE EXTENSION IF NOT EXISTS pgcrypto")
-                    .execute(&pool)
-                    .await
-                    .expect("pgcrypto extension must be available");
+fn fallback_postgres_url() -> &'static str {
+    static FALLBACK_URL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    FALLBACK_URL.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        std::thread::Builder::new()
+            .name("core-conformance-pg-owner".to_string())
+            .spawn(move || {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("build background tokio runtime for conformance Postgres");
+                rt.block_on(async move {
+                    let container = Postgres::default()
+                        .with_tag(POSTGRES_TEST_IMAGE_TAG)
+                        .start()
+                        .await
+                        .expect("required Postgres test container must start");
+                    let host = container
+                        .get_host()
+                        .await
+                        .expect("required Postgres container host must be available");
+                    let port = container
+                        .get_host_port_ipv4(5432)
+                        .await
+                        .expect("required Postgres container port must be mapped");
+                    let url = format!("postgres://postgres:postgres@{host}:{port}/postgres");
+                    tx.send(url).expect("send Postgres URL");
+                    std::future::pending::<()>().await;
+                    drop(container);
+                });
             })
-            .await;
-        runtara_store_postgres::migrations::POSTGRES
-            .run(&pool)
-            .await
-            .expect("core Postgres migrations must succeed");
-        return (pool, None);
-    }
+            .expect("spawn conformance Postgres owner thread");
+        rx.recv()
+            .expect("conformance Postgres owner thread failed before becoming ready")
+    })
+}
 
-    let container = Postgres::default()
-        .with_tag(POSTGRES_TEST_IMAGE_TAG)
-        .start()
-        .await
-        .expect("required Postgres test container must start");
-    let host = container
-        .get_host()
-        .await
-        .expect("required Postgres container host must be available");
-    let port = container
-        .get_host_port_ipv4(5432)
-        .await
-        .expect("required Postgres container port must be mapped");
-    let url = format!("postgres://postgres:postgres@{host}:{port}/postgres");
-    let pool = PgPool::connect(&url)
-        .await
-        .expect("required Postgres container must accept connections");
-    sqlx::query("CREATE EXTENSION IF NOT EXISTS pgcrypto")
-        .execute(&pool)
-        .await
-        .expect("pgcrypto extension must be available");
-    runtara_store_postgres::migrations::POSTGRES
-        .run(&pool)
-        .await
-        .expect("core Postgres migrations must succeed");
-    (pool, Some(container))
+/// Obtain an isolated Postgres database cloned from the pre-migrated core
+/// template. Prefers `TEST_RUNTARA_DATABASE_URL`, falling back to one shared
+/// testcontainers-managed Postgres 16 container for the binary.
+///
+/// Callers must hold the returned `TestDatabase` guard for the lifetime of the
+/// test; dropping it schedules `DROP DATABASE ... WITH (FORCE)`.
+async fn postgres_test_pool() -> (PgPool, TestDatabase) {
+    let base_url = match std::env::var("TEST_RUNTARA_DATABASE_URL") {
+        Ok(url) => url,
+        Err(_) => tokio::task::spawn_blocking(fallback_postgres_url)
+            .await
+            .expect("join fallback Postgres init")
+            .to_owned(),
+    };
+    let db = create_core_test_db_with_max_connections(&base_url, 8).await;
+    (db.pool.clone(), db)
 }
 
 #[tokio::test]

@@ -317,18 +317,14 @@ pub fn get_public_runtime_variables_json() -> String {
     to_json_string(&json!({ "variables": variables }))
 }
 
-/// Populate the in-WASM agent catalog from a JSON array of `AgentInfo`s.
-/// The host page fetches this once at boot from `GET /api/runtime/agents`
-/// and passes the response body in. Returns a small JSON object the host
-/// can use to confirm success or surface parse errors.
-#[wasm_bindgen(js_name = initAgentCatalog)]
-pub fn init_agent_catalog(agents_json: &str) -> String {
+fn init_agent_catalog_into(
+    slot: &mut Option<Arc<runtara_dsl::agent_meta::AgentCatalog>>,
+    agents_json: &str,
+) -> String {
     match runtara_dsl::agent_meta::AgentCatalog::from_json(agents_json) {
         Ok(catalog) => {
             let count = catalog.len();
-            if let Ok(mut guard) = AGENT_CATALOG.write() {
-                *guard = Some(Arc::new(catalog));
-            }
+            *slot = Some(Arc::new(catalog));
             json!({ "success": true, "agentCount": count }).to_string()
         }
         Err(e) => json!({
@@ -339,18 +335,23 @@ pub fn init_agent_catalog(agents_json: &str) -> String {
     }
 }
 
-/// Merge agents and capabilities into the in-WASM catalog, creating it if
-/// there is none. Takes a JSON array of `AgentInfo`s, each with the
-/// capabilities to add (an agent's other capabilities stay as loaded), or an
-/// object whose `agents` is one: the answer of
-/// `POST /api/runtime/capabilities/schemas` as it is.
-///
-/// A catalog made here is partial: an agent or capability it does not hold
-/// is not known yet rather than missing, so validation reports no unknown
-/// agent or capability and checks nothing of a step that uses one. A
-/// catalog pushed whole by [`init_agent_catalog`] stays complete.
-#[wasm_bindgen(js_name = addAgentCapabilities)]
-pub fn add_agent_capabilities(agents_json: &str) -> String {
+/// Populate the in-WASM agent catalog from a JSON array of `AgentInfo`s.
+/// The host page fetches this once at boot from `GET /api/runtime/agents`
+/// and passes the response body in. Returns a small JSON object the host
+/// can use to confirm success or surface parse errors.
+#[wasm_bindgen(js_name = initAgentCatalog)]
+pub fn init_agent_catalog(agents_json: &str) -> String {
+    let Ok(mut guard) = AGENT_CATALOG.write() else {
+        return json!({ "success": false, "error": "The agent catalog is unavailable" })
+            .to_string();
+    };
+    init_agent_catalog_into(&mut guard, agents_json)
+}
+
+fn add_agent_capabilities_into(
+    slot: &mut Option<Arc<runtara_dsl::agent_meta::AgentCatalog>>,
+    agents_json: &str,
+) -> String {
     #[derive(serde::Deserialize)]
     #[serde(untagged)]
     enum Added {
@@ -369,11 +370,7 @@ pub fn add_agent_capabilities(agents_json: &str) -> String {
             .to_string();
         }
     };
-    let Ok(mut guard) = AGENT_CATALOG.write() else {
-        return json!({ "success": false, "error": "The agent catalog is unavailable" })
-            .to_string();
-    };
-    let mut catalog = match guard.as_deref() {
+    let mut catalog = match slot.as_deref() {
         Some(held) => held.clone(),
         None => runtara_dsl::agent_meta::AgentCatalog::partial(Vec::new()),
     };
@@ -381,7 +378,7 @@ pub fn add_agent_capabilities(agents_json: &str) -> String {
     let agent_count = catalog.len();
     let capability_count: usize = catalog.agents().iter().map(|a| a.capabilities.len()).sum();
     let complete = !catalog.is_partial();
-    *guard = Some(Arc::new(catalog));
+    *slot = Some(Arc::new(catalog));
     json!({
         "success": true,
         "agentCount": agent_count,
@@ -389,6 +386,25 @@ pub fn add_agent_capabilities(agents_json: &str) -> String {
         "complete": complete,
     })
     .to_string()
+}
+
+/// Merge agents and capabilities into the in-WASM catalog, creating it if
+/// there is none. Takes a JSON array of `AgentInfo`s, each with the
+/// capabilities to add (an agent's other capabilities stay as loaded), or an
+/// object whose `agents` is one: the answer of
+/// `POST /api/runtime/capabilities/schemas` as it is.
+///
+/// A catalog made here is partial: an agent or capability it does not hold
+/// is not known yet rather than missing, so validation reports no unknown
+/// agent or capability and checks nothing of a step that uses one. A
+/// catalog pushed whole by [`init_agent_catalog`] stays complete.
+#[wasm_bindgen(js_name = addAgentCapabilities)]
+pub fn add_agent_capabilities(agents_json: &str) -> String {
+    let Ok(mut guard) = AGENT_CATALOG.write() else {
+        return json!({ "success": false, "error": "The agent catalog is unavailable" })
+            .to_string();
+    };
+    add_agent_capabilities_into(&mut guard, agents_json)
 }
 
 /// True when the in-WASM catalog is complete (pushed whole by
@@ -410,19 +426,25 @@ pub fn agent_catalog_loaded() -> bool {
     AGENT_CATALOG.read().map(|g| g.is_some()).unwrap_or(false)
 }
 
+pub(crate) fn get_agents_json_with_catalog(
+    catalog: &runtara_dsl::agent_meta::AgentCatalog,
+) -> String {
+    to_json_string(&json!({
+        "agents": catalog.agents()
+    }))
+}
+
 /// Return the cached agent metadata as JSON. Returns an empty list if the
 /// host hasn't pushed a catalog yet.
 #[wasm_bindgen(js_name = getAgentsJson)]
 pub fn get_agents_json() -> String {
-    to_json_string(&json!({
-        "agents": cached_catalog().agents()
-    }))
+    get_agents_json_with_catalog(&cached_catalog())
 }
 
-/// Return cached metadata for one agent.
-#[wasm_bindgen(js_name = getAgentJson)]
-pub fn get_agent_json(agent_id: &str) -> String {
-    let catalog = cached_catalog();
+pub(crate) fn get_agent_json_with_catalog(
+    catalog: &runtara_dsl::agent_meta::AgentCatalog,
+    agent_id: &str,
+) -> String {
     let agent = catalog
         .agents()
         .iter()
@@ -431,10 +453,17 @@ pub fn get_agent_json(agent_id: &str) -> String {
     to_json_string(&agent)
 }
 
-/// Return cached capability metadata for one agent capability.
-#[wasm_bindgen(js_name = getCapabilitySchemaJson)]
-pub fn get_capability_schema_json(agent_id: &str, capability_id: &str) -> String {
-    let catalog = cached_catalog();
+/// Return cached metadata for one agent.
+#[wasm_bindgen(js_name = getAgentJson)]
+pub fn get_agent_json(agent_id: &str) -> String {
+    get_agent_json_with_catalog(&cached_catalog(), agent_id)
+}
+
+pub(crate) fn get_capability_schema_json_with_catalog(
+    catalog: &runtara_dsl::agent_meta::AgentCatalog,
+    agent_id: &str,
+    capability_id: &str,
+) -> String {
     let capability = catalog
         .agents()
         .iter()
@@ -447,6 +476,12 @@ pub fn get_capability_schema_json(agent_id: &str, capability_id: &str) -> String
                 .cloned()
         });
     to_json_string(&capability)
+}
+
+/// Return cached capability metadata for one agent capability.
+#[wasm_bindgen(js_name = getCapabilitySchemaJson)]
+pub fn get_capability_schema_json(agent_id: &str, capability_id: &str) -> String {
+    get_capability_schema_json_with_catalog(&cached_catalog(), agent_id, capability_id)
 }
 
 fn parse_form_definition(
@@ -559,11 +594,6 @@ fn to_json_string<T: Serialize>(value: &T) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
-
-    // Tests replace the process-global catalog. Serialize those mutations so
-    // parallel test execution cannot make validation depend on test order.
-    pub(crate) static CATALOG_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn public_runtime_variables_are_the_dsls() {
@@ -933,14 +963,17 @@ mod tests {
         }
     ]"#;
 
+    /// Smoke-test the global `AGENT_CATALOG` wasm_bindgen facade end-to-end.
+    /// Every other catalog test operates on a local `AgentCatalog` so tests
+    /// run in parallel without contending on a process-wide lock.
     #[test]
     fn init_then_returns_pushed_agent_metadata() {
-        let _guard = CATALOG_TEST_LOCK.lock().unwrap();
         let init_resp: Value = serde_json::from_str(&init_agent_catalog(SAMPLE_CATALOG_JSON))
             .expect("init response is JSON");
         assert_eq!(init_resp["success"], true);
         assert_eq!(init_resp["agentCount"], 1);
         assert!(agent_catalog_loaded());
+        assert!(agent_catalog_complete());
 
         let value: Value = serde_json::from_str(&get_agents_json()).unwrap();
         let agents = value["agents"].as_array().unwrap();
@@ -960,19 +993,21 @@ mod tests {
 
     #[test]
     fn returns_pushed_capability_metadata() {
-        let _guard = CATALOG_TEST_LOCK.lock().unwrap();
-        let init_resp: Value = serde_json::from_str(&init_agent_catalog(SAMPLE_CATALOG_JSON))
-            .expect("init response is JSON");
+        let mut slot = None;
+        let init_resp: Value =
+            serde_json::from_str(&init_agent_catalog_into(&mut slot, SAMPLE_CATALOG_JSON))
+                .expect("init response is JSON");
         assert_eq!(init_resp["success"], true);
+        let catalog = slot.as_deref().expect("catalog initialized");
 
-        let value: Value =
-            serde_json::from_str(&get_capability_schema_json("http", "http-request")).unwrap();
+        let value: Value = serde_json::from_str(&get_capability_schema_json_with_catalog(
+            catalog,
+            "http",
+            "http-request",
+        ))
+        .unwrap();
         assert_eq!(value["id"], "http-request");
         assert!(value["inputs"].is_array());
-    }
-
-    fn clear_agent_catalog() {
-        *AGENT_CATALOG.write().unwrap() = None;
     }
 
     /// A Lisp workflow calling `http/http-request` (missing its required `url`)
@@ -993,9 +1028,11 @@ mod tests {
         )
     }
 
-    fn lisp_diags(source: &str) -> Vec<Value> {
-        let resp: Value =
-            serde_json::from_str(&validate_lisp_workflow_json(source, None, None)).unwrap();
+    fn lisp_diags(catalog: &runtara_dsl::agent_meta::AgentCatalog, source: &str) -> Vec<Value> {
+        let resp: Value = serde_json::from_str(&validate_lisp_workflow_json_with_catalog(
+            source, None, None, catalog,
+        ))
+        .unwrap();
         resp["diagnostics"].as_array().cloned().unwrap_or_default()
     }
 
@@ -1018,16 +1055,17 @@ mod tests {
     /// have, as the server does.
     #[test]
     fn a_complete_catalog_reports_unknown_agents_and_capabilities() {
-        let _guard = CATALOG_TEST_LOCK.lock().unwrap();
-        init_agent_catalog(SAMPLE_CATALOG_JSON);
-        assert!(agent_catalog_complete());
+        let mut slot = None;
+        init_agent_catalog_into(&mut slot, SAMPLE_CATALOG_JSON);
+        let catalog = slot.as_deref().expect("catalog initialized");
+        assert!(!catalog.is_partial());
 
-        let diags = lisp_diags(&lisp_with("xero", "create-invoice"));
+        let diags = lisp_diags(catalog, &lisp_with("xero", "create-invoice"));
         assert!(!unknown_codes(&diags).is_empty(), "{diags:?}");
         assert!(unknown_codes(&diags).iter().any(|m| m.contains("xero")));
         assert!(misses_url(&diags), "{diags:?}");
 
-        let diags = lisp_diags(&lisp_with("http", "not-loaded"));
+        let diags = lisp_diags(catalog, &lisp_with("http", "not-loaded"));
         assert!(!unknown_codes(&diags).is_empty(), "{diags:?}");
         assert!(
             unknown_codes(&diags)
@@ -1041,20 +1079,19 @@ mod tests {
     /// of the steps using them; the loaded ones are checked as before.
     #[test]
     fn a_partial_catalog_treats_what_it_does_not_hold_as_unknown_yet() {
-        let _guard = CATALOG_TEST_LOCK.lock().unwrap();
-        clear_agent_catalog();
-        assert!(!agent_catalog_loaded());
+        let mut slot = None;
         let answer = format!(r#"{{"agents": {SAMPLE_CATALOG_JSON}, "notFound": []}}"#);
-        let added: Value = serde_json::from_str(&add_agent_capabilities(&answer)).unwrap();
+        let added: Value =
+            serde_json::from_str(&add_agent_capabilities_into(&mut slot, &answer)).unwrap();
         assert_eq!(added["success"], true, "{added}");
         assert_eq!(added["agentCount"], 1);
         assert_eq!(added["capabilityCount"], 1);
         assert_eq!(added["complete"], false);
-        assert!(agent_catalog_loaded());
-        assert!(!agent_catalog_complete());
+        assert!(slot.as_deref().is_some_and(|c| c.is_partial()));
 
+        let catalog = slot.as_deref().expect("partial catalog created");
         for (agent, capability) in [("xero", "create-invoice"), ("http", "not-loaded")] {
-            let diags = lisp_diags(&lisp_with(agent, capability));
+            let diags = lisp_diags(catalog, &lisp_with(agent, capability));
             assert!(unknown_codes(&diags).is_empty(), "{diags:?}");
             assert!(misses_url(&diags), "{diags:?}");
         }
@@ -1070,31 +1107,39 @@ mod tests {
                 "hasSideEffects": true, "isIdempotent": false, "rateLimited": false
             }]
         }]"#;
-        let added: Value = serde_json::from_str(&add_agent_capabilities(more)).unwrap();
+        let added: Value =
+            serde_json::from_str(&add_agent_capabilities_into(&mut slot, more)).unwrap();
         assert_eq!(added["agentCount"], 2);
-        let diags = lisp_diags(&lisp_with("xero", "create-invoice"));
+        let catalog = slot.as_deref().expect("updated catalog");
+        let diags = lisp_diags(catalog, &lisp_with("xero", "create-invoice"));
         assert!(
             diags
                 .iter()
                 .any(|d| d["message"].as_str().unwrap_or("").contains("contact")),
             "{diags:?}"
         );
-        let capability: Value =
-            serde_json::from_str(&get_capability_schema_json("xero", "create-invoice")).unwrap();
+        let capability: Value = serde_json::from_str(&get_capability_schema_json_with_catalog(
+            catalog,
+            "xero",
+            "create-invoice",
+        ))
+        .unwrap();
         assert_eq!(capability["id"], "create-invoice");
         assert_eq!(
-            serde_json::from_str::<Value>(&get_capability_schema_json("xero", "other")).unwrap(),
+            serde_json::from_str::<Value>(&get_capability_schema_json_with_catalog(
+                catalog, "xero", "other"
+            ))
+            .unwrap(),
             Value::Null
         );
-        clear_agent_catalog();
     }
 
     /// Capabilities added to a complete catalog join it, and it stays
     /// complete.
     #[test]
     fn capabilities_added_to_a_complete_catalog_keep_it_complete() {
-        let _guard = CATALOG_TEST_LOCK.lock().unwrap();
-        init_agent_catalog(SAMPLE_CATALOG_JSON);
+        let mut slot = None;
+        init_agent_catalog_into(&mut slot, SAMPLE_CATALOG_JSON);
         let more = r#"[{
             "id": "http", "name": "HTTP", "description": "HTTP requests",
             "hasSideEffects": true, "supportsConnections": true, "integrationIds": ["http_bearer"],
@@ -1104,25 +1149,28 @@ mod tests {
                 "hasSideEffects": true, "isIdempotent": false, "rateLimited": false
             }]
         }]"#;
-        let added: Value = serde_json::from_str(&add_agent_capabilities(more)).unwrap();
+        let added: Value =
+            serde_json::from_str(&add_agent_capabilities_into(&mut slot, more)).unwrap();
         assert_eq!(added["complete"], true, "{added}");
         assert_eq!(added["capabilityCount"], 2);
-        assert!(agent_catalog_complete());
-        let diags = lisp_diags(&lisp_with("http", "not-loaded"));
+        let catalog = slot.as_deref().expect("complete catalog");
+        assert!(!catalog.is_partial());
+        let diags = lisp_diags(catalog, &lisp_with("http", "not-loaded"));
         assert!(!unknown_codes(&diags).is_empty(), "{diags:?}");
     }
 
     #[test]
     fn add_agent_capabilities_with_invalid_json_reports_error() {
-        let _guard = CATALOG_TEST_LOCK.lock().unwrap();
-        let resp: Value = serde_json::from_str(&add_agent_capabilities("{")).unwrap();
+        let mut slot = None;
+        let resp: Value =
+            serde_json::from_str(&add_agent_capabilities_into(&mut slot, "{")).unwrap();
         assert_eq!(resp["success"], false);
     }
 
     #[test]
     fn init_with_invalid_json_reports_error() {
-        let _guard = CATALOG_TEST_LOCK.lock().unwrap();
-        let resp: Value = serde_json::from_str(&init_agent_catalog("not-json"))
+        let mut slot = None;
+        let resp: Value = serde_json::from_str(&init_agent_catalog_into(&mut slot, "not-json"))
             .expect("init returns JSON even on parse failure");
         assert_eq!(resp["success"], false);
         assert!(

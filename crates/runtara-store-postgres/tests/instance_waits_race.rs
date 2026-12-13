@@ -28,38 +28,20 @@ use runtara_core::persistence::{
     Persistence,
 };
 use runtara_store_postgres::PostgresPersistence;
+use runtara_store_postgres::test_db::{
+    TestDatabase, create_core_test_db, create_core_test_db_with_max_connections,
+};
 use sqlx::PgPool;
-use sqlx::postgres::PgPoolOptions;
-
-async fn pool_for(url: &str, connections: u32) -> PgPool {
-    let pool = PgPoolOptions::new()
-        .max_connections(connections)
-        .connect(url)
-        .await
-        .expect("the wait race database must accept connections");
-    static EXTENSION: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
-    EXTENSION
-        .get_or_init(|| async {
-            sqlx::query("CREATE EXTENSION IF NOT EXISTS pgcrypto")
-                .execute(&pool)
-                .await
-                .expect("pgcrypto");
-        })
-        .await;
-    runtara_store_postgres::migrations::POSTGRES
-        .run(&pool)
-        .await
-        .expect("core migrations must succeed");
-    pool
-}
 
 fn database_url() -> String {
     std::env::var("TEST_RUNTARA_DATABASE_URL")
         .expect("instance wait races need TEST_RUNTARA_DATABASE_URL")
 }
 
-async fn pool() -> PgPool {
-    pool_for(&database_url(), 40).await
+async fn test_db() -> TestDatabase {
+    // 16 connections × 4 parallel race tests + 4 for K2 = 68 < Postgres's
+    // default max_connections = 100, while giving the 8-worker race room.
+    create_core_test_db_with_max_connections(&database_url(), 16).await
 }
 
 /// A running waiter of a fresh tenant with running children.
@@ -161,7 +143,8 @@ async fn finish(p: &PostgresPersistence, id: &str) {
 /// never strands the waiter: the park evaluates its waits and wakes itself.
 #[tokio::test]
 async fn a_target_finishing_before_the_park_self_wakes_the_park() {
-    let pool = pool().await;
+    let _db = test_db().await;
+    let pool = _db.pool.clone();
     let p = PostgresPersistence::new(pool.clone());
     for _ in 0..20 {
         let scene = Scene::new(&p, 2).await;
@@ -187,7 +170,8 @@ async fn a_target_finishing_before_the_park_self_wakes_the_park() {
 /// neither side errors.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_terminal_write_concurrent_with_registration_serializes() {
-    let pool = pool().await;
+    let _db = test_db().await;
+    let pool = _db.pool.clone();
     let p = Arc::new(PostgresPersistence::new(pool.clone()));
     for _ in 0..40 {
         let scene = Arc::new(Scene::new(&p, 1).await);
@@ -218,7 +202,8 @@ async fn a_terminal_write_concurrent_with_registration_serializes() {
 /// so the window is hit every time.
 #[tokio::test]
 async fn a_finish_during_the_waiters_own_park_is_woken_by_the_reconciler() {
-    let pool = pool().await;
+    let _db = test_db().await;
+    let pool = _db.pool.clone();
     let p = PostgresPersistence::new(pool.clone());
     let scene = Scene::new(&p, 1).await;
     scene
@@ -292,7 +277,8 @@ fn is_deadlock(error: &sqlx::Error) -> bool {
 /// errors, and every waiter whose wait resolved ends woken, once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn randomized_interleavings_never_deadlock_or_lose_a_wake() {
-    let pool = pool().await;
+    let _db = test_db().await;
+    let pool = _db.pool.clone();
     let p = Arc::new(PostgresPersistence::new(pool.clone()));
     let deadlocks = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let mut seed: u64 = std::env::var("WAIT_RACE_SEED")
@@ -530,30 +516,8 @@ async fn randomized_interleavings_never_deadlock_or_lose_a_wake() {
 /// only when `RUNTARA_BENCH_ASSERT` is set; the wake is always checked.
 #[tokio::test]
 async fn the_trigger_overhead_on_terminal_writes_is_measured() {
-    use sqlx::{ConnectOptions, Executor};
-    let base: sqlx::postgres::PgConnectOptions = database_url().parse().unwrap();
-    let name = format!("{}_waits_k2", base.get_database().unwrap_or("runtara_test"));
-    let mut admin = base.clone().database("postgres").connect().await.unwrap();
-    let _ = admin
-        .execute(format!("DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)").as_str())
-        .await;
-    admin
-        .execute(format!("CREATE DATABASE \"{name}\"").as_str())
-        .await
-        .unwrap();
-    let pool = PgPoolOptions::new()
-        .max_connections(4)
-        .connect_with(base.clone().database(&name))
-        .await
-        .unwrap();
-    sqlx::query("CREATE EXTENSION IF NOT EXISTS pgcrypto")
-        .execute(&pool)
-        .await
-        .unwrap();
-    runtara_store_postgres::migrations::POSTGRES
-        .run(&pool)
-        .await
-        .unwrap();
+    let db = create_core_test_db(&database_url()).await;
+    let pool = db.pool.clone();
     let p = PostgresPersistence::new(pool.clone());
     let set_triggers = |enabled: bool| {
         let pool = pool.clone();
@@ -650,10 +614,7 @@ async fn the_trigger_overhead_on_terminal_writes_is_measured() {
         "K2 fan-in: 1000 finishes of one `all` wait's targets: {:.1} us per terminal UPDATE",
         fan_in.as_secs_f64() * 1e6 / 1000.0
     );
-    pool.close().await;
-    let _ = admin
-        .execute(format!("DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)").as_str())
-        .await;
+    db.close().await;
     if std::env::var_os("RUNTARA_BENCH_ASSERT").is_some() {
         assert!(
             overhead <= 15.0,

@@ -26,10 +26,15 @@ use wiremock::matchers::{body_json, body_string_contains, header as request_head
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 mod oauth_support;
+mod pg_support;
 mod valkey_support;
 use oauth_support::*;
 
 const TYPE: &str = "http_oauth2_authorization_code";
+
+fn unique_conn(prefix: &str) -> String {
+    format!("{prefix}-{}", uuid::Uuid::new_v4().simple())
+}
 
 fn sealed_for(provider: &MockServer) -> Arc<SealedCredentials> {
     let address = provider.address();
@@ -120,23 +125,24 @@ async fn a_flow_never_holds_a_readable_secret() {
         .mount(&provider)
         .await;
 
+    let conn_id = unique_conn("flow");
     let mut connection = params(&provider, Some("tenantless"));
     connection["base_url"] = json!(format!("{}/api", provider.uri()));
     connection["revocation_url"] = json!(format!("{}/oauth/revoke", provider.uri()));
     connection = fixture
         .sealed
-        .seal_parameters("acme", "c1", TYPE, &connection, None)
+        .seal_parameters("acme", &conn_id, TYPE, &connection, None)
         .await
         .unwrap()
         .unwrap();
     assert!(is_sealed(&connection["client_secret"]));
-    fixture.insert("c1", "acme", connection).await;
+    fixture.insert(&conn_id, "acme", connection).await;
 
     // A link flow completes at the provider and waits for a member. Until
     // then its tokens are held apart, and are no connection's to use.
     let (status, link) = post(
         &api_as(&fixture, "acme", CallerChannel::ApiKey),
-        "/connections/c1/oauth/link",
+        &format!("/connections/{conn_id}/oauth/link"),
         Value::Null,
     )
     .await;
@@ -149,7 +155,7 @@ async fn a_flow_never_holds_a_readable_secret() {
         None,
     )
     .await;
-    let (pending, status) = fixture.stored("c1").await;
+    let (pending, status) = fixture.stored(&conn_id).await;
     assert_eq!(status, "PENDING_CONFIRMATION");
     assert!(pending.get("access_token").is_none());
     // Exchanged through seal, the pair is sealed even while it waits.
@@ -163,19 +169,19 @@ async fn a_flow_never_holds_a_readable_secret() {
     // Confirmed, the tokens become the connection's, sealed.
     let pending_id = fixture
         .service()
-        .pending_confirmation("acme", "c1")
+        .pending_confirmation("acme", &conn_id)
         .await
         .unwrap()
         .unwrap()
         .id;
     let (status, _) = post(
         &api_as(&fixture, "acme", CallerChannel::Member),
-        "/connections/c1/oauth/confirm",
+        &format!("/connections/{conn_id}/oauth/confirm"),
         json!({ "pendingId": pending_id }),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let (confirmed, format, _) = row(&fixture, "c1").await;
+    let (confirmed, format, _) = row(&fixture, &conn_id).await;
     assert_eq!(format, "seal");
     for token in ["access_token", "refresh_token"] {
         assert!(is_sealed(&confirmed[token]), "{token}: {confirmed}");
@@ -183,7 +189,7 @@ async fn a_flow_never_holds_a_readable_secret() {
     assert!(confirmed.get("pending_oauth").is_none());
     let clear = without_sealed(&confirmed).to_string();
     assert!(!clear.contains("at-1"), "{clear}");
-    assert_eq!(fixture.stored("c1").await.1, "ACTIVE");
+    assert_eq!(fixture.stored(&conn_id).await.1, "ACTIVE");
 
     // The stored token is fresh: a request presents it, and nothing is
     // refreshed.
@@ -192,10 +198,11 @@ async fn a_flow_never_holds_a_readable_secret() {
     ));
     let resolve = |stored: Value| {
         let facade = &facade;
+        let conn_id = &conn_id;
         async move {
             let mut headers = HashMap::new();
             let resolved = facade
-                .resolve_connection_auth("c1", "acme", TYPE, &stored, &mut headers)
+                .resolve_connection_auth(conn_id, "acme", TYPE, &stored, &mut headers)
                 .await
                 .expect("the connection resolves");
             assert!(headers.is_empty());
@@ -213,14 +220,15 @@ async fn a_flow_never_holds_a_readable_secret() {
     // rotation guard.
     sqlx::query(
         "UPDATE connection_data_entity SET connection_parameters = jsonb_set(\
-         connection_parameters, '{token_expires_at}', '\"2020-01-01T00:00:00Z\"') WHERE id = 'c1'",
+         connection_parameters, '{token_expires_at}', '\"2020-01-01T00:00:00Z\"') WHERE id = $1",
     )
+    .bind(&conn_id)
     .execute(&fixture.pool)
     .await
     .unwrap();
-    let (expired, _, _) = row(&fixture, "c1").await;
+    let (expired, _, _) = row(&fixture, &conn_id).await;
     let presenting = resolve(expired.clone()).await;
-    let (rotated, format, guard) = row(&fixture, "c1").await;
+    let (rotated, format, guard) = row(&fixture, &conn_id).await;
     assert_eq!(format, "seal");
     for token in ["access_token", "refresh_token"] {
         assert!(is_sealed(&rotated[token]), "{token}");
@@ -235,11 +243,11 @@ async fn a_flow_never_holds_a_readable_secret() {
     // nothing of it in mind: it waits for the refresh lock, reads the
     // connection again, and presents the pair stored. It makes no refresh
     // of its own, which with the voided refresh token would fail.
-    runtara_connections::auth::provider_auth::evict_connection_token_caches("c1");
+    runtara_connections::auth::provider_auth::evict_connection_token_caches(&conn_id);
     let elsewhere = resolve(expired.clone()).await;
     assert_eq!(elsewhere["access_token"], rotated["access_token"]);
     assert_eq!(
-        row(&fixture, "c1").await.0,
+        row(&fixture, &conn_id).await.0,
         rotated,
         "nothing was rotated again"
     );
@@ -249,7 +257,7 @@ async fn a_flow_never_holds_a_readable_secret() {
         .sealed
         .send_bounded(
             "acme",
-            "c1",
+            &conn_id,
             TYPE,
             &presenting,
             "GET",
@@ -269,7 +277,7 @@ async fn a_flow_never_holds_a_readable_secret() {
         Arc::new(IntegrationCompatibility::from_catalog(&catalog)),
         fixture.sealed.clone(),
     )
-    .delete_connection("c1", "acme")
+    .delete_connection(&conn_id, "acme")
     .await
     .expect("the connection is deleted");
     provider.verify().await;
@@ -291,20 +299,21 @@ async fn a_rejected_authorizations_sealed_tokens_are_revoked_through_seal() {
         .expect(1)
         .mount(&provider)
         .await;
+    let conn_id = unique_conn("reject");
     let mut connection = params(&provider, Some("tenantless"));
     connection["base_url"] = json!(format!("{}/api", provider.uri()));
     connection["revocation_url"] = json!(format!("{}/oauth/revoke", provider.uri()));
     let connection = fixture
         .sealed
-        .seal_parameters("acme", "c1", TYPE, &connection, None)
+        .seal_parameters("acme", &conn_id, TYPE, &connection, None)
         .await
         .unwrap()
         .unwrap();
-    fixture.insert("c1", "acme", connection).await;
+    fixture.insert(&conn_id, "acme", connection).await;
 
     let (status, link) = post(
         &api_as(&fixture, "acme", CallerChannel::ApiKey),
-        "/connections/c1/oauth/link",
+        &format!("/connections/{conn_id}/oauth/link"),
         Value::Null,
     )
     .await;
@@ -318,19 +327,19 @@ async fn a_rejected_authorizations_sealed_tokens_are_revoked_through_seal() {
     .await;
     let pending_id = fixture
         .service()
-        .pending_confirmation("acme", "c1")
+        .pending_confirmation("acme", &conn_id)
         .await
         .unwrap()
         .unwrap()
         .id;
     let (status, _) = post(
         &api_as(&fixture, "acme", CallerChannel::Member),
-        "/connections/c1/oauth/reject",
+        &format!("/connections/{conn_id}/oauth/reject"),
         json!({ "pendingId": pending_id }),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let (stored, status) = fixture.stored("c1").await;
+    let (stored, status) = fixture.stored(&conn_id).await;
     assert_ne!(status, "ACTIVE");
     assert!(stored.get("pending_oauth").is_none());
     assert!(stored.get("access_token").is_none());
@@ -346,18 +355,21 @@ async fn one_refresh_of_a_connection_at_a_time_across_engines() {
     use runtara_connections::auth::refresh_lock;
     use std::time::Duration;
     let valkey = valkey_support::ValkeyFixture::start().await;
-    let first = refresh_lock::take(&valkey.manager, "acme", "c9")
+    let c9 = unique_conn("lock-a");
+    let c10 = unique_conn("lock-b");
+    let first = refresh_lock::take(&valkey.manager, "acme", &c9)
         .await
         .expect("free, it is taken");
     let manager = valkey.manager.clone();
-    let second = tokio::spawn(async move { refresh_lock::take(&manager, "acme", "c9").await });
+    let c9_other = c9.clone();
+    let second = tokio::spawn(async move { refresh_lock::take(&manager, "acme", &c9_other).await });
     tokio::time::sleep(Duration::from_millis(400)).await;
     assert!(
         !second.is_finished(),
         "the second waits while the first holds it"
     );
     // Another connection is not held by it.
-    refresh_lock::take(&valkey.manager, "acme", "c10")
+    refresh_lock::take(&valkey.manager, "acme", &c10)
         .await
         .expect("another connection's lock is free")
         .release(&valkey.manager)

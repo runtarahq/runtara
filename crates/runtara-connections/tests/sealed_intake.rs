@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 mod oauth_support;
+mod pg_support;
 mod valkey_support;
 use oauth_support::*;
 
@@ -76,7 +77,7 @@ fn entered(request: &Value) -> (Value, std::collections::BTreeMap<String, String
 
 #[tokio::test]
 async fn a_caller_seals_a_new_connections_secrets_under_an_offer() {
-    let fixture = Fixture::start().await;
+    let fixture = Fixture::start_without_valkey().await;
     let api = api_for(&fixture, "acme");
     let (request, secrets) = entered(&bearer("Orders", "https://api.example.com"));
     assert!(is_entered(&request["connectionParameters"]["token"]));
@@ -116,7 +117,7 @@ async fn a_caller_seals_a_new_connections_secrets_under_an_offer() {
 
 #[tokio::test]
 async fn a_readable_secret_is_refused_by_the_save_and_by_the_offer() {
-    let fixture = Fixture::start().await;
+    let fixture = Fixture::start_without_valkey().await;
     let api = api_for(&fixture, "acme");
     let readable = bearer("Orders", "https://api.example.com");
 
@@ -157,7 +158,7 @@ async fn a_readable_secret_is_refused_by_the_save_and_by_the_offer() {
 
 #[tokio::test]
 async fn an_envelope_is_good_for_the_request_it_was_offered_for() {
-    let fixture = Fixture::start().await;
+    let fixture = Fixture::start_without_valkey().await;
     let api = api_for(&fixture, "acme");
     let (request, secrets) = entered(&bearer("Orders", "https://api.example.com"));
     let (_, offered) = send(&api, "POST", "/connections/offer", Some(request.clone())).await;
@@ -215,7 +216,7 @@ async fn an_envelope_is_good_for_the_request_it_was_offered_for() {
 
 #[tokio::test]
 async fn an_update_enters_one_secret_and_leaves_the_rest_as_held() {
-    let fixture = Fixture::start().await;
+    let fixture = Fixture::start_without_valkey().await;
     let api = api_for(&fixture, "acme");
     let (status, created) = save(
         &api,
@@ -286,7 +287,7 @@ async fn an_update_enters_one_secret_and_leaves_the_rest_as_held() {
 
 #[tokio::test]
 async fn an_offer_is_asked_before_the_secrets_are_sealed() {
-    let fixture = Fixture::start().await;
+    let fixture = Fixture::start_without_valkey().await;
     let api = api_for(&fixture, "acme");
     let (mut request, _) = entered(&bearer("Orders", "https://api.example.com"));
 
@@ -333,7 +334,7 @@ async fn an_offer_is_asked_before_the_secrets_are_sealed() {
 
 #[tokio::test]
 async fn a_database_password_is_sealed_and_the_rest_of_its_url_is_checked() {
-    let fixture = Fixture::start().await;
+    let fixture = Fixture::start_without_valkey().await;
     let api = api_for(&fixture, "acme");
     let database = |title: &str, url: &str| {
         json!({
@@ -402,7 +403,7 @@ async fn a_database_password_is_sealed_and_the_rest_of_its_url_is_checked() {
 
 #[tokio::test]
 async fn a_connection_type_says_which_fields_are_sent_sealed() {
-    let fixture = Fixture::start().await;
+    let fixture = Fixture::start_without_valkey().await;
     let api = api_for(&fixture, "acme");
     let sealed_fields = |described: &Value| -> Vec<String> {
         let mut names: Vec<String> =
@@ -458,7 +459,7 @@ async fn a_connection_type_says_which_fields_are_sent_sealed() {
 
 #[tokio::test]
 async fn a_caller_trims_what_it_seals_and_the_server_trims_what_it_reads() {
-    let fixture = Fixture::start().await;
+    let fixture = Fixture::start_without_valkey().await;
     let api = api_for(&fixture, "acme");
     let trimmed_fields = |integration_id: &'static str| {
         let api = api.clone();

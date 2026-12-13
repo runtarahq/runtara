@@ -260,12 +260,12 @@ jobs:
       # in-memory backend runs the conformance suite here, and the Postgres
       # backend runs the same suite in the store crate's own job below.
       - name: Run runtara-core tests
-        run: cargo test -p runtara-core --features test-support -- --test-threads=1
+        run: cargo test -p runtara-core --features test-support
 
       - name: Run runtara-store-postgres tests
         env:
           TEST_RUNTARA_DATABASE_URL: postgres://postgres:postgres@localhost:5432/runtara_test
-        run: cargo test -p runtara-store-postgres --features db-integration-tests -- --test-threads=1
+        run: cargo test -p runtara-store-postgres --features db-integration-tests
 
       # The artifact store's object-storage backend against a real
       # S3-compatible service: a throwaway RustFS container started by the test.
@@ -369,12 +369,12 @@ jobs:
           VALKEY_HOST: localhost
           VALKEY_PORT: "6379"
         run: |
-          cargo test -p runtara-server --features "$SERVER_TEST_FEATURES" -- --test-threads=1 --skip valkey_tls::
+          cargo test -p runtara-server --features "$SERVER_TEST_FEATURES" -- --skip valkey_tls::
 
       - name: Run database PostgreSQL integration tests
         env:
           TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/runtara_test
-        run: cargo test -p runtara-database --features db-integration-tests --test native_database -- --test-threads=1
+        run: cargo test -p runtara-database --features db-integration-tests --test native_database
 
       - name: Run TLS-only Valkey integration tests
         env:
@@ -426,7 +426,7 @@ jobs:
       - name: Run runtara-environment tests
         env:
           TEST_ENVIRONMENT_DATABASE_URL: postgres://postgres:postgres@localhost:5432/runtara_test
-        run: cargo test -p runtara-environment --features db-integration-tests -- --test-threads=1
+        run: cargo test -p runtara-environment --features db-integration-tests
 
   # Every crate's inline #[cfg(test)] unit tests, in ONE invocation.
   #
@@ -489,12 +489,36 @@ jobs:
             -p runtara-agent-mcp \
             -p runtara-dsl
 
-  # runtara-connections owns 12 integration tests and had no CI job at all.
-  # Eight of them provision their own Postgres through testcontainers, so this
-  # needs Docker (present on ubuntu-latest) but no `services:` block. Serialized
-  # because the suites share container ports and the connection tables.
+  # runtara-connections integration tests: each DB test creates its own isolated
+  # ephemeral database against the shared Postgres service (falling back to one
+  # Docker container per binary locally when TEST_CONNECTIONS_DATABASE_URL is
+  # unset); Azurite and RustFS tests still use Docker directly on ubuntu-latest.
   test-connections:
     runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      valkey:
+        image: valkey/valkey:8-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "valkey-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
 
     steps:
       - uses: actions/checkout@v4
@@ -521,7 +545,10 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Run runtara-connections tests
-        run: cargo test -p runtara-connections -- --test-threads=1
+        env:
+          TEST_CONNECTIONS_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
+          TEST_CONNECTIONS_VALKEY_URL: redis://localhost:6379
+        run: cargo test -p runtara-connections
 
   # WIT-only sanity: the canonical agent contract package parses and its
   # wasi:* dependency tree resolves. Cheap; catches deps.toml / lockfile drift
@@ -680,8 +707,7 @@ jobs:
         # test binds an ephemeral port for its own mock and runs its workflows
         # on a runner of its own (runtara-test-runner: an executor in the test's
         # process, a runtara-run process per guest), so it is safe at the
-        # default thread count. The few wall-clock-sensitive parallel-split
-        # tests self-serialize via PARALLEL_TIMING_LOCK.
+        # default thread count.
         run: |
           cargo build -p runtara-run
           cargo test -p runtara-workflows \
@@ -689,22 +715,22 @@ jobs:
             --config 'profile.dev.package.runtara-component-host.opt-level=3' \
             --test direct_wasm_execute
 
-      - name: Run the runner, WaitForInstances, dry run and run upgrade integration tests
+      - name: Run the dry run integration tests
+        env:
+          RUNTARA_AGENT_COMPONENTS_DIR: ${{ github.workspace }}/target/wasm32-wasip2/release
+        run: |
+          cargo build -p runtara-run
+          cargo test -p runtara-environment --features composed-workflow-integration-tests --test dry_run_test
+
+      - name: Run the runner, WaitForInstances and run upgrade integration tests
         env:
           TEST_ENVIRONMENT_DATABASE_URL: postgres://postgres@localhost:5432/composed_runner_test
           RUNTARA_AGENT_COMPONENTS_DIR: ${{ github.workspace }}/target/wasm32-wasip2/release
-        # Serialized like every other database-backed suite here. These tests
-        # share one database and reach global scheduler operations — claiming due
-        # instances, sweeping parked ones — which select by predicate rather than
-        # by instance. Run concurrently, one test's sweep takes another's rows:
-        # that is how a wake-scheduler test came to lease its siblings' instances
-        # thirty seconds into the future and race them for its own. The tests
-        # take a few seconds each, so serializing costs little and removes the
-        # whole class. All run on a runner: a real
-        # executor and a `runtara-run` process per run (runtara-test-runner).
+        # Each test clones its own isolated database from the pre-migrated
+        # environment template and runs on a runner of its own (`runtara-test-runner`).
         run: |
           cargo build -p runtara-run
-          cargo test -p runtara-environment --features composed-workflow-integration-tests --test runner_test --test wait_for_instances_runner_test --test dry_run_test --test run_upgrade_e2e_test -- --test-threads=1
+          cargo test -p runtara-environment --features composed-workflow-integration-tests --test runner_test --test wait_for_instances_runner_test --test run_upgrade_e2e_test
 
   notify-result:
     # Posts success or failure once all build/test jobs finish.

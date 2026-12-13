@@ -8,37 +8,23 @@ use std::sync::Arc;
 
 use runtara_connections::repository::connections::ConnectionRepository;
 use sqlx::PgPool;
-use testcontainers::ContainerAsync;
-use testcontainers::runners::AsyncRunner;
-use testcontainers_modules::postgres::Postgres;
+
+mod pg_support;
+use pg_support::TestPostgresDb;
 
 struct PgFixture {
     pool: PgPool,
-    _container: ContainerAsync<Postgres>,
+    _db: TestPostgresDb,
 }
 
 impl PgFixture {
     async fn start() -> Self {
-        let container = Postgres::default()
-            .start()
-            .await
-            .expect("required Docker Postgres container must start");
-        let host = container.get_host().await.expect("required Postgres host");
-        let port = container
-            .get_host_port_ipv4(5432)
-            .await
-            .expect("required Postgres port");
-        let url = format!("postgres://postgres:postgres@{host}:{port}/postgres");
-        let pool = PgPool::connect(&url)
-            .await
-            .expect("required Postgres connection");
-        create_schema(&pool)
+        let db = TestPostgresDb::with_sql(&[]).await;
+        create_schema(&db.pool)
             .await
             .expect("required connection test schema");
-        Self {
-            pool,
-            _container: container,
-        }
+        let pool = db.pool.clone();
+        Self { pool, _db: db }
     }
 }
 

@@ -23,10 +23,19 @@ fn url() -> String {
 async fn fresh() -> (PgPool, String) {
     let admin = PgPool::connect(&url()).await.unwrap();
     let name = format!("rls_runtime_{}", Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE DATABASE {name}"))
-        .execute(&admin)
-        .await
-        .unwrap();
+    let create_sql = format!("CREATE DATABASE {name}");
+    for attempt in 0..40 {
+        match sqlx::query(&create_sql).execute(&admin).await {
+            Ok(_) => break,
+            Err(err)
+                if err.as_database_error().and_then(|db| db.code()).as_deref() == Some("55006")
+                    && attempt < 39 =>
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            Err(err) => panic!("{create_sql} failed: {err}"),
+        }
+    }
     let options: PgConnectOptions = url().parse().unwrap();
     let pool = PgPool::connect_with(options.database(&name)).await.unwrap();
     runtara_environment::migrations::run(&pool)

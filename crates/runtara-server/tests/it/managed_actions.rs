@@ -84,13 +84,8 @@ fn mcp_json(result: rmcp::model::CallToolResult) -> Value {
 /// Settle the targeted submission so the legacy message reaches the queue head.
 #[tokio::test]
 async fn managed_actions_page_requests_and_replay_receipts_after_completion() {
-    let url = std::env::var("TEST_ENVIRONMENT_DATABASE_URL")
-        .or_else(|_| std::env::var("TEST_RUNTARA_DATABASE_URL"))
-        .expect("isolated runtime database required");
-    let pool = sqlx::PgPool::connect(&url)
-        .await
-        .expect("test database connection");
-    runtara_environment::migrations::run(&pool).await.unwrap();
+    let db = runtara_server::test_db::runtime_db().await;
+    let pool = db.pool.clone();
     let persistence = Arc::new(PostgresPersistence::new(pool.clone()));
     let client = Arc::new(RuntimeClient::new(
         Arc::new(EnvironmentHandlerState::new(

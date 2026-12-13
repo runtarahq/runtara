@@ -20,7 +20,8 @@ use super::*;
 #[tokio::test]
 async fn run_label_search_filters_before_pagination_and_counts_duplicates() {
     use runtara_core::{domain::InstanceStatus, persistence::CompleteInstanceParams};
-    let pool = crate::test_support::pool().await;
+    let _db = crate::test_support::db().await;
+    let pool = _db.pool.clone();
     let persistence = PostgresPersistence::new(pool.clone());
     let tenant = format!("run-label-{}", Uuid::new_v4());
     let other_tenant = format!("run-label-other-{}", Uuid::new_v4());
@@ -169,7 +170,8 @@ fn epoch(seconds: i64) -> chrono::DateTime<chrono::Utc> {
 
 #[tokio::test]
 async fn start_labels_find_ten_unfinished_runs_beyond_the_first_thousand_row_page() {
-    let pool = crate::test_support::pool().await;
+    let _db = crate::test_support::db().await;
+    let pool = _db.pool.clone();
     let tenant = format!("label-pages-{}", Uuid::new_v4());
     let image = format!("{tenant}-image");
     let label = " Order_123:/?% ";

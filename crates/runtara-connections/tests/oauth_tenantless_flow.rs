@@ -29,6 +29,7 @@ use tower::ServiceExt;
 use wiremock::MockServer;
 
 mod oauth_support;
+mod pg_support;
 mod valkey_support;
 use oauth_support::*;
 
@@ -38,13 +39,15 @@ async fn a_flows_record_is_under_its_tenant_and_redeems_once() {
     let fixture = Fixture::start().await;
     let provider = MockServer::start().await;
     provider_issuing(&provider, "code-1", "at-1").await;
+    let tenant = format!("acme-{}", uuid::Uuid::new_v4().simple());
+    let conn_id = format!("c-{}", uuid::Uuid::new_v4().simple());
     fixture
-        .insert("c1", "acme", params(&provider, Some("tenantless")))
+        .insert(&conn_id, &tenant, params(&provider, Some("tenantless")))
         .await;
     let service = fixture.service();
 
     let flow = service
-        .start("c1", "acme", StartBinding::Browser)
+        .start(&conn_id, &tenant, StartBinding::Browser)
         .await
         .expect("start");
     assert_eq!(flow.redirect_uri, format!("{BASE}/api/oauth/callback"));
@@ -58,30 +61,29 @@ async fn a_flows_record_is_under_its_tenant_and_redeems_once() {
         .expect("a browser flow has a nonce");
 
     // The index holds the tenant alone, keyed by the state's hash, and the
-    // record lives under the tenant's prefix; both expire with the flow. The
-    // flow is this Valkey's only one, so its record names the hash (the unit
-    // tests in oauth_flow pin that hash to the state's).
-    let mut valkey = fixture.valkey.clone();
-    let records: Vec<String> = valkey.keys("acme:oauth_state:*").await.unwrap();
+    // record lives under the tenant's prefix; both expire with the flow.
+    let mut valkey = fixture.valkey.clone().expect("valkey enabled");
+    let prefix = format!("{tenant}:oauth_state:");
+    let records: Vec<String> = valkey.keys(format!("{prefix}*")).await.unwrap();
     let [record_key] = records.as_slice() else {
-        panic!("one flow record under acme: {records:?}");
+        panic!("one flow record under {tenant}: {records:?}");
     };
-    let hash = record_key.trim_start_matches("acme:oauth_state:");
+    let hash = record_key.trim_start_matches(&prefix);
     assert_eq!(hash.len(), 64, "a SHA-256, hex");
     let index: String = valkey
         .get(format!("runtara:oauth_state:{hash}"))
         .await
         .unwrap();
-    assert_eq!(index, "acme");
+    assert_eq!(index, tenant);
     let record: String = valkey
-        .get(format!("acme:oauth_state:{hash}"))
+        .get(format!("{tenant}:oauth_state:{hash}"))
         .await
         .unwrap();
-    assert!(record.contains("\"connection_id\":\"c1\""));
+    assert!(record.contains(&format!("\"connection_id\":\"{conn_id}\"")));
     assert!(!record.contains(&nonce), "only the nonce's hash is stored");
     for key in [
         format!("runtara:oauth_state:{hash}"),
-        format!("acme:oauth_state:{hash}"),
+        format!("{tenant}:oauth_state:{hash}"),
     ] {
         let ttl: i64 = valkey.ttl(&key).await.unwrap();
         assert!((590..=600).contains(&ttl), "{key}: ttl {ttl}");
@@ -93,7 +95,7 @@ async fn a_flows_record_is_under_its_tenant_and_redeems_once() {
     );
     assert_eq!(
         service.tenant_of(&flow.state).await.unwrap().as_deref(),
-        Some("acme")
+        Some(tenant.as_str())
     );
 
     // Another tenant cannot redeem it, and the state is not spent by trying.
@@ -104,20 +106,40 @@ async fn a_flows_record_is_under_its_tenant_and_redeems_once() {
         Err(OAuthError::InvalidState)
     ));
     let completed = service
-        .complete("acme", &flow.state, "code-1", &HashMap::new(), Some(&nonce))
+        .complete(
+            &tenant,
+            &flow.state,
+            "code-1",
+            &HashMap::new(),
+            Some(&nonce),
+        )
         .await
         .expect("complete");
-    assert_eq!(completed.connection_id, "c1");
-    let (_, status) = fixture.stored("c1").await;
-    assert_eq!(fixture.access_token("acme", "c1", &provider).await, "at-1");
+    assert_eq!(completed.connection_id, conn_id);
+    let (_, status) = fixture.stored(&conn_id).await;
+    assert_eq!(
+        fixture.access_token(&tenant, &conn_id, &provider).await,
+        "at-1"
+    );
     assert_eq!(status, "ACTIVE");
 
     // Redeemed once: both keys are gone and a replay is refused.
-    let left: Vec<String> = valkey.keys("*oauth_state*").await.unwrap();
-    assert!(left.is_empty(), "{left:?}");
+    let record_left: Vec<String> = valkey.keys(format!("{prefix}*")).await.unwrap();
+    assert!(record_left.is_empty(), "{record_left:?}");
+    let index_left: bool = valkey
+        .exists(format!("runtara:oauth_state:{hash}"))
+        .await
+        .unwrap();
+    assert!(!index_left, "index key must be deleted after redeem");
     assert!(matches!(
         service
-            .complete("acme", &flow.state, "code-1", &HashMap::new(), Some(&nonce))
+            .complete(
+                &tenant,
+                &flow.state,
+                "code-1",
+                &HashMap::new(),
+                Some(&nonce)
+            )
             .await,
         Err(OAuthError::InvalidState)
     ));

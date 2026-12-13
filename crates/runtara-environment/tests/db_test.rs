@@ -24,17 +24,8 @@ macro_rules! skip_if_no_db {
     };
 }
 
-async fn get_pool() -> Option<sqlx::PgPool> {
-    let database_url = std::env::var("TEST_ENVIRONMENT_DATABASE_URL")
-        .or_else(|_| std::env::var("RUNTARA_ENVIRONMENT_DATABASE_URL"))
-        .expect("db-integration-tests requires an environment database URL");
-    let pool = sqlx::PgPool::connect(&database_url)
-        .await
-        .expect("required environment test database must accept connections");
-    runtara_environment::migrations::run(&pool)
-        .await
-        .expect("required combined core/environment migrations must succeed");
-    Some(pool)
+async fn get_test_db() -> runtara_store_postgres::test_db::TestDatabase {
+    common::isolated_env_db().await
 }
 
 /// Seed the instance/image association a fixture needs.
@@ -193,7 +184,8 @@ async fn create_test_image(
 #[tokio::test]
 async fn test_create_and_get_instance() {
     skip_if_no_db!();
-    let pool = get_pool().await.expect("Failed to connect to database");
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let instance_id = Uuid::new_v4().to_string();
     let tenant_id = "test-tenant";
@@ -235,7 +227,8 @@ async fn test_create_and_get_instance() {
 #[tokio::test]
 async fn test_update_instance_status() {
     skip_if_no_db!();
-    let pool = get_pool().await.expect("Failed to connect to database");
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let instance_id = Uuid::new_v4().to_string();
     let tenant_id = "test-tenant";
@@ -290,7 +283,8 @@ async fn test_update_instance_status() {
 #[tokio::test]
 async fn test_update_instance_result() {
     skip_if_no_db!();
-    let pool = get_pool().await.expect("Failed to connect to database");
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let instance_id = Uuid::new_v4().to_string();
     let tenant_id = "test-tenant";
@@ -345,7 +339,8 @@ async fn test_update_instance_result() {
 #[tokio::test]
 async fn test_update_instance_result_with_error() {
     skip_if_no_db!();
-    let pool = get_pool().await.expect("Failed to connect to database");
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let instance_id = Uuid::new_v4().to_string();
     let tenant_id = "test-tenant";
@@ -401,7 +396,8 @@ async fn test_update_instance_result_with_error() {
 #[tokio::test]
 async fn test_list_instances() {
     skip_if_no_db!();
-    let pool = get_pool().await.expect("Failed to connect to database");
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let tenant_id = "test-tenant-list";
     let image_id = Uuid::new_v4().to_string();
@@ -468,7 +464,8 @@ async fn test_list_instances() {
 #[tokio::test]
 async fn test_list_instances_by_state() {
     skip_if_no_db!();
-    let pool = get_pool().await.expect("Failed to connect to database");
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let tenant_id = format!("test-tenant-state-{}", Uuid::new_v4());
     let image_id = Uuid::new_v4().to_string();
@@ -579,7 +576,8 @@ async fn test_list_instances_by_state() {
 #[tokio::test]
 async fn test_list_instances_by_multiple_statuses() {
     skip_if_no_db!();
-    let pool = get_pool().await.expect("Failed to connect to database");
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     // Unique per run: the assertions count rows for this tenant, so a previous
     // run that died before its cleanup must not be able to skew them.
@@ -666,7 +664,8 @@ async fn test_list_instances_by_multiple_statuses() {
 #[tokio::test]
 async fn test_create_instance_with_env() {
     skip_if_no_db!();
-    let pool = get_pool().await.expect("Failed to connect to database");
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let instance_id = Uuid::new_v4().to_string();
     let tenant_id = "test-tenant-env";
@@ -717,7 +716,8 @@ async fn test_create_instance_with_env() {
 #[tokio::test]
 async fn test_create_instance_without_env() {
     skip_if_no_db!();
-    let pool = get_pool().await.expect("Failed to connect to database");
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let instance_id = Uuid::new_v4().to_string();
     let tenant_id = "test-tenant-no-env";
@@ -763,7 +763,8 @@ async fn test_create_instance_without_env() {
 #[tokio::test]
 async fn test_get_instance_image_with_env_not_found() {
     skip_if_no_db!();
-    let pool = get_pool().await.expect("Failed to connect to database");
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let result = InstanceRepository::new(pool.clone())
         .image_binding("nonexistent-instance")
@@ -776,7 +777,8 @@ async fn test_get_instance_image_with_env_not_found() {
 #[tokio::test]
 async fn test_instance_timeout_seconds_round_trips() {
     skip_if_no_db!();
-    let pool = get_pool().await.expect("Failed to connect to database");
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let instance_id = Uuid::new_v4().to_string();
     let tenant_id = "test-tenant-timeout";
@@ -818,7 +820,8 @@ async fn test_instance_timeout_seconds_round_trips() {
 #[tokio::test]
 async fn test_instance_timeout_seconds_absent_is_none() {
     skip_if_no_db!();
-    let pool = get_pool().await.expect("Failed to connect to database");
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let instance_id = Uuid::new_v4().to_string();
     let tenant_id = "test-tenant-timeout-none";

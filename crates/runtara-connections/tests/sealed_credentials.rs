@@ -14,31 +14,21 @@ use runtara_connections::service::connections::{ConnectionService, ServiceError}
 use runtara_connections::types::{CreateConnectionRequest, UpdateConnectionRequest};
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use testcontainers::ContainerAsync;
-use testcontainers::runners::AsyncRunner;
-use testcontainers_modules::postgres::Postgres;
+
+mod pg_support;
+use pg_support::TestPostgresDb;
 
 const TENANT: &str = "acme";
 const SECRET: &str = "s3cr3t-CANARY-token";
 
 struct Fixture {
     pool: PgPool,
-    _container: ContainerAsync<Postgres>,
+    _db: TestPostgresDb,
 }
 
 impl Fixture {
     async fn new() -> Self {
-        let container = Postgres::default()
-            .start()
-            .await
-            .expect("required Docker Postgres container must start");
-        let url = format!(
-            "postgres://postgres:postgres@{}:{}/postgres",
-            container.get_host().await.unwrap(),
-            container.get_host_port_ipv4(5432).await.unwrap()
-        );
-        let pool = PgPool::connect(&url).await.unwrap();
-        for statement in [
+        let db = TestPostgresDb::with_sql(&[
             "CREATE TABLE connection_data_entity (
                 id VARCHAR(255) PRIMARY KEY,
                 tenant_id VARCHAR(255) NOT NULL,
@@ -77,13 +67,10 @@ impl Fixture {
                 stored_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 PRIMARY KEY (keyset, kid)
             )",
-        ] {
-            sqlx::query(statement).execute(&pool).await.unwrap();
-        }
-        Self {
-            pool,
-            _container: container,
-        }
+        ])
+        .await;
+        let pool = db.pool.clone();
+        Self { pool, _db: db }
     }
 
     /// seal over this database's key table, as one server instance has it.

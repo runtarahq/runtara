@@ -9,6 +9,8 @@
 //! production ones. Requires the probe (`scripts/build-agent-components.sh`),
 //! `runtara-run` built beside the test binary (`cargo build -p runtara-run`)
 //! and an isolated TEST_ENVIRONMENT_DATABASE_URL.
+mod common;
+
 use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 
 use runtara_component_host::control_host::{
@@ -172,19 +174,19 @@ struct Harness {
     pool: sqlx::PgPool,
     persistence: Arc<PostgresPersistence>,
     tenant: String,
+    _db: runtara_store_postgres::test_db::TestDatabase,
 }
 
 impl Harness {
     async fn new() -> Self {
-        let url = std::env::var("TEST_ENVIRONMENT_DATABASE_URL")
-            .expect("isolated test database required");
-        let pool = sqlx::PgPool::connect(&url).await.unwrap();
-        runtara_environment::migrations::run(&pool).await.unwrap();
+        let db = common::isolated_env_db().await;
+        let pool = db.pool.clone();
         let persistence = Arc::new(PostgresPersistence::new(pool.clone()));
         Self {
             pool,
             persistence,
             tenant: format!("wait-for-instances-{}", uuid::Uuid::new_v4()),
+            _db: db,
         }
     }
 

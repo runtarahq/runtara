@@ -480,143 +480,143 @@ mod tests {
 
     #[tokio::test]
     async fn the_catalog_routes_page_search_cache_and_batch_a_tenants_agents() {
-        let _env = crate::test_env::ENV_MUTEX.lock().await;
         crate::config::init_for_test();
         let data_dir = tempfile::tempdir().unwrap();
-        let mut env = crate::test_env::EnvGuard::new();
-        env.set("DATA_DIR", data_dir.path().to_str().unwrap());
-        let wasm = data_dir.path().join("agent.wasm");
-        std::fs::write(&wasm, b"").unwrap();
-        for (slug, name) in [
-            ("alpha-agent", "Alpha"),
-            ("beta-agent", "Beta invoices"),
-            ("gamma-agent", "Gamma"),
-        ] {
-            let info =
-                workflow_agent_info(slug, name, "", &Default::default(), &Default::default());
-            crate::workflow_agents::stage(TENANT, slug, &wasm, &info)
-                .await
-                .unwrap();
-        }
+        crate::workflow_agents::with_test_data_dir(data_dir.path().to_path_buf(), async {
+            let wasm = data_dir.path().join("agent.wasm");
+            std::fs::write(&wasm, b"").unwrap();
+            for (slug, name) in [
+                ("alpha-agent", "Alpha"),
+                ("beta-agent", "Beta invoices"),
+                ("gamma-agent", "Gamma"),
+            ] {
+                let info =
+                    workflow_agent_info(slug, name, "", &Default::default(), &Default::default());
+                crate::workflow_agents::stage(TENANT, slug, &wasm, &info)
+                    .await
+                    .unwrap();
+            }
 
-        // Without q, limit and cursor: the full list, as it always was.
-        let full = call("/api/runtime/agents", None, None).await;
-        assert_eq!(full.status, StatusCode::OK);
-        assert_eq!(
-            ids(&full.body["agents"]),
-            ["alpha-agent", "beta-agent", "gamma-agent"]
-        );
-        assert!(full.body["agents"][0].get("componentBacked").is_some());
-        assert!(full.body.get("nextCursor").is_none());
-        assert!(full.headers.get(header::ETAG).is_none());
+            // Without q, limit and cursor: the full list, as it always was.
+            let full = call("/api/runtime/agents", None, None).await;
+            assert_eq!(full.status, StatusCode::OK);
+            assert_eq!(
+                ids(&full.body["agents"]),
+                ["alpha-agent", "beta-agent", "gamma-agent"]
+            );
+            assert!(full.body["agents"][0].get("componentBacked").is_some());
+            assert!(full.body.get("nextCursor").is_none());
+            assert!(full.headers.get(header::ETAG).is_none());
 
-        // Paged, with a cursor, an ETag and the catalog's Cache-Control.
-        let first = call("/api/runtime/agents?limit=2", None, None).await;
-        assert_eq!(first.status, StatusCode::OK);
-        assert_eq!(ids(&first.body["agents"]), ["alpha-agent", "beta-agent"]);
-        assert_eq!(first.body["agents"][0]["capabilityCount"], 1);
-        assert_eq!(first.body["agents"][0]["published"], true);
-        assert_eq!(first.headers[header::CACHE_CONTROL], CATALOG_CACHE_CONTROL);
-        let etag = first.headers[header::ETAG].to_str().unwrap().to_owned();
-        assert!(etag.starts_with("W/\""), "{etag}");
-        let cursor = first.body["nextCursor"].as_str().unwrap();
-        let second = call(
-            &format!("/api/runtime/agents?limit=2&cursor={cursor}"),
-            None,
-            None,
-        )
+            // Paged, with a cursor, an ETag and the catalog's Cache-Control.
+            let first = call("/api/runtime/agents?limit=2", None, None).await;
+            assert_eq!(first.status, StatusCode::OK);
+            assert_eq!(ids(&first.body["agents"]), ["alpha-agent", "beta-agent"]);
+            assert_eq!(first.body["agents"][0]["capabilityCount"], 1);
+            assert_eq!(first.body["agents"][0]["published"], true);
+            assert_eq!(first.headers[header::CACHE_CONTROL], CATALOG_CACHE_CONTROL);
+            let etag = first.headers[header::ETAG].to_str().unwrap().to_owned();
+            assert!(etag.starts_with("W/\""), "{etag}");
+            let cursor = first.body["nextCursor"].as_str().unwrap();
+            let second = call(
+                &format!("/api/runtime/agents?limit=2&cursor={cursor}"),
+                None,
+                None,
+            )
+            .await;
+            assert_eq!(ids(&second.body["agents"]), ["gamma-agent"]);
+            assert_eq!(second.body["nextCursor"], Value::Null);
+
+            // A repeat ask with the ETag: 304, no body.
+            let again = call("/api/runtime/agents?limit=2", None, Some(&etag)).await;
+            assert_eq!(again.status, StatusCode::NOT_MODIFIED);
+            assert_eq!(again.body, Value::Null);
+            assert_eq!(again.headers[header::ETAG], etag.as_str());
+            let other = call("/api/runtime/agents?limit=2", None, Some("W/\"other\"")).await;
+            assert_eq!(other.status, StatusCode::OK);
+
+            // Filtered; and refused when too long or with a cursor not given.
+            let found = call("/api/runtime/agents?q=INVOICE", None, None).await;
+            assert_eq!(ids(&found.body["agents"]), ["beta-agent"]);
+            let long = "x".repeat(201);
+            let refused = call(&format!("/api/runtime/agents?q={long}"), None, None).await;
+            assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+            let refused = call("/api/runtime/agents?cursor=nonsense!", None, None).await;
+            assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+
+            // One agent's capabilities, as summaries.
+            let caps = call("/api/runtime/agents/alpha_agent/capabilities", None, None).await;
+            assert_eq!(caps.status, StatusCode::OK);
+            assert_eq!(caps.body["agent"]["id"], "alpha-agent");
+            assert_eq!(ids(&caps.body["capabilities"]), ["run"]);
+            assert!(caps.body["capabilities"][0].get("inputs").is_none());
+            let missing = call("/api/runtime/agents/ghost/capabilities", None, None).await;
+            assert_eq!(missing.status, StatusCode::NOT_FOUND);
+
+            // The schema of one, cached by the agent's version.
+            let agent_etag = caps.headers[header::ETAG].to_str().unwrap().to_owned();
+            let schema = call(
+                "/api/runtime/agents/alpha-agent/capabilities/run",
+                None,
+                None,
+            )
+            .await;
+            assert_eq!(schema.status, StatusCode::OK);
+            assert_eq!(schema.body["id"], "run");
+            assert_eq!(schema.headers[header::ETAG], agent_etag.as_str());
+            let schema = call(
+                "/api/runtime/agents/alpha-agent/capabilities/run",
+                None,
+                Some(&agent_etag),
+            )
+            .await;
+            assert_eq!(schema.status, StatusCode::NOT_MODIFIED);
+
+            // Search, grouped by agent.
+            let search = call("/api/runtime/capabilities/search?q=gam", None, None).await;
+            assert_eq!(search.status, StatusCode::OK);
+            let groups = search.body["groups"].as_array().unwrap();
+            assert_eq!(groups.len(), 1, "{:#}", search.body);
+            assert_eq!(groups[0]["agent"]["id"], "gamma-agent");
+            assert_eq!(ids(&groups[0]["capabilities"]), ["run"]);
+            assert!(search.headers.get(header::ETAG).is_some());
+
+            // Schemas in a batch, those not found apart.
+            let batch = call(
+                "/api/runtime/capabilities/schemas",
+                Some(json!({"capabilities": [
+                    {"agentId": "alpha-agent", "capabilityId": "run"},
+                    {"agentId": "alpha-agent", "capabilityId": "RUN"},
+                    {"agentId": "alpha-agent", "capabilityId": "nope"},
+                    {"agentId": "ghost", "capabilityId": "run"},
+                    {"agentId": "beta-agent", "capabilityId": "run"},
+                ]})),
+                None,
+            )
+            .await;
+            assert_eq!(batch.status, StatusCode::OK, "{:#}", batch.body);
+            assert_eq!(ids(&batch.body["agents"]), ["alpha-agent", "beta-agent"]);
+            assert_eq!(ids(&batch.body["agents"][0]["capabilities"]), ["run"]);
+            assert!(batch.body["agents"][0]["capabilities"][0]["inputs"].is_array());
+            assert_eq!(
+                batch.body["notFound"],
+                json!([
+                    {"agentId": "alpha-agent", "capabilityId": "nope"},
+                    {"agentId": "ghost", "capabilityId": "run"},
+                ])
+            );
+            let too_many: Vec<Value> = (0..=agent_catalog::MAX_SCHEMA_PAIRS)
+                .map(|_| json!({"agentId": "alpha-agent", "capabilityId": "run"}))
+                .collect();
+            let refused = call(
+                "/api/runtime/capabilities/schemas",
+                Some(json!({ "capabilities": too_many })),
+                None,
+            )
+            .await;
+            assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+        })
         .await;
-        assert_eq!(ids(&second.body["agents"]), ["gamma-agent"]);
-        assert_eq!(second.body["nextCursor"], Value::Null);
-
-        // A repeat ask with the ETag: 304, no body.
-        let again = call("/api/runtime/agents?limit=2", None, Some(&etag)).await;
-        assert_eq!(again.status, StatusCode::NOT_MODIFIED);
-        assert_eq!(again.body, Value::Null);
-        assert_eq!(again.headers[header::ETAG], etag.as_str());
-        let other = call("/api/runtime/agents?limit=2", None, Some("W/\"other\"")).await;
-        assert_eq!(other.status, StatusCode::OK);
-
-        // Filtered; and refused when too long or with a cursor not given.
-        let found = call("/api/runtime/agents?q=INVOICE", None, None).await;
-        assert_eq!(ids(&found.body["agents"]), ["beta-agent"]);
-        let long = "x".repeat(201);
-        let refused = call(&format!("/api/runtime/agents?q={long}"), None, None).await;
-        assert_eq!(refused.status, StatusCode::BAD_REQUEST);
-        let refused = call("/api/runtime/agents?cursor=nonsense!", None, None).await;
-        assert_eq!(refused.status, StatusCode::BAD_REQUEST);
-
-        // One agent's capabilities, as summaries.
-        let caps = call("/api/runtime/agents/alpha_agent/capabilities", None, None).await;
-        assert_eq!(caps.status, StatusCode::OK);
-        assert_eq!(caps.body["agent"]["id"], "alpha-agent");
-        assert_eq!(ids(&caps.body["capabilities"]), ["run"]);
-        assert!(caps.body["capabilities"][0].get("inputs").is_none());
-        let missing = call("/api/runtime/agents/ghost/capabilities", None, None).await;
-        assert_eq!(missing.status, StatusCode::NOT_FOUND);
-
-        // The schema of one, cached by the agent's version.
-        let agent_etag = caps.headers[header::ETAG].to_str().unwrap().to_owned();
-        let schema = call(
-            "/api/runtime/agents/alpha-agent/capabilities/run",
-            None,
-            None,
-        )
-        .await;
-        assert_eq!(schema.status, StatusCode::OK);
-        assert_eq!(schema.body["id"], "run");
-        assert_eq!(schema.headers[header::ETAG], agent_etag.as_str());
-        let schema = call(
-            "/api/runtime/agents/alpha-agent/capabilities/run",
-            None,
-            Some(&agent_etag),
-        )
-        .await;
-        assert_eq!(schema.status, StatusCode::NOT_MODIFIED);
-
-        // Search, grouped by agent.
-        let search = call("/api/runtime/capabilities/search?q=gam", None, None).await;
-        assert_eq!(search.status, StatusCode::OK);
-        let groups = search.body["groups"].as_array().unwrap();
-        assert_eq!(groups.len(), 1, "{:#}", search.body);
-        assert_eq!(groups[0]["agent"]["id"], "gamma-agent");
-        assert_eq!(ids(&groups[0]["capabilities"]), ["run"]);
-        assert!(search.headers.get(header::ETAG).is_some());
-
-        // Schemas in a batch, those not found apart.
-        let batch = call(
-            "/api/runtime/capabilities/schemas",
-            Some(json!({"capabilities": [
-                {"agentId": "alpha-agent", "capabilityId": "run"},
-                {"agentId": "alpha-agent", "capabilityId": "RUN"},
-                {"agentId": "alpha-agent", "capabilityId": "nope"},
-                {"agentId": "ghost", "capabilityId": "run"},
-                {"agentId": "beta-agent", "capabilityId": "run"},
-            ]})),
-            None,
-        )
-        .await;
-        assert_eq!(batch.status, StatusCode::OK, "{:#}", batch.body);
-        assert_eq!(ids(&batch.body["agents"]), ["alpha-agent", "beta-agent"]);
-        assert_eq!(ids(&batch.body["agents"][0]["capabilities"]), ["run"]);
-        assert!(batch.body["agents"][0]["capabilities"][0]["inputs"].is_array());
-        assert_eq!(
-            batch.body["notFound"],
-            json!([
-                {"agentId": "alpha-agent", "capabilityId": "nope"},
-                {"agentId": "ghost", "capabilityId": "run"},
-            ])
-        );
-        let too_many: Vec<Value> = (0..=agent_catalog::MAX_SCHEMA_PAIRS)
-            .map(|_| json!({"agentId": "alpha-agent", "capabilityId": "run"}))
-            .collect();
-        let refused = call(
-            "/api/runtime/capabilities/schemas",
-            Some(json!({ "capabilities": too_many })),
-            None,
-        )
-        .await;
-        assert_eq!(refused.status, StatusCode::BAD_REQUEST);
     }
 
     #[test]

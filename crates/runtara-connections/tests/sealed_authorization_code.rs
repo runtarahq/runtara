@@ -22,7 +22,7 @@ const TENANT: &str = "acme";
 const TYPE: &str = "http_oauth2_authorization_code";
 
 fn allow_loopback() {
-    unsafe { std::env::set_var("RUNTARA_PROXY_ALLOWED_HOSTS", "127.0.0.1,localhost") };
+    runtara_connections::net::allow_loopback_private_hosts_for_tests();
 }
 
 fn sealed_for(server: &MockServer) -> SealedCredentials {

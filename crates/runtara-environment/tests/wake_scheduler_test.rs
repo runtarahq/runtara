@@ -20,25 +20,14 @@ use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
-/// Prefer CI's explicit database, otherwise retain an isolated test container
-/// for this test's entire lifetime. Missing infrastructure is a hard failure.
+/// Each test runs in its own isolated database cloned from the environment
+/// template (against `TEST_ENVIRONMENT_DATABASE_URL` when set, or a shared
+/// testcontainer fallback locally).
 async fn get_test_pool() -> (PgPool, Option<common::TestContext>) {
-    if let Ok(database_url) = std::env::var("TEST_ENVIRONMENT_DATABASE_URL")
-        .or_else(|_| std::env::var("RUNTARA_ENVIRONMENT_DATABASE_URL"))
-    {
-        let pool = PgPool::connect(&database_url)
-            .await
-            .expect("required environment test database must accept connections");
-        runtara_environment::migrations::run(&pool)
-            .await
-            .expect("required combined core/environment migrations must succeed");
-        (pool, None)
-    } else {
-        let context = common::TestContext::new()
-            .await
-            .expect("isolated wake test database must start");
-        (context.pool.clone(), Some(context))
-    }
+    let context = common::TestContext::new()
+        .await
+        .expect("isolated wake test database must start");
+    (context.pool.clone(), Some(context))
 }
 
 /// Create a test image in the database with a unique name
@@ -910,13 +899,17 @@ async fn parent_close_cascade_stops_cancel_children_once_after_a_crash() {
     let persistence: Arc<dyn Persistence> = Arc::new(PostgresPersistence::new(pool.clone()));
     let tenant = format!("parent-close-{}", Uuid::new_v4());
     let id = |name: &str| format!("{tenant}-{name}");
+    let (_pool_data_dir, data_dir) = {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().to_path_buf();
+        (dir, path)
+    };
     let scheduler = || {
-        let data_dir = std::env::temp_dir();
         let state = Arc::new(EnvironmentHandlerState::new(
             pool.clone(),
             persistence.clone(),
             Arc::new(MockRunner::new()) as Arc<dyn Runner>,
-            data_dir,
+            data_dir.clone(),
         ));
         WakeScheduler::new(
             pool.clone(),

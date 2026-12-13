@@ -29,6 +29,7 @@ struct Fixture {
     tenant: String,
     workflow: String,
     image: String,
+    _runtime_db: runtara_store_postgres::test_db::TestDatabase,
 }
 
 fn authority(tenant: &str, caller: Option<&str>) -> ControlAuthority {
@@ -67,44 +68,10 @@ fn signals(scope: SignalScope, page_size: u32) -> PendingSignalsRequest {
     }
 }
 
-/// A database beside the runtime test database, created on first use and
-/// migrated with the combined core and Environment migrations. The runtime
-/// test database itself belongs to the core-only suite (`core_instance_api`),
-/// whose migrator refuses a `_sqlx_migrations` table holding Environment rows.
-async fn migrated_pool() -> sqlx::PgPool {
-    use sqlx::{ConnectOptions, Executor};
-    let url = std::env::var("TEST_RUNTARA_DATABASE_URL")
-        .or_else(|_| std::env::var("TEST_ENVIRONMENT_DATABASE_URL"))
-        .expect("isolated runtime database required");
-    let base: sqlx::postgres::PgConnectOptions = url
-        .parse()
-        .expect("the runtime test database URL must parse");
-    let name = format!(
-        "{}_control_service",
-        base.get_database().unwrap_or("runtara_test")
-    );
-    // A duplicate-database error means an earlier run created it already.
-    let mut admin = base
-        .clone()
-        .database("postgres")
-        .connect()
-        .await
-        .expect("the test database server must accept connections");
-    let _ = admin
-        .execute(format!("CREATE DATABASE \"{name}\"").as_str())
-        .await;
-    let pool = sqlx::PgPool::connect_with(base.database(&name))
-        .await
-        .expect("the derived test database must accept connections");
-    runtara_environment::migrations::run(&pool)
-        .await
-        .expect("core and Environment migrations must succeed");
-    pool
-}
-
 impl Fixture {
     async fn new() -> Self {
-        let pool = migrated_pool().await;
+        let runtime_db = runtara_server::test_db::runtime_db().await;
+        let pool = runtime_db.pool.clone();
         let persistence = Arc::new(PostgresPersistence::new(pool.clone()));
         let runtime = Arc::new(RuntimeClient::new(
             Arc::new(EnvironmentHandlerState::new(
@@ -136,6 +103,7 @@ impl Fixture {
             tenant,
             workflow,
             image,
+            _runtime_db: runtime_db,
         }
     }
 
@@ -1355,12 +1323,9 @@ async fn public_pause_is_immediate_for_waiting_runs_and_resume_refuses_terminal_
 /// the signal payload.
 #[tokio::test]
 async fn mutations_are_audited_without_payloads() {
-    static SERVER_MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
     let fx = Fixture::new().await;
-    let url = std::env::var("TEST_RUNTARA_SERVER_DATABASE_URL")
-        .expect("the audit test needs TEST_RUNTARA_SERVER_DATABASE_URL");
-    let audit = sqlx::PgPool::connect(&url).await.unwrap();
-    SERVER_MIGRATOR.run(&audit).await.unwrap();
+    let _audit_db = runtara_server::test_db::server_db().await;
+    let audit = _audit_db.pool.clone();
     let caller = fx.run("caller", &fx.tenant).await;
     let target = fx.run("approver", &fx.tenant).await;
     fx.wait_for_signal(&target, "approve", Some("finance"), json!({}))
@@ -1425,24 +1390,12 @@ use runtara_server::workers::execution_engine::ExecutionEngine;
 /// share of it is `max(1, floor(0.8 x 3))` = 2.
 const LIMIT: &str = "3";
 
-static CONFIG: std::sync::Once = std::sync::Once::new();
-
 fn init_config() {
-    CONFIG.call_once(|| {
-        // SAFETY: set once, before any test reads the environment.
-        unsafe {
-            std::env::set_var("MAX_CONCURRENT_EXECUTIONS", LIMIT);
-            if std::env::var("TENANT_ID").is_err() {
-                std::env::set_var("TENANT_ID", "control-service-tests");
-            }
-            if std::env::var("RUNTARA_MCP_SESSION_STORE").is_err() {
-                std::env::set_var("RUNTARA_MCP_SESSION_STORE", "local");
-            }
-        }
-        runtara_server::config::init(
-            runtara_server::config::Config::from_env().expect("test configuration"),
-        );
-    });
+    runtara_server::config::init_with_overrides(&[
+        ("MAX_CONCURRENT_EXECUTIONS", LIMIT),
+        ("TENANT_ID", "control-service-tests"),
+        ("RUNTARA_MCP_SESSION_STORE", "local"),
+    ]);
 }
 
 struct Children {
@@ -1451,18 +1404,15 @@ struct Children {
     engine: Arc<ExecutionEngine>,
     control: NativeControl,
     runtime: Arc<RuntimeClient>,
+    _server_db: runtara_store_postgres::test_db::TestDatabase,
 }
-
-static SERVER_MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 
 impl Children {
     async fn new() -> Self {
         init_config();
         let fx = Fixture::new().await;
-        let url = std::env::var("TEST_RUNTARA_SERVER_DATABASE_URL")
-            .expect("start tests need TEST_RUNTARA_SERVER_DATABASE_URL");
-        let server = sqlx::PgPool::connect(&url).await.unwrap();
-        SERVER_MIGRATOR.run(&server).await.unwrap();
+        let server_db = runtara_server::test_db::server_db().await;
+        let server = server_db.pool.clone();
         let runtime = Arc::new(RuntimeClient::new(
             Arc::new(EnvironmentHandlerState::new(
                 fx.pool.clone(),
@@ -1489,6 +1439,7 @@ impl Children {
             engine,
             control,
             runtime,
+            _server_db: server_db,
         }
     }
 

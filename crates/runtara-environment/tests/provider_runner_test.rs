@@ -6,6 +6,9 @@
 //! ends on its outcome; a run its provider loses without an outcome is
 //! handed to recovery.
 
+#[cfg(feature = "db-integration-tests")]
+mod common;
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -377,11 +380,8 @@ mod completion_metrics {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_external_runners_completion_is_counted_once() {
-        let url = std::env::var("TEST_ENVIRONMENT_DATABASE_URL")
-            .or_else(|_| std::env::var("RUNTARA_ENVIRONMENT_DATABASE_URL"))
-            .expect("db-integration-tests requires an environment database URL");
-        let pool = sqlx::PgPool::connect(&url).await.unwrap();
-        runtara_environment::migrations::run(&pool).await.unwrap();
+        let _db = common::isolated_env_db().await;
+        let pool = _db.pool.clone();
         let sink = Arc::new(Counting::default());
         let persistence: Arc<dyn Persistence> =
             Arc::new(PostgresPersistence::new(pool).with_metrics_sink(sink.clone()));

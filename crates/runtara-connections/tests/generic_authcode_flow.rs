@@ -11,35 +11,21 @@ use runtara_connections::service::oauth::{OAuthError, OAuthService, StartBinding
 use serde_json::json;
 use sqlx::PgPool;
 use sqlx::Row;
-use testcontainers::ContainerAsync;
-use testcontainers::runners::AsyncRunner;
-use testcontainers_modules::postgres::Postgres;
 use wiremock::matchers::{body_string_contains, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+mod pg_support;
 mod valkey_support;
+use pg_support::TestPostgresDb;
 
 struct PgFixture {
     pool: PgPool,
-    _container: ContainerAsync<Postgres>,
+    _db: TestPostgresDb,
 }
 
 impl PgFixture {
     async fn start() -> Self {
-        let container = Postgres::default()
-            .start()
-            .await
-            .expect("required Docker Postgres container must start");
-        let host = container.get_host().await.expect("required Postgres host");
-        let port = container
-            .get_host_port_ipv4(5432)
-            .await
-            .expect("required Postgres port");
-        let url = format!("postgres://postgres:postgres@{host}:{port}/postgres");
-        let pool = PgPool::connect(&url)
-            .await
-            .expect("required Postgres connection");
-        sqlx::query(
+        let db = TestPostgresDb::with_sql(&[
             r#"
             CREATE TABLE connection_data_entity (
                 id VARCHAR(255) PRIMARY KEY,
@@ -60,11 +46,6 @@ impl PgFixture {
                 tags JSONB NOT NULL DEFAULT '[]'::jsonb
             )
             "#,
-        )
-        .execute(&pool)
-        .await
-        .expect("create required connection table");
-        sqlx::query(
             r#"
             CREATE TABLE connection_defaults (
                 tenant_id VARCHAR(255) NOT NULL,
@@ -73,11 +54,6 @@ impl PgFixture {
                 PRIMARY KEY (tenant_id, default_for)
             )
             "#,
-        )
-        .execute(&pool)
-        .await
-        .expect("create required defaults table");
-        sqlx::query(
             r#"
             CREATE TABLE oauth_state (
                 state TEXT PRIMARY KEY,
@@ -89,14 +65,10 @@ impl PgFixture {
                 expires_at TIMESTAMPTZ NOT NULL DEFAULT (NOW() + INTERVAL '10 minutes')
             )
             "#,
-        )
-        .execute(&pool)
-        .await
-        .expect("create required OAuth state table");
-        Self {
-            pool,
-            _container: container,
-        }
+        ])
+        .await;
+        let pool = db.pool.clone();
+        Self { pool, _db: db }
     }
 }
 
@@ -107,15 +79,9 @@ fn extract_query_param(url: &str, key: &str) -> Option<String> {
         .find_map(|(k, v)| if k == key { Some(v.into_owned()) } else { None })
 }
 
-/// Allow the loopback wiremock endpoints through both dev allow-lists. Each
-/// list is read once per process, so every test sets both before any
-/// connection code runs: whichever test goes first fixes the cached value.
+/// Allow loopback wiremock endpoints without mutating process env.
 fn allow_loopback_endpoints() {
-    // SAFETY: every test in this binary sets the same values.
-    unsafe {
-        std::env::set_var("RUNTARA_PROXY_ALLOWED_HOSTS", "127.0.0.1,localhost");
-        std::env::set_var("RUNTARA_CONNECTION_ALLOW_HTTP_HOSTS", "127.0.0.1,localhost");
-    }
+    runtara_connections::net::allow_loopback_for_tests();
 }
 
 #[tokio::test]

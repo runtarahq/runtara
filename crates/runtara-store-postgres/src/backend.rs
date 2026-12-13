@@ -2165,7 +2165,8 @@ mod tests {
     /// before a rival's subquery even runs.
     #[tokio::test]
     async fn concurrent_batch_claims_never_hand_out_the_same_instance() {
-        let backend = std::sync::Arc::new(PostgresPersistence::new(test_pool().await));
+        let _db = test_db_with_max_connections(8).await;
+        let backend = std::sync::Arc::new(PostgresPersistence::new(_db.pool.clone()));
         let tenant = format!("skip-locked-{}", uuid::Uuid::new_v4());
         let due_at = chrono::Utc::now() - chrono::Duration::seconds(60);
 
@@ -2304,7 +2305,8 @@ mod tests {
             })
             .expect("valid vocabulary")
         };
-        let backend = PostgresPersistence::new(test_pool().await);
+        let _db = test_db().await;
+        let backend = PostgresPersistence::new(_db.pool.clone());
         let id = uuid::Uuid::new_v4().to_string();
         backend
             .register_instance(&id, "sweep-tenant")
@@ -2400,20 +2402,17 @@ mod tests {
 
     use super::*;
 
-    use crate::migrations::POSTGRES as MIGRATOR;
-
-    // Helper to get a test database pool
-    async fn test_pool() -> PgPool {
+    // Helper to get an isolated test database cloned from the core template.
+    async fn test_db() -> crate::test_db::TestDatabase {
         let url = std::env::var("TEST_RUNTARA_DATABASE_URL")
             .expect("db-integration-tests requires TEST_RUNTARA_DATABASE_URL");
-        let pool = PgPool::connect(&url)
-            .await
-            .expect("required core test database must accept connections");
-        MIGRATOR
-            .run(&pool)
-            .await
-            .expect("required core migrations must succeed");
-        pool
+        crate::test_db::create_core_test_db(&url).await
+    }
+
+    async fn test_db_with_max_connections(max_connections: u32) -> crate::test_db::TestDatabase {
+        let url = std::env::var("TEST_RUNTARA_DATABASE_URL")
+            .expect("db-integration-tests requires TEST_RUNTARA_DATABASE_URL");
+        crate::test_db::create_core_test_db_with_max_connections(&url, max_connections).await
     }
 
     // Helper to create a test instance
@@ -2442,7 +2441,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_insert_and_get_instance() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
 
         let instance_id = Uuid::new_v4();
         create_test_instance(&pool, instance_id, "test-tenant").await;
@@ -2460,7 +2460,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_update_instance_status() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
 
         let instance_id = Uuid::new_v4();
         create_test_instance(&pool, instance_id, "test-tenant").await;
@@ -2486,7 +2487,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_update_instance_checkpoint() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
 
         let instance_id = Uuid::new_v4();
         create_test_instance(&pool, instance_id, "test-tenant").await;
@@ -2510,7 +2512,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_complete_instance_success() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
 
         let instance_id = Uuid::new_v4();
         create_test_instance(&pool, instance_id, "test-tenant").await;
@@ -2538,7 +2541,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_complete_instance_failure() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
 
         let instance_id = Uuid::new_v4();
         create_test_instance(&pool, instance_id, "test-tenant").await;
@@ -2565,7 +2569,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_save_checkpoint_new() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
 
         let instance_id = Uuid::new_v4();
         create_test_instance(&pool, instance_id, "test-tenant").await;
@@ -2588,7 +2593,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_save_checkpoint_duplicate() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
 
         let instance_id = Uuid::new_v4();
         create_test_instance(&pool, instance_id, "test-tenant").await;
@@ -2625,7 +2631,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_load_checkpoint_by_id() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
 
         let instance_id = Uuid::new_v4();
         create_test_instance(&pool, instance_id, "test-tenant").await;
@@ -2664,7 +2671,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_load_checkpoint_latest() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
 
         let instance_id = Uuid::new_v4();
         create_test_instance(&pool, instance_id, "test-tenant").await;
@@ -2709,7 +2717,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_load_checkpoint_not_found() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
 
         let instance_id = Uuid::new_v4();
         create_test_instance(&pool, instance_id, "test-tenant").await;
@@ -2725,7 +2734,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_insert_event() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
 
         let instance_id = Uuid::new_v4();
         create_test_instance(&pool, instance_id, "test-tenant").await;
@@ -2757,7 +2767,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_insert_signal() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
 
         let instance_id = Uuid::new_v4();
         create_test_instance(&pool, instance_id, "test-tenant").await;
@@ -2784,7 +2795,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_get_pending_signal() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
 
         let instance_id = Uuid::new_v4();
         create_test_instance(&pool, instance_id, "test-tenant").await;
@@ -2804,7 +2816,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_get_pending_signal_none() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
 
         let instance_id = Uuid::new_v4();
         create_test_instance(&pool, instance_id, "test-tenant").await;
@@ -2819,7 +2832,8 @@ mod tests {
 
     #[tokio::test]
     async fn signals_read_together_match_the_separate_reads() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
         let instance_id = Uuid::new_v4();
         let id = instance_id.to_string();
         create_test_instance(&pool, instance_id, "test-tenant").await;
@@ -2851,7 +2865,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_acknowledge_signal() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
 
         let instance_id = Uuid::new_v4();
         create_test_instance(&pool, instance_id, "test-tenant").await;
@@ -2887,7 +2902,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_insert_and_take_custom_signal() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
 
         let instance_id = Uuid::new_v4();
         create_test_instance(&pool, instance_id, "test-tenant").await;
@@ -2922,7 +2938,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_count_active_instances() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
 
         let instance1 = Uuid::new_v4();
         let instance2 = Uuid::new_v4();
@@ -3002,7 +3019,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_health_check() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
 
         let result = PostgresPersistence::op_health_check(&pool).await;
         assert!(result.is_ok());
@@ -3076,7 +3094,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_complete_instance_extended() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
         let p = PostgresPersistence::new(pool.clone());
 
         let instance_id = ci_instance_id();
@@ -3114,7 +3133,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_complete_instance_if_running_success() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
         let p = PostgresPersistence::new(pool.clone());
 
         let instance_id = ci_instance_id();
@@ -3144,7 +3164,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_complete_instance_if_running_skipped() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
         let p = PostgresPersistence::new(pool.clone());
 
         let instance_id = ci_instance_id();
@@ -3175,7 +3196,8 @@ mod tests {
     /// unknown instance from a race-lost guarded update.
     #[tokio::test]
     async fn test_complete_instance_unguarded_miss_returns_instance_not_found() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
         let p = PostgresPersistence::new(pool.clone());
 
         // Generated rather than a fixed literal such as "never-registered":
@@ -3200,7 +3222,8 @@ mod tests {
     /// Unguarded completion against a live instance returns `Ok(true)`.
     #[tokio::test]
     async fn test_complete_instance_unguarded_success_returns_true() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
         let p = PostgresPersistence::new(pool.clone());
 
         let instance_id = ci_instance_id();
@@ -3225,7 +3248,8 @@ mod tests {
     /// race outcome.
     #[tokio::test]
     async fn test_complete_instance_guarded_miss_returns_false() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
         let p = PostgresPersistence::new(pool.clone());
 
         // Generated for the same shared-database reason as the unguarded
@@ -3245,7 +3269,8 @@ mod tests {
     /// the CASE clause only fires for terminal statuses.
     #[tokio::test]
     async fn test_complete_instance_non_terminal_preserves_finished_at() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
         let p = PostgresPersistence::new(pool.clone());
 
         let instance_id = ci_instance_id();
@@ -3280,7 +3305,8 @@ mod tests {
     /// (`finished_at < started_at`).
     #[tokio::test]
     async fn test_update_instance_status_running_clears_finished_at() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
         let p = PostgresPersistence::new(pool.clone());
 
         let instance_id = ci_instance_id();
@@ -3334,7 +3360,8 @@ mod tests {
     /// is never populated by `op_get_instance` — see `ci_read_term_fields`.
     #[tokio::test]
     async fn test_complete_instance_termination_fields_coalesce() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
         let p = PostgresPersistence::new(pool.clone());
 
         let instance_id = ci_instance_id();
@@ -3419,7 +3446,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_get_instance_not_found() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
         let p = PostgresPersistence::new(pool.clone());
 
         // Unique id: a fixed "nonexistent" literal could be created by another
@@ -3436,7 +3464,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_list_checkpoints() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
         let p = PostgresPersistence::new(pool.clone());
 
         let instance_id = misc_instance_id("list-cps");
@@ -3468,7 +3497,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_list_checkpoints_with_filter() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
         let p = PostgresPersistence::new(pool.clone());
 
         let instance_id = misc_instance_id("filter-cps");
@@ -3498,7 +3528,8 @@ mod tests {
     /// and checkpoints read as absent, and a write into them is refused.
     #[tokio::test]
     async fn a_tenant_scoped_store_cannot_cross_tenants() {
-        let pool = test_pool().await;
+        let db = test_db().await;
+        let pool = db.pool.clone();
         let system = PostgresPersistence::new(pool.clone());
         let (own, other) = (misc_instance_id("rls-own"), misc_instance_id("rls-other"));
         let (own_tenant, other_tenant) = (misc_tenant_id("rls-own"), misc_tenant_id("rls-other"));
@@ -3527,8 +3558,7 @@ mod tests {
         ] {
             sqlx::query(&statement).execute(&pool).await.unwrap();
         }
-        let url = std::env::var("TEST_RUNTARA_DATABASE_URL").unwrap();
-        let options: sqlx::postgres::PgConnectOptions = url.parse().unwrap();
+        let options: sqlx::postgres::PgConnectOptions = db.url.parse().unwrap();
         let scoped = PostgresPersistence::for_tenant(
             options.options([("role", role.as_str())]),
             &own_tenant,
@@ -3571,7 +3601,8 @@ mod tests {
     /// path naming it (migration 053's fill trigger).
     #[tokio::test]
     async fn instance_scoped_rows_take_their_instances_tenant() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
         let p = PostgresPersistence::new(pool.clone());
         let instance_id = misc_instance_id("row-tenant");
         let tenant = misc_tenant_id("row-tenant");
@@ -3599,7 +3630,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_count_checkpoints() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
         let p = PostgresPersistence::new(pool.clone());
 
         let instance_id = misc_instance_id("count-cps");
@@ -3627,7 +3659,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_signal_upsert() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
         let p = PostgresPersistence::new(pool.clone());
 
         let instance_id = misc_instance_id("sig-upsert");
@@ -3658,7 +3691,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_signal_empty_payload_stored_as_null() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
         let p = PostgresPersistence::new(pool.clone());
 
         let instance_id = misc_instance_id("sig-empty");
@@ -3691,7 +3725,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_custom_signal_upsert() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
         let p = PostgresPersistence::new(pool.clone());
 
         let instance_id = misc_instance_id("custom-upsert");
@@ -3721,7 +3756,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_save_retry_attempt() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
         let p = PostgresPersistence::new(pool.clone());
 
         let instance_id = misc_instance_id("retry");
@@ -3786,7 +3822,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_list_instances() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
         let p = PostgresPersistence::new(pool.clone());
 
         let tenant1 = misc_tenant_id("list-a");
@@ -3797,13 +3834,9 @@ mod tests {
         p.register_instance(&instance1, &tenant1).await.unwrap();
         p.register_instance(&instance2, &tenant2).await.unwrap();
 
-        // An exact count over `list_instances(None, None, ..)` would be a
-        // whole-database assertion and cannot hold against the shared
-        // `runtara_test` database, so the unfiltered path is exercised with a
-        // membership check instead. It is sound because the listing is
-        // `ORDER BY created_at DESC`, the suite runs `--test-threads=1`, and
-        // every test deletes its rows — so these two are the newest rows in the
-        // table at query time and are well inside the limit.
+        // Each test runs in its own isolated database cloned from the core
+        // template, so `list_instances(None, None, 100, 0)` sees only this
+        // test's rows.
         let all = p
             .list_instances(None, None, 100, 0)
             .await
@@ -3835,7 +3868,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_list_instances_by_status() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
         let p = PostgresPersistence::new(pool.clone());
 
         // Filtering by status with a None tenant would be a whole-database
@@ -3875,7 +3909,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_store_instance_input() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
         let p = PostgresPersistence::new(pool.clone());
 
         let instance_id = misc_instance_id("input");
@@ -4099,7 +4134,8 @@ mod tests {
     /// hardcoded names by construction.
     #[tokio::test]
     async fn test_list_paired_records_under_a_foreign_vocabulary() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
         let persistence = PostgresPersistence::new(pool.clone());
 
         let instance_id = register_step_summary_instance(&persistence, "foreign-vocab").await;
@@ -4251,7 +4287,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_list_step_summaries_empty() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
         let persistence = PostgresPersistence::new(pool.clone());
 
         let instance_id = register_step_summary_instance(&persistence, "empty").await;
@@ -4279,7 +4316,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_list_step_summaries_completed_step() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
         let persistence = PostgresPersistence::new(pool.clone());
 
         let instance_id = register_step_summary_instance(&persistence, "completed").await;
@@ -4357,7 +4395,8 @@ mod tests {
     /// is constructed by backdating the start event rather than by sleeping.
     #[tokio::test]
     async fn test_list_step_summaries_duration_spans_minutes() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
         let persistence = PostgresPersistence::new(pool.clone());
 
         let instance_id = register_step_summary_instance(&persistence, "longdur").await;
@@ -4427,7 +4466,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_list_step_summaries_surfaces_launch_settle_when_present() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
         let persistence = PostgresPersistence::new(pool.clone());
 
         let instance_id = register_step_summary_instance(&persistence, "launchsettle").await;
@@ -4485,7 +4525,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_list_step_summaries_running_step() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
         let persistence = PostgresPersistence::new(pool.clone());
 
         let instance_id = register_step_summary_instance(&persistence, "running").await;
@@ -4521,7 +4562,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_list_step_summaries_failed_step() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
         let persistence = PostgresPersistence::new(pool.clone());
 
         let instance_id = register_step_summary_instance(&persistence, "failed").await;
@@ -4573,7 +4615,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_list_step_summaries_output_error_envelope_is_failed() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
         let persistence = PostgresPersistence::new(pool.clone());
 
         let instance_id = register_step_summary_instance(&persistence, "outputerr").await;
@@ -4637,7 +4680,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_list_step_summaries_filter_by_status() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
         let persistence = PostgresPersistence::new(pool.clone());
 
         let instance_id = register_step_summary_instance(&persistence, "bystatus").await;
@@ -4746,7 +4790,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_list_step_summaries_filter_by_step_type() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
         let persistence = PostgresPersistence::new(pool.clone());
 
         let instance_id = register_step_summary_instance(&persistence, "bytype").await;
@@ -4806,7 +4851,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_list_step_summaries_filter_by_step_ids() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
         let persistence = PostgresPersistence::new(pool.clone());
 
         let instance_id = register_step_summary_instance(&persistence, "byids").await;
@@ -4874,7 +4920,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_list_step_summaries_pagination() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
         let persistence = PostgresPersistence::new(pool.clone());
 
         let instance_id = register_step_summary_instance(&persistence, "pagination").await;
@@ -4939,7 +4986,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_list_step_summaries_with_scopes() {
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
         let persistence = PostgresPersistence::new(pool.clone());
 
         let instance_id = register_step_summary_instance(&persistence, "scopes").await;
@@ -5113,7 +5161,8 @@ mod tests {
     #[tokio::test]
     async fn every_checkpoint_write_stores_the_rows_scope() {
         use runtara_core::persistence::checkpoint_scope::scope;
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
         let backend = PostgresPersistence::new(pool.clone());
         let uuid = Uuid::new_v4();
         create_test_instance(&pool, uuid, "scope-tenant").await;
@@ -5165,7 +5214,8 @@ mod tests {
     #[tokio::test]
     async fn a_collapse_deletes_exactly_the_closed_scope() {
         use runtara_core::persistence::checkpoint_scope::closure;
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
         let backend = PostgresPersistence::new(pool.clone());
         let (run, other) = (Uuid::new_v4(), Uuid::new_v4());
         create_test_instance(&pool, run, "scope-tenant").await;
@@ -5211,7 +5261,8 @@ mod tests {
     #[tokio::test]
     async fn a_collapse_that_never_commits_leaves_the_inner_rows() {
         use runtara_core::persistence::checkpoint_scope::closure;
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
         let backend = PostgresPersistence::new(pool.clone());
         let uuid = Uuid::new_v4();
         create_test_instance(&pool, uuid, "scope-tenant").await;
@@ -5242,7 +5293,8 @@ mod tests {
     #[tokio::test]
     async fn checkpoint_progress_does_not_fall_when_a_scope_collapses() {
         use runtara_core::persistence::checkpoint_scope::closure;
-        let pool = test_pool().await;
+        let _db = test_db().await;
+        let pool = _db.pool.clone();
         let backend = PostgresPersistence::new(pool.clone());
         let uuid = Uuid::new_v4();
         create_test_instance(&pool, uuid, "scope-tenant").await;

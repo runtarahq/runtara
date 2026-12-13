@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 mod oauth_support;
+mod pg_support;
 mod valkey_support;
 use oauth_support::*;
 

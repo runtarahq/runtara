@@ -26,35 +26,20 @@ struct Fixture {
     tenant: String,
     workflow: String,
     image: String,
+    _server_db: runtara_store_postgres::test_db::TestDatabase,
+    _runtime_db: runtara_store_postgres::test_db::TestDatabase,
 }
 
 impl Fixture {
     async fn new() -> Self {
-        static CONFIG: std::sync::Once = std::sync::Once::new();
-        CONFIG.call_once(|| {
-            // All tests enter this guard before starting runtime work.
-            unsafe {
-                std::env::set_var("TENANT_ID", "operations-tests");
-                std::env::set_var("RUNTARA_MCP_SESSION_STORE", "local");
-            }
-            runtara_server::config::init(
-                runtara_server::config::Config::from_env().expect("test configuration"),
-            );
-        });
-        let server = PgPool::connect(
-            &std::env::var("TEST_RUNTARA_SERVER_DATABASE_URL").expect("isolated server database"),
-        )
-        .await
-        .expect("server database connection");
-        sqlx::migrate!("./migrations").run(&server).await.unwrap();
-        let runtime = PgPool::connect(
-            &std::env::var("TEST_RUNTARA_DATABASE_URL").expect("isolated runtime database"),
-        )
-        .await
-        .expect("runtime database connection");
-        runtara_environment::migrations::run(&runtime)
-            .await
-            .unwrap();
+        runtara_server::config::init_with_overrides(&[
+            ("TENANT_ID", "operations-tests"),
+            ("RUNTARA_MCP_SESSION_STORE", "local"),
+        ]);
+        let server_db = runtara_server::test_db::server_db().await;
+        let server = server_db.pool.clone();
+        let runtime_db = runtara_server::test_db::runtime_db().await;
+        let runtime = runtime_db.pool.clone();
         let persistence = Arc::new(PostgresPersistence::new(runtime.clone()));
         let client = Arc::new(RuntimeClient::new(
             Arc::new(EnvironmentHandlerState::new(
@@ -97,6 +82,8 @@ impl Fixture {
             tenant,
             workflow,
             image,
+            _server_db: server_db,
+            _runtime_db: runtime_db,
         }
     }
 

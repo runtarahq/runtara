@@ -31,11 +31,11 @@ use runtara_connections::{
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use testcontainers::ContainerAsync;
-use testcontainers::runners::AsyncRunner;
-use testcontainers_modules::postgres::Postgres;
 use wiremock::matchers::{body_string_contains, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
+
+mod pg_support;
+use pg_support::TestPostgresDb;
 
 const TENANT: &str = "acme";
 const CLIENT_CREDENTIALS: &str = "http_oauth2_client_credentials";
@@ -44,33 +44,18 @@ const RIGHT_SECRET: &str = "right-secret";
 const WRONG_SECRET: &str = "wrong-secret";
 
 fn allow_loopback() {
-    // SAFETY: every test in this binary sets the same values.
-    unsafe {
-        std::env::set_var("RUNTARA_PROXY_ALLOWED_HOSTS", "127.0.0.1,localhost");
-        std::env::set_var("RUNTARA_CONNECTION_ALLOW_HTTP_HOSTS", "127.0.0.1,localhost");
-    }
+    runtara_connections::net::allow_loopback_for_tests();
 }
 
 struct Fixture {
     pool: PgPool,
     sealed: Arc<SealedCredentials>,
-    _pg: ContainerAsync<Postgres>,
+    _pg: TestPostgresDb,
 }
 
 impl Fixture {
     async fn start(provider: &MockServer) -> Self {
-        let pg = Postgres::default()
-            .start()
-            .await
-            .expect("required Docker Postgres container must start");
-        let host = pg.get_host().await.expect("Postgres host");
-        let port = pg.get_host_port_ipv4(5432).await.expect("Postgres port");
-        let pool = PgPool::connect(&format!(
-            "postgres://postgres:postgres@{host}:{port}/postgres"
-        ))
-        .await
-        .expect("Postgres connection");
-        sqlx::query(
+        let db = TestPostgresDb::with_sql(&[
             r#"CREATE TABLE connection_data_entity (
                 id VARCHAR(255) PRIMARY KEY,
                 tenant_id VARCHAR(255) NOT NULL,
@@ -92,12 +77,7 @@ impl Fixture {
                 space_id TEXT,
                 tags JSONB NOT NULL DEFAULT '[]'::jsonb
             )"#,
-        )
-        .execute(&pool)
-        .await
-        .expect("create the connection table");
-        // An edit through the service reads a connection's defaults.
-        sqlx::query(
+            // An edit through the service reads a connection's defaults.
             r#"CREATE TABLE connection_defaults (
                 tenant_id VARCHAR(255) NOT NULL,
                 default_for VARCHAR(255) NOT NULL,
@@ -106,10 +86,10 @@ impl Fixture {
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 PRIMARY KEY (tenant_id, default_for)
             )"#,
-        )
-        .execute(&pool)
-        .await
-        .expect("create the connection defaults table");
+        ])
+        .await;
+        let pool = db.pool.clone();
+        let pg = db;
         let address = provider.address();
         let sealed = Arc::new(
             SealedCredentials::in_process(

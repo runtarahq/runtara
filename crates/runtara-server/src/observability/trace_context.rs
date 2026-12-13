@@ -45,7 +45,11 @@ pub fn format_traceparent() -> Option<String> {
 ///
 /// Returns `false` if `OTEL_SDK_DISABLED=true` is set.
 pub fn is_otel_enabled() -> bool {
-    std::env::var("OTEL_SDK_DISABLED")
+    is_otel_enabled_from(std::env::var("OTEL_SDK_DISABLED").ok().as_deref())
+}
+
+fn is_otel_enabled_from(disabled_raw: Option<&str>) -> bool {
+    disabled_raw
         .map(|v| v.to_lowercase() != "true")
         .unwrap_or(true)
 }
@@ -58,13 +62,23 @@ pub fn is_otel_enabled() -> bool {
 ///
 /// Returns `None` if no attributes are configured.
 pub fn build_resource_attributes() -> Option<String> {
+    build_resource_attributes_from(
+        std::env::var("DD_ENV").ok().as_deref(),
+        std::env::var("DD_VERSION").ok().as_deref(),
+    )
+}
+
+fn build_resource_attributes_from(
+    dd_env: Option<&str>,
+    dd_version: Option<&str>,
+) -> Option<String> {
     let mut attrs = Vec::new();
 
-    if let Ok(env) = std::env::var("DD_ENV") {
+    if let Some(env) = dd_env {
         attrs.push(format!("deployment.environment={}", env));
     }
 
-    if let Ok(version) = std::env::var("DD_VERSION") {
+    if let Some(version) = dd_version {
         attrs.push(format!("service.version={}", version));
     }
 
@@ -78,14 +92,6 @@ pub fn build_resource_attributes() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
-
-    // Serialise all tests that read or write environment variables to prevent
-    // data races between concurrently-running test threads.  Rust runs tests in
-    // parallel by default, so without this lock two tests that touch the same
-    // env var (e.g. DD_ENV / DD_VERSION / OTEL_SDK_DISABLED) can interfere with
-    // each other and produce flaky results.
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     /// Run `f` under a thread-local subscriber carrying a real OpenTelemetry
     /// tracer, so span contexts are valid regardless of what the rest of the
@@ -185,54 +191,25 @@ mod tests {
 
     #[test]
     fn test_is_otel_enabled_default() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        // SAFETY: protected by ENV_LOCK — no other test touches this var concurrently.
-        unsafe { std::env::remove_var("OTEL_SDK_DISABLED") };
-        assert!(is_otel_enabled());
+        assert!(is_otel_enabled_from(None));
     }
 
     #[test]
     fn test_is_otel_enabled_disabled() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        // SAFETY: protected by ENV_LOCK — no other test touches this var concurrently.
-        unsafe {
-            std::env::set_var("OTEL_SDK_DISABLED", "true");
-        }
-        assert!(!is_otel_enabled());
-        unsafe {
-            std::env::remove_var("OTEL_SDK_DISABLED");
-        }
+        assert!(!is_otel_enabled_from(Some("true")));
+        assert!(!is_otel_enabled_from(Some("TRUE")));
+        assert!(is_otel_enabled_from(Some("false")));
     }
 
     #[test]
     fn test_build_resource_attributes_empty() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        // SAFETY: protected by ENV_LOCK — no other test touches these vars concurrently.
-        // Explicitly clear both vars so that the test is deterministic even when
-        // the host environment (e.g. a Datadog-instrumented CI runner) has them set.
-        unsafe {
-            std::env::remove_var("DD_ENV");
-            std::env::remove_var("DD_VERSION");
-        }
-        assert!(build_resource_attributes().is_none());
+        assert!(build_resource_attributes_from(None, None).is_none());
     }
 
     #[test]
     fn test_build_resource_attributes_with_env() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        // SAFETY: protected by ENV_LOCK — no other test touches these vars concurrently.
-        unsafe {
-            std::env::set_var("DD_ENV", "production");
-            std::env::set_var("DD_VERSION", "1.0.0");
-        }
-
-        let attrs = build_resource_attributes().unwrap();
+        let attrs = build_resource_attributes_from(Some("production"), Some("1.0.0")).unwrap();
         assert!(attrs.contains("deployment.environment=production"));
         assert!(attrs.contains("service.version=1.0.0"));
-
-        unsafe {
-            std::env::remove_var("DD_ENV");
-            std::env::remove_var("DD_VERSION");
-        }
     }
 }

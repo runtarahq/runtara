@@ -18,10 +18,7 @@ use runtara_server::valkey::ValkeyConfig;
 use runtara_server::workers::execution_outbox::{
     ExecutionOutbox, ExecutionOutboxPolicy, ExecutionOutboxRelay, source_idempotency_key,
 };
-use sqlx::PgPool;
 use uuid::Uuid;
-
-static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 
 fn event(tenant_id: &str) -> TriggerEvent {
     TriggerEvent::http_api(
@@ -37,10 +34,8 @@ fn event(tenant_id: &str) -> TriggerEvent {
 
 #[tokio::test]
 async fn the_relay_publishes_only_the_served_tenants_requests() {
-    let url = std::env::var("TEST_RUNTARA_SERVER_DATABASE_URL")
-        .expect("db-integration-tests requires TEST_RUNTARA_SERVER_DATABASE_URL");
-    let pool = PgPool::connect(&url).await.unwrap();
-    MIGRATOR.run(&pool).await.unwrap();
+    let _db = runtara_server::test_db::server_db().await;
+    let pool = _db.pool.clone();
     let tag = Uuid::new_v4().simple().to_string();
     let (served, other) = (format!("claim-served-{tag}"), format!("claim-other-{tag}"));
     runtara_environment::claim_scope::set_claim_tenants(vec![served.clone()]);

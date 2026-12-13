@@ -7,35 +7,20 @@
 use redis::AsyncCommands;
 use runtara_connections::service::oauth::{OAuthService, StartBinding};
 use sqlx::PgPool;
-use testcontainers::ContainerAsync;
-use testcontainers::runners::AsyncRunner;
-use testcontainers_modules::postgres::Postgres;
 
+mod pg_support;
 mod valkey_support;
+use pg_support::TestPostgresDb;
 
 struct PgFixture {
     pool: PgPool,
-    _container: ContainerAsync<Postgres>,
+    _db: TestPostgresDb,
 }
 
 impl PgFixture {
     async fn start() -> Self {
-        let container = Postgres::default()
-            .start()
-            .await
-            .expect("required Docker Postgres container must start");
-        let host = container.get_host().await.expect("required Postgres host");
-        let port = container
-            .get_host_port_ipv4(5432)
-            .await
-            .expect("required Postgres port");
-        let url = format!("postgres://postgres:postgres@{host}:{port}/postgres");
-        let pool = PgPool::connect(&url)
-            .await
-            .expect("required Postgres connection");
         // Minimal schema for starting a flow: the columns get_with_parameters reads.
-        sqlx::query(
-            r#"
+        let db = TestPostgresDb::with_sql(&[r#"
             CREATE TABLE connection_data_entity (
                 id VARCHAR(255) PRIMARY KEY,
                 tenant_id VARCHAR(255) NOT NULL,
@@ -45,15 +30,10 @@ impl PgFixture {
                 credential_format TEXT NOT NULL DEFAULT 'cipher',
                 rate_limit_config JSONB
             )
-            "#,
-        )
-        .execute(&pool)
-        .await
-        .expect("create required connection table");
-        Self {
-            pool,
-            _container: container,
-        }
+            "#])
+        .await;
+        let pool = db.pool.clone();
+        Self { pool, _db: db }
     }
 }
 
@@ -61,13 +41,14 @@ impl PgFixture {
 async fn quickbooks_authorize_url_is_descriptor_driven() {
     let fixture = PgFixture::start().await;
     let valkey = valkey_support::ValkeyFixture::start().await;
+    let tenant = format!("tenant_qb_{}", uuid::Uuid::new_v4().simple());
 
     sqlx::query(
         "INSERT INTO connection_data_entity (id, tenant_id, integration_id, connection_parameters) \
          VALUES ($1, $2, $3, $4)",
     )
     .bind("conn_qb")
-    .bind("tenant_qb")
+    .bind(&tenant)
     .bind("quickbooks_online")
     .bind(serde_json::json!({ "client_id": "QBCID", "client_secret": "QBSEC" }))
     .execute(&fixture.pool)
@@ -82,7 +63,7 @@ async fn quickbooks_authorize_url_is_descriptor_driven() {
     .with_flows(valkey.manager.clone());
 
     let flow = service
-        .start("conn_qb", "tenant_qb", StartBinding::Browser)
+        .start("conn_qb", &tenant, StartBinding::Browser)
         .await
         .expect("generate quickbooks authorize url");
     let url = flow.authorization_url.clone();
@@ -102,12 +83,10 @@ async fn quickbooks_authorize_url_is_descriptor_driven() {
         "url: {url}"
     );
     // Tenant-scoped callback built from public_base_url + tenant id.
-    assert!(
-        url.contains(
-            "redirect_uri=https%3A%2F%2Fplatform.example.com%2Fapi%2Foauth%2Ftenant_qb%2Fcallback"
-        ),
-        "url: {url}"
+    let expected_redirect = format!(
+        "redirect_uri=https%3A%2F%2Fplatform.example.com%2Fapi%2Foauth%2F{tenant}%2Fcallback"
     );
+    assert!(url.contains(&expected_redirect), "url: {url}");
     assert!(url.contains("state="), "url: {url}");
     // PKCE (RFC 7636): the descriptor enables it, so the authorize URL carries an
     // S256 code_challenge.
@@ -116,14 +95,13 @@ async fn quickbooks_authorize_url_is_descriptor_driven() {
 
     // The flow was stored, under the tenant, with a PKCE verifier for the
     // callback to send.
-    // The flow is this Valkey's only one.
     let mut valkey = valkey.manager.clone();
     let records: Vec<String> = valkey
-        .keys("tenant_qb:oauth_state:*")
+        .keys(format!("{tenant}:oauth_state:*"))
         .await
         .expect("list flow records");
     let [record_key] = records.as_slice() else {
-        panic!("one flow record under tenant_qb: {records:?}");
+        panic!("one flow record under {tenant}: {records:?}");
     };
     let record: String = valkey.get(record_key).await.expect("read flow record");
     let record: serde_json::Value = serde_json::from_str(&record).expect("flow record");

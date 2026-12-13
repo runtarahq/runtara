@@ -64,11 +64,16 @@ impl RuntimePoolConfig {
     /// defaults; malformed values fail embedded startup before storage opens,
     /// rather than reverting to a default the operator never asked for.
     pub fn from_env() -> Result<Self, ConfigError> {
+        Self::from_lookup(|k| std::env::var(k).ok())
+    }
+
+    /// Load the runtime pool's tuning from an explicit lookup function.
+    pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
         Self::from_raw(
-            std::env::var(RUNTIME_MAX_CONNECTIONS).ok().as_deref(),
-            std::env::var(POOL_ACQUIRE_TIMEOUT_SECS).ok().as_deref(),
-            std::env::var(POOL_IDLE_TIMEOUT_SECS).ok().as_deref(),
-            std::env::var(POOL_MAX_LIFETIME_SECS).ok().as_deref(),
+            get(RUNTIME_MAX_CONNECTIONS).as_deref(),
+            get(POOL_ACQUIRE_TIMEOUT_SECS).as_deref(),
+            get(POOL_IDLE_TIMEOUT_SECS).as_deref(),
+            get(POOL_MAX_LIFETIME_SECS).as_deref(),
         )
     }
 
@@ -160,9 +165,14 @@ impl ShutdownGrace {
     /// and then cut the drain short by exactly the margin the operator thought
     /// they had bought.
     pub fn from_env() -> Result<Self, ConfigError> {
+        Self::from_lookup(|k| std::env::var(k).ok())
+    }
+
+    /// Load both grace periods from an explicit lookup function.
+    pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
         Self::from_raw(
-            std::env::var(SERVER_SHUTDOWN_GRACE_MS).ok().as_deref(),
-            std::env::var(SERVER_INTAKE_GRACE_MS).ok().as_deref(),
+            get(SERVER_SHUTDOWN_GRACE_MS).as_deref(),
+            get(SERVER_INTAKE_GRACE_MS).as_deref(),
         )
     }
 

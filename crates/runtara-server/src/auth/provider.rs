@@ -148,17 +148,21 @@ impl AuthProviders {
     }
 
     async fn oidc_from_env(tenant_id: String) -> Self {
+        Self::oidc_from_lookup(tenant_id, |k| std::env::var(k).ok()).await
+    }
+
+    async fn oidc_from_lookup(tenant_id: String, get: impl Fn(&str) -> Option<String>) -> Self {
         use crate::auth::providers::OidcProvider;
 
-        let jwks_uri = std::env::var("OAUTH2_JWKS_URI").expect("OAUTH2_JWKS_URI must be set");
-        let issuer = std::env::var("OAUTH2_ISSUER").expect("OAUTH2_ISSUER must be set");
-        let api_audience = std::env::var("OAUTH2_AUDIENCE").ok();
-        let mcp_audience = std::env::var("OAUTH2_MCP_AUDIENCE").ok();
+        let jwks_uri = get("OAUTH2_JWKS_URI").expect("OAUTH2_JWKS_URI must be set");
+        let issuer = get("OAUTH2_ISSUER").expect("OAUTH2_ISSUER must be set");
+        let api_audience = get("OAUTH2_AUDIENCE");
+        let mcp_audience = get("OAUTH2_MCP_AUDIENCE");
         // Opt-in strict MCP audience enforcement (SYN-523). Default OFF so existing
         // deployments keep today's lax behavior: audience validation is simply skipped
         // when OAUTH2_MCP_AUDIENCE is unset. When the flag is set, an unset audience is
         // a fatal misconfiguration — fail fast like the JWKS/issuer expect()s above.
-        let require_mcp_audience = std::env::var("RUNTARA_MCP_REQUIRE_AUDIENCE")
+        let require_mcp_audience = get("RUNTARA_MCP_REQUIRE_AUDIENCE")
             .map(|v| v == "true" || v == "1")
             .unwrap_or(false);
         if mcp_audience.is_none() {
@@ -233,10 +237,14 @@ impl AuthProviders {
     }
 
     fn trust_proxy_from_env(tenant_id: String) -> Self {
+        Self::trust_proxy_from_lookup(tenant_id, |k| std::env::var(k).ok())
+    }
+
+    fn trust_proxy_from_lookup(tenant_id: String, get: impl Fn(&str) -> Option<String>) -> Self {
         use crate::auth::providers::TrustProxyProvider;
 
-        let header_name = std::env::var("TRUST_PROXY_USER_HEADER")
-            .unwrap_or_else(|_| "x-forwarded-user".to_string());
+        let header_name =
+            get("TRUST_PROXY_USER_HEADER").unwrap_or_else(|| "x-forwarded-user".to_string());
         let provider =
             Arc::new(TrustProxyProvider::new(tenant_id, header_name)) as Arc<dyn AuthProvider>;
         Self {
@@ -251,23 +259,25 @@ impl AuthProviders {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_env::{ENV_MUTEX, EnvGuard};
 
     #[tokio::test]
     async fn oidc_from_env_panics_when_strict_audience_flag_set_without_audience() {
         // SYN-523 strict mode: RUNTARA_MCP_REQUIRE_AUDIENCE=1 with no
         // OAUTH2_MCP_AUDIENCE must fail fast at startup. The panic fires
         // before the JWKS fetch, so dummy URIs never see the network.
-        let _lock = ENV_MUTEX.lock().await;
-        let mut guard = EnvGuard::new();
-        guard.set("OAUTH2_JWKS_URI", "http://127.0.0.1:1/jwks.json");
-        guard.set("OAUTH2_ISSUER", "http://127.0.0.1:1/");
-        guard.set("RUNTARA_MCP_REQUIRE_AUDIENCE", "1");
-        guard.remove("OAUTH2_MCP_AUDIENCE");
-
-        let err = match tokio::spawn(AuthProviders::oidc_from_env("org_test".to_string())).await {
+        let err = match tokio::spawn(AuthProviders::oidc_from_lookup(
+            "org_test".to_string(),
+            |k| match k {
+                "OAUTH2_JWKS_URI" => Some("http://127.0.0.1:1/jwks.json".to_string()),
+                "OAUTH2_ISSUER" => Some("http://127.0.0.1:1/".to_string()),
+                "RUNTARA_MCP_REQUIRE_AUDIENCE" => Some("1".to_string()),
+                _ => None,
+            },
+        ))
+        .await
+        {
             Err(join_err) => join_err,
-            Ok(_) => panic!("oidc_from_env must panic in strict mode"),
+            Ok(_) => panic!("oidc_from_lookup must panic in strict mode"),
         };
         assert!(err.is_panic(), "expected a panic, got {err:?}");
         let payload = err.into_panic();
@@ -290,16 +300,16 @@ mod tests {
     /// elapse against tokio's clock instead of the wall.
     #[tokio::test(start_paused = true)]
     async fn oidc_from_env_survives_an_unreachable_jwks_endpoint() {
-        let _lock = ENV_MUTEX.lock().await;
-        let mut guard = EnvGuard::new();
         // Port 1 refuses immediately — an endpoint that is reachably broken, as in a boot race.
-        guard.set("OAUTH2_JWKS_URI", "http://127.0.0.1:1/jwks.json");
-        guard.set("OAUTH2_ISSUER", "http://127.0.0.1:1/");
-        guard.remove("RUNTARA_MCP_REQUIRE_AUDIENCE");
-        guard.remove("OAUTH2_MCP_AUDIENCE");
-
-        let providers = match tokio::spawn(AuthProviders::oidc_from_env("org_test".to_string()))
-            .await
+        let providers = match tokio::spawn(AuthProviders::oidc_from_lookup(
+            "org_test".to_string(),
+            |k| match k {
+                "OAUTH2_JWKS_URI" => Some("http://127.0.0.1:1/jwks.json".to_string()),
+                "OAUTH2_ISSUER" => Some("http://127.0.0.1:1/".to_string()),
+                _ => None,
+            },
+        ))
+        .await
         {
             Ok(providers) => providers,
             Err(e) => panic!("startup must not die when JWKS is unreachable, but it did: {e:?}"),
@@ -319,12 +329,10 @@ mod tests {
     /// one — otherwise a local or trust_proxy deployment would report unready forever.
     #[tokio::test]
     async fn signature_less_providers_are_always_ready() {
-        for providers in [AuthProviders::local("org_test".to_string()), {
-            let _lock = ENV_MUTEX.lock().await;
-            let mut guard = EnvGuard::new();
-            guard.remove("TRUST_PROXY_USER_HEADER");
-            AuthProviders::trust_proxy_from_env("org_test".to_string())
-        }] {
+        for providers in [
+            AuthProviders::local("org_test".to_string()),
+            AuthProviders::trust_proxy_from_lookup("org_test".to_string(), |_| None),
+        ] {
             assert!(
                 providers.is_ready().await,
                 "{:?} verifies no signatures and has nothing to load",

@@ -17,34 +17,13 @@
 use runtara_server::api::dto::triggers::{CreateInvocationTriggerRequest, TriggerType};
 use runtara_server::api::repositories::triggers::TriggerRepository;
 use runtara_server::api::repositories::workflows::WorkflowRepository;
+use runtara_store_postgres::test_db::TestDatabase;
 use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-macro_rules! skip_if_no_db {
-    () => {
-        assert!(
-            std::env::var("TEST_RUNTARA_SERVER_DATABASE_URL").is_ok()
-                || std::env::var("RUNTARA_SERVER_DATABASE_URL").is_ok(),
-            "db-integration-tests requires TEST_RUNTARA_SERVER_DATABASE_URL or RUNTARA_SERVER_DATABASE_URL"
-        );
-    };
-}
-
-static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
-
-async fn get_test_pool() -> PgPool {
-    let url = std::env::var("TEST_RUNTARA_SERVER_DATABASE_URL")
-        .or_else(|_| std::env::var("RUNTARA_SERVER_DATABASE_URL"))
-        .expect("db-integration-tests requires a server database URL");
-    let pool = PgPool::connect(&url)
-        .await
-        .expect("required server test database must accept connections");
-    MIGRATOR
-        .run(&pool)
-        .await
-        .expect("required server migrations must succeed");
-    pool
+async fn get_test_db() -> TestDatabase {
+    runtara_server::test_db::server_db().await
 }
 
 async fn seed_workflow(repo: &WorkflowRepository, tenant: &str) -> String {
@@ -117,8 +96,8 @@ async fn cleanup(pool: &PgPool, tenant: &str, workflow_ids: &[&str]) {
 
 #[tokio::test]
 async fn delete_workflow_deactivates_its_triggers_only() {
-    skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let db = get_test_db().await;
+    let pool = db.pool.clone();
     let repo = WorkflowRepository::new(pool.clone());
     let tenant = format!("t-{}", Uuid::new_v4());
 
@@ -166,8 +145,8 @@ async fn delete_workflow_deactivates_its_triggers_only() {
 
 #[tokio::test]
 async fn deactivate_orphaned_switches_off_only_dead_workflow_triggers() {
-    skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let db = get_test_db().await;
+    let pool = db.pool.clone();
     let repo = WorkflowRepository::new(pool.clone());
     let triggers = TriggerRepository::new(pool.clone());
     let tenant = format!("t-{}", Uuid::new_v4());
@@ -218,8 +197,8 @@ async fn deactivate_orphaned_switches_off_only_dead_workflow_triggers() {
 
 #[tokio::test]
 async fn delete_workflow_leaves_another_tenants_copy_and_its_triggers() {
-    skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let db = get_test_db().await;
+    let pool = db.pool.clone();
     let repo = WorkflowRepository::new(pool.clone());
     let tenant_a = format!("t-{}", Uuid::new_v4());
     let tenant_b = format!("t-{}", Uuid::new_v4());
@@ -264,8 +243,8 @@ async fn delete_workflow_leaves_another_tenants_copy_and_its_triggers() {
 
 #[tokio::test]
 async fn deactivate_orphaned_requires_a_live_workflow_in_the_triggers_own_tenant() {
-    skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let db = get_test_db().await;
+    let pool = db.pool.clone();
     let repo = WorkflowRepository::new(pool.clone());
     let triggers = TriggerRepository::new(pool.clone());
     let tenant_a = format!("t-{}", Uuid::new_v4());
@@ -298,8 +277,8 @@ async fn deactivate_orphaned_requires_a_live_workflow_in_the_triggers_own_tenant
 
 #[tokio::test]
 async fn an_untenanted_trigger_becomes_the_primary_tenants() {
-    skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let db = get_test_db().await;
+    let pool = db.pool.clone();
     let repo = WorkflowRepository::new(pool.clone());
     let triggers = TriggerRepository::new(pool.clone());
     let tenant = format!("t-{}", Uuid::new_v4());
@@ -328,8 +307,8 @@ async fn an_untenanted_trigger_becomes_the_primary_tenants() {
 
 #[tokio::test]
 async fn deactivate_orphaned_preserves_pending_triggers_with_null_workflow_id() {
-    skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let db = get_test_db().await;
+    let pool = db.pool.clone();
     let triggers = TriggerRepository::new(pool.clone());
     let tenant = format!("t-{}", Uuid::new_v4());
 

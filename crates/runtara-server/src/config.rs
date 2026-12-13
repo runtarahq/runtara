@@ -125,8 +125,13 @@ impl Config {
     /// Required:
     /// - `TENANT_ID`: organization identifier
     pub fn from_env() -> Result<Self, ConfigError> {
-        let tenant_id =
-            std::env::var("TENANT_ID").map_err(|_| ConfigError::Missing("TENANT_ID"))?;
+        Self::from_lookup(|k| std::env::var(k).ok())
+    }
+
+    /// Load configuration using an explicit lookup function (allows tests to
+    /// build a `Config` without mutating process-wide environment variables).
+    pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
+        let tenant_id = get("TENANT_ID").ok_or(ConfigError::Missing("TENANT_ID"))?;
         // Valkey keys are `{tenant}:…`; a tenant naming a separator could
         // spell another tenant's key. Every tenant's id is checked the same
         // way when it is added ([`crate::tenants::valid_id`]).
@@ -136,8 +141,9 @@ impl Config {
                 format!("'{tenant_id}' is not 1 to 128 letters, digits, '-' or '_'"),
             ));
         }
-        let max_concurrent_executions: usize = parse_usize_or(
+        let max_concurrent_executions: usize = parse_usize_from(
             "MAX_CONCURRENT_EXECUTIONS",
+            get("MAX_CONCURRENT_EXECUTIONS").as_deref(),
             default_max_concurrent_executions(),
         )?;
 
@@ -147,18 +153,37 @@ impl Config {
         // after the environment had relaunched recovered instances — so a typo
         // in either produced a running server with no workflow engine, or a
         // crash loop through recovery, instead of a startup failure.
-        let runtime_pool = RuntimePoolConfig::from_env()?;
-        let shutdown_grace = ShutdownGrace::from_env()?;
+        let runtime_pool = RuntimePoolConfig::from_lookup(&get)?;
+        let shutdown_grace = ShutdownGrace::from_lookup(&get)?;
 
-        let checkpoint_ttl_hours: u64 = parse_u64_or("CHECKPOINT_TTL_HOURS", 48)?;
-        let adaptive_rate_limiting_enabled: bool = parse_bool_or("ADAPTIVE_RATE_LIMITING", true)?;
-        let auto_retry_on_429_enabled: bool = parse_bool_or("AUTO_RETRY_ON_429", true)?;
-        let max_429_retries: u32 = parse_u32_or("MAX_429_RETRIES", 3)?;
-        let max_retry_delay_ms: u64 = parse_u64_or("MAX_RETRY_DELAY_MS", 60_000)?;
-        let execution_timeout_policy = execution_timeout_policy_from_env()?;
+        let checkpoint_ttl_hours: u64 = parse_u64_from(
+            "CHECKPOINT_TTL_HOURS",
+            get("CHECKPOINT_TTL_HOURS").as_deref(),
+            48,
+        )?;
+        let adaptive_rate_limiting_enabled: bool = parse_bool_from(
+            "ADAPTIVE_RATE_LIMITING",
+            get("ADAPTIVE_RATE_LIMITING").as_deref(),
+            true,
+        )?;
+        let auto_retry_on_429_enabled: bool = parse_bool_from(
+            "AUTO_RETRY_ON_429",
+            get("AUTO_RETRY_ON_429").as_deref(),
+            true,
+        )?;
+        let max_429_retries: u32 =
+            parse_u32_from("MAX_429_RETRIES", get("MAX_429_RETRIES").as_deref(), 3)?;
+        let max_retry_delay_ms: u64 = parse_u64_from(
+            "MAX_RETRY_DELAY_MS",
+            get("MAX_RETRY_DELAY_MS").as_deref(),
+            60_000,
+        )?;
+        let execution_timeout_policy = execution_timeout_policy_from_raw(
+            get(RUNTARA_DEFAULT_EXECUTION_TIMEOUT_SECS_ENV).as_deref(),
+            get(RUNTARA_MAX_EXECUTION_TIMEOUT_SECS_ENV).as_deref(),
+        )?;
 
-        let database_connection_guard = match std::env::var("RUNTARA_DATABASE_CONNECTION_GUARD")
-            .ok()
+        let database_connection_guard = match get("RUNTARA_DATABASE_CONNECTION_GUARD")
             .map(|mode| mode.trim().to_ascii_lowercase())
             .as_deref()
         {
@@ -172,70 +197,114 @@ impl Config {
                 ));
             }
         };
-        let database_tenant_pool_max: usize = parse_usize_or("DATABASE_TENANT_POOL_MAX", 16)?;
-        let valkey_tenant_scoped = parse_bool_or("RUNTARA_VALKEY_TENANT_SCOPED", false)?;
-        let oauth_tenantless_callback = parse_bool_or("RUNTARA_OAUTH_TENANTLESS_CALLBACK", true)?;
-        let oauth_browser_binding = parse_bool_or("RUNTARA_OAUTH_BROWSER_BINDING", true)?;
-        let database_max_connections: u32 = parse_u32_or("DATABASE_MAX_CONNECTIONS", 10)?;
+        let database_tenant_pool_max: usize = parse_usize_from(
+            "DATABASE_TENANT_POOL_MAX",
+            get("DATABASE_TENANT_POOL_MAX").as_deref(),
+            16,
+        )?;
+        let valkey_tenant_scoped = parse_bool_from(
+            "RUNTARA_VALKEY_TENANT_SCOPED",
+            get("RUNTARA_VALKEY_TENANT_SCOPED").as_deref(),
+            false,
+        )?;
+        let oauth_tenantless_callback = parse_bool_from(
+            "RUNTARA_OAUTH_TENANTLESS_CALLBACK",
+            get("RUNTARA_OAUTH_TENANTLESS_CALLBACK").as_deref(),
+            true,
+        )?;
+        let oauth_browser_binding = parse_bool_from(
+            "RUNTARA_OAUTH_BROWSER_BINDING",
+            get("RUNTARA_OAUTH_BROWSER_BINDING").as_deref(),
+            true,
+        )?;
+        let database_max_connections: u32 = parse_u32_from(
+            "DATABASE_MAX_CONNECTIONS",
+            get("DATABASE_MAX_CONNECTIONS").as_deref(),
+            10,
+        )?;
 
         // Per-connection pool tuning. `max_connections` defaults to
         // `DATABASE_MAX_CONNECTIONS` so the two knobs stay consistent; an idle
         // timeout / max lifetime of 0 disables that timeout.
         let database_pool = runtara_database::PoolConfig {
-            max_connections: parse_u32_or(
+            max_connections: parse_u32_from(
                 "DATABASE_POOL_MAX_CONNECTIONS",
+                get("DATABASE_POOL_MAX_CONNECTIONS").as_deref(),
                 database_max_connections,
             )?,
-            min_connections: parse_u32_or(
+            min_connections: parse_u32_from(
                 "DATABASE_POOL_MIN_CONNECTIONS",
+                get("DATABASE_POOL_MIN_CONNECTIONS").as_deref(),
                 runtara_database::DEFAULT_POOL_MIN_CONNECTIONS,
             )?,
-            acquire_timeout: Duration::from_secs(parse_u64_or(
+            acquire_timeout: Duration::from_secs(parse_u64_from(
                 "DATABASE_POOL_ACQUIRE_TIMEOUT_SECS",
+                get("DATABASE_POOL_ACQUIRE_TIMEOUT_SECS").as_deref(),
                 runtara_database::DEFAULT_POOL_ACQUIRE_TIMEOUT_SECS,
             )?),
-            idle_timeout: secs_to_opt_duration(parse_u64_or(
+            idle_timeout: secs_to_opt_duration(parse_u64_from(
                 "DATABASE_POOL_IDLE_TIMEOUT_SECS",
+                get("DATABASE_POOL_IDLE_TIMEOUT_SECS").as_deref(),
                 runtara_database::DEFAULT_POOL_IDLE_TIMEOUT_SECS,
             )?),
-            max_lifetime: secs_to_opt_duration(parse_u64_or(
+            max_lifetime: secs_to_opt_duration(parse_u64_from(
                 "DATABASE_POOL_MAX_LIFETIME_SECS",
+                get("DATABASE_POOL_MAX_LIFETIME_SECS").as_deref(),
                 runtara_database::DEFAULT_POOL_MAX_LIFETIME_SECS,
             )?),
-            test_before_acquire: parse_bool_or(
+            test_before_acquire: parse_bool_from(
                 "DATABASE_POOL_TEST_BEFORE_ACQUIRE",
+                get("DATABASE_POOL_TEST_BEFORE_ACQUIRE").as_deref(),
                 runtara_database::DEFAULT_POOL_TEST_BEFORE_ACQUIRE,
             )?,
-            ping_idle_after: secs_to_opt_duration(parse_u64_or(
+            ping_idle_after: secs_to_opt_duration(parse_u64_from(
                 "DATABASE_POOL_PING_IDLE_AFTER_SECS",
+                get("DATABASE_POOL_PING_IDLE_AFTER_SECS").as_deref(),
                 runtara_database::DEFAULT_POOL_PING_IDLE_AFTER_SECS,
             )?),
-            statement_cache_capacity: parse_usize_or(
+            statement_cache_capacity: parse_usize_from(
                 "DATABASE_POOL_STMT_CACHE",
+                get("DATABASE_POOL_STMT_CACHE").as_deref(),
                 runtara_database::DEFAULT_POOL_STATEMENT_CACHE_CAPACITY,
             )?,
         };
-        let database_pool_cache_max: u64 = parse_u64_or("DATABASE_POOL_CACHE_MAX", 256)?;
-        let database_pool_cache_ttl_secs: u64 = parse_u64_or("DATABASE_POOL_CACHE_TTL_SECS", 900)?;
+        let database_pool_cache_max: u64 = parse_u64_from(
+            "DATABASE_POOL_CACHE_MAX",
+            get("DATABASE_POOL_CACHE_MAX").as_deref(),
+            256,
+        )?;
+        let database_pool_cache_ttl_secs: u64 = parse_u64_from(
+            "DATABASE_POOL_CACHE_TTL_SECS",
+            get("DATABASE_POOL_CACHE_TTL_SECS").as_deref(),
+            900,
+        )?;
 
         // Workflow raw-SQL guard rails. Zero/invalid values fail boot
-        // (parse_positive_u64_or) — a knob is never "unset means unbounded".
+        // (parse_positive_u64_from) — a knob is never "unset means unbounded".
         let instance_timeout_ms =
             u64::from(execution_timeout_policy.default_timeout().as_secs()).saturating_mul(1000);
         let raw_sql_guardrails = runtara_database::SqlGuardrails {
             statement_timeout_ms: clamp_statement_timeout_ms(
-                parse_positive_u64_or("RUNTARA_RAW_SQL_STATEMENT_TIMEOUT_MS", 60_000)?,
+                parse_positive_u64_from(
+                    "RUNTARA_RAW_SQL_STATEMENT_TIMEOUT_MS",
+                    get("RUNTARA_RAW_SQL_STATEMENT_TIMEOUT_MS").as_deref(),
+                    60_000,
+                )?,
                 instance_timeout_ms,
             ),
-            max_rows: parse_positive_u64_or("RUNTARA_RAW_SQL_MAX_ROWS", 10_000)?,
-            max_response_bytes: parse_positive_u64_or(
+            max_rows: parse_positive_u64_from(
+                "RUNTARA_RAW_SQL_MAX_ROWS",
+                get("RUNTARA_RAW_SQL_MAX_ROWS").as_deref(),
+                10_000,
+            )?,
+            max_response_bytes: parse_positive_u64_from(
                 "RUNTARA_RAW_SQL_MAX_RESPONSE_BYTES",
+                get("RUNTARA_RAW_SQL_MAX_RESPONSE_BYTES").as_deref(),
                 64 * 1024 * 1024,
             )?,
         };
 
-        let agent_components_dir = std::env::var("RUNTARA_AGENT_COMPONENTS_DIR")
-            .ok()
+        let agent_components_dir = get("RUNTARA_AGENT_COMPONENTS_DIR")
             .filter(|s| !s.trim().is_empty())
             .map(std::path::PathBuf::from);
         // Workflows compile with the direct WASM emitter only, from the
@@ -243,37 +312,32 @@ impl Config {
         // directory overrides it; without a release, from
         // `agent_components_dir`.
         let direct_wasm_components_dir = direct_wasm_components_dir_from_raw(
-            std::env::var(RUNTARA_DIRECT_WASM_COMPONENTS_DIR_ENV)
-                .ok()
-                .as_deref(),
+            get(RUNTARA_DIRECT_WASM_COMPONENTS_DIR_ENV).as_deref(),
             COMPONENT_RELEASE
                 .get()
                 .map(|release| release.dir.as_path())
                 .or(agent_components_dir.as_deref()),
         );
 
-        let mut mcp_allowed_hosts = mcp_allowed_hosts_from_raw(
-            std::env::var(RUNTARA_MCP_ALLOWED_HOSTS_ENV).ok().as_deref(),
-        );
+        let mut mcp_allowed_hosts =
+            mcp_allowed_hosts_from_raw(get(RUNTARA_MCP_ALLOWED_HOSTS_ENV).as_deref());
         for var in ["MCP_RESOURCE_BASE_URL", "MCP_RESOURCE_URI"] {
-            if let Ok(raw) = std::env::var(var)
+            if let Some(raw) = get(var)
                 && let Some(host) = mcp_host_from_url(&raw)
             {
                 push_unique(&mut mcp_allowed_hosts, host);
             }
         }
-        let mcp_session_store = mcp_session_store_from_raw(
-            std::env::var(RUNTARA_MCP_SESSION_STORE_ENV).ok().as_deref(),
-        )?;
-        let mcp_session_ttl_seconds = parse_positive_u64_or(
+        let mcp_session_store =
+            mcp_session_store_from_raw(get(RUNTARA_MCP_SESSION_STORE_ENV).as_deref())?;
+        let mcp_session_ttl_seconds = parse_positive_u64_from(
             RUNTARA_MCP_SESSION_TTL_SECONDS_ENV,
+            get(RUNTARA_MCP_SESSION_TTL_SECONDS_ENV).as_deref(),
             DEFAULT_MCP_SESSION_TTL_SECONDS,
         )?;
 
         if mcp_session_store == McpSessionStore::Valkey
-            && std::env::var("VALKEY_HOST")
-                .ok()
-                .is_none_or(|host| host.trim().is_empty())
+            && get("VALKEY_HOST").is_none_or(|host| host.trim().is_empty())
         {
             return Err(ConfigError::MissingDependency {
                 missing: "VALKEY_HOST",
@@ -281,7 +345,11 @@ impl Config {
             });
         }
 
-        let dev_mode: bool = parse_bool_or("RUNTARA_DEV_MODE", cfg!(debug_assertions))?;
+        let dev_mode: bool = parse_bool_from(
+            "RUNTARA_DEV_MODE",
+            get("RUNTARA_DEV_MODE").as_deref(),
+            cfg!(debug_assertions),
+        )?;
 
         Ok(Self {
             tenant_id,
@@ -375,19 +443,17 @@ fn execution_timeout_policy_from_raw(
     })
 }
 
-fn execution_timeout_policy_from_env() -> Result<ExecutionTimeoutPolicy, ConfigError> {
-    let default = std::env::var(RUNTARA_DEFAULT_EXECUTION_TIMEOUT_SECS_ENV).ok();
-    let maximum = std::env::var(RUNTARA_MAX_EXECUTION_TIMEOUT_SECS_ENV).ok();
-    execution_timeout_policy_from_raw(default.as_deref(), maximum.as_deref())
-}
-
-fn parse_bool_or(name: &'static str, default: bool) -> Result<bool, ConfigError> {
-    match std::env::var(name) {
-        Ok(v) => parse_bool(&v).ok_or(ConfigError::Invalid(
+fn parse_bool_from(
+    name: &'static str,
+    raw: Option<&str>,
+    default: bool,
+) -> Result<bool, ConfigError> {
+    match raw {
+        Some(v) => parse_bool(v).ok_or(ConfigError::Invalid(
             name,
             "must be one of true/false/1/0/yes/no/on/off",
         )),
-        Err(_) => Ok(default),
+        None => Ok(default),
     }
 }
 
@@ -424,38 +490,46 @@ fn parse_bool(s: &str) -> Option<bool> {
     }
 }
 
-fn parse_u32_or(name: &'static str, default: u32) -> Result<u32, ConfigError> {
-    match std::env::var(name) {
-        Ok(v) => v
+fn parse_u32_from(name: &'static str, raw: Option<&str>, default: u32) -> Result<u32, ConfigError> {
+    match raw {
+        Some(v) => v
             .parse()
             .map_err(|_| ConfigError::Invalid(name, "must be a non-negative integer")),
-        Err(_) => Ok(default),
+        None => Ok(default),
     }
 }
 
-fn parse_u64_or(name: &'static str, default: u64) -> Result<u64, ConfigError> {
-    match std::env::var(name) {
-        Ok(v) => v
+fn parse_u64_from(name: &'static str, raw: Option<&str>, default: u64) -> Result<u64, ConfigError> {
+    match raw {
+        Some(v) => v
             .parse()
             .map_err(|_| ConfigError::Invalid(name, "must be a non-negative integer")),
-        Err(_) => Ok(default),
+        None => Ok(default),
     }
 }
 
-fn parse_positive_u64_or(name: &'static str, default: u64) -> Result<u64, ConfigError> {
-    let value = parse_u64_or(name, default)?;
+fn parse_positive_u64_from(
+    name: &'static str,
+    raw: Option<&str>,
+    default: u64,
+) -> Result<u64, ConfigError> {
+    let value = parse_u64_from(name, raw, default)?;
     if value == 0 {
         return Err(ConfigError::Invalid(name, "must be a positive integer"));
     }
     Ok(value)
 }
 
-fn parse_usize_or(name: &'static str, default: usize) -> Result<usize, ConfigError> {
-    match std::env::var(name) {
-        Ok(v) => v
+fn parse_usize_from(
+    name: &'static str,
+    raw: Option<&str>,
+    default: usize,
+) -> Result<usize, ConfigError> {
+    match raw {
+        Some(v) => v
             .parse()
             .map_err(|_| ConfigError::Invalid(name, "must be a non-negative integer")),
-        Err(_) => Ok(default),
+        None => Ok(default),
     }
 }
 
@@ -560,6 +634,30 @@ pub fn workflow_lowering_tag() -> String {
     runtara_workflows::direct_lowering_tag()
 }
 
+/// Initialize the global configuration from an explicit [`Config`] if nothing
+/// has initialized it yet. Safe to call concurrently from tests without
+/// mutating process environment variables.
+pub fn try_init_with(config: Config) {
+    let _ = CONFIG.set(config);
+}
+
+/// Initialize the global configuration for a test using `overrides` layered over
+/// the current process environment (without calling `std::env::set_var`).
+pub fn init_with_overrides(overrides: &[(&str, &str)]) {
+    if CONFIG.get().is_some() {
+        return;
+    }
+    let config = Config::from_lookup(|key| {
+        overrides
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| (*v).to_string())
+            .or_else(|| std::env::var(key).ok())
+    })
+    .expect("test Config::from_lookup must succeed");
+    let _ = CONFIG.set(config);
+}
+
 /// Initialize the global configuration for a unit test, if nothing has yet.
 ///
 /// The global is a `OnceLock` shared by every test in this binary, so this
@@ -569,14 +667,16 @@ pub(crate) fn init_for_test() {
     if CONFIG.get().is_some() {
         return;
     }
-    // Only fill what `from_env` requires and only when absent, so a test that
-    // has deliberately configured the process is never overwritten.
-    for (key, value) in [("TENANT_ID", "test-tenant"), ("VALKEY_HOST", "127.0.0.1")] {
-        if std::env::var(key).is_err() {
-            unsafe { std::env::set_var(key, value) };
-        }
-    }
-    if let Ok(config) = Config::from_env() {
+    // Only fill what `from_env` requires and only when absent, without
+    // mutating process-wide env vars.
+    let config = Config::from_lookup(|key| {
+        std::env::var(key).ok().or_else(|| match key {
+            "TENANT_ID" => Some("test-tenant".to_string()),
+            "VALKEY_HOST" => Some("127.0.0.1".to_string()),
+            _ => None,
+        })
+    });
+    if let Ok(config) = config {
         let _ = CONFIG.set(config);
     }
 }
@@ -847,17 +947,8 @@ mod tests {
 
     #[test]
     fn parse_bool_or_returns_runtime_default_when_unset() {
-        // Use a name we expect to be unset so we exercise the fallback
-        // branch without touching shared process env (which is not safe to
-        // mutate concurrently from tests).
-        let name = "RUNTARA_TEST_PARSE_BOOL_OR_UNSET_UNIQUE_42";
-        // SAFETY: only this test references this var; harmless if a prior
-        // run leaked it.
-        unsafe {
-            std::env::remove_var(name);
-        }
-        assert_eq!(parse_bool_or(name, true).ok(), Some(true));
-        assert_eq!(parse_bool_or(name, false).ok(), Some(false));
+        assert_eq!(parse_bool_from("TEST_FLAG", None, true).ok(), Some(true));
+        assert_eq!(parse_bool_from("TEST_FLAG", None, false).ok(), Some(false));
     }
 
     #[test]
@@ -875,22 +966,12 @@ mod tests {
 
     #[test]
     fn raw_sql_knobs_reject_zero_and_garbage() {
-        // parse_positive_u64_or is the parser for all three knobs: zero and
+        // parse_positive_u64_from is the parser for all three knobs: zero and
         // non-numeric values must fail boot, never mean "unbounded".
-        let name = "RUNTARA_TEST_RAW_SQL_KNOB_UNIQUE_7";
-        // SAFETY: only this test references this var.
-        unsafe {
-            std::env::set_var(name, "0");
-        }
-        assert!(parse_positive_u64_or(name, 10).is_err());
-        unsafe {
-            std::env::set_var(name, "ten");
-        }
-        assert!(parse_positive_u64_or(name, 10).is_err());
-        unsafe {
-            std::env::remove_var(name);
-        }
-        assert_eq!(parse_positive_u64_or(name, 10).unwrap(), 10);
+        let name = "RUNTARA_RAW_SQL_KNOB";
+        assert!(parse_positive_u64_from(name, Some("0"), 10).is_err());
+        assert!(parse_positive_u64_from(name, Some("ten"), 10).is_err());
+        assert_eq!(parse_positive_u64_from(name, None, 10).unwrap(), 10);
     }
 
     #[test]

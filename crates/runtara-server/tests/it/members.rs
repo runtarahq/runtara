@@ -10,17 +10,12 @@ use runtara_server::auth::{AuthContext, AuthMethod};
 use runtara_server::authz::Role;
 use runtara_server::members::{self, MembersError, Vouched};
 use runtara_store_postgres::tenant_scope::scoped;
+use runtara_store_postgres::test_db::TestDatabase;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
-
-async fn setup_pool() -> PgPool {
-    let url = std::env::var("TEST_RUNTARA_SERVER_DATABASE_URL")
-        .expect("db-integration-tests requires TEST_RUNTARA_SERVER_DATABASE_URL");
-    let pool = PgPool::connect(&url).await.expect("connect");
-    MIGRATOR.run(&pool).await.expect("migrate");
-    pool
+async fn setup_db() -> TestDatabase {
+    runtara_server::test_db::server_db().await
 }
 
 fn caller(tenant: &str, user: &str) -> AuthContext {
@@ -88,7 +83,8 @@ async fn role(pool: &PgPool, tenant: &str, user: &str) -> Option<Role> {
 
 #[tokio::test]
 async fn invitations_make_members_and_every_change_is_checked_on_the_next_request() {
-    let pool = setup_pool().await;
+    let db = setup_db().await;
+    let pool = db.pool.clone();
     let tenant = format!("mem-{}", Uuid::new_v4().simple());
     scoped(
         tenant.clone(),
@@ -323,7 +319,8 @@ async fn platform_invite(pool: &PgPool, tenant: &str, email: &str) -> String {
 
 #[tokio::test]
 async fn the_platform_reissues_an_open_invitation_and_a_member_does_not() {
-    let pool = setup_pool().await;
+    let db = setup_db().await;
+    let pool = db.pool.clone();
     let tenant = format!("t_{}", Uuid::new_v4().simple());
 
     // A first owner's link was lost: the platform's next invitation replaces it.
@@ -380,7 +377,8 @@ async fn the_platform_reissues_an_open_invitation_and_a_member_does_not() {
 
 #[tokio::test]
 async fn a_callers_tenants_are_their_memberships_with_names() {
-    let pool = setup_pool().await;
+    let db = setup_db().await;
+    let pool = db.pool.clone();
     let user = format!("u_{}", Uuid::new_v4().simple());
     let first = format!("mem-a-{}", Uuid::new_v4().simple());
     let second = format!("mem-b-{}", Uuid::new_v4().simple());
@@ -433,7 +431,8 @@ async fn a_callers_tenants_are_their_memberships_with_names() {
 
 #[tokio::test]
 async fn a_member_and_their_invitations_are_named_by_the_member_record() {
-    let pool = setup_pool().await;
+    let db = setup_db().await;
+    let pool = db.pool.clone();
     let tenant = format!("mem-n-{}", Uuid::new_v4().simple());
     scoped(
         tenant.clone(),
@@ -470,7 +469,8 @@ async fn a_member_and_their_invitations_are_named_by_the_member_record() {
 
 #[tokio::test]
 async fn any_member_may_leave_but_the_last_owner() {
-    let pool = setup_pool().await;
+    let db = setup_db().await;
+    let pool = db.pool.clone();
     let tenant = format!("mem-l-{}", Uuid::new_v4().simple());
     for (user, role) in [("u_owner", Role::Owner), ("u_viewer", Role::Viewer)] {
         scoped(
@@ -512,7 +512,8 @@ async fn any_member_may_leave_but_the_last_owner() {
 /// invitation, and the invitations stand, marked as not emailed.
 #[tokio::test]
 async fn a_relay_that_never_answers_is_given_up_on_once() {
-    let pool = setup_pool().await;
+    let db = setup_db().await;
+    let pool = db.pool.clone();
     let tenant = format!("t_{}", Uuid::new_v4().simple());
 
     // Accepts connections and says nothing: the SMTP greeting never comes.
@@ -524,12 +525,8 @@ async fn a_relay_that_never_answers_is_given_up_on_once() {
             open.push(socket);
         }
     });
-    // SAFETY: only invitation email reads these variables, and they are
-    // removed again below.
-    unsafe {
-        std::env::set_var("RUNTARA_SMTP_URL", format!("smtp://127.0.0.1:{port}"));
-        std::env::set_var("RUNTARA_MAIL_FROM", "Runtara <no-reply@runtara.test>");
-    }
+    let smtp_url = format!("smtp://127.0.0.1:{port}");
+    let mail_from = "Runtara <no-reply@runtara.test>";
 
     let (answer, made) = scoped(
         tenant.clone(),
@@ -548,12 +545,9 @@ async fn a_relay_that_never_answers_is_given_up_on_once() {
     .unwrap();
     assert_eq!(made.len(), 2);
     let started = std::time::Instant::now();
-    let emailed = members::email_invitations(&pool, &tenant, &made).await;
+    let emailed =
+        members::email_invitations_with_smtp(&pool, &tenant, &made, &smtp_url, mail_from).await;
     let waited = started.elapsed();
-    unsafe {
-        std::env::remove_var("RUNTARA_SMTP_URL");
-        std::env::remove_var("RUNTARA_MAIL_FROM");
-    }
     held.abort();
 
     assert_eq!(emailed, vec![false, false]);

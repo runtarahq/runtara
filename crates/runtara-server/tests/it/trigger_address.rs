@@ -9,24 +9,12 @@
 
 use runtara_server::api::dto::triggers::{CreateInvocationTriggerRequest, TriggerType};
 use runtara_server::api::repositories::triggers::TriggerRepository;
+use runtara_store_postgres::test_db::TestDatabase;
 use serde_json::json;
-use sqlx::PgPool;
 use uuid::Uuid;
 
-static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
-
-async fn get_test_pool() -> PgPool {
-    let url = std::env::var("TEST_RUNTARA_SERVER_DATABASE_URL")
-        .or_else(|_| std::env::var("RUNTARA_SERVER_DATABASE_URL"))
-        .expect("db-integration-tests requires a server database URL");
-    let pool = PgPool::connect(&url)
-        .await
-        .expect("required server test database must accept connections");
-    MIGRATOR
-        .run(&pool)
-        .await
-        .expect("required server migrations must succeed");
-    pool
+async fn get_test_db() -> TestDatabase {
+    runtara_server::test_db::server_db().await
 }
 
 async fn seed(
@@ -53,7 +41,8 @@ async fn seed(
 
 #[tokio::test]
 async fn a_request_start_gets_a_new_id_and_keeps_what_it_was() {
-    let pool = get_test_pool().await;
+    let db = get_test_db().await;
+    let pool = db.pool.clone();
     let repo = TriggerRepository::new(pool.clone());
     let tenant = format!("t-{}", Uuid::new_v4());
     let workflow_id = Uuid::new_v4().to_string();
@@ -91,7 +80,8 @@ async fn a_request_start_gets_a_new_id_and_keeps_what_it_was() {
 
 #[tokio::test]
 async fn only_an_http_start_of_the_asking_tenant_gets_a_new_id() {
-    let pool = get_test_pool().await;
+    let db = get_test_db().await;
+    let pool = db.pool.clone();
     let repo = TriggerRepository::new(pool.clone());
     let tenant = format!("t-{}", Uuid::new_v4());
     let workflow_id = Uuid::new_v4().to_string();

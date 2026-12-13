@@ -679,7 +679,8 @@ mod persistence_tests {
 
     #[tokio::test]
     async fn recovery_write_preserves_states_that_changed_after_scan() {
-        let pool = crate::test_support::pool().await;
+        let _db = crate::test_support::db().await;
+        let pool = _db.pool.clone();
         let repository = InstanceRepository::new(pool.clone());
         for status in ["cancelled", "completed", "failed", "suspended", "pending"] {
             let id = crate::test_support::unique_id("recovery-stale-scan");
@@ -734,7 +735,8 @@ mod persistence_tests {
     #[tokio::test]
     async fn rows_collapsed_between_restarts_still_count_as_progress() {
         use runtara_core::persistence::Persistence;
-        let pool = crate::test_support::pool().await;
+        let _db = crate::test_support::db().await;
+        let pool = _db.pool.clone();
         let persistence = PostgresPersistence::new(pool.clone());
         let id = crate::test_support::unique_id("recovery-collapse");
         sqlx::query(
@@ -794,7 +796,8 @@ mod persistence_tests {
 
     #[tokio::test]
     async fn recovery_reports_applied_outcome_once() {
-        let pool = crate::test_support::pool().await;
+        let _db = crate::test_support::db().await;
+        let pool = _db.pool.clone();
         let persistence = PostgresPersistence::new(pool.clone());
         for auto_recover in [true, false] {
             let id = crate::test_support::unique_id("recovery-applied");
@@ -843,7 +846,8 @@ mod persistence_tests {
     /// refusing the park ends in a terminal failure, not an endless loop.
     #[tokio::test]
     async fn an_unparked_suspension_recovers_under_its_cause_until_the_cap() {
-        let pool = crate::test_support::pool().await;
+        let _db = crate::test_support::db().await;
+        let pool = _db.pool.clone();
         let persistence = PostgresPersistence::new(pool.clone());
         let id = crate::test_support::unique_id("recovery-park-failed");
         sqlx::query(
@@ -946,7 +950,8 @@ mod persistence_tests {
 
     #[tokio::test]
     async fn orphan_recovery_recovers_a_still_orphaned_instance() {
-        let pool = crate::test_support::pool().await;
+        let _db = crate::test_support::db().await;
+        let pool = _db.pool.clone();
         let persistence = PostgresPersistence::new(pool.clone());
         // No launch generation at all, and one whose owner stopped renewing.
         for expired_launch in [false, true] {
@@ -971,7 +976,8 @@ mod persistence_tests {
     /// The scan selected the instance, then it moved on before recovery wrote.
     #[tokio::test]
     async fn orphan_recovery_leaves_an_instance_that_is_no_longer_orphaned() {
-        let pool = crate::test_support::pool().await;
+        let _db = crate::test_support::db().await;
+        let pool = _db.pool.clone();
         let persistence = PostgresPersistence::new(pool.clone());
         for case in ["relaunched", "leased", "parked"] {
             let id = running_orphan(&pool, "orphan-moved-on").await;
@@ -1005,7 +1011,8 @@ mod persistence_tests {
     /// first one's recovery relaunched.
     #[tokio::test]
     async fn concurrent_orphan_recoveries_serialize() {
-        let pool = crate::test_support::pool().await;
+        let _db = crate::test_support::db().await;
+        let pool = _db.pool.clone();
         let id = running_orphan(&pool, "orphan-serialize").await;
         let mut first = pool.begin().await.expect("begin first scanner");
         sqlx::query(ORPHAN_RECOVERY_LOCK)
@@ -1067,7 +1074,8 @@ mod persistence_tests {
 
     #[tokio::test]
     async fn recovery_write_failure_is_not_reported_as_terminal_failure() {
-        let pool = crate::test_support::pool().await;
+        let _db = crate::test_support::db().await;
+        let pool = _db.pool.clone();
         let persistence = PostgresPersistence::new(pool.clone());
         pool.close().await;
         for auto_recover in [true, false] {

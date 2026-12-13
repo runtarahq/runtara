@@ -292,6 +292,9 @@ impl ProviderRunner {
         if let Some(service) = services.outbound_http {
             let _ = launches.set_outbound_http(service);
         }
+        if let Some(limits) = services.stream_limits {
+            let _ = launches.set_stream_limits(limits);
+        }
         if let Some(database) = services.database {
             let _ = launches.set_database(database);
         }
