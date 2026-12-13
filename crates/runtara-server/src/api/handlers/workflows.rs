@@ -2795,15 +2795,21 @@ pub async fn upgradable_runs_handler(
 }
 
 /// A bulk upgrade of a workflow's runs, with what it did with each
+///
+/// The runs it worked on come a page at a time, the latest first
+/// (`nextAfter` names the next page); `moved` keeps only the runs it moved,
+/// or only those that stay.
 #[utoipa::path(
     get,
     path = "/api/runtime/workflows/{id}/upgrade-runs/{job_id}",
     params(
         ("id" = String, Path, description = "Workflow ID"),
-        ("job_id" = uuid::Uuid, Path, description = "Bulk upgrade ID")
+        ("job_id" = uuid::Uuid, Path, description = "Bulk upgrade ID"),
+        crate::engine::run_upgrades::UpgradeJobRunsQuery
     ),
     responses(
         (status = 200, description = "The bulk upgrade", body = ApiResponse<runtara_environment::run_upgrade_jobs::UpgradeJobView>),
+        (status = 400, description = "Invalid page cursor", body = ErrorResponse),
         (status = 404, description = "Not found", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse)
     ),
@@ -2814,9 +2820,12 @@ pub async fn get_run_upgrades_handler(
     crate::middleware::tenant_auth::OrgId(tenant_id): crate::middleware::tenant_auth::OrgId,
     State(engine): State<Arc<dyn Engine>>,
     Path((workflow_id, job_id)): Path<(String, uuid::Uuid)>,
+    axum::extract::Query(query): axum::extract::Query<
+        crate::engine::run_upgrades::UpgradeJobRunsQuery,
+    >,
 ) -> (StatusCode, Json<Value>) {
     match engine
-        .get_run_upgrades(&tenant_id, &workflow_id, job_id)
+        .get_run_upgrades(&tenant_id, &workflow_id, job_id, query)
         .await
     {
         Ok(view) => (StatusCode::OK, Json(json!(ApiResponse::success(view)))),

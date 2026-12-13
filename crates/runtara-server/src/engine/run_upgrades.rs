@@ -21,7 +21,9 @@ use runtara_dsl::agent_meta::AgentCatalog;
 use runtara_environment::run_upgrade::{
     ApplyRequest, CheckRequest, UpgradeApplied, UpgradeCheck, UpgradeDecision,
 };
-use runtara_environment::run_upgrade_jobs::{UpgradeJob, UpgradeJobView};
+use runtara_environment::run_upgrade_jobs::{
+    JobRunsPage, UpgradeJob, UpgradeJobState, UpgradeJobView,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::runtime_client::RuntimeClient;
@@ -274,16 +276,38 @@ pub(crate) async fn start_job(
         .map_err(environment_error)
 }
 
-/// A bulk upgrade of `workflow_id`, with the runs it worked on.
+/// Which of a bulk upgrade's runs its view lists.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::IntoParams)]
+#[serde(rename_all = "camelCase")]
+#[into_params(parameter_in = Query)]
+pub struct UpgradeJobRunsQuery {
+    /// The `nextAfter` of the page before.
+    #[serde(default)]
+    pub after: Option<String>,
+    /// How many runs a page lists (at most 500; 200 where none is named).
+    #[serde(default)]
+    pub limit: Option<i64>,
+    /// Only the runs it moved (`true`), or only those that stay (`false`).
+    #[serde(default)]
+    pub moved: Option<bool>,
+}
+
+/// A bulk upgrade of `workflow_id`, with a page of the runs it worked on.
 pub(crate) async fn get_job(
     runtime: &RuntimeClient,
     tenant_id: &str,
     workflow_id: &str,
     job_id: uuid::Uuid,
+    query: UpgradeJobRunsQuery,
 ) -> Result<UpgradeJobView, ExecutionError> {
+    let page = JobRunsPage {
+        after: query.after,
+        limit: query.limit,
+        moved: query.moved,
+    };
     runtime
         .run_upgrade_jobs()
-        .get(tenant_id, job_id)
+        .get(tenant_id, job_id, &page)
         .await
         .map_err(environment_error)?
         .filter(|view| view.job.workflow_id == workflow_id)
@@ -297,8 +321,8 @@ pub(crate) async fn cancel_job(
     workflow_id: &str,
     job_id: uuid::Uuid,
 ) -> Result<UpgradeJobView, ExecutionError> {
-    let before = get_job(runtime, tenant_id, workflow_id, job_id).await?;
-    if before.job.state == "done" {
+    let before = get_job(runtime, tenant_id, workflow_id, job_id, Default::default()).await?;
+    if before.job.state == UpgradeJobState::Done {
         return Err(ExecutionError::Conflict(format!(
             "upgrade job {job_id} has already completed"
         )));
@@ -308,7 +332,7 @@ pub(crate) async fn cancel_job(
         .cancel(tenant_id, job_id)
         .await
         .map_err(environment_error)?;
-    get_job(runtime, tenant_id, workflow_id, job_id).await
+    get_job(runtime, tenant_id, workflow_id, job_id, Default::default()).await
 }
 
 /// Which of a workflow's parked runs an upgrade could move.
@@ -385,10 +409,12 @@ pub(crate) async fn list_jobs(
 const IDLE: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Work `tenant_id`'s bulk upgrades, a batch at a time, until `shutdown`.
-/// Runs in the tenant's scope.
+/// Live views of each run a job moves are told it changed. Runs in the
+/// tenant's scope.
 pub async fn work_jobs(
     runtime: std::sync::Arc<RuntimeClient>,
     catalog: std::sync::Arc<AgentCatalog>,
+    executions: std::sync::Arc<crate::workers::execution_engine::ExecutionEngine>,
     tenant_id: String,
     shutdown: crate::shutdown::ShutdownSignal,
 ) {
@@ -396,7 +422,16 @@ pub async fn work_jobs(
     let known = side_effects(Some(&catalog));
     while !shutdown.is_shutting_down() {
         match jobs
-            .work_until(&tenant_id, &known, || shutdown.is_shutting_down())
+            .work_until(
+                &tenant_id,
+                &known,
+                || shutdown.is_shutting_down(),
+                |moved| {
+                    let executions = executions.clone();
+                    let tenant_id = tenant_id.clone();
+                    async move { executions.publish_run_update(&tenant_id, &moved).await }
+                },
+            )
             .await
         {
             Ok(true) => continue,

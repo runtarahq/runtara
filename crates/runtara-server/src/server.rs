@@ -3617,28 +3617,6 @@ async fn start_as_platform(
                 Arc::new(api::repositories::trigger_stream::TriggerStreamPublisher::new(m, config))
             });
 
-    // Each served tenant's bulk upgrades (a workflow's parked runs moved
-    // onto a newer version) poll PostgreSQL only and do not depend on Valkey.
-    if let Some(upgrade_runtime) = runtime_client.clone() {
-        let upgrade_catalog = agent_catalog.clone();
-        workers.per_tenant(
-            crate::roles::Role::Engine,
-            "run upgrade worker",
-            &shutdown_coordinator,
-            move |tenant_id, tenant_shutdown| {
-                scoped(
-                    tenant_id.clone(),
-                    crate::engine::run_upgrades::work_jobs(
-                        upgrade_runtime.clone(),
-                        upgrade_catalog.clone(),
-                        tenant_id,
-                        tenant_shutdown,
-                    ),
-                )
-            },
-        );
-    }
-
     if let Some(ref config) = valkey_config {
         println!("Valkey configuration detected, starting workers...");
 
@@ -3927,6 +3905,30 @@ async fn start_as_platform(
         );
     }
     native_control.install_engine(execution_engine.clone());
+    // Each served tenant's bulk upgrades (a workflow's parked runs moved
+    // onto a newer version) poll PostgreSQL only and do not depend on Valkey;
+    // live views of each run moved are told through the execution engine.
+    if let Some(upgrade_runtime) = runtime_client.clone() {
+        let upgrade_catalog = agent_catalog.clone();
+        let upgrade_executions = execution_engine.clone();
+        workers.per_tenant(
+            crate::roles::Role::Engine,
+            "run upgrade worker",
+            &shutdown_coordinator,
+            move |tenant_id, tenant_shutdown| {
+                scoped(
+                    tenant_id.clone(),
+                    crate::engine::run_upgrades::work_jobs(
+                        upgrade_runtime.clone(),
+                        upgrade_catalog.clone(),
+                        upgrade_executions.clone(),
+                        tenant_id,
+                        tenant_shutdown,
+                    ),
+                )
+            },
+        );
+    }
     {
         let limit = config::max_concurrent_executions();
         if !runtara_control_contract::capacity_satisfiable(u32::try_from(limit).unwrap_or(u32::MAX))

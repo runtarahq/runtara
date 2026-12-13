@@ -215,12 +215,13 @@ pub trait Engine: Send + Sync {
         query: run_upgrades::UpgradableRunsQuery,
     ) -> Result<run_upgrades::UpgradableRunsPage, ExecutionError>;
 
-    /// A bulk upgrade of a workflow, with the runs it worked on.
+    /// A bulk upgrade of a workflow, with a page of the runs it worked on.
     async fn get_run_upgrades(
         &self,
         tenant_id: &str,
         workflow_id: &str,
         job_id: uuid::Uuid,
+        query: run_upgrades::UpgradeJobRunsQuery,
     ) -> Result<runtara_environment::run_upgrade_jobs::UpgradeJobView, ExecutionError>;
 
     /// Stops a bulk upgrade of a workflow.
@@ -326,6 +327,14 @@ pub trait Engine: Send + Sync {
         tenant_id: &str,
         instance_id: &str,
     ) -> Result<Option<Vec<crate::api::services::lisp_module_steps::LispModuleStep>>, RuntimeError>;
+    /// Each move of a run onto another version of its workflow, oldest
+    /// first: a view of the run tells the steps it ran on an earlier
+    /// version by them.
+    async fn run_upgrade_history(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+    ) -> Result<Vec<runtara_environment::run_upgrade::RunUpgradeRecord>, RuntimeError>;
 
     async fn list_checkpoints(
         &self,
@@ -1123,7 +1132,11 @@ impl Engine for LocalEngine {
         let runtime = self
             .runtime()
             .map_err(|error| ExecutionError::NotConnected(error.to_string()))?;
-        run_upgrades::apply(runtime, tenant_id, instance_id, request).await
+        let applied = run_upgrades::apply(runtime, tenant_id, instance_id, request).await?;
+        self.executions
+            .publish_run_update(tenant_id, instance_id)
+            .await;
+        Ok(applied)
     }
 
     async fn start_run_upgrades(
@@ -1166,11 +1179,26 @@ impl Engine for LocalEngine {
         tenant_id: &str,
         workflow_id: &str,
         job_id: uuid::Uuid,
+        query: run_upgrades::UpgradeJobRunsQuery,
     ) -> Result<runtara_environment::run_upgrade_jobs::UpgradeJobView, ExecutionError> {
         let runtime = self
             .runtime()
             .map_err(|error| ExecutionError::NotConnected(error.to_string()))?;
-        run_upgrades::get_job(runtime, tenant_id, workflow_id, job_id).await
+        let mut view =
+            run_upgrades::get_job(runtime, tenant_id, workflow_id, job_id, query).await?;
+        let ids: Vec<String> = view
+            .runs
+            .iter()
+            .map(|run| run.instance_id.clone())
+            .collect();
+        let mut started = self.executions.started_by_of(tenant_id, &ids).await;
+        for run in &mut view.runs {
+            if let Some((started_by, user)) = started.remove(&run.instance_id) {
+                run.started_by = Some(started_by);
+                run.started_by_user = user;
+            }
+        }
+        Ok(view)
     }
 
     async fn cancel_run_upgrades(
@@ -1342,6 +1370,19 @@ impl Engine for LocalEngine {
                 .and_then(crate::api::services::lisp_module_steps::steps_of_image))
         })
         .await
+    }
+
+    async fn run_upgrade_history(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+    ) -> Result<Vec<runtara_environment::run_upgrade::RunUpgradeRecord>, RuntimeError> {
+        let runtime = self.runtime()?;
+        runtime
+            .run_upgrades()
+            .history(tenant_id, instance_id)
+            .await
+            .map_err(|error| RuntimeError::ExecutionFailed(error.to_string()))
     }
 
     async fn list_checkpoints(

@@ -115,17 +115,97 @@ impl Verdict {
     }
 }
 
+/// How one replay ended.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum ReplayEnd {
+    /// It parked: on what, its `wakes` say.
+    Parked,
+    /// It is waiting on calls under way (its `wakes` name them), and its
+    /// version's runtime replays no further.
+    InFlight,
+    /// It stopped at a step that needs a decision, or at a step that runs
+    /// on wake.
+    Stopped,
+    /// It completed instead of parking.
+    Completed,
+    /// It failed: its `error` says why.
+    #[default]
+    Failed,
+}
+
+impl ReplayEnd {
+    /// Whether the replay ended where a parked run is.
+    pub fn parks(self) -> bool {
+        matches!(self, Self::Parked | Self::InFlight)
+    }
+}
+
+impl std::fmt::Display for ReplayEnd {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Parked => "parked",
+            Self::InFlight => "inFlight",
+            Self::Stopped => "stopped",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+        })
+    }
+}
+
+/// What would wake a replay that parked.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum ParkedOn {
+    /// A time.
+    At {
+        /// When.
+        at: DateTime<Utc>,
+    },
+    /// A signal of the run.
+    #[serde(rename_all = "camelCase")]
+    Signal {
+        /// The wait's id.
+        signal_id: String,
+    },
+    /// Another run (a child run's call waits on one).
+    #[serde(rename_all = "camelCase")]
+    Instances {
+        /// The run waited on.
+        instance_id: String,
+    },
+    /// A resume of the paused run.
+    Resume,
+    /// A call under way.
+    Call {
+        /// The record key the call's outcome is kept under.
+        key: String,
+    },
+}
+
+impl std::fmt::Display for ParkedOn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::At { at } => write!(f, "at:{}", at.timestamp_millis()),
+            Self::Signal { signal_id } => write!(f, "signal:{signal_id}"),
+            Self::Instances { instance_id } => write!(f, "instances:{instance_id}"),
+            Self::Resume => f.write_str("resume"),
+            Self::Call { key } => write!(f, "call:{key}"),
+        }
+    }
+}
+
 /// Where one replay ended.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Position {
-    /// `parked`, `inFlight`, `stopped` (at a decision, or a step run on
-    /// wake), `completed` or `failed`.
-    pub ended: String,
-    /// What would wake it, each as `at:<ms>`, `signal:<id>`,
-    /// `instances:<id>`, `resume`, or `call:<key>` for a call under way.
-    pub wakes: Vec<String>,
+    /// How it ended.
+    pub ended: ReplayEnd,
+    /// What would wake it, in a stable order.
+    pub wakes: Vec<ParkedOn>,
     /// The error it failed with.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<Value>,
@@ -137,6 +217,32 @@ pub struct Position {
     pub steps: Vec<String>,
 }
 
+/// What may be decided for a step that needs a decision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum DecisionChoice {
+    /// Run it when the run is moved, which wakes the run at once.
+    Run,
+    /// Record it as skipped.
+    Skip,
+    /// Take a record the target no longer reads (`mapFrom`).
+    Map,
+    /// Leave the run on its version.
+    Stay,
+}
+
+impl std::fmt::Display for DecisionChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Run => "run",
+            Self::Skip => "skip",
+            Self::Map => "map",
+            Self::Stay => "stay",
+        })
+    }
+}
+
 /// A step the target reaches that needs a decision.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
@@ -146,16 +252,21 @@ pub struct NeededDecision {
     pub key: String,
     /// The id of the step.
     pub step_id: String,
+    /// The step's name in the target version, as the run's step view shows
+    /// it: its id where the compiler gives it no other.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub step_name: Option<String>,
     /// The capability it calls (`agent/capability`).
     pub capability: String,
     /// What it would be given.
     pub input: Value,
-    /// What may be decided: `run`, `skip`, `map`, `stay`.
-    pub choices: Vec<String>,
+    /// What may be decided.
+    pub choices: Vec<DecisionChoice>,
     /// Records of the run the target no longer reads that this step could
-    /// take (the same effect): most often the same step renamed.
+    /// take (the same effect): most often the same step renamed. A `map`
+    /// decision names one by its `key`.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
-    pub map_from: Vec<String>,
+    pub map_from: Vec<OrphanedRecord>,
 }
 
 /// A record of the run the target did not read where the run's own version
@@ -164,11 +275,20 @@ pub struct NeededDecision {
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct OrphanedRecord {
-    /// Its key.
+    /// Its key: opaque, an identifier only.
     pub key: String,
     /// The effect the record says it is of.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effect: Option<String>,
+    /// The id of the step that made it, in the version the run is on.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub step_id: Option<String>,
+    /// That step's name, as the run's step view shows it: its id where the
+    /// compiler gives it no other.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub step_name: Option<String>,
+    /// The version the run is on, whose step made it.
+    pub version: i32,
 }
 
 /// What a check found.
@@ -253,6 +373,10 @@ pub struct UpgradableRun {
     pub sleep_until: Option<DateTime<Utc>>,
     /// When it started.
     pub created_at: DateTime<Utc>,
+    /// Whether it is about to wake (its wake was claimed, or it is due
+    /// within moments): a check of it now is refused. A run not so marked
+    /// may still be refused, for an answer that arrived since.
+    pub wakes_soon: bool,
 }
 
 /// A page of [`UpgradableRun`]s, in run id order.
@@ -265,6 +389,10 @@ pub struct UpgradableRuns {
     /// Pass as `after` for the next page; none on the last.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_after: Option<String>,
+    /// How many such runs there are in all: on the first page only (asked
+    /// without `after`).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub total: Option<i64>,
 }
 
 /// Most runs one page of [`RunUpgrades::upgradable`] lists.
@@ -287,11 +415,13 @@ pub struct RunUpgradeRecord {
     pub from_image_name: String,
     /// The image it moved onto.
     pub to_image_name: String,
-    /// Who asked for it.
+    /// Who asked for it: the user id of the caller (the same kind of id as
+    /// a run's `startedByUser`, which a console resolves to a name); none
+    /// where nobody asked.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub asked_by: Option<String>,
     /// What was decided for each step, by record key.
-    pub decisions: Value,
+    pub decisions: BTreeMap<String, UpgradeDecision>,
     /// When it moved.
     pub at: DateTime<Utc>,
 }
@@ -303,6 +433,8 @@ pub struct RunUpgradeRecord {
 struct ModuleStep {
     step_id: String,
     kind: String,
+    #[serde(default)]
+    name: Option<String>,
     #[serde(default)]
     effect: Option<String>,
     #[serde(default = "yes")]
@@ -594,16 +726,16 @@ struct Decided {
 
 /// The decision a step allows, by its kind, whether its value is read, and
 /// whether the run is paused.
-fn choices_for(step: Option<&ModuleStep>, paused: bool) -> Vec<String> {
+fn choices_for(step: Option<&ModuleStep>, paused: bool) -> Vec<DecisionChoice> {
     let mut choices = Vec::new();
     if !paused {
-        choices.push("run".to_owned());
+        choices.push(DecisionChoice::Run);
     }
     if step.is_some_and(skippable) {
-        choices.push("skip".into());
+        choices.push(DecisionChoice::Skip);
     }
-    choices.push("map".into());
-    choices.push("stay".into());
+    choices.push(DecisionChoice::Map);
+    choices.push(DecisionChoice::Stay);
     choices
 }
 
@@ -629,6 +761,23 @@ fn group_step(key: &str) -> Option<String> {
     if parsed.record().is_some() {
         return None;
     }
+    parsed
+        .frames()
+        .last()
+        .map(|frame| frame.step_id().to_owned())
+}
+
+/// A step's name as a view of the run shows it: its name, or its id where
+/// it has none (a step named by its binding has its name for an id).
+fn shown_name(step: Option<&ModuleStep>, step_id: &str) -> String {
+    step.and_then(|step| step.name.clone())
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| step_id.to_owned())
+}
+
+/// The step id the innermost frame of any record key names.
+fn step_of_key(key: &str) -> Option<String> {
+    let parsed = runtara_durable_keys::parse(key).ok()?;
     parsed
         .frames()
         .last()
@@ -709,13 +858,25 @@ fn decide(
 }
 
 /// A wake as a check compares it.
-fn wake_name(wake: &runtara_workflow_api::Wake) -> String {
+fn parked_on(wake: &runtara_workflow_api::Wake) -> ParkedOn {
     match wake {
-        runtara_workflow_api::Wake::At(at) => format!("at:{at}"),
-        runtara_workflow_api::Wake::OnSignal(wait) => format!("signal:{}", wait.checkpoint_id),
-        runtara_workflow_api::Wake::OnResume => "resume".into(),
-        runtara_workflow_api::Wake::Instances(id) => format!("instances:{id}"),
+        runtara_workflow_api::Wake::At(at) => ParkedOn::At {
+            at: DateTime::<Utc>::from_timestamp_millis(*at as i64).unwrap_or_default(),
+        },
+        runtara_workflow_api::Wake::OnSignal(wait) => ParkedOn::Signal {
+            signal_id: wait.checkpoint_id.clone(),
+        },
+        runtara_workflow_api::Wake::OnResume => ParkedOn::Resume,
+        runtara_workflow_api::Wake::Instances(id) => ParkedOn::Instances {
+            instance_id: id.clone(),
+        },
     }
+}
+
+/// Wakes as a reason shows them.
+fn wakes_text(wakes: &[ParkedOn]) -> String {
+    let names: Vec<String> = wakes.iter().map(ToString::to_string).collect();
+    format!("[{}]", names.join(", "))
 }
 
 /// Where a replay ended, from how it ended and what its host saw.
@@ -731,43 +892,43 @@ fn position(end: &ShadowEnd, report: &ShadowReport) -> Position {
         report
             .in_flight
             .keys()
-            .map(|key| format!("call:{key}"))
+            .map(|key| ParkedOn::Call { key: key.clone() })
             .collect::<Vec<_>>()
     };
     match (&report.stop, end) {
         (Some(ShadowStop::NewStep { .. } | ShadowStop::RunOnWake { .. }), _) => {
-            position.ended = "stopped".into();
+            position.ended = ReplayEnd::Stopped;
         }
         (Some(ShadowStop::InFlightMismatch { key, was, now }), _) => {
-            position.ended = "failed".into();
+            position.ended = ReplayEnd::Failed;
             position.error = Some(json!({
                 "code": "UPGRADE_CHECK_IN_FLIGHT_MISMATCH",
                 "message": format!("in-flight step `{key}` changed capability from `{was}` to `{now}`"),
             }));
         }
         (Some(ShadowStop::TooManyReads { reads }), _) => {
-            position.ended = "failed".into();
+            position.ended = ReplayEnd::Failed;
             position.error = Some(json!({
                 "code": "UPGRADE_CHECK_TOO_MANY_READS",
                 "message": format!("the replay read {reads} records"),
             }));
         }
         (Some(ShadowStop::MemoryLimit { bytes }), _) => {
-            position.ended = "failed".into();
+            position.ended = ReplayEnd::Failed;
             position.error = Some(json!({
                 "code": "UPGRADE_CHECK_MEMORY_LIMIT",
                 "message": format!("the replay wrote {bytes} ephemeral bytes"),
             }));
         }
         (None, ShadowEnd::Parked(wakes)) => {
-            position.ended = "parked".into();
+            position.ended = ReplayEnd::Parked;
             let under_way = calls_under_way();
             // A call answered as under way suspends on a resume, which only
             // stands for it.
-            let mut names: Vec<String> = wakes
+            let mut names: Vec<ParkedOn> = wakes
                 .iter()
-                .map(wake_name)
-                .filter(|wake| report.in_flight.is_empty() || wake != "resume")
+                .map(parked_on)
+                .filter(|wake| report.in_flight.is_empty() || *wake != ParkedOn::Resume)
                 .chain(under_way)
                 .collect();
             names.sort();
@@ -777,12 +938,12 @@ fn position(end: &ShadowEnd, report: &ShadowReport) -> Position {
         // An artifact whose runtime does not know a call under way ends at
         // the first one it is told of: it is where the run is.
         (None, ShadowEnd::Failed { .. }) if !report.in_flight.is_empty() => {
-            position.ended = "inFlight".into();
+            position.ended = ReplayEnd::InFlight;
             position.wakes = calls_under_way();
         }
-        (None, ShadowEnd::Completed(_)) => position.ended = "completed".into(),
+        (None, ShadowEnd::Completed(_)) => position.ended = ReplayEnd::Completed,
         (None, ShadowEnd::Failed { code, message }) => {
-            position.ended = "failed".into();
+            position.ended = ReplayEnd::Failed;
             position.error = Some(json!({"code": code, "message": message}));
         }
     }
@@ -833,7 +994,7 @@ fn judge(
         ));
         return (Verdict::Fail, reasons, Vec::new(), false);
     }
-    if !matches!(base.ended.as_str(), "parked" | "inFlight") {
+    if !base.ended.parks() {
         reasons.push(format!(
             "the run's own version does not park where the run is when it is replayed \
              ({}{}): it cannot be checked",
@@ -882,7 +1043,7 @@ fn judge(
                     });
                     record.effect.is_some() && record.effect == meta
                 })
-                .map(|record| record.key.clone())
+                .cloned()
                 .collect();
             reasons.push(format!(
                 "`{key}` ({capability}) has side effects and no record: the run never \
@@ -895,6 +1056,7 @@ fn judge(
                 vec![NeededDecision {
                     key: key.clone(),
                     step_id: step_id.clone(),
+                    step_name: Some(shown_name(step, step_id)),
                     capability: capability.clone(),
                     input: input.clone(),
                     choices: choices_for(step, paused),
@@ -912,9 +1074,9 @@ fn judge(
         }
         _ => {}
     }
-    match moved.ended.as_str() {
-        "parked" | "inFlight" => {}
-        "completed" => {
+    match moved.ended {
+        ReplayEnd::Parked | ReplayEnd::InFlight => {}
+        ReplayEnd::Completed => {
             reasons.push("the target completes on replay instead of parking".into());
             return (Verdict::Fail, reasons, Vec::new(), false);
         }
@@ -935,17 +1097,19 @@ fn judge(
     if wakes_changed {
         if paused {
             reasons.push(format!(
-                "the run is paused and the target parks elsewhere (on {:?}, where the run \
-                 parks on {:?}): resume it before moving so it can re-park on the new waits",
-                moved.wakes, base.wakes
+                "the run is paused and the target parks elsewhere (on {}, where the run \
+                 parks on {}): resume it before moving so it can re-park on the new waits",
+                wakes_text(&moved.wakes),
+                wakes_text(&base.wakes)
             ));
             return (Verdict::Fail, reasons, Vec::new(), true);
         }
         verdict = Verdict::Warn;
         reasons.push(format!(
-            "the target parks elsewhere: on {:?}, where the run parks on {:?}; moving \
+            "the target parks elsewhere: on {}, where the run parks on {}; moving \
              will wake the run so it re-parks on the target's waits",
-            moved.wakes, base.wakes
+            wakes_text(&moved.wakes),
+            wakes_text(&base.wakes)
         ));
     }
     if !orphaned.is_empty() {
@@ -970,6 +1134,8 @@ fn orphaned_records(
     target_steps: &[ModuleStep],
     records: &BTreeMap<String, Vec<u8>>,
     moved: &BTreeMap<String, String>,
+    run_steps: &[ModuleStep],
+    run_version: i32,
 ) -> Vec<OrphanedRecord> {
     let moved: BTreeSet<&String> = moved.values().collect();
     let stopped_early = matches!(
@@ -994,12 +1160,21 @@ fn orphaned_records(
                     .as_deref()
                     .is_some_and(|id| target_ids.contains(id))
         })
-        .map(|key| OrphanedRecord {
-            key: key.clone(),
-            effect: records
-                .get(key)
-                .and_then(|bytes| runtara_plug_durable::decode_record(bytes).ok())
-                .map(|record| record.meta.to_owned()),
+        .map(|key| {
+            let step_id = step_of_key(key);
+            let step_name = step_id
+                .as_deref()
+                .map(|id| shown_name(run_steps.iter().find(|step| step.step_id == id), id));
+            OrphanedRecord {
+                key: key.clone(),
+                effect: records
+                    .get(key)
+                    .and_then(|bytes| runtara_plug_durable::decode_record(bytes).ok())
+                    .map(|record| record.meta.to_owned()),
+                step_id,
+                step_name,
+                version: run_version,
+            }
         })
         .collect()
 }
@@ -1282,25 +1457,41 @@ impl RunUpgrades {
         limit: i64,
     ) -> Result<UpgradableRuns> {
         let limit = limit.clamp(1, MAX_UPGRADABLE_PAGE);
-        let rows = sqlx::query(
-            "SELECT i.instance_id, ii.image_id, im.name, i.run_label, \
-                    i.termination_reason::text AS termination_reason, i.wake_reason, \
-                    i.sleep_until, i.created_at \
-             FROM instances i \
+        const PARKED_NOT_ON: &str = "FROM instances i \
              JOIN instance_images ii ON ii.instance_id = i.instance_id \
              JOIN images im ON im.image_id = ii.image_id \
              WHERE i.tenant_id = $1 AND split_part(im.name, ':', 1) = $2 \
-               AND ii.image_id <> $3 AND i.status = 'suspended' \
+               AND ii.image_id <> $3 AND i.status = 'suspended'";
+        let rows = sqlx::query(&format!(
+            "SELECT i.instance_id, ii.image_id, im.name, i.run_label, \
+                    i.termination_reason::text AS termination_reason, i.wake_reason, \
+                    i.sleep_until, i.created_at, \
+                    (i.wake_claimed_until > clock_timestamp() \
+                     OR i.sleep_until < clock_timestamp() \
+                        + make_interval(secs => $6::double precision)) IS TRUE AS wakes_soon \
+             {PARKED_NOT_ON} \
                AND i.instance_id COLLATE \"C\" > $4 \
-             ORDER BY i.instance_id COLLATE \"C\" LIMIT $5",
-        )
+             ORDER BY i.instance_id COLLATE \"C\" LIMIT $5"
+        ))
         .bind(tenant_id)
         .bind(workflow_id)
         .bind(to_image_id)
         .bind(after.unwrap_or(""))
         .bind(limit + 1)
+        .bind(WAKE_MARGIN_MS as f64 / 1000.0)
         .fetch_all(&self.pool)
         .await?;
+        let total = match after {
+            Some(_) => None,
+            None => Some(
+                sqlx::query_scalar::<_, i64>(&format!("SELECT count(*) {PARKED_NOT_ON}"))
+                    .bind(tenant_id)
+                    .bind(workflow_id)
+                    .bind(to_image_id)
+                    .fetch_one(&self.pool)
+                    .await?,
+            ),
+        };
         let more = rows.len() as i64 > limit;
         let runs: Vec<UpgradableRun> = rows
             .into_iter()
@@ -1319,6 +1510,7 @@ impl RunUpgrades {
                     termination_reason,
                     sleep_until: row.get("sleep_until"),
                     created_at: row.get("created_at"),
+                    wakes_soon: row.get("wakes_soon"),
                 }
             })
             .collect();
@@ -1327,6 +1519,7 @@ impl RunUpgrades {
                 .then(|| runs.last().map(|run| run.instance_id.clone()))
                 .flatten(),
             runs,
+            total,
         })
     }
 
@@ -1350,8 +1543,7 @@ impl RunUpgrades {
             from_image_name: row.get("from_image_name"),
             to_image_name: row.get("to_image_name"),
             asked_by: row.get("asked_by"),
-            decisions: serde_json::from_str(&row.get::<String, _>("decisions"))
-                .unwrap_or(Value::Null),
+            decisions: serde_json::from_str(&row.get::<String, _>("decisions")).unwrap_or_default(),
             at: row.get("created_at"),
         })
         .collect())
@@ -1534,6 +1726,8 @@ impl RunUpgrades {
             &target_steps,
             &snapshot.checkpoints,
             &decided.moved,
+            &snapshot.image.steps().unwrap_or_default(),
+            image_version(&snapshot.image.name),
         );
         let (mut verdict, mut reasons, mut decisions, wakes_changed) = judge(
             (&baseline.0, &baseline.1),
@@ -1782,8 +1976,23 @@ mod tests {
         ModuleStep {
             step_id: id.into(),
             kind: kind.into(),
+            name: None,
             effect: effect.map(str::to_owned),
             result_used: used,
+        }
+    }
+
+    fn texts<T: ToString>(items: &[T]) -> Vec<String> {
+        items.iter().map(ToString::to_string).collect()
+    }
+
+    fn orphan(key: &str, effect: &str) -> OrphanedRecord {
+        OrphanedRecord {
+            key: key.into(),
+            effect: Some(effect.into()),
+            step_id: Some(key.into()),
+            step_name: None,
+            version: 1,
         }
     }
 
@@ -1929,26 +2138,24 @@ mod tests {
             step("still-present", "Agent", Some("mail/send"), false),
         ];
         let orphaned = [
-            OrphanedRecord {
-                key: "send-welcome".into(),
-                effect: Some("Agent:mail/send".into()),
-            },
-            OrphanedRecord {
-                key: "still-present".into(),
-                effect: Some("Agent:mail/send".into()),
-            },
+            orphan("send-welcome", "Agent:mail/send"),
+            orphan("still-present", "Agent:mail/send"),
         ];
         let (verdict, _, decisions, _) =
             judge((&at, &base), (&stopped, &target), &steps, &orphaned, false);
         assert_eq!(verdict, Verdict::Decision);
-        assert_eq!(decisions[0].choices, ["run", "skip", "map", "stay"]);
+        use DecisionChoice::{Map, Run, Skip, Stay};
+        assert_eq!(decisions[0].choices, [Run, Skip, Map, Stay]);
         // Downstream step still present in target is NOT suggested as a map source.
-        assert_eq!(decisions[0].map_from, ["send-welcome"]);
+        assert_eq!(
+            decisions[0].map_from,
+            [orphan("send-welcome", "Agent:mail/send")]
+        );
         // Paused run omits `"run"` from choices.
         let (verdict, _, decisions, _) =
             judge((&at, &base), (&stopped, &target), &steps, &orphaned, true);
         assert_eq!(verdict, Verdict::Decision);
-        assert_eq!(decisions[0].choices, ["skip", "map", "stay"]);
+        assert_eq!(decisions[0].choices, [Skip, Map, Stay]);
     }
 
     #[test]
@@ -1964,8 +2171,11 @@ mod tests {
         // Parallel bodies: two calls under way and a delay.
         let parked = ShadowEnd::Parked(vec![Wake::OnResume, Wake::At(9_000)]);
         let position_of = position(&parked, &both);
-        assert_eq!(position_of.ended, "parked");
-        assert_eq!(position_of.wakes, ["at:9000", "call:notify", "call:rest"]);
+        assert_eq!(position_of.ended, ReplayEnd::Parked);
+        assert_eq!(
+            texts(&position_of.wakes),
+            ["at:9000", "call:notify", "call:rest"]
+        );
         let (verdict, reasons, _, _) = judge((&parked, &both), (&parked, &both), &[], &[], false);
         assert_eq!(verdict, Verdict::Pass, "{reasons:?}");
         // The target is under way at one of them only: it parks elsewhere.
@@ -2029,9 +2239,111 @@ mod tests {
         ];
         let sent = runtara_plug_durable::encode_value("Agent:mail/send", b"{}");
         let records = BTreeMap::from([("old-step".into(), sent.clone()), ("step3".into(), sent)]);
-        let orphaned = orphaned_records(&base, &target, &steps, &records, &BTreeMap::new());
+        let orphaned = orphaned_records(
+            &base,
+            &target,
+            &steps,
+            &records,
+            &BTreeMap::new(),
+            &steps,
+            3,
+        );
         assert_eq!(orphaned.len(), 1);
         assert_eq!(orphaned[0].key, "old-step");
+    }
+
+    #[test]
+    fn an_orphaned_record_is_named_by_the_step_of_the_version_the_run_is_on() {
+        let base = ShadowReport {
+            read: BTreeSet::from(["send-welcome".into()]),
+            ..ShadowReport::default()
+        };
+        let mut run_step = step("send-welcome", "Agent", Some("mail/send"), false);
+        run_step.name = Some("Send the welcome email".into());
+        let sent = runtara_plug_durable::encode_value("Agent:mail/send", b"{}");
+        let records = BTreeMap::from([("send-welcome".into(), sent)]);
+        let orphaned = orphaned_records(
+            &base,
+            &ShadowReport::default(),
+            &[],
+            &records,
+            &BTreeMap::new(),
+            &[run_step],
+            4,
+        );
+        assert_eq!(
+            orphaned,
+            [OrphanedRecord {
+                key: "send-welcome".into(),
+                effect: Some("Agent:mail/send".into()),
+                step_id: Some("send-welcome".into()),
+                step_name: Some("Send the welcome email".into()),
+                version: 4,
+            }]
+        );
+    }
+
+    #[test]
+    fn a_check_says_its_fields_as_the_console_reads_them() {
+        let position = Position {
+            ended: ReplayEnd::InFlight,
+            wakes: vec![
+                ParkedOn::At {
+                    at: DateTime::<Utc>::from_timestamp_millis(9_000).unwrap(),
+                },
+                ParkedOn::Signal {
+                    signal_id: "approve_w".into(),
+                },
+                ParkedOn::Instances {
+                    instance_id: "child".into(),
+                },
+                ParkedOn::Resume,
+                ParkedOn::Call { key: "rest".into() },
+            ],
+            ..Position::default()
+        };
+        assert_eq!(
+            serde_json::to_value(&position).unwrap(),
+            json!({
+                "ended": "inFlight",
+                "wakes": [
+                    {"kind": "at", "at": "1970-01-01T00:00:09Z"},
+                    {"kind": "signal", "signalId": "approve_w"},
+                    {"kind": "instances", "instanceId": "child"},
+                    {"kind": "resume"},
+                    {"kind": "call", "key": "rest"},
+                ],
+            })
+        );
+        assert_eq!(
+            texts(&position.wakes),
+            [
+                "at:9000",
+                "signal:approve_w",
+                "instances:child",
+                "resume",
+                "call:rest"
+            ]
+        );
+        assert_eq!(
+            serde_json::to_value([
+                DecisionChoice::Run,
+                DecisionChoice::Skip,
+                DecisionChoice::Map,
+                DecisionChoice::Stay
+            ])
+            .unwrap(),
+            json!(["run", "skip", "map", "stay"])
+        );
+        for end in [
+            ReplayEnd::Parked,
+            ReplayEnd::InFlight,
+            ReplayEnd::Stopped,
+            ReplayEnd::Completed,
+            ReplayEnd::Failed,
+        ] {
+            assert_eq!(serde_json::to_value(end).unwrap(), json!(end.to_string()));
+        }
     }
 
     #[test]
