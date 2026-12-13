@@ -175,6 +175,13 @@ name = "run_upgrade_test"
 path = "tests/run_upgrade_test.rs"
 required-features = ["db-integration-tests"]
 
+# Compiles workflows against the built components and runs them on a runner
+# over the real database: needs `runtara-run` built.
+[[test]]
+name = "run_upgrade_e2e_test"
+path = "tests/run_upgrade_e2e_test.rs"
+required-features = ["composed-workflow-integration-tests"]
+
 [[test]]
 name = "handlers_test"
 path = "tests/handlers_test.rs"
