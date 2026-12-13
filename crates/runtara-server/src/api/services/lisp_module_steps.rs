@@ -372,10 +372,14 @@ mod tests {
                  "effect": "runtara.core/now", "resultUsed": true, "caught": false},
             ],
             "sites": [
-                {"effect": "shopify/get-order", "group": 1, "ordinal": 0, "required": []},
-                {"effect": "runtara.core/delay", "group": 1, "ordinal": 1, "required": []},
-                {"effect": "runtara.core/log", "group": 3, "ordinal": 0, "required": []},
-                {"effect": "runtara.core/now", "group": 4, "ordinal": 0, "required": []},
+                {"effect": "shopify/get-order", "group": 1, "ordinal": 0, "path": [0],
+                 "required": []},
+                {"effect": "runtara.core/delay", "group": 1, "ordinal": 1, "path": [0],
+                 "required": []},
+                {"effect": "runtara.core/log", "group": 3, "ordinal": 0, "path": [0, 2],
+                 "required": []},
+                {"effect": "runtara.core/now", "group": 4, "ordinal": 0, "path": [null],
+                 "required": []},
             ],
         })
     }
@@ -519,13 +523,15 @@ mod tests {
                  "parent": null},
             ],
             "sites": [
-                {"effect": "runtara.core/log", "group": 0, "required": []},
-                {"effect": "runtara.core/set-state", "group": 3, "required": []},
-                {"effect": "runtara.core/wait-for-signal", "group": 4, "required": []},
-                {"effect": "http/http-request", "group": 6, "required": []},
-                {"effect": "runtara.core/delay", "group": 6, "required": []},
-                {"effect": "runtara.core/wait-for-instances", "group": 7, "required": []},
-                {"effect": "runtara.core/now", "group": null, "required": []},
+                {"effect": "runtara.core/log", "group": 0, "path": [], "required": []},
+                {"effect": "runtara.core/set-state", "group": 3, "path": [1, 2], "required": []},
+                {"effect": "runtara.core/wait-for-signal", "group": 4, "path": [1, 2],
+                 "required": []},
+                {"effect": "http/http-request", "group": 6, "path": [], "required": []},
+                {"effect": "runtara.core/delay", "group": 6, "path": [], "required": []},
+                {"effect": "runtara.core/wait-for-instances", "group": 7, "path": [],
+                 "required": []},
+                {"effect": "runtara.core/now", "group": null, "path": [], "required": []},
             ],
         });
         let record = ModuleRecord {

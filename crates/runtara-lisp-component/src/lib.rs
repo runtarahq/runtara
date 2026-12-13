@@ -193,26 +193,6 @@ mod module {
 
     struct Checkpoints;
 
-    /// The program's tables, as the durability keys read them.
-    struct View<'a>(&'a tables::Tables);
-
-    impl keys::Tables for View<'_> {
-        fn group(&self, id: u32) -> Option<keys::Group<'_>> {
-            self.0.groups.get(id as usize).map(|group| keys::Group {
-                step_id: &group.step_id,
-                parent: group.parent,
-                path: &group.path,
-            })
-        }
-
-        fn site(&self, site: u32) -> Option<keys::Site> {
-            self.0.sites.get(site as usize).map(|site| keys::Site {
-                group: site.group,
-                ordinal: site.ordinal,
-            })
-        }
-    }
-
     /// The frames at an effect site on `path`: the steps around the call,
     /// each with its pass, as the plug keys the site's outcome
     /// (`runtara_durable_keys::site_key`).
@@ -223,7 +203,7 @@ mod module {
     /// does: the compiler writes tables that describe every place it calls
     /// the runtime with.
     fn site_frames(site: u32, path: &[u32]) -> Vec<keys::Frame> {
-        tables::with(|tables| keys::site_key(site, path, &View(tables)))
+        tables::with_keys(|tables| keys::site_key(site, path, tables))
             .unwrap_or_else(|e| panic!("site {site}: {e}"))
             .frames()
             .to_vec()
@@ -231,7 +211,7 @@ mod module {
 
     /// The frames of a step on `path`, its own last.
     fn group_frames(group: u32, path: &[u32]) -> Vec<keys::Frame> {
-        tables::with(|tables| keys::group_key(group, path, &View(tables), None))
+        tables::with_keys(|tables| keys::group_key(group, path, tables, None))
             .unwrap_or_else(|e| panic!("group {group}: {e}"))
             .frames()
             .to_vec()
