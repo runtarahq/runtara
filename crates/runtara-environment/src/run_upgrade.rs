@@ -386,6 +386,9 @@ pub struct RunSnapshot {
     custom_signals: Vec<String>,
     lifecycle_signals: i64,
     active_launches: i64,
+    /// Operations of the run under way that keep a continuation (a call
+    /// of an agent that suspends, a control call).
+    continuations: i64,
     input_wake_scheduled: bool,
     wait_target_wake_pending: bool,
 }
@@ -440,12 +443,24 @@ impl RunSnapshot {
         }
         put(&self.lifecycle_signals.to_le_bytes());
         put(&self.active_launches.to_le_bytes());
+        put(&self.continuations.to_le_bytes());
         put(&[u8::from(self.input_wake_scheduled)]);
         put(&[u8::from(self.wait_target_wake_pending)]);
         hash.finalize()
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect()
+    }
+
+    /// How many calls the run has under way that it waits on: its pending
+    /// waits for other runs (a child run's call waits on one) and its
+    /// operations that keep a continuation.
+    fn calls_under_way(&self) -> i64 {
+        self.waits
+            .iter()
+            .filter(|wait| wait.state == "pending")
+            .count() as i64
+            + self.continuations
     }
 
     /// Why the run cannot be checked or moved as it is, if it cannot.
@@ -772,6 +787,26 @@ fn position(end: &ShadowEnd, report: &ShadowReport) -> Position {
         }
     }
     position
+}
+
+/// Why the run's own replay did not reach every call the run is making,
+/// if it did not: its version's runtime predates the answer that a call is
+/// under way, so the replay ended at the first such call, and the run has
+/// more than one under way (parallel bodies). The rest are not compared.
+fn partly_replayed(
+    end: &ShadowEnd,
+    report: &ShadowReport,
+    snapshot: &RunSnapshot,
+) -> Option<String> {
+    let ended_at_a_call = matches!(end, ShadowEnd::Failed { .. }) && !report.in_flight.is_empty();
+    let under_way = snapshot.calls_under_way();
+    (ended_at_a_call && under_way > report.in_flight.len() as i64).then(|| {
+        format!(
+            "the run is making {under_way} calls, and its version's runtime replays only \
+             the first it reaches: compiled before a call under way could be replayed, it \
+             cannot be checked"
+        )
+    })
 }
 
 /// The verdict of a check from its two replays. `orphaned` are the run's
@@ -1187,6 +1222,12 @@ impl RunUpgrades {
         .bind(&active)
         .fetch_one(&mut **tx)
         .await?;
+        let continuations: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM instance_agent_continuations WHERE instance_id = $1",
+        )
+        .bind(instance_id)
+        .fetch_one(&mut **tx)
+        .await?;
         Ok(RunSnapshot {
             tenant_id: row.get("tenant_id"),
             instance_id: instance_id.to_owned(),
@@ -1204,6 +1245,7 @@ impl RunUpgrades {
             custom_signals,
             lifecycle_signals,
             active_launches,
+            continuations,
             input_wake_scheduled,
             wait_target_wake_pending,
         })
@@ -1493,13 +1535,18 @@ impl RunUpgrades {
             &snapshot.checkpoints,
             &decided.moved,
         );
-        let (verdict, reasons, decisions, wakes_changed) = judge(
+        let (mut verdict, mut reasons, mut decisions, wakes_changed) = judge(
             (&baseline.0, &baseline.1),
             (&moved.0, &moved.1),
             &target_steps,
             &orphaned,
             paused,
         );
+        if let Some(reason) = partly_replayed(&baseline.0, &baseline.1, &snapshot) {
+            verdict = Verdict::Fail;
+            reasons.insert(0, reason);
+            decisions.clear();
+        }
         if verdict.allows_move() {
             let verdict_str = match verdict {
                 Verdict::Pass => "pass",
@@ -2023,6 +2070,7 @@ mod tests {
             custom_signals: Vec::new(),
             lifecycle_signals: 0,
             active_launches: 0,
+            continuations: 0,
             input_wake_scheduled: false,
             wait_target_wake_pending: false,
         };
@@ -2039,9 +2087,38 @@ mod tests {
         assert_ne!(claimed.fingerprint(), snapshot.fingerprint());
         let lapsed = RunSnapshot {
             wake_claimed_until: Some(now - chrono::Duration::seconds(1)),
-            ..snapshot
+            ..snapshot.clone()
         };
         assert_eq!(lapsed.refusal(now), None);
+
+        // A replay that ended at the first of two calls under way (a
+        // runtime that predates the answer) cannot be checked; at the only
+        // one, it can; and one that parked reached every call.
+        let one_call = BTreeMap::from([("rest-a".to_owned(), "nap/run".to_owned())]);
+        let report = ShadowReport {
+            in_flight: one_call,
+            ..ShadowReport::default()
+        };
+        let trapped = ShadowEnd::Failed {
+            code: "TRAPPED".into(),
+            message: "unknown answer".into(),
+        };
+        let two = RunSnapshot {
+            continuations: 2,
+            ..snapshot.clone()
+        };
+        assert!(
+            partly_replayed(&trapped, &report, &two)
+                .unwrap()
+                .contains("2 calls")
+        );
+        let one = RunSnapshot {
+            continuations: 1,
+            ..snapshot
+        };
+        assert_eq!(partly_replayed(&trapped, &report, &one), None);
+        let parked = ShadowEnd::Parked(vec![runtara_workflow_api::Wake::OnResume]);
+        assert_eq!(partly_replayed(&parked, &report, &two), None);
     }
 
     #[test]

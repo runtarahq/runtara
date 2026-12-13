@@ -45,6 +45,9 @@ enum Op {
     Signal(&'static str),
     /// Park until this time.
     ParkAt(u64),
+    /// The guest's runtime predates the answer that a call is under way:
+    /// told so, it faults, as it does at any answer it does not know.
+    OldRuntime,
 }
 
 /// A runner whose guests are scripts, by artifact digest.
@@ -58,6 +61,7 @@ async fn play(host: &dyn RuntimeHost, script: &[Op]) -> ShadowEnd {
     // calls (another parallel body's) go on: the guest parks once it has
     // nothing left to do, on a resume too.
     let mut under_way = false;
+    let old_runtime = script.iter().any(|op| matches!(op, Op::OldRuntime));
     let parked = |mut wakes: Vec<Wake>, under_way: bool| {
         if under_way {
             wakes.push(Wake::OnResume);
@@ -110,6 +114,12 @@ async fn play(host: &dyn RuntimeHost, script: &[Op]) -> ShadowEnd {
                             message: error.message,
                         };
                     }
+                    Ok(Answer::UnderWay(_)) if old_runtime => {
+                        return ShadowEnd::Failed {
+                            code: "TRAPPED".into(),
+                            message: "the dry-run answer is not one this run knows".into(),
+                        };
+                    }
                     Ok(Answer::UnderWay(_)) => under_way = true,
                 }
             }
@@ -125,6 +135,7 @@ async fn play(host: &dyn RuntimeHost, script: &[Op]) -> ShadowEnd {
                 }
             }
             Op::ParkAt(at) => return parked(vec![Wake::At(*at)], under_way),
+            Op::OldRuntime => {}
         }
     }
     if under_way {
@@ -1232,4 +1243,48 @@ async fn a_run_whose_wake_was_claimed_is_refused() {
         .unwrap();
     assert_eq!(check.verdict, Verdict::Refused, "{:?}", check.reasons);
     assert!(check.reasons[0].contains("claimed"), "{:?}", check.reasons);
+}
+
+/// A run of a version compiled before a call under way could be replayed,
+/// parked on two calls of parallel bodies: its replay ends at the first, so
+/// the check cannot compare the other, and fails, saying why.
+#[tokio::test]
+async fn a_run_whose_runtime_replays_only_its_first_call_under_way_fails() {
+    let context = TestContext::new().await.expect("context");
+    let fixture = fixture(
+        &context,
+        vec![
+            Op::OldRuntime,
+            Op::Step("fetch", "shop", "get"),
+            Op::Step("charge", "mail", "send"),
+            Op::Step("ship", "shop", "get"),
+        ],
+        vec![
+            Op::Step("fetch", "shop", "get"),
+            Op::Step("charge", "mail", "send"),
+            Op::Step("ship", "shop", "get"),
+        ],
+        json!([]),
+        &[("fetch", record("Agent:shop/get"))],
+    )
+    .await;
+    for op_hash in ["charge-op", "ship-op"] {
+        sqlx::query(
+            "INSERT INTO instance_agent_continuations (instance_id, op_hash, attempt, state) \
+             VALUES ($1, $2, 1, '')",
+        )
+        .bind(&fixture.instance_id)
+        .bind(op_hash)
+        .execute(&fixture.pool)
+        .await
+        .unwrap();
+    }
+    let check = fixture
+        .upgrades
+        .check(fixture.check(BTreeMap::new()))
+        .await
+        .unwrap();
+    assert_eq!(check.verdict, Verdict::Fail, "{:?}", check.reasons);
+    assert!(check.reasons[0].contains("2 calls"), "{:?}", check.reasons);
+    assert!(check.decisions.is_empty());
 }
