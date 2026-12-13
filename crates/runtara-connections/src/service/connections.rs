@@ -63,7 +63,7 @@ fn validate_rate_limit_config(cfg: &RateLimitConfigDto) -> Result<(), ServiceErr
 /// MCP both flow through here — and pairs with the proxy's runtime base-URL pin:
 /// a credential-bearing generic HTTP connection cannot be persisted without a
 /// valid https base URL to pin its egress to. Unknown types (no meta) and types
-/// with no flagged fields (openai/stripe/etc., whose base URL is derived) are
+/// with no flagged fields (openai/anthropic/etc., whose base URL is derived) are
 /// unaffected.
 fn validate_connection_parameters(
     integration_id: &str,
@@ -81,26 +81,18 @@ fn validate_connection_parameters(
             .render_base_url(params.unwrap_or(&empty))
             .map_err(ServiceError::ValidationError)?;
     }
+    // A type declared whole: each value a given field computes must compute,
+    // so what it renders stays where the declaration says.
+    if let Some(declared) = crate::declared::find(integration_id) {
+        let empty = serde_json::Value::Object(Default::default());
+        declared
+            .validate_parameters(params.unwrap_or(&empty))
+            .map_err(ServiceError::ValidationError)?;
+    }
     // Apply the stricter mTLS base-URL and redacted PEM checks before generic
     // URL validation, whose legacy diagnostics may echo a supplied URL.
     if integration_id == "http_mtls" {
         validate_http_mtls_parameters(params)?;
-    }
-    if integration_id == "freshdesk_api_key"
-        && let Some(subdomain) = params
-            .and_then(|p| p.get("subdomain"))
-            .and_then(|v| v.as_str())
-    {
-        crate::extractors::connection_types::freshdesk_base_url(subdomain)
-            .map_err(ServiceError::ValidationError)?;
-    }
-    if integration_id == "prestashop_client_credentials"
-        && let Some(store_url) = params
-            .and_then(|p| p.get("store_url"))
-            .and_then(|v| v.as_str())
-    {
-        crate::extractors::connection_types::prestashop_base_url(store_url)
-            .map_err(ServiceError::ValidationError)?;
     }
     for field in meta.fields {
         if !(field.is_required || field.is_url) {
@@ -2075,14 +2067,16 @@ mod tests {
 
     #[test]
     fn public_create_enforces_descriptor_access_unknown_fields_and_rust_validation() {
+        crate::conformance::examples::register();
+        let books = crate::conformance::examples::BOOKS;
         assert!(
             validate_create_connection_parameters(
-                "quickbooks_online",
+                books,
                 Some(&json!({
                     "client_id": "client",
                     "client_secret": "secret",
                     "environment": "sandbox",
-                    "scopes": "com.intuit.quickbooks.accounting"
+                    "scopes": "accounting"
                 }))
             )
             .is_ok()
@@ -2100,13 +2094,13 @@ mod tests {
             }),
         ] {
             assert!(matches!(
-                validate_create_connection_parameters("quickbooks_online", Some(&forbidden)),
+                validate_create_connection_parameters(books, Some(&forbidden)),
                 Err(ServiceError::ValidationError(_))
             ));
         }
         assert!(matches!(
             validate_create_connection_parameters(
-                "quickbooks_online",
+                books,
                 Some(&json!({
                     "client_id": "client",
                     "client_secret": "",
@@ -2124,8 +2118,10 @@ mod tests {
 
     #[test]
     fn edit_projection_returns_readable_values_without_secrets() {
+        crate::conformance::examples::register();
+        let books = crate::conformance::examples::BOOKS;
         let projection = build_edit_projection(
-            "quickbooks_online",
+            books,
             Some(&json!({
                 "client_id": "client-id",
                 "client_secret": "never-return-me",
@@ -2206,12 +2202,12 @@ mod tests {
 
     #[test]
     fn connection_forms_preserve_declaration_order_and_authored_sections() {
-        let quickbooks = crate::registry::find_connection_type("quickbooks_online")
-            .expect("QuickBooks descriptor");
-        let quickbooks_form = runtara_dsl::form::connection_form_definition(quickbooks);
+        let generic = crate::registry::find_connection_type("http_oauth2_authorization_code")
+            .expect("generic authorization-code descriptor");
+        let generic_form = runtara_dsl::form::connection_form_definition(generic);
         assert!(
-            quickbooks_form.fields["client_id"].schema.order
-                < quickbooks_form.fields["client_secret"].schema.order
+            generic_form.fields["client_id"].schema.order
+                < generic_form.fields["client_secret"].schema.order
         );
 
         let mcp = crate::registry::find_connection_type("mcp").expect("MCP descriptor");
@@ -2265,12 +2261,14 @@ mod tests {
 
     #[test]
     fn explicit_patch_preserves_untouched_secrets_and_rejects_read_fields() {
+        crate::conformance::examples::register();
+        let books = crate::conformance::examples::BOOKS;
         let existing = json!({
             "client_id": "client",
             "client_secret": "old-secret",
             "environment": "production",
             "realm_id": "managed",
-            "scopes": "com.intuit.quickbooks.accounting",
+            "scopes": "accounting",
             "access_token": "server-captured"
         });
         let patch = ConnectionParameterPatch {
@@ -2278,8 +2276,7 @@ mod tests {
             write: HashMap::new(),
             clear: Vec::new(),
         };
-        let merged =
-            apply_connection_parameter_patch("quickbooks_online", &existing, &patch).unwrap();
+        let merged = apply_connection_parameter_patch(books, &existing, &patch).unwrap();
         assert_eq!(merged["environment"], "sandbox");
         assert_eq!(merged["client_secret"], "old-secret");
         assert_eq!(merged["access_token"], "server-captured");
@@ -2290,13 +2287,15 @@ mod tests {
             clear: Vec::new(),
         };
         assert!(matches!(
-            apply_connection_parameter_patch("quickbooks_online", &existing, &read_patch),
+            apply_connection_parameter_patch(books, &existing, &read_patch),
             Err(ServiceError::ValidationError(_))
         ));
     }
 
     #[test]
     fn explicit_patch_replaces_and_clears_only_authorized_secrets() {
+        crate::conformance::examples::register();
+        let books = crate::conformance::examples::BOOKS;
         let replaced = apply_connection_parameter_patch(
             "mcp",
             &json!({
@@ -2330,12 +2329,12 @@ mod tests {
         assert!(cleared.get("bearer_token").is_none());
 
         let forbidden = apply_connection_parameter_patch(
-            "quickbooks_online",
+            books,
             &json!({
                 "client_id": "client",
                 "client_secret": "secret",
                 "environment": "sandbox",
-                "scopes": "com.intuit.quickbooks.accounting"
+                "scopes": "accounting"
             }),
             &ConnectionParameterPatch {
                 set: HashMap::new(),
@@ -2653,7 +2652,10 @@ mod tests {
     #[test]
     fn interactive_oauth_detection_gates_on_oauth_config() {
         // Authorization-code types (interactive consent) → true.
-        assert!(requires_interactive_oauth("quickbooks_online"));
+        crate::conformance::examples::register();
+        assert!(requires_interactive_oauth(
+            crate::conformance::examples::BOOKS
+        ));
         assert!(requires_interactive_oauth("http_oauth2_authorization_code"));
         // Client-credentials OAuth (empty auth_url, mints its own token) → false.
         assert!(!requires_interactive_oauth(
@@ -2676,40 +2678,19 @@ mod tests {
     }
 
     #[test]
-    fn freshdesk_connection_params_validate_subdomain() {
+    fn declared_connection_params_validate_their_values() {
+        crate::conformance::examples::register();
+        let helpdesk = crate::conformance::examples::HELPDESK;
         assert!(
             validate_connection_parameters(
-                "freshdesk_api_key",
+                helpdesk,
                 Some(&json!({"subdomain": "acme", "api_key": "placeholder"}))
             )
             .is_ok()
         );
         assert!(is_validation_err(validate_connection_parameters(
-            "freshdesk_api_key",
-            Some(&json!({"subdomain": "acme.myfreshworks.com", "api_key": "placeholder"}))
-        )));
-    }
-
-    #[test]
-    fn prestashop_connection_params_validate_store_url() {
-        assert!(
-            validate_connection_parameters(
-                "prestashop_client_credentials",
-                Some(&json!({
-                    "store_url": "https://shop.example.com/admin-api",
-                    "client_id": "cid",
-                    "client_secret": "placeholder"
-                }))
-            )
-            .is_ok()
-        );
-        assert!(is_validation_err(validate_connection_parameters(
-            "prestashop_client_credentials",
-            Some(&json!({
-                "store_url": "https://shop.example.com?extra=1",
-                "client_id": "cid",
-                "client_secret": "placeholder"
-            }))
+            helpdesk,
+            Some(&json!({"subdomain": "acme.elsewhere.example", "api_key": "placeholder"}))
         )));
     }
 
@@ -2852,10 +2833,10 @@ mod tests {
         let svc = super::ConnectionService::new(repo, compat, sealed);
 
         let req = crate::types::CreateConnectionRequest {
-            title: "  Orders Stripe  ".to_string(),
+            title: "  Orders API  ".to_string(),
             connection_subtype: None,
-            connection_parameters: Some(json!({ "secret_key": { "$entered": true } })),
-            integration_id: Some("stripe_api_key".to_string()),
+            connection_parameters: Some(json!({ "api_key": { "$entered": true } })),
+            integration_id: Some("openai_api_key".to_string()),
             rate_limit_config: None,
             valid_until: None,
             is_default_file_storage: None,
@@ -2866,13 +2847,13 @@ mod tests {
             tags: None,
         };
         let prepared = svc.prepare_create(req, "acme").await.unwrap();
-        assert_eq!(prepared.request.title, "Orders Stripe");
+        assert_eq!(prepared.request.title, "Orders API");
 
         let req_60 = crate::types::CreateConnectionRequest {
             title: format!("  {}  ", "a".repeat(60)),
             connection_subtype: None,
-            connection_parameters: Some(json!({ "secret_key": { "$entered": true } })),
-            integration_id: Some("stripe_api_key".to_string()),
+            connection_parameters: Some(json!({ "api_key": { "$entered": true } })),
+            integration_id: Some("openai_api_key".to_string()),
             rate_limit_config: None,
             valid_until: None,
             is_default_file_storage: None,

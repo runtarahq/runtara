@@ -129,9 +129,9 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
-      # Agents generated from an OpenAPI spec (crates/agents/*/connector.yaml)
-      # must match a fresh render: fails on a stale or hand-edited
-      # src/generated.rs. Rendering is offline; the pip package bundles its JDK.
+      # The generator of vendors' agents (which live in runtara-integrations,
+      # whose CI checks its agents against a fresh render). Rendering is
+      # offline; the pip package bundles its JDK.
       - name: Setup Python for connector_gen
         uses: actions/setup-python@v5
         with:
@@ -139,11 +139,10 @@ jobs:
           cache: pip
           cache-dependency-path: scripts/connector_gen/requirements.txt
 
-      - name: Check generated agents
+      - name: Test the agent generator
         run: |
           pip install -r scripts/connector_gen/requirements.txt
           python scripts/connector_gen/test_connector_gen.py
-          python scripts/connector_gen/connector_gen.py check $(dirname crates/agents/*/connector.yaml)
 
       # How the e2e scripts enter a connection's secrets: no server needed.
       - name: Test the e2e sealing helper

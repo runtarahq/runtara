@@ -264,7 +264,7 @@ mod tests {
             let record = FlowRecord {
                 tenant_id: "acme".into(),
                 connection_id: "c1".into(),
-                integration_id: "hubspot_private_app".into(),
+                integration_id: "http_oauth2_authorization_code".into(),
                 redirect_uri: "https://app.example.com/api/oauth/callback".into(),
                 code_verifier: None,
                 binding,

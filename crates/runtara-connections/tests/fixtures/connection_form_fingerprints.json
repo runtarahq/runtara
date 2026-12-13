@@ -6,18 +6,6 @@
     "fnv1a64": "c32c6d90d122d5fd"
   },
   {
-    "integrationId": "asana_access_token",
-    "fieldCount": 1,
-    "serializedBytes": 562,
-    "fnv1a64": "1496650998c88dca"
-  },
-  {
-    "integrationId": "asana_oauth",
-    "fieldCount": 3,
-    "serializedBytes": 1481,
-    "fnv1a64": "aa4bef5502ff4847"
-  },
-  {
     "integrationId": "aws_credentials",
     "fieldCount": 5,
     "serializedBytes": 1725,
@@ -34,42 +22,6 @@
     "fieldCount": 2,
     "serializedBytes": 863,
     "fnv1a64": "3407e879c18588ab"
-  },
-  {
-    "integrationId": "bigcommerce_api_token",
-    "fieldCount": 2,
-    "serializedBytes": 1058,
-    "fnv1a64": "6e9c6f1f3970d863"
-  },
-  {
-    "integrationId": "braintree_api_keys",
-    "fieldCount": 3,
-    "serializedBytes": 1339,
-    "fnv1a64": "7162c1bd9ce93c5a"
-  },
-  {
-    "integrationId": "dropbox_oauth",
-    "fieldCount": 3,
-    "serializedBytes": 1340,
-    "fnv1a64": "48bc70e38b48e5cd"
-  },
-  {
-    "integrationId": "ebay_oauth",
-    "fieldCount": 5,
-    "serializedBytes": 2283,
-    "fnv1a64": "4ec425223ddae38b"
-  },
-  {
-    "integrationId": "freshbooks_oauth",
-    "fieldCount": 5,
-    "serializedBytes": 2486,
-    "fnv1a64": "567c436fc19db3bc"
-  },
-  {
-    "integrationId": "freshdesk_api_key",
-    "fieldCount": 2,
-    "serializedBytes": 935,
-    "fnv1a64": "58495bebd46e2d5c"
   },
   {
     "integrationId": "gemini_api_key",
@@ -114,30 +66,6 @@
     "fnv1a64": "8c19596118de8e00"
   },
   {
-    "integrationId": "hubspot_access_token",
-    "fieldCount": 1,
-    "serializedBytes": 523,
-    "fnv1a64": "63faf69f71902227"
-  },
-  {
-    "integrationId": "hubspot_private_app",
-    "fieldCount": 3,
-    "serializedBytes": 1447,
-    "fnv1a64": "25adcacdae7d3cfd"
-  },
-  {
-    "integrationId": "jira_api_token",
-    "fieldCount": 4,
-    "serializedBytes": 1529,
-    "fnv1a64": "edbfa6eb6da9906b"
-  },
-  {
-    "integrationId": "magento_access_token",
-    "fieldCount": 2,
-    "serializedBytes": 1388,
-    "fnv1a64": "e4f7803a870360a4"
-  },
-  {
     "integrationId": "mailgun",
     "fieldCount": 4,
     "serializedBytes": 1402,
@@ -174,34 +102,10 @@
     "fnv1a64": "3daa966836587cdb"
   },
   {
-    "integrationId": "paypal_client_credentials",
-    "fieldCount": 3,
-    "serializedBytes": 1281,
-    "fnv1a64": "89052a5cf9d7ba86"
-  },
-  {
-    "integrationId": "pipedrive_api_token",
-    "fieldCount": 1,
-    "serializedBytes": 470,
-    "fnv1a64": "6f1075e3aca1b94f"
-  },
-  {
     "integrationId": "postgres",
     "fieldCount": 1,
     "serializedBytes": 538,
     "fnv1a64": "8343227d3a476d3b"
-  },
-  {
-    "integrationId": "prestashop_client_credentials",
-    "fieldCount": 4,
-    "serializedBytes": 1978,
-    "fnv1a64": "64fc9715de50a7e2"
-  },
-  {
-    "integrationId": "quickbooks_online",
-    "fieldCount": 5,
-    "serializedBytes": 2113,
-    "fnv1a64": "25125fc286c140d6"
   },
   {
     "integrationId": "s3_compatible",
@@ -210,46 +114,10 @@
     "fnv1a64": "e14014babfd945a5"
   },
   {
-    "integrationId": "sendgrid_api_key",
-    "fieldCount": 4,
-    "serializedBytes": 1688,
-    "fnv1a64": "cf8ad95c6454b2b0"
-  },
-  {
-    "integrationId": "shippo_api_token",
-    "fieldCount": 1,
-    "serializedBytes": 547,
-    "fnv1a64": "2d66583b0af8c0c2"
-  },
-  {
-    "integrationId": "shopify_access_token",
-    "fieldCount": 3,
-    "serializedBytes": 1262,
-    "fnv1a64": "e1b94c518e88faec"
-  },
-  {
-    "integrationId": "shopify_client_credentials",
-    "fieldCount": 15,
-    "serializedBytes": 4406,
-    "fnv1a64": "14e3971ebb0f2e8e"
-  },
-  {
-    "integrationId": "shopware_client_credentials",
-    "fieldCount": 3,
-    "serializedBytes": 1475,
-    "fnv1a64": "3d91b2d279eee843"
-  },
-  {
     "integrationId": "slack_bot",
     "fieldCount": 2,
     "serializedBytes": 906,
     "fnv1a64": "696ef4f6ada5845d"
-  },
-  {
-    "integrationId": "stripe_api_key",
-    "fieldCount": 1,
-    "serializedBytes": 498,
-    "fnv1a64": "555e4a185c041d37"
   },
   {
     "integrationId": "teams_bot",
@@ -262,47 +130,5 @@
     "fieldCount": 2,
     "serializedBytes": 908,
     "fnv1a64": "e60fab3b5c825cbb"
-  },
-  {
-    "integrationId": "twilio_credentials",
-    "fieldCount": 3,
-    "serializedBytes": 1434,
-    "fnv1a64": "a0bb14037d703570"
-  },
-  {
-    "integrationId": "ups_client_credentials",
-    "fieldCount": 3,
-    "serializedBytes": 1250,
-    "fnv1a64": "24f2b23d6e481f2e"
-  },
-  {
-    "integrationId": "woocommerce_api_key",
-    "fieldCount": 3,
-    "serializedBytes": 1613,
-    "fnv1a64": "ee40755a4c8e1853"
-  },
-  {
-    "integrationId": "xero_oauth",
-    "fieldCount": 5,
-    "serializedBytes": 1852,
-    "fnv1a64": "d4a5f9fbcbfcaf68"
-  },
-  {
-    "integrationId": "zapier_client_credentials",
-    "fieldCount": 2,
-    "serializedBytes": 884,
-    "fnv1a64": "e1cc1f932704aa70"
-  },
-  {
-    "integrationId": "zendesk_client_credentials",
-    "fieldCount": 4,
-    "serializedBytes": 1513,
-    "fnv1a64": "049b4f57d8daf732"
-  },
-  {
-    "integrationId": "zoho_crm_oauth",
-    "fieldCount": 7,
-    "serializedBytes": 2938,
-    "fnv1a64": "20429c79f5ae7b63"
   }
 ]

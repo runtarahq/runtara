@@ -190,7 +190,7 @@ async fn unmatched_integration_ids_return_nothing() {
     let repo = repository(fixture.pool.clone());
 
     let found = repo
-        .list_by_operator(TENANT, &["stripe_api_key".to_string()], None)
+        .list_by_operator(TENANT, &["openai_api_key".to_string()], None)
         .await
         .expect("list by operator");
 

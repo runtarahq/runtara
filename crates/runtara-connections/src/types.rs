@@ -265,7 +265,7 @@ pub struct CreateConnectionRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "connectionParameters")]
     pub connection_parameters: Option<serde_json::Value>,
-    /// Connection type identifier that maps to a connection schema (e.g., shopify_access_token, bearer, mcp)
+    /// Connection type identifier that maps to a connection schema (e.g., openai_api_key, http_bearer, mcp)
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "integrationId")]
     pub integration_id: Option<String>,

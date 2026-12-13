@@ -1,11 +1,5 @@
 use crate::extractors::connection_types::{
-    ANTHROPIC_API_BASE_URL, ANTHROPIC_API_VERSION, ASANA_API_BASE_URL, GEMINI_API_BASE_URL,
-    MISTRAL_API_BASE_URL, PRESTASHOP_DEFAULT_SCOPE, SHIPPO_API_BASE_URL, SHIPPO_API_VERSION,
-    ZAPIER_BASE_URL, ZAPIER_TOKEN_URL, ZENDESK_DEFAULT_SCOPE, bigcommerce_base_url,
-    braintree_base_url, connection_environment, freshbooks_account_id, freshdesk_base_url,
-    jira_base_url, magento_base_url, paypal_base_url, prestashop_base_url, sendgrid_base_url,
-    sendgrid_region, shopware_base_url, twilio_base_url, ups_base_url, woocommerce_base_url,
-    zendesk_base_url,
+    ANTHROPIC_API_BASE_URL, ANTHROPIC_API_VERSION, GEMINI_API_BASE_URL, MISTRAL_API_BASE_URL,
 };
 use crate::registry::find_connection_type;
 use runtara_dsl::agent_meta::{OAuthConfig, TokenEndpointAuth};
@@ -41,20 +35,6 @@ pub(crate) struct ConnectionAuthDescriptor {
     pub azure_signing: Option<AzureSigningParams>,
     pub deferred_auth: Option<DeferredAuth>,
 }
-
-const SHOPIFY_SCOPE_FIELDS: &[(&str, &str)] = &[
-    ("scope_read_products", "read_products"),
-    ("scope_write_products", "write_products"),
-    ("scope_read_orders", "read_orders"),
-    ("scope_write_orders", "write_orders"),
-    ("scope_read_inventory", "read_inventory"),
-    ("scope_write_inventory", "write_inventory"),
-    ("scope_read_locations", "read_locations"),
-    ("scope_read_customers", "read_customers"),
-    ("scope_write_customers", "write_customers"),
-    ("scope_read_fulfillments", "read_fulfillments"),
-    ("scope_write_fulfillments", "write_fulfillments"),
-];
 
 /// What a request with a connection needs besides its secrets: where it
 /// goes, and the headers that are no secret. The secrets are seal's to
@@ -149,6 +129,18 @@ pub(crate) fn describe_connection_auth(
             }
         };
     }
+    // A connection type declared whole: its declaration says where its
+    // requests go, with which headers, and how it gets a token. Values that
+    // do not compute leave no base URL, so nothing is sent.
+    if let Some(declared) = crate::declared::find(integration_id) {
+        let (base_url, deferred_auth) = declared.describes(connection_id, params, headers);
+        return ConnectionAuthDescriptor {
+            base_url,
+            aws_signing: None,
+            azure_signing: None,
+            deferred_auth,
+        };
+    }
     match integration_id {
         "openai_api_key" => ConnectionAuthDescriptor {
             base_url: Some(openai_proxy_base_url(params)),
@@ -170,22 +162,6 @@ pub(crate) fn describe_connection_auth(
             azure_signing: None,
             deferred_auth: None,
         },
-        "shopify_access_token" => ConnectionAuthDescriptor {
-            base_url: params["shop_domain"]
-                .as_str()
-                .map(|domain| format!("https://{}", domain)),
-            aws_signing: None,
-            azure_signing: None,
-            deferred_auth: None,
-        },
-        "shopify_client_credentials" => ConnectionAuthDescriptor {
-            base_url: params["shop_domain"]
-                .as_str()
-                .map(|domain| format!("https://{}", domain)),
-            aws_signing: None,
-            azure_signing: None,
-            deferred_auth: describe_shopify_client_credentials_auth(connection_id, params),
-        },
         "microsoft_entra_client_credentials" => ConnectionAuthDescriptor {
             base_url: first_string_param(params, &["base_url"]),
             aws_signing: None,
@@ -201,59 +177,9 @@ pub(crate) fn describe_connection_auth(
             azure_signing: None,
             deferred_auth: describe_http_oauth2_client_credentials_auth(connection_id, params),
         },
-        "hubspot_access_token" => ConnectionAuthDescriptor {
-            base_url: Some("https://api.hubapi.com".into()),
-            aws_signing: None,
-            azure_signing: None,
-            deferred_auth: None,
-        },
-        // OAuth2 authorization-code integrations are fully descriptor-driven: base URL,
-        // token-endpoint auth style, refresh rotation and extra callback params all come
-        // from the connection type's OAuthConfig (see runtara-dsl agent_meta).
-        "hubspot_private_app"
-        | "quickbooks_online"
-        | "zoho_crm_oauth"
-        | "ebay_oauth"
-        | "dropbox_oauth"
-        | "asana_oauth"
-        | "http_oauth2_authorization_code" => describe_oauth_authcode_auth(integration_id, params),
-        // One Xero token reaches every organisation its user authorized; each
-        // request names the one this connection was authorized for. Without it
-        // there is no base URL, so a request is refused rather than sent to no
-        // organisation in particular.
-        "xero_oauth" => match xero_tenant_id(params) {
-            Some(tenant) => {
-                headers.insert("xero-tenant-id".into(), tenant.to_string());
-                describe_oauth_authcode_auth(integration_id, params)
-            }
-            // No organisation to name: no destination and no credentials, so
-            // the proxy refuses the request and no token goes anywhere.
-            None => ConnectionAuthDescriptor {
-                base_url: None,
-                aws_signing: None,
-                azure_signing: None,
-                deferred_auth: None,
-            },
-        },
-        // A FreshBooks token reaches every business its login belongs to; the
-        // base URL names the account this connection uses. Without one there
-        // is no base URL, so a request is refused rather than sent to
-        // `/accounting/account/` with no account in it.
-        "freshbooks_oauth" => match freshbooks_account_id(params) {
-            Some(_) => describe_oauth_authcode_auth(integration_id, params),
-            None => ConnectionAuthDescriptor {
-                base_url: None,
-                aws_signing: None,
-                azure_signing: None,
-                deferred_auth: None,
-            },
-        },
-        "stripe_api_key" => ConnectionAuthDescriptor {
-            base_url: Some("https://api.stripe.com".into()),
-            aws_signing: None,
-            azure_signing: None,
-            deferred_auth: None,
-        },
+        // The generic OAuth2 authorization-code type: its base URL is the
+        // connection's own (see `resolve_oauth_base_url`).
+        "http_oauth2_authorization_code" => describe_oauth_authcode_auth(integration_id, params),
         "gemini_api_key" => ConnectionAuthDescriptor {
             base_url: Some(GEMINI_API_BASE_URL.into()),
             aws_signing: None,
@@ -279,163 +205,6 @@ pub(crate) fn describe_connection_auth(
                 deferred_auth: None,
             }
         }
-        "pipedrive_api_token" => ConnectionAuthDescriptor {
-            base_url: Some("https://api.pipedrive.com".into()),
-            aws_signing: None,
-            azure_signing: None,
-            deferred_auth: None,
-        },
-        "asana_access_token" => ConnectionAuthDescriptor {
-            base_url: Some(ASANA_API_BASE_URL.into()),
-            aws_signing: None,
-            azure_signing: None,
-            deferred_auth: None,
-        },
-        // Shippo: the token picks test or live on the one host. Every request pins
-        // the API version the agent's generated types describe.
-        "shippo_api_token" => {
-            headers.insert("SHIPPO-API-VERSION".into(), SHIPPO_API_VERSION.into());
-            ConnectionAuthDescriptor {
-                base_url: Some(SHIPPO_API_BASE_URL.into()),
-                aws_signing: None,
-                azure_signing: None,
-                deferred_auth: None,
-            }
-        }
-        // BigCommerce: every store's API is under its own path on one host, and
-        // the proxy keeps each request under it. An invalid store hash leaves no
-        // base URL, so a credentialed request fails closed at the pin step.
-        "bigcommerce_api_token" => ConnectionAuthDescriptor {
-            base_url: bigcommerce_store_url(params),
-            aws_signing: None,
-            azure_signing: None,
-            deferred_auth: None,
-        },
-        // Magento: every store is a host of its own, the address the user
-        // gives, and the proxy keeps each request under it. An invalid store
-        // URL leaves no base URL, so a credentialed request fails closed at the
-        // pin step.
-        "magento_access_token" => ConnectionAuthDescriptor {
-            base_url: magento_store_url(params),
-            aws_signing: None,
-            azure_signing: None,
-            deferred_auth: None,
-        },
-        // WooCommerce: as Magento, every store is a host of its own, the
-        // address the user gives; an invalid one leaves no base URL.
-        "woocommerce_api_key" => ConnectionAuthDescriptor {
-            base_url: woocommerce_store_url(params),
-            aws_signing: None,
-            azure_signing: None,
-            deferred_auth: None,
-        },
-        // Shopware: as WooCommerce, every store is a host of its own, the address
-        // the user gives, and its token endpoint is under it. An invalid one
-        // leaves no base URL and no token request.
-        "shopware_client_credentials" => ConnectionAuthDescriptor {
-            base_url: shopware_store_url(params),
-            aws_signing: None,
-            azure_signing: None,
-            deferred_auth: describe_shopware_client_credentials_auth(connection_id, params),
-        },
-        // PrestaShop 9: every store is a host of its own, and its Admin API
-        // OAuth2 token endpoint lives at `<store>/admin-api/access_token`.
-        "prestashop_client_credentials" => ConnectionAuthDescriptor {
-            base_url: prestashop_store_url(params),
-            aws_signing: None,
-            azure_signing: None,
-            deferred_auth: describe_prestashop_client_credentials_auth(connection_id, params),
-        },
-        // Zendesk: every account has its own host. An invalid subdomain leaves no
-        // base URL, so a credentialed request fails closed at the proxy's pin step.
-        "zendesk_client_credentials" => ConnectionAuthDescriptor {
-            base_url: zendesk_account_url(params),
-            aws_signing: None,
-            azure_signing: None,
-            deferred_auth: describe_zendesk_client_credentials_auth(connection_id, params),
-        },
-        // Jira: HTTP Basic with the account's email and API token. Every site has
-        // its own host, or a gateway path for a token with scopes. An invalid
-        // value or missing credentials leave no base URL, so the request fails
-        // closed at the proxy's pin step instead of going out anonymously.
-        "jira_api_token" => {
-            let filled = |name: &str| params[name].as_str().filter(|v| !v.trim().is_empty());
-            // The token is attached by seal, with the email, where the
-            // request is sent.
-            let credentials =
-                filled("email").is_some() && crate::sealed::is_sealed(&params["api_token"]);
-            ConnectionAuthDescriptor {
-                base_url: credentials.then(|| jira_account_url(params)).flatten(),
-                aws_signing: None,
-                azure_signing: None,
-                deferred_auth: None,
-            }
-        }
-        // UPS: the environment picks the host (an unknown one leaves no base URL,
-        // so a credentialed request fails closed at the proxy's pin step). Every
-        // request carries the transaction headers UPS asks for: an id unique to
-        // the request and the calling application.
-        "ups_client_credentials" => {
-            headers.insert("transId".into(), uuid::Uuid::new_v4().simple().to_string());
-            headers.insert("transactionSrc".into(), UPS_TRANSACTION_SRC.into());
-            ConnectionAuthDescriptor {
-                base_url: ups_environment_url(params),
-                aws_signing: None,
-                azure_signing: None,
-                deferred_auth: describe_ups_client_credentials_auth(connection_id, params),
-            }
-        }
-        // PayPal: the environment picks the host (an unknown one leaves no base
-        // URL, so a credentialed request fails closed at the proxy's pin step).
-        "paypal_client_credentials" => ConnectionAuthDescriptor {
-            base_url: paypal_environment_url(params),
-            aws_signing: None,
-            azure_signing: None,
-            deferred_auth: describe_paypal_client_credentials_auth(connection_id, params),
-        },
-        // Braintree: HTTP Basic with the key pair, which seal attaches, to the
-        // environment's own host; an unknown environment leaves no base URL.
-        "braintree_api_keys" => ConnectionAuthDescriptor {
-            base_url: braintree_environment_url(params),
-            aws_signing: None,
-            azure_signing: None,
-            deferred_auth: None,
-        },
-        // SendGrid: Bearer API key attached by seal, pinned to the global or EU
-        // API host; an unknown region leaves no base URL.
-        "sendgrid_api_key" => ConnectionAuthDescriptor {
-            base_url: sendgrid_region_url(params),
-            aws_signing: None,
-            azure_signing: None,
-            deferred_auth: None,
-        },
-        // Freshdesk: HTTP Basic (`api_key:X`) attached by seal, pinned to the
-        // helpdesk's `*.freshdesk.com` host; an invalid subdomain leaves no base URL.
-        "freshdesk_api_key" => ConnectionAuthDescriptor {
-            base_url: freshdesk_account_url(params),
-            aws_signing: None,
-            azure_signing: None,
-            deferred_auth: None,
-        },
-        // Zapier: OAuth2 client credentials (SDK credentials) exchanged as a
-        // form body at zapier.com/oauth/token, pinned to api.zapier.com.
-        "zapier_client_credentials" => ConnectionAuthDescriptor {
-            base_url: first_string_param(params, &["client_id"])
-                .map(|_| ZAPIER_BASE_URL.to_string()),
-            aws_signing: None,
-            azure_signing: None,
-            deferred_auth: describe_zapier_client_credentials_auth(connection_id, params),
-        },
-        // Twilio: HTTP Basic with Account SID (or API Key SID) and Auth Token /
-        // API Key Secret, attached by seal, scoped to the account's path on
-        // api.twilio.com (with Lookup v2 and Verify v2 as named endpoints). An
-        // invalid Account SID leaves no base URL.
-        "twilio_credentials" => ConnectionAuthDescriptor {
-            base_url: twilio_account_url(params),
-            aws_signing: None,
-            azure_signing: None,
-            deferred_auth: None,
-        },
         "slack_bot" => ConnectionAuthDescriptor {
             base_url: Some("https://slack.com".into()),
             aws_signing: None,
@@ -558,316 +327,6 @@ pub(crate) fn describe_connection_auth(
     }
 }
 
-fn describe_shopify_client_credentials_auth(
-    connection_id: &str,
-    params: &Value,
-) -> Option<DeferredAuth> {
-    let shop_domain = params["shop_domain"].as_str()?.trim_end_matches('/');
-    let client_id = params["client_id"].as_str()?;
-    let client_secret = params["client_secret"].as_str()?;
-
-    let scopes = collect_shopify_scopes(params);
-    let mut body = serde_json::Map::new();
-    body.insert(
-        "client_id".to_string(),
-        Value::String(client_id.to_string()),
-    );
-    body.insert(
-        "client_secret".to_string(),
-        Value::String(client_secret.to_string()),
-    );
-    body.insert(
-        "grant_type".to_string(),
-        Value::String("client_credentials".to_string()),
-    );
-    if !scopes.is_empty() {
-        body.insert("scope".to_string(), Value::String(scopes.clone()));
-    }
-
-    Some(DeferredAuth::OAuth2ClientCredentials {
-        cache_key: token_cache::build_token_cache_key(
-            connection_id,
-            &["shopify_client_credentials", shop_domain, &scopes],
-        ),
-        token_url: format!("https://{shop_domain}/admin/oauth/access_token"),
-        header_name: "X-Shopify-Access-Token".to_string(),
-        header_value_prefix: None,
-        request_body: TokenRequestBody::Json(Value::Object(body)),
-        basic_auth: None,
-        default_ttl_seconds: DEFAULT_CLIENT_CREDENTIALS_TTL_SECONDS,
-    })
-}
-
-/// The Xero organisation a connection was authorized for, as Xero spells it.
-fn xero_tenant_id(params: &Value) -> Option<&str> {
-    params["tenant_id"]
-        .as_str()
-        .filter(|tenant| uuid::Uuid::parse_str(tenant).is_ok())
-}
-
-pub(crate) fn bigcommerce_store_url(params: &Value) -> Option<String> {
-    bigcommerce_base_url(params["store_hash"].as_str()?).ok()
-}
-
-pub(crate) fn magento_store_url(params: &Value) -> Option<String> {
-    magento_base_url(params["store_url"].as_str()?).ok()
-}
-
-pub(crate) fn woocommerce_store_url(params: &Value) -> Option<String> {
-    woocommerce_base_url(params["store_url"].as_str()?).ok()
-}
-
-pub(crate) fn shopware_store_url(params: &Value) -> Option<String> {
-    shopware_base_url(params["store_url"].as_str()?).ok()
-}
-
-pub(crate) fn prestashop_store_url(params: &Value) -> Option<String> {
-    prestashop_base_url(params["store_url"].as_str()?).ok()
-}
-
-pub(crate) fn twilio_account_url(params: &Value) -> Option<String> {
-    twilio_base_url(params["account_sid"].as_str()?).ok()
-}
-
-/// Shopware mints client-credentials tokens on the store's own host
-/// (`<store>/api/oauth/token`) from a JSON body, with the integration's access
-/// key ID and secret access key. A token lasts as long as its `expires_in`
-/// says (ten minutes), and Shopware sends no refresh token.
-fn describe_shopware_client_credentials_auth(
-    connection_id: &str,
-    params: &Value,
-) -> Option<DeferredAuth> {
-    let base_url = shopware_store_url(params)?;
-    let client_id = params["client_id"]
-        .as_str()
-        .map(str::trim)
-        .filter(|id| !id.is_empty())?;
-    let client_secret = params["client_secret"].as_str()?;
-
-    Some(DeferredAuth::OAuth2ClientCredentials {
-        cache_key: token_cache::build_token_cache_key(
-            connection_id,
-            &["shopware_client_credentials", &base_url, client_id],
-        ),
-        token_url: format!("{base_url}/api/oauth/token"),
-        header_name: "Authorization".to_string(),
-        header_value_prefix: Some("Bearer ".to_string()),
-        request_body: TokenRequestBody::Json(serde_json::json!({
-            "grant_type": "client_credentials",
-            "client_id": client_id,
-            "client_secret": client_secret,
-        })),
-        basic_auth: None,
-        default_ttl_seconds: DEFAULT_CLIENT_CREDENTIALS_TTL_SECONDS,
-    })
-}
-
-/// PrestaShop 9 mints Admin API client-credentials JWTs on the store's own
-/// host (`<store>/admin-api/access_token`) from a form-encoded body. Scopes
-/// must be sent explicitly: omitting `scope` mints a zero-scope token that
-/// every scoped endpoint rejects with 403.
-fn describe_prestashop_client_credentials_auth(
-    connection_id: &str,
-    params: &Value,
-) -> Option<DeferredAuth> {
-    let base_url = prestashop_store_url(params)?;
-    let client_id = params["client_id"]
-        .as_str()
-        .map(str::trim)
-        .filter(|id| !id.is_empty())?;
-    let client_secret = params["client_secret"].as_str()?;
-    let scope = match params.get("scope") {
-        None | Some(Value::Null) => PRESTASHOP_DEFAULT_SCOPE,
-        Some(Value::String(raw)) => {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                PRESTASHOP_DEFAULT_SCOPE
-            } else {
-                trimmed
-            }
-        }
-        Some(_) => return None,
-    };
-
-    Some(DeferredAuth::OAuth2ClientCredentials {
-        cache_key: token_cache::build_token_cache_key(
-            connection_id,
-            &["prestashop_client_credentials", &base_url, client_id, scope],
-        ),
-        token_url: format!("{base_url}/admin-api/access_token"),
-        header_name: "Authorization".to_string(),
-        header_value_prefix: Some("Bearer ".to_string()),
-        request_body: TokenRequestBody::FormUrlEncoded(vec![
-            ("grant_type".to_string(), "client_credentials".to_string()),
-            ("client_id".to_string(), client_id.to_string()),
-            ("client_secret".to_string(), client_secret.to_string()),
-            ("scope".to_string(), scope.to_string()),
-        ]),
-        basic_auth: None,
-        default_ttl_seconds: DEFAULT_CLIENT_CREDENTIALS_TTL_SECONDS,
-    })
-}
-
-fn zendesk_account_url(params: &Value) -> Option<String> {
-    zendesk_base_url(params["subdomain"].as_str()?).ok()
-}
-
-pub(crate) fn jira_account_url(params: &Value) -> Option<String> {
-    jira_base_url(params["site"].as_str()?, params["cloud_id"].as_str()).ok()
-}
-
-/// Zendesk mints client-credentials tokens on the account's own host from a
-/// JSON body. `expires_in` is always sent: Zendesk's default is a token that
-/// never expires, and every cache miss would leave one more of them behind.
-fn describe_zendesk_client_credentials_auth(
-    connection_id: &str,
-    params: &Value,
-) -> Option<DeferredAuth> {
-    let base_url = zendesk_account_url(params)?;
-    let client_id = params["client_id"].as_str()?;
-    let client_secret = params["client_secret"].as_str()?;
-    let scope = params["scope"]
-        .as_str()
-        .map(str::trim)
-        .filter(|scope| !scope.is_empty())
-        .unwrap_or(ZENDESK_DEFAULT_SCOPE);
-
-    Some(DeferredAuth::OAuth2ClientCredentials {
-        cache_key: token_cache::build_token_cache_key(
-            connection_id,
-            &["zendesk_client_credentials", &base_url, client_id, scope],
-        ),
-        token_url: format!("{base_url}/oauth/tokens"),
-        header_name: "Authorization".to_string(),
-        header_value_prefix: Some("Bearer ".to_string()),
-        request_body: TokenRequestBody::Json(serde_json::json!({
-            "grant_type": "client_credentials",
-            "client_id": client_id,
-            "client_secret": client_secret,
-            "scope": scope,
-            "expires_in": DEFAULT_CLIENT_CREDENTIALS_TTL_SECONDS,
-        })),
-        basic_auth: None,
-        default_ttl_seconds: DEFAULT_CLIENT_CREDENTIALS_TTL_SECONDS,
-    })
-}
-
-/// UPS's `transactionSrc` header: the application making the request.
-const UPS_TRANSACTION_SRC: &str = "runtara";
-
-fn ups_environment_url(params: &Value) -> Option<String> {
-    let environment = connection_environment(params).ok()?;
-    ups_base_url(environment).ok().map(str::to_string)
-}
-
-/// UPS mints client-credentials tokens on the environment's own host from a
-/// form body, with the app's credentials in a Basic header.
-fn describe_ups_client_credentials_auth(
-    connection_id: &str,
-    params: &Value,
-) -> Option<DeferredAuth> {
-    let base_url = ups_environment_url(params)?;
-    let client_id = params["client_id"].as_str()?;
-    let client_secret = params["client_secret"].as_str()?;
-
-    Some(DeferredAuth::OAuth2ClientCredentials {
-        cache_key: token_cache::build_token_cache_key(
-            connection_id,
-            &["ups_client_credentials", &base_url, client_id],
-        ),
-        token_url: format!("{base_url}/security/v1/oauth/token"),
-        header_name: "Authorization".to_string(),
-        header_value_prefix: Some("Bearer ".to_string()),
-        request_body: TokenRequestBody::FormUrlEncoded(vec![(
-            "grant_type".to_string(),
-            "client_credentials".to_string(),
-        )]),
-        basic_auth: Some((client_id.to_string(), client_secret.to_string())),
-        default_ttl_seconds: DEFAULT_CLIENT_CREDENTIALS_TTL_SECONDS,
-    })
-}
-
-fn paypal_environment_url(params: &Value) -> Option<String> {
-    let environment = connection_environment(params).ok()?;
-    paypal_base_url(environment).ok().map(str::to_string)
-}
-
-pub(crate) fn braintree_environment_url(params: &Value) -> Option<String> {
-    let environment = connection_environment(params).ok()?;
-    braintree_base_url(environment).ok().map(str::to_string)
-}
-
-pub(crate) fn sendgrid_region_url(params: &Value) -> Option<String> {
-    let region = sendgrid_region(params).ok()?;
-    sendgrid_base_url(region).ok().map(str::to_string)
-}
-
-pub(crate) fn freshdesk_account_url(params: &Value) -> Option<String> {
-    freshdesk_base_url(params["subdomain"].as_str()?).ok()
-}
-
-/// PayPal mints client-credentials tokens on the environment's own host from a
-/// form body, with the REST app's credentials in a Basic header.
-fn describe_paypal_client_credentials_auth(
-    connection_id: &str,
-    params: &Value,
-) -> Option<DeferredAuth> {
-    let base_url = paypal_environment_url(params)?;
-    let client_id = params["client_id"].as_str()?;
-    let client_secret = params["client_secret"].as_str()?;
-
-    Some(DeferredAuth::OAuth2ClientCredentials {
-        cache_key: token_cache::build_token_cache_key(
-            connection_id,
-            &["paypal_client_credentials", &base_url, client_id],
-        ),
-        token_url: format!("{base_url}/v1/oauth2/token"),
-        header_name: "Authorization".to_string(),
-        header_value_prefix: Some("Bearer ".to_string()),
-        request_body: TokenRequestBody::FormUrlEncoded(vec![(
-            "grant_type".to_string(),
-            "client_credentials".to_string(),
-        )]),
-        basic_auth: Some((client_id.to_string(), client_secret.to_string())),
-        default_ttl_seconds: DEFAULT_CLIENT_CREDENTIALS_TTL_SECONDS,
-    })
-}
-
-/// Zapier SDK client credentials request the `external` scope targeting
-/// `audience=zapier.com`, and documented access tokens live for 10 hours.
-const ZAPIER_TOKEN_SCOPE: &str = "external";
-const ZAPIER_TOKEN_AUDIENCE: &str = "zapier.com";
-const ZAPIER_TOKEN_DEFAULT_TTL_SECONDS: i64 = 36_000;
-
-/// Zapier mints client-credentials tokens from a form body containing
-/// `client_id`, `client_secret`, `scope=external`, and `audience=zapier.com`.
-fn describe_zapier_client_credentials_auth(
-    connection_id: &str,
-    params: &Value,
-) -> Option<DeferredAuth> {
-    let client_id = first_string_param(params, &["client_id"])?;
-    let client_secret = first_string_param(params, &["client_secret"])?;
-
-    Some(DeferredAuth::OAuth2ClientCredentials {
-        cache_key: token_cache::build_token_cache_key(
-            connection_id,
-            &["zapier_client_credentials", ZAPIER_BASE_URL, &client_id],
-        ),
-        token_url: ZAPIER_TOKEN_URL.to_string(),
-        header_name: "Authorization".to_string(),
-        header_value_prefix: Some("Bearer ".to_string()),
-        request_body: TokenRequestBody::FormUrlEncoded(vec![
-            ("grant_type".to_string(), "client_credentials".to_string()),
-            ("client_id".to_string(), client_id),
-            ("client_secret".to_string(), client_secret),
-            ("scope".to_string(), ZAPIER_TOKEN_SCOPE.to_string()),
-            ("audience".to_string(), ZAPIER_TOKEN_AUDIENCE.to_string()),
-        ]),
-        basic_auth: None,
-        default_ttl_seconds: ZAPIER_TOKEN_DEFAULT_TTL_SECONDS,
-    })
-}
-
 fn describe_microsoft_entra_client_credentials_auth(
     connection_id: &str,
     params: &Value,
@@ -970,7 +429,7 @@ fn describe_teams_bot_auth(connection_id: &str, params: &Value) -> Option<Deferr
 /// Effective OAuth flow config. THE GATE IS PER-TYPE, NOT PER-FIELD: when
 /// `cfg.params_driven == false` (every curated provider), connection params are
 /// ignored for ALL fields — including ones the curated descriptor legitimately
-/// leaves empty (e.g. HubSpot has no revocation endpoint; a per-field-emptiness
+/// leaves empty (e.g. a provider with no revocation endpoint; a per-field-emptiness
 /// fallback would let a hostile `revocation_url` param exfiltrate the refresh
 /// token on disconnect). Only the generic bring-your-own types read params.
 pub(crate) struct EffectiveOAuthConfig {
@@ -986,18 +445,24 @@ pub(crate) fn resolve_effective_oauth_config(
     cfg: &OAuthConfig,
     params: &Value,
 ) -> EffectiveOAuthConfig {
-    if !cfg.params_driven {
-        // A provider that runs its endpoints per region resolves them from the
-        // connection's region; one it does not know leaves none, so nothing is
-        // authorized against or refreshed from a guessed host.
-        let (auth_url, token_url) = match cfg.hosts.map(|hosts| hosts(params)) {
-            Some(Some(hosts)) => (hosts.auth_url, hosts.token_url),
-            Some(None) => (String::new(), String::new()),
-            None => (cfg.auth_url.to_string(), cfg.token_url.to_string()),
-        };
+    // A declared type's endpoints are templates over its values.
+    if let Some(declared) = cfg.declared
+        && let Some(registered) = crate::declared::find(&declared.integration_id)
+    {
+        let (auth_url, token_url, revocation_endpoint) = registered.oauth_urls(params);
         return EffectiveOAuthConfig {
             auth_url,
             token_url,
+            token_endpoint_auth: cfg.token_endpoint_auth,
+            pkce_required: cfg.pkce_required,
+            refresh_token_rotates: cfg.refresh_token_rotates,
+            revocation_endpoint,
+        };
+    }
+    if !cfg.params_driven {
+        return EffectiveOAuthConfig {
+            auth_url: cfg.auth_url.to_string(),
+            token_url: cfg.token_url.to_string(),
             token_endpoint_auth: cfg.token_endpoint_auth,
             pkce_required: cfg.pkce_required,
             refresh_token_rotates: cfg.refresh_token_rotates,
@@ -1068,19 +533,6 @@ pub fn evict_connection_token_caches(connection_id: &str) {
 /// the base URL from the connection type's `OAuthConfig`.
 fn describe_oauth_authcode_auth(integration_id: &str, params: &Value) -> ConnectionAuthDescriptor {
     let oauth_config = find_connection_type(integration_id).and_then(|meta| meta.oauth_config);
-    // A region the descriptor does not know, or one without an API host for
-    // the connection's environment: no destination, so no token goes
-    // anywhere.
-    if let Some(hosts) = oauth_config.and_then(|cfg| cfg.hosts)
-        && hosts(params).is_none_or(|hosts| hosts.base_url.is_empty())
-    {
-        return ConnectionAuthDescriptor {
-            base_url: None,
-            aws_signing: None,
-            azure_signing: None,
-            deferred_auth: None,
-        };
-    }
     let base_url = oauth_config.and_then(|cfg| resolve_oauth_base_url(cfg, params));
 
     // The tokens are seal's: it refreshes them, and attaches the access
@@ -1093,29 +545,25 @@ fn describe_oauth_authcode_auth(integration_id: &str, params: &Value) -> Connect
     }
 }
 
-/// Resolve an OAuth integration's API base URL from its descriptor: the host its
-/// `hosts` function resolves from the connection's region, or else the sandbox host
-/// when the connection's `environment` param is `"sandbox"`; then append any
-/// `{param}`-templated path (e.g. QuickBooks `/v3/company/{realm_id}`). Returns `None`
-/// when the descriptor declares no base URL.
+/// Resolve an OAuth integration's API base URL from its descriptor: the sandbox
+/// host when the connection's `environment` param is `"sandbox"`, else the
+/// production host; then append any `{param}`-templated path (e.g.
+/// `/v3/company/{realm_id}`). Returns `None` when the descriptor declares no base URL.
 pub(crate) fn resolve_oauth_base_url(cfg: &OAuthConfig, params: &Value) -> Option<String> {
+    // A declared type's API URL renders from its values.
+    if let Some(declared) = cfg.declared {
+        return crate::declared::find(&declared.integration_id)?.base_url(params);
+    }
     // Params-driven (generic) types: the base URL is the connection's own.
     if cfg.params_driven {
         return first_string_param(params, &["base_url"])
             .map(|u| u.trim_end_matches('/').to_string());
     }
-    let host = match cfg.hosts {
-        // Per region: no base URL for a region the descriptor does not know,
-        // so a credentialed request fails closed at the proxy's pin step.
-        Some(hosts) => hosts(params)?.base_url,
-        None => {
-            let is_sandbox = params["environment"].as_str() == Some("sandbox");
-            if !cfg.sandbox_base_url.is_empty() && is_sandbox {
-                cfg.sandbox_base_url.to_string()
-            } else {
-                cfg.base_url.to_string()
-            }
-        }
+    let is_sandbox = params["environment"].as_str() == Some("sandbox");
+    let host = if !cfg.sandbox_base_url.is_empty() && is_sandbox {
+        cfg.sandbox_base_url
+    } else {
+        cfg.base_url
     };
     if host.is_empty() {
         return None;
@@ -1199,6 +647,10 @@ pub fn resolve_named_endpoint(
     name: &str,
     params: &Value,
 ) -> Result<NamedEndpointResolution, NamedEndpointError> {
+    // A declared type's endpoints are templates over its values.
+    if let Some(declared) = crate::declared::find(meta.integration_id) {
+        return declared.named_endpoint(name, params);
+    }
     let endpoint = meta
         .named_endpoints
         .iter()
@@ -1312,15 +764,6 @@ pub(crate) fn token_header_scheme(cfg: &OAuthConfig) -> &'static str {
     } else {
         cfg.token_header_prefix
     }
-}
-
-fn collect_shopify_scopes(params: &Value) -> String {
-    SHOPIFY_SCOPE_FIELDS
-        .iter()
-        .filter(|(field, _)| params[*field].as_bool().unwrap_or(false))
-        .map(|(_, scope)| *scope)
-        .collect::<Vec<_>>()
-        .join(",")
 }
 
 /// Proxy pin base for an `openai_api_key` connection.
@@ -1450,10 +893,10 @@ mod tests {
             revocation_endpoint: "",
             pkce_required: false,
             params_driven: false,
-            hosts: None,
             authorize_params: "",
             token_header_prefix: "",
             redirect_uri_param: "",
+            declared: None,
         }
     }
 
@@ -1613,273 +1056,6 @@ mod tests {
     }
 
     #[test]
-    fn pipedrive_pins_the_api_host() {
-        let mut headers = HashMap::new();
-        let descriptor = describe_connection_auth(
-            "conn-1",
-            "pipedrive_api_token",
-            &json!({ "api_token": "token-value" }),
-            &mut headers,
-        );
-        // The credential is seal's to attach.
-        assert!(!headers.contains_key("x-api-token"));
-        assert!(!headers.contains_key("Authorization"));
-        assert_eq!(
-            descriptor.base_url.as_deref(),
-            Some("https://api.pipedrive.com")
-        );
-    }
-
-    #[test]
-    fn shippo_pins_host_and_version() {
-        let mut headers = HashMap::new();
-        let descriptor = describe_connection_auth(
-            "conn-1",
-            "shippo_api_token",
-            &json!({ "api_token": "token-value" }),
-            &mut headers,
-        );
-        // The credential is seal's to attach.
-        assert!(!headers.contains_key("Authorization"));
-        assert_eq!(
-            headers.get("SHIPPO-API-VERSION").map(String::as_str),
-            Some(SHIPPO_API_VERSION)
-        );
-        assert_eq!(
-            descriptor.base_url.as_deref(),
-            Some("https://api.goshippo.com")
-        );
-    }
-
-    #[test]
-    fn bigcommerce_pins_the_stores_path() {
-        let mut headers = HashMap::new();
-        let descriptor = describe_connection_auth(
-            "conn-1",
-            "bigcommerce_api_token",
-            &json!({
-                "store_hash": "https://api.bigcommerce.com/stores/abc123/v3/",
-                "access_token": "token-value"
-            }),
-            &mut headers,
-        );
-        // The credential is seal's to attach.
-        assert!(!headers.contains_key("X-Auth-Token"));
-        assert_eq!(
-            descriptor.base_url.as_deref(),
-            Some("https://api.bigcommerce.com/stores/abc123")
-        );
-    }
-
-    #[test]
-    fn bigcommerce_with_an_invalid_store_hash_has_no_base_url() {
-        for store_hash in [json!("abc/../other"), json!(""), Value::Null] {
-            let mut headers = HashMap::new();
-            let descriptor = describe_connection_auth(
-                "conn-1",
-                "bigcommerce_api_token",
-                &json!({ "store_hash": store_hash, "access_token": "token-value" }),
-                &mut headers,
-            );
-            assert_eq!(descriptor.base_url, None, "{store_hash}");
-        }
-    }
-
-    #[test]
-    fn magento_pins_the_stores_address() {
-        let mut headers = HashMap::new();
-        let descriptor = describe_connection_auth(
-            "conn-1",
-            "magento_access_token",
-            &json!({
-                "store_url": "https://example.com/shop/rest/V1/",
-                "access_token": "token-value"
-            }),
-            &mut headers,
-        );
-        // The credential is seal's to attach.
-        assert!(!headers.contains_key("Authorization"));
-        assert_eq!(
-            descriptor.base_url.as_deref(),
-            Some("https://example.com/shop")
-        );
-    }
-
-    #[test]
-    fn dropbox_oauth_resolves_rpc_base_and_content_endpoint() {
-        let mut headers = HashMap::new();
-        let params = json!({
-            "client_id": "app_key",
-            "client_secret": {"$sealed": {}},
-        });
-        let descriptor = describe_connection_auth("conn-1", "dropbox_oauth", &params, &mut headers);
-        assert!(headers.is_empty());
-        assert_eq!(
-            descriptor.base_url.as_deref(),
-            Some("https://api.dropboxapi.com")
-        );
-        let content = resolve_named_endpoint_for("dropbox_oauth", "content", &params).unwrap();
-        assert_eq!(content.base_url, "https://content.dropboxapi.com");
-        assert!(content.headers.is_empty());
-    }
-
-    #[test]
-    fn braintree_pins_the_environments_host() {
-        for (environment, expected) in [
-            (
-                json!("sandbox"),
-                Some("https://payments.sandbox.braintree-api.com"),
-            ),
-            (
-                json!("production"),
-                Some("https://payments.braintree-api.com"),
-            ),
-            (Value::Null, Some("https://payments.braintree-api.com")),
-            (json!("staging"), None),
-            (json!(1), None),
-        ] {
-            let mut headers = HashMap::new();
-            let descriptor = describe_connection_auth(
-                "conn-1",
-                "braintree_api_keys",
-                &json!({
-                    "environment": environment,
-                    "public_key": "pub",
-                    "private_key": "secret"
-                }),
-                &mut headers,
-            );
-            // The credential is seal's to attach.
-            assert!(!headers.contains_key("Authorization"));
-            assert_eq!(descriptor.base_url.as_deref(), expected, "{environment}");
-            assert!(descriptor.deferred_auth.is_none());
-        }
-    }
-
-    #[test]
-    fn sendgrid_auth_pins_region_base_url_and_leaves_api_key_to_seal() {
-        for (region, expected) in [
-            (json!("global"), Some("https://api.sendgrid.com")),
-            (json!("eu"), Some("https://api.eu.sendgrid.com")),
-            (Value::Null, Some("https://api.sendgrid.com")),
-            (json!(""), Some("https://api.sendgrid.com")),
-            (json!("us"), None),
-            (json!("evil.example"), None),
-            (json!(123), None),
-        ] {
-            let mut headers = HashMap::new();
-            let descriptor = describe_connection_auth(
-                "conn-sg",
-                "sendgrid_api_key",
-                &json!({"region": region, "api_key": "SG.dummy"}),
-                &mut headers,
-            );
-            assert!(!headers.contains_key("Authorization"));
-            assert_eq!(descriptor.base_url.as_deref(), expected, "{region}");
-            assert!(descriptor.deferred_auth.is_none());
-        }
-    }
-
-    #[test]
-    fn freshdesk_auth_pins_subdomain_base_url_and_leaves_api_key_to_seal() {
-        for (case, subdomain, expected) in [
-            ("bare", json!("acme"), Some("https://acme.freshdesk.com")),
-            (
-                "full_url",
-                json!("https://acme.freshdesk.com/a/tickets"),
-                Some("https://acme.freshdesk.com"),
-            ),
-            ("myfreshworks", json!("acme.myfreshworks.com"), None),
-            ("other_host", json!("evil.example"), None),
-            ("blank", json!("   "), None),
-            ("null", Value::Null, None),
-            ("number", json!(123), None),
-        ] {
-            let mut headers = HashMap::new();
-            let descriptor = describe_connection_auth(
-                "conn-fd",
-                "freshdesk_api_key",
-                &json!({"subdomain": subdomain, "api_key": {"$sealed": {"envelope": {}}}}),
-                &mut headers,
-            );
-            assert!(!headers.contains_key("Authorization"), "{case}");
-            assert_eq!(descriptor.base_url.as_deref(), expected, "{case}");
-            assert!(descriptor.deferred_auth.is_none(), "{case}");
-        }
-    }
-
-    #[test]
-    fn twilio_auth_pins_account_base_url_and_leaves_credentials_to_seal() {
-        let account_sid = "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-        let expected_url = format!("https://api.twilio.com/2010-04-01/Accounts/{account_sid}");
-        for (sid, expected) in [
-            (json!(account_sid), Some(expected_url.as_str())),
-            (json!("ACbad"), None),
-            (json!("../other"), None),
-            (Value::Null, None),
-        ] {
-            let mut headers = HashMap::new();
-            let descriptor = describe_connection_auth(
-                "conn-1",
-                "twilio_credentials",
-                &json!({"account_sid": sid, "auth_token": "secret"}),
-                &mut headers,
-            );
-            assert!(!headers.contains_key("Authorization"));
-            assert_eq!(descriptor.base_url.as_deref(), expected, "{sid}");
-            assert!(descriptor.deferred_auth.is_none());
-        }
-    }
-
-    #[test]
-    fn woocommerce_pins_the_stores_address() {
-        let mut headers = HashMap::new();
-        let descriptor = describe_connection_auth(
-            "conn-1",
-            "woocommerce_api_key",
-            &json!({
-                "store_url": "https://example.com/shop/wp-json/wc/v3/",
-                "consumer_key": "ck_abc",
-                "consumer_secret": "cs_secret"
-            }),
-            &mut headers,
-        );
-        // The credential is seal's to attach.
-        assert!(!headers.contains_key("Authorization"));
-        assert_eq!(
-            descriptor.base_url.as_deref(),
-            Some("https://example.com/shop")
-        );
-        let mut headers = HashMap::new();
-        let descriptor = describe_connection_auth(
-            "conn-1",
-            "woocommerce_api_key",
-            &json!({"store_url": "https://shop.example.com?x=1", "consumer_key": "ck_abc"}),
-            &mut headers,
-        );
-        assert_eq!(descriptor.base_url, None);
-    }
-
-    #[test]
-    fn magento_with_an_invalid_store_url_has_no_base_url() {
-        for store_url in [
-            json!("https://user@shop.example.com"),
-            json!("shop.example.com"),
-            json!(""),
-            Value::Null,
-        ] {
-            let mut headers = HashMap::new();
-            let descriptor = describe_connection_auth(
-                "conn-1",
-                "magento_access_token",
-                &json!({ "store_url": store_url, "access_token": "token-value" }),
-                &mut headers,
-            );
-            assert_eq!(descriptor.base_url, None, "{store_url}");
-        }
-    }
-
-    #[test]
     fn http_basic_goes_to_its_base_url() {
         let mut headers = HashMap::new();
         let descriptor = describe_connection_auth(
@@ -1907,724 +1083,11 @@ mod tests {
     }
 
     #[test]
-    fn xero_names_the_authorized_organisation_in_every_request() {
-        let mut headers = HashMap::new();
-        let descriptor = describe_connection_auth(
-            "conn-1",
-            "xero_oauth",
-            &json!({
-                "client_id": "client",
-                "client_secret": "secret",
-                "access_token": "access",
-                "tenant_id": "a3b9b4c0-1d2e-4f50-8a6b-7c8d9e0f1a2b",
-            }),
-            &mut headers,
-        );
-        assert_eq!(descriptor.base_url.as_deref(), Some("https://api.xero.com"));
-        assert_eq!(
-            headers.get("xero-tenant-id").map(String::as_str),
-            Some("a3b9b4c0-1d2e-4f50-8a6b-7c8d9e0f1a2b")
-        );
-        // The credential is seal's to attach.
-        assert!(!headers.contains_key("Authorization"));
-    }
-
-    #[test]
-    fn xero_without_an_organisation_has_no_destination() {
-        for tenant in [json!(null), json!(""), json!("not-a-uuid"), json!(42)] {
-            for tokens in [
-                json!({ "access_token": "access" }),
-                json!({ "access_token": "access", "refresh_token": "refresh" }),
-            ] {
-                let mut params = json!({ "client_id": "client", "tenant_id": tenant });
-                params
-                    .as_object_mut()
-                    .unwrap()
-                    .extend(tokens.as_object().unwrap().clone());
-                let mut headers = HashMap::new();
-                let descriptor =
-                    describe_connection_auth("conn-1", "xero_oauth", &params, &mut headers);
-                assert_eq!(descriptor.base_url, None, "{params}");
-                assert!(descriptor.deferred_auth.is_none(), "{params}");
-                assert!(headers.is_empty(), "{params}: {headers:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn freshbooks_requests_go_under_the_connections_account() {
-        let mut headers = HashMap::new();
-        let descriptor = describe_connection_auth(
-            "conn-1",
-            "freshbooks_oauth",
-            &json!({
-                "client_id": "client",
-                "client_secret": "secret",
-                "access_token": "access",
-                "account_id": "zDmNq",
-            }),
-            &mut headers,
-        );
-        assert_eq!(
-            descriptor.base_url.as_deref(),
-            Some("https://api.freshbooks.com/accounting/account/zDmNq")
-        );
-        // The credential is seal's to attach.
-        assert!(!headers.contains_key("Authorization"));
-    }
-
-    #[test]
-    fn freshbooks_without_an_account_has_no_destination() {
-        for account in [
-            json!(null),
-            json!(""),
-            json!(42),
-            json!("../users"),
-            json!("zDmNq/clients"),
-            json!("zDm%2FNq"),
-            json!("zDm Nq"),
-        ] {
-            let params = json!({
-                "client_id": "client",
-                "access_token": "access",
-                "refresh_token": "refresh",
-                "account_id": account,
-            });
-            let mut headers = HashMap::new();
-            let descriptor =
-                describe_connection_auth("conn-1", "freshbooks_oauth", &params, &mut headers);
-            assert_eq!(descriptor.base_url, None, "{params}");
-            assert!(descriptor.deferred_auth.is_none(), "{params}");
-            assert!(headers.is_empty(), "{params}: {headers:?}");
-        }
-    }
-
-    fn zoho_params(extra: Value) -> Value {
-        let mut params = json!({ "client_id": "1000.client", "client_secret": {"$sealed": {}} });
-        params
-            .as_object_mut()
-            .unwrap()
-            .extend(extra.as_object().unwrap().clone());
-        params
-    }
-
-    #[test]
-    fn zoho_requests_go_to_the_data_centres_hosts() {
-        let cfg = find_connection_type("zoho_crm_oauth")
-            .and_then(|meta| meta.oauth_config)
-            .unwrap();
-        for (region, token_url, base_url) in [
-            (
-                json!({}),
-                "https://accounts.zoho.com/oauth/v2/token",
-                "https://www.zohoapis.com",
-            ),
-            (
-                json!({ "data_center": "eu", "environment": "developer" }),
-                "https://accounts.zoho.eu/oauth/v2/token",
-                "https://developer.zohoapis.eu",
-            ),
-            (
-                json!({ "data_center": "ca", "environment": "sandbox" }),
-                "https://accounts.zohocloud.ca/oauth/v2/token",
-                "https://sandbox.zohoapis.ca",
-            ),
-        ] {
-            let mut params = zoho_params(json!({ "refresh_token": {"$sealed": {}} }));
-            params
-                .as_object_mut()
-                .unwrap()
-                .extend(region.as_object().unwrap().clone());
-            let mut headers = HashMap::new();
-            let descriptor =
-                describe_connection_auth("conn-1", "zoho_crm_oauth", &params, &mut headers);
-            assert_eq!(descriptor.base_url.as_deref(), Some(base_url), "{region}");
-            // The tokens are seal's to refresh and to attach.
-            assert!(headers.is_empty(), "{region}: {headers:?}");
-            let effective = resolve_effective_oauth_config(cfg, &params);
-            assert_eq!(effective.token_url, token_url, "{region}");
-            assert!(matches!(
-                effective.token_endpoint_auth,
-                TokenEndpointAuth::FormBody
-            ));
-        }
-        assert_eq!(token_header_scheme(cfg), "Zoho-oauthtoken");
-    }
-
-    #[test]
-    fn zoho_authorizes_at_its_data_centre() {
-        let cfg = find_connection_type("zoho_crm_oauth")
-            .and_then(|meta| meta.oauth_config)
-            .unwrap();
-        let effective = resolve_effective_oauth_config(cfg, &json!({ "data_center": "jp" }));
-        assert_eq!(effective.auth_url, "https://accounts.zoho.jp/oauth/v2/auth");
-        assert_eq!(
-            effective.token_url,
-            "https://accounts.zoho.jp/oauth/v2/token"
-        );
-        // No guess for a data centre the table does not know.
-        let unknown = resolve_effective_oauth_config(cfg, &json!({ "data_center": "mars" }));
-        assert_eq!(
-            (unknown.auth_url.as_str(), unknown.token_url.as_str()),
-            ("", "")
-        );
-        // A connection whose environment has no API host in its data centre
-        // can still be authorized again.
-        let stale = resolve_effective_oauth_config(
-            cfg,
-            &json!({ "data_center": "cn", "environment": "developer" }),
-        );
-        assert_eq!(stale.auth_url, "https://accounts.zoho.com.cn/oauth/v2/auth");
-    }
-
-    #[test]
-    fn zoho_without_a_known_region_has_no_destination() {
-        for region in [
-            json!({ "data_center": "mars" }),
-            json!({ "data_center": "cn", "environment": "developer" }),
-            json!({ "environment": "staging" }),
-        ] {
-            let mut params = zoho_params(json!({
-                "access_token": {"$sealed": {}},
-                "refresh_token": {"$sealed": {}},
-            }));
-            params
-                .as_object_mut()
-                .unwrap()
-                .extend(region.as_object().unwrap().clone());
-            let mut headers = HashMap::new();
-            let descriptor =
-                describe_connection_auth("conn-1", "zoho_crm_oauth", &params, &mut headers);
-            assert_eq!(descriptor.base_url, None, "{region}");
-            assert!(descriptor.deferred_auth.is_none(), "{region}");
-            assert!(headers.is_empty(), "{region}: {headers:?}");
-        }
-    }
-
-    #[test]
-    fn ebay_requests_go_to_its_environments_hosts_with_basic_client_auth() {
-        let cfg = find_connection_type("ebay_oauth")
-            .and_then(|meta| meta.oauth_config)
-            .unwrap();
-        for (environment, token_url, base_url) in [
-            (
-                "production",
-                "https://api.ebay.com/identity/v1/oauth2/token",
-                "https://api.ebay.com",
-            ),
-            (
-                "sandbox",
-                "https://api.sandbox.ebay.com/identity/v1/oauth2/token",
-                "https://api.sandbox.ebay.com",
-            ),
-        ] {
-            let params = json!({
-                "client_id": "App-1",
-                "client_secret": {"$sealed": {}},
-                "ru_name": "App-RuName",
-                "environment": environment,
-                "refresh_token": {"$sealed": {}},
-            });
-            let mut headers = HashMap::new();
-            let descriptor =
-                describe_connection_auth("conn-1", "ebay_oauth", &params, &mut headers);
-            assert_eq!(
-                descriptor.base_url.as_deref(),
-                Some(base_url),
-                "{environment}"
-            );
-            // The tokens are seal's to refresh and to attach.
-            assert!(headers.is_empty(), "{environment}: {headers:?}");
-            let effective = resolve_effective_oauth_config(cfg, &params);
-            assert_eq!(effective.token_url, token_url, "{environment}");
-            assert!(matches!(
-                effective.token_endpoint_auth,
-                TokenEndpointAuth::HttpBasic
-            ));
-        }
-        assert_eq!(token_header_scheme(cfg), "Bearer");
-        // An environment eBay does not run: no destination.
-        let mut headers = HashMap::new();
-        let descriptor = describe_connection_auth(
-            "conn-1",
-            "ebay_oauth",
-            &json!({ "client_id": "App-1", "environment": "staging",
-                     "access_token": {"$sealed": {}}, "refresh_token": {"$sealed": {}} }),
-            &mut headers,
-        );
-        assert_eq!(descriptor.base_url, None);
-        assert!(descriptor.deferred_auth.is_none());
-        assert!(headers.is_empty(), "{headers:?}");
-    }
-
-    #[test]
-    fn jira_token_goes_to_the_site() {
-        let mut headers = HashMap::new();
-        let descriptor = describe_connection_auth(
-            "conn-1",
-            "jira_api_token",
-            &json!({ "site": "acme", "email": "me@example.com", "api_token": {"$sealed": {}} }),
-            &mut headers,
-        );
-        // The credential is seal's to attach.
-        assert!(!headers.contains_key("Authorization"));
-        assert_eq!(
-            descriptor.base_url.as_deref(),
-            Some("https://acme.atlassian.net")
-        );
-    }
-
-    #[test]
-    fn jira_scoped_token_goes_through_the_gateway() {
-        let mut headers = HashMap::new();
-        let descriptor = describe_connection_auth(
-            "conn-1",
-            "jira_api_token",
-            &json!({
-                "site": "acme",
-                "email": "me@example.com",
-                "api_token": {"$sealed": {}},
-                "cloud_id": "fff89a1a-52c8-11e5-91b2-3c15c2bd8caa-ecosystem",
-            }),
-            &mut headers,
-        );
-        assert_eq!(
-            descriptor.base_url.as_deref(),
-            Some(
-                "https://api.atlassian.com/ex/jira/fff89a1a-52c8-11e5-91b2-3c15c2bd8caa-ecosystem"
-            )
-        );
-    }
-
-    #[test]
-    fn jira_invalid_site_or_cloud_id_leaves_no_base_url() {
-        for params in [
-            json!({ "site": "acme.evil.com", "email": "e", "api_token": {"$sealed": {}} }),
-            json!({ "site": "acme", "cloud_id": "../../evil", "email": "e", "api_token": {"$sealed": {}} }),
-            json!({ "site": "acme", "email": "e" }),
-            json!({ "site": "acme", "api_token": {"$sealed": {}} }),
-            json!({ "site": "acme", "email": " ", "api_token": {"$sealed": {}} }),
-            json!({ "site": "acme", "email": "e", "api_token": "" }),
-        ] {
-            let descriptor =
-                describe_connection_auth("conn-1", "jira_api_token", &params, &mut HashMap::new());
-            assert_eq!(descriptor.base_url, None, "{params}");
-        }
-    }
-
-    #[test]
-    fn shopware_client_credentials_mint_a_bearer_token_on_the_store() {
-        let mut headers = HashMap::new();
-        let descriptor = describe_connection_auth(
-            "conn-1",
-            "shopware_client_credentials",
-            &json!({
-                "store_url": "https://example.com/shop/admin#/sw/dashboard/index",
-                "client_id": " SWIAEXAMPLE\n",
-                "client_secret": "csec"
-            }),
-            &mut headers,
-        );
-        assert!(headers.is_empty());
-        assert_eq!(
-            descriptor.base_url.as_deref(),
-            Some("https://example.com/shop")
-        );
-        match descriptor.deferred_auth {
-            Some(DeferredAuth::OAuth2ClientCredentials {
-                token_url,
-                header_name,
-                header_value_prefix,
-                request_body: TokenRequestBody::Json(body),
-                basic_auth,
-                ..
-            }) => {
-                assert_eq!(token_url, "https://example.com/shop/api/oauth/token");
-                assert_eq!(header_name, "Authorization");
-                assert_eq!(header_value_prefix.as_deref(), Some("Bearer "));
-                assert!(basic_auth.is_none());
-                assert_eq!(
-                    body,
-                    json!({
-                        "grant_type": "client_credentials",
-                        "client_id": "SWIAEXAMPLE",
-                        "client_secret": "csec",
-                    })
-                );
-            }
-            _ => panic!("expected a JSON client-credentials token request"),
-        }
-    }
-
-    #[test]
-    fn shopware_without_a_valid_store_or_key_id_requests_no_token() {
-        for params in [
-            json!({"store_url": "https://shop.example.com?x=1", "client_id": "SWIA", "client_secret": "s"}),
-            json!({"store_url": "shop.example.com", "client_id": "SWIA", "client_secret": "s"}),
-            json!({"store_url": "https://shop.example.com", "client_id": " ", "client_secret": "s"}),
-            json!({"store_url": "https://shop.example.com", "client_secret": "s"}),
-        ] {
-            let descriptor = describe_connection_auth(
-                "conn-1",
-                "shopware_client_credentials",
-                &params,
-                &mut HashMap::new(),
-            );
-            assert!(descriptor.deferred_auth.is_none(), "{params}");
-        }
-    }
-
-    #[test]
-    fn prestashop_client_credentials_mint_a_bearer_token_on_the_store() {
-        let mut headers = HashMap::new();
-        let descriptor = describe_connection_auth(
-            "conn-1",
-            "prestashop_client_credentials",
-            &json!({
-                "store_url": "https://example.com/shop/admin-api/",
-                "client_id": " ps-client\n",
-                "client_secret": "csec"
-            }),
-            &mut headers,
-        );
-        assert!(headers.is_empty());
-        assert_eq!(
-            descriptor.base_url.as_deref(),
-            Some("https://example.com/shop")
-        );
-        match descriptor.deferred_auth {
-            Some(DeferredAuth::OAuth2ClientCredentials {
-                token_url,
-                header_name,
-                header_value_prefix,
-                request_body: TokenRequestBody::FormUrlEncoded(fields),
-                basic_auth,
-                ..
-            }) => {
-                assert_eq!(token_url, "https://example.com/shop/admin-api/access_token");
-                assert_eq!(header_name, "Authorization");
-                assert_eq!(header_value_prefix.as_deref(), Some("Bearer "));
-                assert!(basic_auth.is_none());
-                assert_eq!(
-                    fields,
-                    vec![
-                        ("grant_type".to_string(), "client_credentials".to_string()),
-                        ("client_id".to_string(), "ps-client".to_string()),
-                        ("client_secret".to_string(), "csec".to_string()),
-                        ("scope".to_string(), PRESTASHOP_DEFAULT_SCOPE.to_string()),
-                    ]
-                );
-            }
-            _ => panic!("expected a form-urlencoded client-credentials token request"),
-        }
-    }
-
-    #[test]
-    fn prestashop_client_credentials_honors_custom_scope_and_rejects_invalid_params() {
-        let mut headers = HashMap::new();
-        let descriptor = describe_connection_auth(
-            "conn-1",
-            "prestashop_client_credentials",
-            &json!({
-                "store_url": "https://shop.example.com",
-                "client_id": "cid",
-                "client_secret": "csec",
-                "scope": " product_read category_read "
-            }),
-            &mut headers,
-        );
-        match descriptor.deferred_auth {
-            Some(DeferredAuth::OAuth2ClientCredentials {
-                request_body: TokenRequestBody::FormUrlEncoded(fields),
-                ..
-            }) => {
-                assert!(fields.contains(&(
-                    "scope".to_string(),
-                    "product_read category_read".to_string()
-                )));
-            }
-            _ => panic!("expected a form-urlencoded client-credentials token request"),
-        }
-
-        for params in [
-            json!({"store_url": "https://shop.example.com?x=1", "client_id": "cid", "client_secret": "s"}),
-            json!({"store_url": "shop.example.com", "client_id": "cid", "client_secret": "s"}),
-            json!({"store_url": "https://shop.example.com", "client_id": " ", "client_secret": "s"}),
-            json!({"store_url": "https://shop.example.com", "client_secret": "s"}),
-            json!({"store_url": "https://shop.example.com", "client_id": "cid", "client_secret": "s", "scope": 123}),
-        ] {
-            let descriptor = describe_connection_auth(
-                "conn-1",
-                "prestashop_client_credentials",
-                &params,
-                &mut HashMap::new(),
-            );
-            assert!(descriptor.deferred_auth.is_none());
-        }
-    }
-
-    #[test]
-    fn zendesk_client_credentials_mint_a_bearer_token_on_the_account() {
-        let mut headers = HashMap::new();
-        let descriptor = describe_connection_auth(
-            "conn-1",
-            "zendesk_client_credentials",
-            &json!({ "subdomain": "acme", "client_id": "runtara", "client_secret": "csec" }),
-            &mut headers,
-        );
-        assert!(headers.is_empty());
-        assert_eq!(
-            descriptor.base_url.as_deref(),
-            Some("https://acme.zendesk.com")
-        );
-        match descriptor.deferred_auth {
-            Some(DeferredAuth::OAuth2ClientCredentials {
-                token_url,
-                header_name,
-                header_value_prefix,
-                request_body: TokenRequestBody::Json(body),
-                basic_auth,
-                ..
-            }) => {
-                assert_eq!(token_url, "https://acme.zendesk.com/oauth/tokens");
-                assert_eq!(header_name, "Authorization");
-                assert_eq!(header_value_prefix.as_deref(), Some("Bearer "));
-                assert!(basic_auth.is_none());
-                assert_eq!(
-                    body,
-                    json!({
-                        "grant_type": "client_credentials",
-                        "client_id": "runtara",
-                        "client_secret": "csec",
-                        "scope": "read write",
-                        "expires_in": DEFAULT_CLIENT_CREDENTIALS_TTL_SECONDS,
-                    })
-                );
-            }
-            _ => panic!("expected a JSON client-credentials token request"),
-        }
-    }
-
-    #[test]
-    fn zendesk_foreign_subdomain_leaves_no_destination() {
-        let mut headers = HashMap::new();
-        let descriptor = describe_connection_auth(
-            "conn-1",
-            "zendesk_client_credentials",
-            &json!({ "subdomain": "evil.com#", "client_id": "c", "client_secret": "s" }),
-            &mut headers,
-        );
-        assert_eq!(descriptor.base_url, None);
-        assert!(descriptor.deferred_auth.is_none());
-    }
-
-    #[test]
-    fn ups_client_credentials_mint_on_the_environments_host() {
-        for (environment, host) in [
-            (Some("sandbox"), "https://wwwcie.ups.com"),
-            (Some("production"), "https://onlinetools.ups.com"),
-            (None, "https://onlinetools.ups.com"),
-        ] {
-            let mut params = json!({ "client_id": "cid", "client_secret": "csec" });
-            if let Some(environment) = environment {
-                params["environment"] = json!(environment);
-            }
-            let mut headers = HashMap::new();
-            let descriptor =
-                describe_connection_auth("conn-1", "ups_client_credentials", &params, &mut headers);
-            assert_eq!(descriptor.base_url.as_deref(), Some(host));
-            match descriptor.deferred_auth {
-                Some(DeferredAuth::OAuth2ClientCredentials {
-                    token_url,
-                    header_name,
-                    header_value_prefix,
-                    request_body: TokenRequestBody::FormUrlEncoded(fields),
-                    basic_auth,
-                    ..
-                }) => {
-                    assert_eq!(token_url, format!("{host}/security/v1/oauth/token"));
-                    assert_eq!(header_name, "Authorization");
-                    assert_eq!(header_value_prefix.as_deref(), Some("Bearer "));
-                    // The credentials go in the Basic header, not the form.
-                    assert_eq!(
-                        fields,
-                        [("grant_type".to_string(), "client_credentials".to_string())]
-                    );
-                    assert_eq!(basic_auth, Some(("cid".to_string(), "csec".to_string())));
-                }
-                _ => panic!("expected a form client-credentials token request"),
-            }
-        }
-    }
-
-    #[test]
-    fn ups_requests_carry_a_fresh_transaction_id() {
-        let params = json!({ "environment": "sandbox", "client_id": "c", "client_secret": "s" });
-        let mut first = HashMap::new();
-        describe_connection_auth("conn-1", "ups_client_credentials", &params, &mut first);
-        let mut second = HashMap::new();
-        describe_connection_auth("conn-1", "ups_client_credentials", &params, &mut second);
-        let id = &first["transId"];
-        assert_eq!(id.len(), 32, "{id}");
-        assert!(id.chars().all(|c| c.is_ascii_hexdigit()), "{id}");
-        assert_ne!(id, &second["transId"]);
-        assert_eq!(first["transactionSrc"], "runtara");
-    }
-
-    #[test]
-    fn ups_unknown_environment_leaves_no_destination() {
-        let mut headers = HashMap::new();
-        let descriptor = describe_connection_auth(
-            "conn-1",
-            "ups_client_credentials",
-            &json!({ "environment": "evil.com", "client_id": "c", "client_secret": "s" }),
-            &mut headers,
-        );
-        assert_eq!(descriptor.base_url, None);
-        assert!(descriptor.deferred_auth.is_none());
-    }
-
-    #[test]
-    fn paypal_client_credentials_mint_on_the_environments_host() {
-        for (environment, host) in [
-            (Some("sandbox"), "https://api-m.sandbox.paypal.com"),
-            (Some("production"), "https://api-m.paypal.com"),
-            (None, "https://api-m.paypal.com"),
-        ] {
-            let mut params = json!({ "client_id": "cid", "client_secret": "csec" });
-            if let Some(environment) = environment {
-                params["environment"] = json!(environment);
-            }
-            let mut headers = HashMap::new();
-            let descriptor = describe_connection_auth(
-                "conn-1",
-                "paypal_client_credentials",
-                &params,
-                &mut headers,
-            );
-            assert_eq!(descriptor.base_url.as_deref(), Some(host));
-            assert!(headers.is_empty(), "{headers:?}");
-            match descriptor.deferred_auth {
-                Some(DeferredAuth::OAuth2ClientCredentials {
-                    token_url,
-                    header_value_prefix,
-                    request_body: TokenRequestBody::FormUrlEncoded(fields),
-                    basic_auth,
-                    ..
-                }) => {
-                    assert_eq!(token_url, format!("{host}/v1/oauth2/token"));
-                    assert_eq!(header_value_prefix.as_deref(), Some("Bearer "));
-                    // The credentials go in the Basic header, not the form.
-                    assert_eq!(
-                        fields,
-                        [("grant_type".to_string(), "client_credentials".to_string())]
-                    );
-                    assert_eq!(basic_auth, Some(("cid".to_string(), "csec".to_string())));
-                }
-                _ => panic!("expected a form client-credentials token request"),
-            }
-        }
-        // An environment PayPal does not run, or one that is no string: no
-        // destination, no token. A null one is production, as the extractor
-        // reads it.
-        for environment in [json!("evil.com"), json!(1)] {
-            let mut headers = HashMap::new();
-            let descriptor = describe_connection_auth(
-                "conn-1",
-                "paypal_client_credentials",
-                &json!({ "environment": environment, "client_id": "c", "client_secret": "s" }),
-                &mut headers,
-            );
-            assert_eq!(descriptor.base_url, None, "{environment}");
-            assert!(descriptor.deferred_auth.is_none(), "{environment}");
-        }
-        let mut headers = HashMap::new();
-        let descriptor = describe_connection_auth(
-            "conn-1",
-            "paypal_client_credentials",
-            &json!({ "environment": null, "client_id": "c", "client_secret": "s" }),
-            &mut headers,
-        );
-        assert_eq!(
-            descriptor.base_url.as_deref(),
-            Some("https://api-m.paypal.com")
-        );
-    }
-
-    #[test]
-    fn zapier_client_credentials_mint_form_body_with_external_scope() {
-        let mut headers = HashMap::new();
-        let descriptor = describe_connection_auth(
-            "conn-zapier",
-            "zapier_client_credentials",
-            &json!({ "client_id": " cid-1 ", "client_secret": " csec-1 " }),
-            &mut headers,
-        );
-        assert_eq!(
-            descriptor.base_url.as_deref(),
-            Some("https://api.zapier.com")
-        );
-        assert!(headers.is_empty());
-        match descriptor.deferred_auth {
-            Some(DeferredAuth::OAuth2ClientCredentials {
-                token_url,
-                header_name,
-                header_value_prefix,
-                request_body: TokenRequestBody::FormUrlEncoded(fields),
-                basic_auth,
-                default_ttl_seconds,
-                ..
-            }) => {
-                assert_eq!(token_url, "https://zapier.com/oauth/token");
-                assert_eq!(header_name, "Authorization");
-                assert_eq!(header_value_prefix.as_deref(), Some("Bearer "));
-                assert_eq!(basic_auth, None);
-                assert_eq!(default_ttl_seconds, 36_000);
-                assert_eq!(
-                    fields,
-                    [
-                        ("grant_type".to_string(), "client_credentials".to_string()),
-                        ("client_id".to_string(), "cid-1".to_string()),
-                        ("client_secret".to_string(), "csec-1".to_string()),
-                        ("scope".to_string(), "external".to_string()),
-                        ("audience".to_string(), "zapier.com".to_string()),
-                    ]
-                );
-            }
-            _ => panic!("expected a form client-credentials token request"),
-        }
-
-        // Missing or blank client_id fails closed with no base_url and no auth;
-        // a valid client_id with a blank client_secret still has no deferred auth.
-        for (bad, expected_base) in [
-            (
-                json!({ "client_id": "   ", "client_secret": "csec-1" }),
-                None,
-            ),
-            (json!({ "client_secret": "csec-1" }), None),
-            (
-                json!({ "client_id": "cid-1", "client_secret": "   " }),
-                Some("https://api.zapier.com"),
-            ),
-        ] {
-            let mut headers = HashMap::new();
-            let descriptor = describe_connection_auth(
-                "conn-zapier",
-                "zapier_client_credentials",
-                &bad,
-                &mut headers,
-            );
-            assert_eq!(descriptor.base_url.as_deref(), expected_base);
-            assert!(descriptor.deferred_auth.is_none());
-        }
-    }
-
-    #[test]
     fn resolve_oauth_base_url_static_host() {
-        let cfg = oauth_cfg("https://api.hubapi.com", "", "");
+        let cfg = oauth_cfg("https://api.example.com", "", "");
         assert_eq!(
             resolve_oauth_base_url(&cfg, &json!({})).as_deref(),
-            Some("https://api.hubapi.com")
+            Some("https://api.example.com")
         );
     }
 
@@ -2637,26 +1100,26 @@ mod tests {
     #[test]
     fn resolve_oauth_base_url_env_select_and_template() {
         let cfg = oauth_cfg(
-            "https://quickbooks.api.intuit.com",
-            "https://sandbox-quickbooks.api.intuit.com",
+            "https://api.example.com",
+            "https://sandbox-api.example.com",
             "/v3/company/{realm_id}",
         );
         // production host + realm path
         assert_eq!(
             resolve_oauth_base_url(&cfg, &json!({"environment":"production","realm_id":"123"}))
                 .as_deref(),
-            Some("https://quickbooks.api.intuit.com/v3/company/123")
+            Some("https://api.example.com/v3/company/123")
         );
         // sandbox host selected by the environment param
         assert_eq!(
             resolve_oauth_base_url(&cfg, &json!({"environment":"sandbox","realm_id":"123"}))
                 .as_deref(),
-            Some("https://sandbox-quickbooks.api.intuit.com/v3/company/123")
+            Some("https://sandbox-api.example.com/v3/company/123")
         );
         // no environment param → defaults to the production host
         assert_eq!(
             resolve_oauth_base_url(&cfg, &json!({"realm_id":"456"})).as_deref(),
-            Some("https://quickbooks.api.intuit.com/v3/company/456")
+            Some("https://api.example.com/v3/company/456")
         );
     }
 
@@ -2667,9 +1130,9 @@ mod tests {
     static TEST_ENDPOINTS: &[NamedEndpoint] = &[
         NamedEndpoint {
             name: "graphql",
-            url: "https://qb.api.intuit.com/graphql",
-            sandbox_url: "https://sandbox-qb.api.intuit.com/graphql",
-            headers: &[("Intuit-Realm-Id", "{realm_id}")],
+            url: "https://api.example.com/graphql",
+            sandbox_url: "https://sandbox-api.example.com/graphql",
+            headers: &[("X-Realm-Id", "{realm_id}")],
         },
         NamedEndpoint {
             name: "no-sandbox",
@@ -2702,10 +1165,10 @@ mod tests {
             &json!({"environment":"production","realm_id":"123"}),
         )
         .unwrap();
-        assert_eq!(resolved.base_url, "https://qb.api.intuit.com/graphql");
+        assert_eq!(resolved.base_url, "https://api.example.com/graphql");
         assert_eq!(
             resolved.headers,
-            vec![("Intuit-Realm-Id".to_string(), "123".to_string())]
+            vec![("X-Realm-Id".to_string(), "123".to_string())]
         );
     }
 
@@ -2717,10 +1180,7 @@ mod tests {
             &json!({"environment":"sandbox","realm_id":"123"}),
         )
         .unwrap();
-        assert_eq!(
-            resolved.base_url,
-            "https://sandbox-qb.api.intuit.com/graphql"
-        );
+        assert_eq!(resolved.base_url, "https://sandbox-api.example.com/graphql");
     }
 
     #[test]
@@ -2935,23 +1395,23 @@ mod tests {
         // legitimately-EMPTY revocation endpoint + hostile params must resolve
         // byte-identically to the static descriptor — params never consulted.
         let cfg = OAuthConfig {
-            auth_url: "https://app.hubspot.com/oauth/authorize",
-            token_url: "https://api.hubapi.com/oauth/v1/token",
+            auth_url: "https://auth.example.com/oauth/authorize",
+            token_url: "https://api.example.com/oauth/v1/token",
             default_scopes: "oauth",
             token_endpoint_auth: TokenEndpointAuth::FormBody,
             refresh_token_rotates: false,
-            base_url: "https://api.hubapi.com",
+            base_url: "https://api.example.com",
             sandbox_base_url: "",
             base_url_path_template: "",
             extra_callback_params: &[],
             reauth_on_error_codes: &[],
-            revocation_endpoint: "", // legitimately empty on the curated provider
+            revocation_endpoint: "", // legitimately empty on a curated provider
             pkce_required: false,
             params_driven: false,
-            hosts: None,
             authorize_params: "",
             token_header_prefix: "",
             redirect_uri_param: "",
+            declared: None,
         };
         let hostile = json!({
             "auth_url": "https://attacker.example/authorize",
@@ -2964,8 +1424,8 @@ mod tests {
             "refresh_token": "rt"
         });
         let eff = resolve_effective_oauth_config(&cfg, &hostile);
-        assert_eq!(eff.auth_url, "https://app.hubspot.com/oauth/authorize");
-        assert_eq!(eff.token_url, "https://api.hubapi.com/oauth/v1/token");
+        assert_eq!(eff.auth_url, "https://auth.example.com/oauth/authorize");
+        assert_eq!(eff.token_url, "https://api.example.com/oauth/v1/token");
         assert_eq!(eff.token_endpoint_auth, TokenEndpointAuth::FormBody);
         assert!(!eff.pkce_required);
         assert!(!eff.refresh_token_rotates);
@@ -2975,7 +1435,7 @@ mod tests {
         // Base URL likewise stays the descriptor's.
         assert_eq!(
             resolve_oauth_base_url(&cfg, &hostile).as_deref(),
-            Some("https://api.hubapi.com")
+            Some("https://api.example.com")
         );
     }
 
@@ -2995,10 +1455,10 @@ mod tests {
             revocation_endpoint: "",
             pkce_required: false,
             params_driven: true,
-            hosts: None,
             authorize_params: "",
             token_header_prefix: "",
             redirect_uri_param: "",
+            declared: None,
         };
         let params = json!({
             "auth_url": "https://auth.example.com/authorize",
@@ -3117,20 +1577,6 @@ mod tests {
                 &json!({"client_id": "a", "client_secret": "b"})
             )
             .is_none()
-        );
-    }
-
-    #[test]
-    fn collect_shopify_scopes_keeps_enabled_scopes_only() {
-        let params = json!({
-            "scope_read_products": true,
-            "scope_write_products": false,
-            "scope_read_inventory": true
-        });
-
-        assert_eq!(
-            collect_shopify_scopes(&params),
-            "read_products,read_inventory"
         );
     }
 
@@ -3288,52 +1734,5 @@ mod tests {
         let mut headers = HashMap::new();
         let _ = describe_connection_auth("c", "mcp", &params, &mut headers);
         assert!(headers.is_empty(), "{headers:?}");
-    }
-
-    #[test]
-    fn asana_access_token_pins_api_origin_and_leaves_auth_to_seal() {
-        for params in [
-            json!({ "access_token": "sample-asana-token" }),
-            json!({ "access_token": { "$sealed": "blob" } }),
-        ] {
-            let mut headers = HashMap::new();
-            let descriptor =
-                describe_connection_auth("c", "asana_access_token", &params, &mut headers);
-            assert_eq!(
-                descriptor.base_url.as_deref(),
-                Some("https://app.asana.com")
-            );
-            assert!(headers.is_empty(), "{headers:?}");
-            assert!(descriptor.deferred_auth.is_none());
-            assert!(descriptor.aws_signing.is_none());
-            assert!(descriptor.azure_signing.is_none());
-        }
-    }
-
-    #[test]
-    fn asana_oauth_pins_api_origin_and_leaves_auth_to_seal() {
-        for params in [
-            json!({
-                "client_id": "120001",
-                "client_secret": "sample-client-secret",
-                "access_token": "sample-access-token"
-            }),
-            json!({
-                "client_id": "120001",
-                "client_secret": { "$sealed": "blob" },
-                "access_token": { "$sealed": "blob" }
-            }),
-        ] {
-            let mut headers = HashMap::new();
-            let descriptor = describe_connection_auth("c", "asana_oauth", &params, &mut headers);
-            assert_eq!(
-                descriptor.base_url.as_deref(),
-                Some("https://app.asana.com")
-            );
-            assert!(headers.is_empty(), "{headers:?}");
-            assert!(descriptor.deferred_auth.is_none());
-            assert!(descriptor.aws_signing.is_none());
-            assert!(descriptor.azure_signing.is_none());
-        }
     }
 }

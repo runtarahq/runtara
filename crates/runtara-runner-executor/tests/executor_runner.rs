@@ -603,6 +603,7 @@ impl Deployment {
                 components: Default::default(),
                 memory_bytes: 256 * 1024 * 1024,
                 timeout: Duration::from_secs(30),
+                warm: false,
             })
             .await
             .expect("a runner over executors places guests")?;
@@ -1007,4 +1008,90 @@ async fn runs_go_to_pulling_and_listening_executors_alike() {
     for executor in &deployment.executors {
         assert!(executor.holds_a_workflow());
     }
+}
+
+// ---- A connection type's hook placed on an executor ----
+
+/// Answers a hook's requests as Xero would, and keeps what it was asked.
+struct XeroAnswers(std::sync::Mutex<Vec<String>>);
+
+#[async_trait::async_trait]
+impl runtara_component_host::api_launches::ConnectionHookHttp for XeroAnswers {
+    async fn send(
+        &self,
+        meta: runtara_workflow_api::OutboundMeta,
+        _body: Option<Vec<u8>>,
+    ) -> Result<
+        runtara_workflow_api::server::OutboundReply,
+        (runtara_workflow_api::OutboundFailure, Vec<u8>),
+    > {
+        let runtara_workflow_api::OutboundDestination::Connection(target) = meta.destination else {
+            panic!("a hook sends only its connection's requests");
+        };
+        self.0.lock().unwrap().push(target.url.clone());
+        Ok(runtara_workflow_api::server::OutboundReply {
+            status: 200,
+            headers: Vec::new(),
+            body: serde_json::to_vec(&serde_json::json!([{
+                "tenantId": "3f2a1c4e-8b7d-4e6f-9a0b-1c2d3e4f5a6b",
+                "tenantName": "Acme",
+                "tenantType": "ORGANISATION",
+                "authEventId": "event-1",
+            }]))
+            .unwrap(),
+        })
+    }
+}
+
+/// A connection type's hook (Xero's, from runtara-integrations: set
+/// `RUNTARA_TEST_CONNECTION_HOOK_WASM` to its `runtara_connection_xero_oauth.wasm`)
+/// runs as a guest of `runtara-run` on an executor: it reads its input, asks
+/// its connection's provider through the launch, and posts what it found.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_hook_placed_on_an_executor_finds_its_account() {
+    let Some(path) = std::env::var_os("RUNTARA_TEST_CONNECTION_HOOK_WASM") else {
+        eprintln!("skipped: RUNTARA_TEST_CONNECTION_HOOK_WASM names no hook");
+        return;
+    };
+    let deployment = deployment().await;
+    let component = deployment
+        .artifacts
+        .put(&std::fs::read(&path).expect("the hook"))
+        .await
+        .unwrap();
+    let answers = Arc::new(XeroAnswers(std::sync::Mutex::default()));
+    let input = serde_json::json!({
+        "hookApi": 1,
+        "phase": "authorized",
+        "integrationId": "xero_oauth",
+        "connectionId": "conn-1",
+        "params": {"client_id": "cid"},
+        "callback": {},
+        "claims": {"authentication_event_id": "event-1"},
+        "confirmedLater": true,
+    });
+    let outcome = deployment
+        .runner
+        .connection_hook_elsewhere(runtara_environment::runner::ConnectionHookElsewhere {
+            tenant_id: "tenant-x".into(),
+            component,
+            input: serde_json::to_vec(&input).unwrap(),
+            http: answers.clone(),
+            max_requests: 4,
+            memory_bytes: 128 * 1024 * 1024,
+            timeout: Duration::from_secs(30),
+        })
+        .await
+        .expect("a runner over executors places guests")
+        .expect("the hook posted its outcome");
+    let outcome: serde_json::Value = serde_json::from_slice(&outcome).unwrap();
+    assert_eq!(
+        outcome["fields"]["tenant_id"],
+        "3f2a1c4e-8b7d-4e6f-9a0b-1c2d3e4f5a6b"
+    );
+    assert_eq!(outcome["account"]["display"], "Xero organisation Acme");
+    assert_eq!(
+        *answers.0.lock().unwrap(),
+        ["https://api.xero.com/connections"]
+    );
 }

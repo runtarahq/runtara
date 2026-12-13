@@ -28,16 +28,32 @@ mod pg_support;
 mod valkey_support;
 use oauth_support::*;
 
-/// A HubSpot app every tenant but `beta` may use.
+const BOOKS: &str = runtara_connections::conformance::examples::BOOKS;
+/// Another authorization-code type, which no platform app serves.
+const OTHER: &str = "example_other_books";
+
+fn register_types() {
+    runtara_connections::conformance::examples::register();
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let mut other = runtara_connections::conformance::examples::books();
+        other.integration_id = OTHER.into();
+        other.display_name = "Other Books".into();
+        runtara_connections::conformance::add_declared(other).expect("the other type registers");
+    });
+}
+
+/// An `example_books` app every tenant but `beta` may use.
 struct PlatformApps(Arc<OAuthAppCredentials>);
 
 impl PlatformApps {
     /// The app, with its client secret sealed as the platform enters one.
     async fn new() -> Self {
+        register_types();
         let client_secret = SealedCredentials::for_tests()
             .seal_app_secret(
-                "hubspot",
-                "hubspot_private_app",
+                "books",
+                BOOKS,
                 "platform-client",
                 &json!({}),
                 "platform-secret",
@@ -45,9 +61,9 @@ impl PlatformApps {
             .await
             .unwrap();
         Self(Arc::new(OAuthAppCredentials {
-            app_id: "hubspot".into(),
-            integration_id: "hubspot_private_app".into(),
-            display_name: "HubSpot".into(),
+            app_id: "books".into(),
+            integration_id: BOOKS.into(),
+            display_name: "Example Books".into(),
             client_id: "platform-client".into(),
             client_secret,
             scopes: "oauth crm.objects.contacts.read crm.objects.deals.read".into(),
@@ -136,10 +152,10 @@ async fn send_as_it_is(
     (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
 }
 
-fn hubspot(params: Value) -> Value {
+fn books(params: Value) -> Value {
     json!({
-        "title": format!("HubSpot {}", uuid::Uuid::new_v4()),
-        "integrationId": "hubspot_private_app",
+        "title": format!("Books {}", uuid::Uuid::new_v4()),
+        "integrationId": BOOKS,
         "connectionParameters": params,
     })
 }
@@ -158,19 +174,20 @@ fn created_id(body: &Value) -> String {
 
 #[tokio::test]
 async fn a_connection_on_a_platform_app_has_no_credentials_of_its_own() {
+    register_types();
     let fixture = Fixture::start().await;
     let api = api(&fixture, "acme", oauth(true).await);
 
     let (status, body) = create(
         &api,
-        hubspot(json!({ "oauth_app": "hubspot", "scopes": "crm.objects.deals.read" })),
+        books(json!({ "oauth_app": "books", "scopes": "crm.objects.deals.read" })),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
     let id = created_id(&body);
     let (stored, status) = fixture.stored(&id).await;
     assert_eq!(status, "REQUIRES_RECONNECTION");
-    assert_eq!(stored["oauth_app"], "hubspot");
+    assert_eq!(stored["oauth_app"], "books");
     assert_eq!(stored["oauth_callback"], "tenantless");
     assert!(stored.get("client_id").is_none(), "{stored}");
     assert!(stored.get("client_secret").is_none(), "{stored}");
@@ -178,7 +195,7 @@ async fn a_connection_on_a_platform_app_has_no_credentials_of_its_own() {
     // The console names the app in place of the credentials.
     let (_, got) = send(&api, "GET", &format!("/connections/{id}"), None).await;
     assert_eq!(
-        got["connection"]["editProjection"]["values"]["oauth_app"], "hubspot",
+        got["connection"]["editProjection"]["values"]["oauth_app"], "books",
         "{got}"
     );
     assert!(!got.to_string().contains("platform-secret"));
@@ -194,8 +211,8 @@ async fn a_connection_on_a_platform_app_has_no_credentials_of_its_own() {
         .expect("start");
     let url = flow.authorization_url;
     assert!(
-        url.starts_with("https://app.hubspot.com/oauth/authorize?"),
-        "the flow goes to HubSpot's authorize endpoint"
+        url.starts_with("https://auth.example.com/oauth2/authorize?"),
+        "the flow goes to the type's authorize endpoint"
     );
     assert_eq!(
         query_param(&url, "client_id").as_deref(),
@@ -223,6 +240,7 @@ async fn a_connection_on_a_platform_app_has_no_credentials_of_its_own() {
 
 #[tokio::test]
 async fn the_listing_offers_the_apps_a_tenant_may_use() {
+    register_types();
     let fixture = Fixture::start().await;
     let types = |tenant: &'static str, oauth: OAuthOptions| {
         let api = api(&fixture, tenant, oauth);
@@ -240,41 +258,30 @@ async fn the_listing_offers_the_apps_a_tenant_may_use() {
     };
 
     let acme = types("acme", oauth(true).await).await;
-    let apps = managed(&acme, "hubspot_private_app").expect("HubSpot offers the app");
-    assert_eq!(apps[0]["id"], "hubspot");
+    let apps = managed(&acme, BOOKS).expect("the type offers the app");
+    assert_eq!(apps[0]["id"], "books");
     assert_eq!(apps[0]["requiredScopes"], "oauth");
     assert!(!acme.to_string().contains("platform-secret"));
     assert!(!acme.to_string().contains("platform-client"));
-    assert!(managed(&acme, "quickbooks_online").is_none());
-    assert!(
-        managed(
-            &types("beta", oauth(true).await).await,
-            "hubspot_private_app"
-        )
-        .is_none()
-    );
+    assert!(managed(&acme, OTHER).is_none());
+    assert!(managed(&types("beta", oauth(true).await).await, BOOKS).is_none());
     // Without the shared callback, platform apps cannot be used.
-    assert!(
-        managed(
-            &types("acme", oauth(false).await).await,
-            "hubspot_private_app"
-        )
-        .is_none()
-    );
+    assert!(managed(&types("acme", oauth(false).await).await, BOOKS).is_none());
 
     let (status, one) = send(
         &api(&fixture, "acme", oauth(true).await),
         "GET",
-        "/connections/types/hubspot_private_app",
+        &format!("/connections/types/{BOOKS}"),
         None,
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(one["connectionType"]["managedApps"][0]["id"], "hubspot");
+    assert_eq!(one["connectionType"]["managedApps"][0]["id"], "books");
 }
 
 #[tokio::test]
 async fn a_platform_app_is_refused_where_it_does_not_fit() {
+    register_types();
     let fixture = Fixture::start().await;
     let acme = api(&fixture, "acme", oauth(true).await);
     let refused = [
@@ -284,7 +291,7 @@ async fn a_platform_app_is_refused_where_it_does_not_fit() {
                 "title": "Generic",
                 "integrationId": "http_oauth2_authorization_code",
                 "connectionParameters": {
-                    "oauth_app": "hubspot",
+                    "oauth_app": "books",
                     "auth_url": "https://auth.example.com/authorize",
                     "token_url": "https://auth.example.com/token",
                     "base_url": "https://api.example.com"
@@ -294,24 +301,22 @@ async fn a_platform_app_is_refused_where_it_does_not_fit() {
         (
             "another type",
             json!({
-                "title": "QuickBooks",
-                "integrationId": "quickbooks_online",
-                "connectionParameters": { "oauth_app": "hubspot" }
+                "title": "Other",
+                "integrationId": OTHER,
+                "connectionParameters": { "oauth_app": "books" }
             }),
         ),
         (
             "an unknown app",
-            hubspot(json!({ "oauth_app": "salesforce" })),
+            books(json!({ "oauth_app": "salesforce" })),
         ),
         (
             "own credentials alongside",
-            hubspot(
-                json!({ "oauth_app": "hubspot", "client_id": "mine", "client_secret": "mine" }),
-            ),
+            books(json!({ "oauth_app": "books", "client_id": "mine", "client_secret": "mine" })),
         ),
         (
             "a scope the app lacks",
-            hubspot(json!({ "oauth_app": "hubspot", "scopes": "crm.objects.contacts.write" })),
+            books(json!({ "oauth_app": "books", "scopes": "crm.objects.contacts.write" })),
         ),
     ];
     for (case, body) in refused {
@@ -320,7 +325,7 @@ async fn a_platform_app_is_refused_where_it_does_not_fit() {
     }
     let (status, body) = create(
         &api(&fixture, "beta", oauth(true).await),
-        hubspot(json!({ "oauth_app": "hubspot" })),
+        books(json!({ "oauth_app": "books" })),
     )
     .await;
     assert_eq!(
@@ -330,7 +335,7 @@ async fn a_platform_app_is_refused_where_it_does_not_fit() {
     );
     let (status, body) = create(
         &api(&fixture, "acme", oauth(false).await),
-        hubspot(json!({ "oauth_app": "hubspot" })),
+        books(json!({ "oauth_app": "books" })),
     )
     .await;
     assert_eq!(
@@ -341,9 +346,9 @@ async fn a_platform_app_is_refused_where_it_does_not_fit() {
     // A form submitting the type's default scopes asks for the app's set.
     let (status, body) = create(
         &acme,
-        hubspot(json!({
-            "oauth_app": "hubspot",
-            "scopes": "oauth crm.objects.contacts.read crm.objects.contacts.write crm.objects.companies.read crm.objects.companies.write crm.objects.deals.read crm.objects.deals.write crm.objects.quotes.read crm.objects.quotes.write crm.objects.line_items.read crm.objects.line_items.write crm.objects.owners.read"
+        books(json!({
+            "oauth_app": "books",
+            "scopes": "accounting"
         })),
     )
     .await;
@@ -352,11 +357,12 @@ async fn a_platform_app_is_refused_where_it_does_not_fit() {
 
 #[tokio::test]
 async fn moving_between_a_platform_app_and_the_tenants_own_needs_reauthorization() {
+    register_types();
     let fixture = Fixture::start().await;
     let api = api(&fixture, "acme", oauth(true).await);
     let (status, body) = create(
         &api,
-        hubspot(json!({ "client_id": "own-client", "client_secret": "own-secret" })),
+        books(json!({ "client_id": "own-client", "client_secret": "own-secret" })),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
@@ -388,14 +394,14 @@ async fn moving_between_a_platform_app_and_the_tenants_own_needs_reauthorization
         &format!("/connections/{id}"),
         Some(patch(
             version(api.clone(), id.clone()).await,
-            json!({ "set": { "oauth_app": "hubspot" } }),
+            json!({ "set": { "oauth_app": "books" } }),
         )),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let (stored, status) = fixture.stored(&id).await;
     assert_eq!(status, "REQUIRES_RECONNECTION");
-    assert_eq!(stored["oauth_app"], "hubspot");
+    assert_eq!(stored["oauth_app"], "books");
     for gone in [
         "client_id",
         "client_secret",
@@ -461,6 +467,7 @@ async fn moving_between_a_platform_app_and_the_tenants_own_needs_reauthorization
 
 #[tokio::test]
 async fn requests_use_the_app_while_the_tenant_may_and_fail_when_it_may_not() {
+    register_types();
     let fixture = Fixture::start().await;
     // As an authorization leaves it: the token sealed.
     let stored = fixture
@@ -468,9 +475,9 @@ async fn requests_use_the_app_while_the_tenant_may_and_fail_when_it_may_not() {
         .seal_parameters(
             "acme",
             "c1",
-            "hubspot_private_app",
+            BOOKS,
             &json!({
-                "oauth_app": "hubspot",
+                "oauth_app": "books",
                 "access_token": "at-live",
                 "token_expires_at":
                     (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339(),
@@ -490,7 +497,7 @@ async fn requests_use_the_app_while_the_tenant_may_and_fail_when_it_may_not() {
 
     let mut headers = std::collections::HashMap::new();
     facade(oauth(true).await)
-        .resolve_connection_auth("c1", "acme", "hubspot_private_app", &stored, &mut headers)
+        .resolve_connection_auth("c1", "acme", BOOKS, &stored, &mut headers)
         .await
         .expect("the tenant may use the app");
     // The token is seal's to attach.
@@ -500,11 +507,11 @@ async fn requests_use_the_app_while_the_tenant_may_and_fail_when_it_may_not() {
     // is kept.
     let mut headers = std::collections::HashMap::new();
     let Err(error) = facade(oauth(true).await)
-        .resolve_connection_auth("c1", "beta", "hubspot_private_app", &stored, &mut headers)
+        .resolve_connection_auth("c1", "beta", BOOKS, &stored, &mut headers)
         .await
     else {
         panic!("beta may not use the app");
     };
-    assert!(error.to_string().contains("hubspot"), "{error}");
+    assert!(error.to_string().contains("books"), "{error}");
     assert!(headers.is_empty());
 }

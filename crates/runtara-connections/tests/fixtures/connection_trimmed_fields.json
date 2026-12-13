@@ -7,22 +7,6 @@
     ]
   },
   {
-    "integrationId": "asana_access_token",
-    "trimmedByTheServer": [],
-    "trimmedFields": [
-      "access_token"
-    ]
-  },
-  {
-    "integrationId": "asana_oauth",
-    "trimmedByTheServer": [
-      "client_id"
-    ],
-    "trimmedFields": [
-      "client_secret"
-    ]
-  },
-  {
     "integrationId": "aws_credentials",
     "trimmedByTheServer": [
       "aws_access_key_id"
@@ -44,59 +28,6 @@
   {
     "integrationId": "bedrock_api_key",
     "trimmedByTheServer": [],
-    "trimmedFields": [
-      "api_key"
-    ]
-  },
-  {
-    "integrationId": "bigcommerce_api_token",
-    "trimmedByTheServer": [],
-    "trimmedFields": [
-      "access_token"
-    ]
-  },
-  {
-    "integrationId": "braintree_api_keys",
-    "trimmedByTheServer": [
-      "public_key"
-    ],
-    "trimmedFields": [
-      "private_key"
-    ]
-  },
-  {
-    "integrationId": "dropbox_oauth",
-    "trimmedByTheServer": [
-      "client_id"
-    ],
-    "trimmedFields": [
-      "client_secret"
-    ]
-  },
-  {
-    "integrationId": "ebay_oauth",
-    "trimmedByTheServer": [
-      "client_id"
-    ],
-    "trimmedFields": [
-      "client_secret"
-    ]
-  },
-  {
-    "integrationId": "freshbooks_oauth",
-    "trimmedByTheServer": [
-      "client_id",
-      "account_id"
-    ],
-    "trimmedFields": [
-      "client_secret"
-    ]
-  },
-  {
-    "integrationId": "freshdesk_api_key",
-    "trimmedByTheServer": [
-      "subdomain"
-    ],
     "trimmedFields": [
       "api_key"
     ]
@@ -151,38 +82,6 @@
     ]
   },
   {
-    "integrationId": "hubspot_access_token",
-    "trimmedByTheServer": [],
-    "trimmedFields": [
-      "access_token"
-    ]
-  },
-  {
-    "integrationId": "hubspot_private_app",
-    "trimmedByTheServer": [
-      "client_id"
-    ],
-    "trimmedFields": [
-      "client_secret"
-    ]
-  },
-  {
-    "integrationId": "jira_api_token",
-    "trimmedByTheServer": [
-      "email"
-    ],
-    "trimmedFields": [
-      "api_token"
-    ]
-  },
-  {
-    "integrationId": "magento_access_token",
-    "trimmedByTheServer": [],
-    "trimmedFields": [
-      "access_token"
-    ]
-  },
-  {
     "integrationId": "mailgun",
     "trimmedByTheServer": [],
     "trimmedFields": [
@@ -231,44 +130,9 @@
     ]
   },
   {
-    "integrationId": "paypal_client_credentials",
-    "trimmedByTheServer": [
-      "client_id"
-    ],
-    "trimmedFields": [
-      "client_secret"
-    ]
-  },
-  {
-    "integrationId": "pipedrive_api_token",
-    "trimmedByTheServer": [],
-    "trimmedFields": [
-      "api_token"
-    ]
-  },
-  {
     "integrationId": "postgres",
     "trimmedByTheServer": [],
     "trimmedFields": []
-  },
-  {
-    "integrationId": "prestashop_client_credentials",
-    "trimmedByTheServer": [
-      "client_id",
-      "scope"
-    ],
-    "trimmedFields": [
-      "client_secret"
-    ]
-  },
-  {
-    "integrationId": "quickbooks_online",
-    "trimmedByTheServer": [
-      "client_id"
-    ],
-    "trimmedFields": [
-      "client_secret"
-    ]
   },
   {
     "integrationId": "s3_compatible",
@@ -280,60 +144,11 @@
     ]
   },
   {
-    "integrationId": "sendgrid_api_key",
-    "trimmedByTheServer": [
-      "default_from",
-      "default_from_name"
-    ],
-    "trimmedFields": [
-      "api_key"
-    ]
-  },
-  {
-    "integrationId": "shippo_api_token",
-    "trimmedByTheServer": [],
-    "trimmedFields": [
-      "api_token"
-    ]
-  },
-  {
-    "integrationId": "shopify_access_token",
-    "trimmedByTheServer": [],
-    "trimmedFields": [
-      "access_token"
-    ]
-  },
-  {
-    "integrationId": "shopify_client_credentials",
-    "trimmedByTheServer": [
-      "client_id"
-    ],
-    "trimmedFields": [
-      "client_secret"
-    ]
-  },
-  {
-    "integrationId": "shopware_client_credentials",
-    "trimmedByTheServer": [
-      "client_id"
-    ],
-    "trimmedFields": [
-      "client_secret"
-    ]
-  },
-  {
     "integrationId": "slack_bot",
     "trimmedByTheServer": [],
     "trimmedFields": [
       "bot_token",
       "signing_secret"
-    ]
-  },
-  {
-    "integrationId": "stripe_api_key",
-    "trimmedByTheServer": [],
-    "trimmedFields": [
-      "secret_key"
     ]
   },
   {
@@ -351,70 +166,6 @@
     "trimmedFields": [
       "bot_token",
       "webhook_secret"
-    ]
-  },
-  {
-    "integrationId": "twilio_credentials",
-    "trimmedByTheServer": [
-      "account_sid",
-      "api_key_sid"
-    ],
-    "trimmedFields": [
-      "auth_token"
-    ]
-  },
-  {
-    "integrationId": "ups_client_credentials",
-    "trimmedByTheServer": [
-      "client_id"
-    ],
-    "trimmedFields": [
-      "client_secret"
-    ]
-  },
-  {
-    "integrationId": "woocommerce_api_key",
-    "trimmedByTheServer": [
-      "consumer_key"
-    ],
-    "trimmedFields": [
-      "consumer_secret"
-    ]
-  },
-  {
-    "integrationId": "xero_oauth",
-    "trimmedByTheServer": [
-      "client_id"
-    ],
-    "trimmedFields": [
-      "client_secret"
-    ]
-  },
-  {
-    "integrationId": "zapier_client_credentials",
-    "trimmedByTheServer": [
-      "client_id"
-    ],
-    "trimmedFields": [
-      "client_secret"
-    ]
-  },
-  {
-    "integrationId": "zendesk_client_credentials",
-    "trimmedByTheServer": [
-      "client_id"
-    ],
-    "trimmedFields": [
-      "client_secret"
-    ]
-  },
-  {
-    "integrationId": "zoho_crm_oauth",
-    "trimmedByTheServer": [
-      "client_id"
-    ],
-    "trimmedFields": [
-      "client_secret"
     ]
   }
 ]

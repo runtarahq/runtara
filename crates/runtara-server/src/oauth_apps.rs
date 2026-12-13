@@ -257,25 +257,25 @@ mod tests {
             COMMAND,
             "put",
             "--id",
-            "zoho-eu",
-            "--integration=zoho_crm_oauth",
+            "crm-eu",
+            "--integration=example_crm",
             "--client-id",
             "1000.abc",
             "--scopes",
-            "ZohoCRM.modules.ALL",
+            "crm.read",
             "--parameters",
-            r#"{"data_center":"eu"}"#,
+            r#"{"region":"eu"}"#,
         ]);
         assert_eq!(
             put,
             Some(Ok(AppsArgs::Put(NewOAuthApp {
-                id: "zoho-eu".into(),
-                integration_id: "zoho_crm_oauth".into(),
-                display_name: "zoho-eu".into(),
+                id: "crm-eu".into(),
+                integration_id: "example_crm".into(),
+                display_name: "crm-eu".into(),
                 client_id: "1000.abc".into(),
-                scopes: "ZohoCRM.modules.ALL".into(),
+                scopes: "crm.read".into(),
                 required_scopes: String::new(),
-                parameters: serde_json::json!({"data_center": "eu"}),
+                parameters: serde_json::json!({"region": "eu"}),
             })))
         );
         for bad in [
@@ -316,10 +316,8 @@ mod tests {
             Some(Ok(AppsArgs::List))
         );
         assert_eq!(
-            parse(&["runtara-server", COMMAND, "remove", "--id", "hubspot"]),
-            Some(Ok(AppsArgs::Remove {
-                id: "hubspot".into()
-            }))
+            parse(&["runtara-server", COMMAND, "remove", "--id", "books"]),
+            Some(Ok(AppsArgs::Remove { id: "books".into() }))
         );
         for bad in [
             &["runtara-server", COMMAND, "list", "--all"][..],
@@ -340,7 +338,7 @@ mod tests {
             Some(std::sync::Arc::new(
                 runtara_connections::OAuthAppCredentials {
                     app_id: app_id.into(),
-                    integration_id: "hubspot_private_app".into(),
+                    integration_id: "example_books".into(),
                     display_name: app_id.into(),
                     client_id: "platform-client".into(),
                     client_secret: serde_json::json!({}),
@@ -351,7 +349,7 @@ mod tests {
             ))
         }
         fn available(&self, _tenant: &str) -> Vec<runtara_connections::OAuthAppSummary> {
-            ["hubspot", "slack"]
+            ["books", "slack"]
                 .into_iter()
                 .map(|id| runtara_connections::OAuthAppSummary {
                     id: id.into(),
@@ -369,7 +367,7 @@ mod tests {
         use oauth_apps::OAuthApps as _;
         let rows = [
             ("oauth-null", None),
-            ("oauth-list", Some(vec!["hubspot".to_string()])),
+            ("oauth-list", Some(vec!["books".to_string()])),
             ("oauth-empty", Some(Vec::new())),
         ];
         for (tenant, oauth_apps) in &rows {
@@ -388,12 +386,12 @@ mod tests {
                 .map(|app| app.id)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(offered("oauth-null"), ["hubspot", "slack"]);
-        assert_eq!(offered("oauth-list"), ["hubspot"]);
+        assert_eq!(offered("oauth-null"), ["books", "slack"]);
+        assert_eq!(offered("oauth-list"), ["books"]);
         assert!(offered("oauth-empty").is_empty());
         assert!(apps.get("oauth-null", "slack").is_some());
-        assert!(apps.get("oauth-list", "hubspot").is_some());
+        assert!(apps.get("oauth-list", "books").is_some());
         assert!(apps.get("oauth-list", "slack").is_none());
-        assert!(apps.get("oauth-empty", "hubspot").is_none());
+        assert!(apps.get("oauth-empty", "books").is_none());
     }
 }

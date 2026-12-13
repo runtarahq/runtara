@@ -230,14 +230,37 @@ impl ConnectionsFacade {
                     .ok_or_else(|| ConnectionsError::NotFound("Connection not found".into()))?;
                 mcp_guest_metadata(full.connection_parameters.as_ref().unwrap_or(&Value::Null))
             }
-            "sendgrid_api_key" => {
-                let full = self
-                    .get_with_parameters_for_types(id, tenant_id, &["sendgrid_api_key".to_owned()])
-                    .await?
-                    .ok_or_else(|| ConnectionsError::NotFound("Connection not found".into()))?;
-                sendgrid_guest_metadata(full.connection_parameters.as_ref().unwrap_or(&Value::Null))
-            }
-            _ => Value::Null,
+            // A declared type names the fields its agents are given.
+            _ => match crate::declared::find(&integration_id)
+                .filter(|declared| !declared.declaration.guest_fields.is_empty())
+            {
+                Some(declared) => {
+                    let full = self
+                        .get_with_parameters_for_types(
+                            id,
+                            tenant_id,
+                            std::slice::from_ref(&integration_id),
+                        )
+                        .await?
+                        .ok_or_else(|| ConnectionsError::NotFound("Connection not found".into()))?;
+                    let params = full.connection_parameters.unwrap_or(Value::Null);
+                    Value::Object(
+                        declared
+                            .declaration
+                            .guest_fields
+                            .iter()
+                            .filter_map(|name| {
+                                params[name.as_str()]
+                                    .as_str()
+                                    .map(str::trim)
+                                    .filter(|text| !text.is_empty())
+                                    .map(|text| (name.clone(), Value::String(text.to_owned())))
+                            })
+                            .collect(),
+                    )
+                }
+                None => Value::Null,
+            },
         };
         Ok(Some(ConnectionDescriptor {
             connection_id: connection.id,
@@ -814,7 +837,7 @@ impl ConnectionsFacade {
                     tracing::error!(connection_id, error = %e, "failed to persist rotated oauth tokens — failing closed");
                     Err(ConnectionsError::Database(e))
                 } else {
-                    // Non-rotating (e.g. HubSpot): the DB token stays valid, so a failed
+                    // Non-rotating: the DB token stays valid, so a failed
                     // same-value write is harmless — log and continue.
                     tracing::error!(connection_id, error = %e, "failed to persist refreshed oauth tokens (tolerated: non-rotating provider)");
                     Ok(())
@@ -1012,7 +1035,7 @@ mod tests {
             "OAuth token refresh request failed: connection refused",
             codes
         ));
-        // No declared codes → never flips (e.g. HubSpot).
+        // No declared codes → never flips.
         assert!(!is_reauth_error(
             "Token endpoint returned 400: invalid_grant",
             &[]
@@ -1056,22 +1079,6 @@ fn mcp_guest_metadata(parameters: &Value) -> Value {
     serde_json::json!({"tool_hints": hints, "tool_scope": scope})
 }
 
-/// Explicit allowlist: only non-secret default sender fields cross into WASM
-/// for SendGrid mail-sending capabilities; the API key never leaves the host.
-fn sendgrid_guest_metadata(parameters: &Value) -> Value {
-    let mut map = serde_json::Map::new();
-    for field in ["default_from", "default_from_name"] {
-        if let Some(value) = parameters[field]
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            map.insert(field.to_string(), Value::String(value.to_string()));
-        }
-    }
-    Value::Object(map)
-}
-
 #[cfg(test)]
 mod guest_metadata_tests {
     use super::*;
@@ -1090,31 +1097,6 @@ mod guest_metadata_tests {
                 "tool_hints": {"search": "Find documents"}, "tool_scope": ["search"]
             })
         );
-    }
-
-    #[test]
-    fn sendgrid_metadata_only_contains_default_sender_fields() {
-        let parameters = serde_json::json!({
-            "api_key": {"$sealed": {"envelope": {}}},
-            "region": "eu",
-            "default_from": "  noreply@example.com  ",
-            "default_from_name": "Acme Support",
-            "future_field": "synthetic-secret"
-        });
-        assert_eq!(
-            sendgrid_guest_metadata(&parameters),
-            serde_json::json!({
-                "default_from": "noreply@example.com",
-                "default_from_name": "Acme Support"
-            })
-        );
-
-        let blank = serde_json::json!({
-            "api_key": "synthetic-secret",
-            "default_from": "   ",
-            "default_from_name": 42
-        });
-        assert_eq!(sendgrid_guest_metadata(&blank), serde_json::json!({}));
     }
 }
 

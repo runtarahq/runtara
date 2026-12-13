@@ -35,10 +35,10 @@ use serde_json::{Value, json};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 
 use super::{
-    CompileElsewhere, CompiledElsewhere, ContainerMetrics, HostedRun, LaunchLifecycle,
-    LaunchOptions, Result, RunExitReport, Runner, RunnerError, RunnerHandle, RunnerOccupancy,
-    RunnerParts, StartGate, StartGateOutcome, TestElsewhere, TestedElsewhere, publish_terminal,
-    run_launch_lifecycle,
+    CompileElsewhere, CompiledElsewhere, ConnectionHookElsewhere, ContainerMetrics, HostedRun,
+    LaunchLifecycle, LaunchOptions, Result, RunExitReport, Runner, RunnerError, RunnerHandle,
+    RunnerOccupancy, RunnerParts, StartGate, StartGateOutcome, TestElsewhere, TestedElsewhere,
+    publish_terminal, run_launch_lifecycle,
 };
 use crate::launch_queue::LaunchKind;
 use crate::runtime_host::PersistenceRuntimeHost;
@@ -782,6 +782,14 @@ async fn place_hosted(
 /// Each compile is still a guest of its own.
 pub const COMPILER_TENANT: &str = "runtara-compiler";
 
+/// The tenant a provider keeps connection hooks under: a hook is the
+/// release's, the same for every tenant, so what a provider makes of it is
+/// made once. Each run of one is still a guest of its own, for its tenant.
+pub const HOOKS_TENANT: &str = "runtara-connection-hooks";
+
+/// How long past its lifetime a hook is waited for before it is given up.
+const HOOK_GRACE: Duration = Duration::from_secs(5);
+
 /// How long a workflow offered for prewarm may be fetched.
 const PREWARM_SERVED_FOR: Duration = Duration::from_secs(120);
 
@@ -1006,6 +1014,50 @@ async fn place_compile(
     }
 }
 
+/// Places a connection type's hook with `provider` and waits for what it
+/// posts: its outcome, or why it ended without one.
+async fn place_connection_hook(
+    provider: Arc<dyn Provider>,
+    launches: Arc<ApiLaunches>,
+    channel: &RunChannel,
+    workflows: &Arc<LaunchWorkflows>,
+    spec: Value,
+    hook: ConnectionHookElsewhere,
+) -> std::result::Result<Vec<u8>, String> {
+    let binding = Binding {
+        tenant_id: hook.tenant_id,
+        instance_id: String::new(),
+        launch_id: format!("conn-hook-{}", uuid::Uuid::new_v4().simple()),
+        root_lease_epoch: 0,
+    };
+    launches.begin_connection_hook(binding.clone(), hook.input, hook.http, hook.max_requests)?;
+    let placed = place_guest(
+        provider,
+        launches,
+        channel,
+        workflows,
+        spec,
+        binding,
+        hook.component,
+        HOOKS_TENANT,
+        hook.timeout,
+        HOOK_GRACE,
+        "the connection hook",
+    )
+    .await
+    .map_err(PlaceGuestError::into_message)?;
+    match placed.posted {
+        Some(runtara_workflow_api::PostedOutcome::Completed(outcome)) => Ok(outcome),
+        Some(runtara_workflow_api::PostedOutcome::Failed(error)) => Err(format!(
+            "the connection hook failed: {} ({})",
+            error.message, error.code
+        )),
+        Some(runtara_workflow_api::PostedOutcome::Suspended(_)) | None => {
+            Err("the connection hook posted no outcome".to_owned())
+        }
+    }
+}
+
 /// A tenant's warm compiler: one compiler guest, placed as the tenant,
 /// that takes the tenant's compiles one after another
 /// ([`ApiLaunches::begin_compile_worker`]), so a compile waits for neither a
@@ -1049,6 +1101,8 @@ const WARM_REPLACE: Duration = Duration::from_secs(30);
 #[derive(Clone)]
 struct WarmWorker {
     run: String,
+    /// The compiler it runs: it takes only compiles by that one.
+    compiler: runtara_artifact_store::Digest,
     last_call: tokio::time::Instant,
     alive: Arc<AtomicBool>,
 }
@@ -1077,6 +1131,9 @@ impl WarmCompilers {
         on: &WarmPlacement<'_>,
         compile: &CompileElsewhere,
     ) -> Option<std::result::Result<CompiledElsewhere, String>> {
+        if !compile.warm {
+            return None;
+        }
         let tenant = &compile.tenant_id;
         let worker = match self.worker_for(on, compile).await {
             Ok(worker) => worker,
@@ -1129,6 +1186,7 @@ impl WarmCompilers {
             .unwrap_or_else(|e| e.into_inner())
             .get(tenant)
             && worker.alive.load(Ordering::Acquire)
+            && worker.compiler == compile.compiler
             && worker.last_call > now + WARM_REPLACE
         {
             return Ok(worker.clone());
@@ -1187,6 +1245,7 @@ impl WarmCompilers {
         tracing::info!(tenant, %run, "a warm compiler takes the tenant's compiles");
         let worker = WarmWorker {
             run: run.clone(),
+            compiler: compile.compiler.clone(),
             last_call,
             alive: Arc::new(AtomicBool::new(true)),
         };
@@ -1566,6 +1625,25 @@ impl Runner for ProviderRunner {
                 workflows,
                 spec,
                 compile,
+            )
+            .await,
+        )
+    }
+
+    async fn connection_hook_elsewhere(
+        &self,
+        hook: ConnectionHookElsewhere,
+    ) -> Option<std::result::Result<Vec<u8>, String>> {
+        let spec = self.provider.guest_spec(hook.memory_bytes, hook.timeout)?;
+        let (channel, workflows) = (self.run_channel.as_ref()?, self.workflows.as_ref()?);
+        Some(
+            place_connection_hook(
+                self.provider.clone(),
+                self.launches.clone(),
+                channel,
+                workflows,
+                spec,
+                hook,
             )
             .await,
         )

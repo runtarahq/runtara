@@ -10,8 +10,7 @@
 use std::collections::BTreeMap;
 
 use crate::extractors::connection_types::{
-    ANTHROPIC_API_BASE_URL, ASANA_API_BASE_URL, GEMINI_API_BASE_URL, MISTRAL_API_BASE_URL,
-    SHIPPO_API_BASE_URL, twilio_basic_username,
+    ANTHROPIC_API_BASE_URL, GEMINI_API_BASE_URL, MISTRAL_API_BASE_URL,
 };
 use crate::registry::find_connection_type;
 use seal_format::Policy;
@@ -23,10 +22,8 @@ use seal_format::{FieldName, PolicyName};
 use serde_json::{Value, json};
 
 use crate::auth::provider_auth::{
-    bigcommerce_store_url, braintree_environment_url, first_string_param, freshdesk_account_url,
-    jira_account_url, magento_store_url, normalize_endpoint, openai_proxy_base_url,
-    resolve_azure_blob_base_url, resolve_named_endpoint, sendgrid_region_url, twilio_account_url,
-    woocommerce_store_url,
+    first_string_param, normalize_endpoint, openai_proxy_base_url, resolve_azure_blob_base_url,
+    resolve_named_endpoint,
 };
 
 /// Destinations a deployment lets credentials go to that seal refuses by
@@ -448,7 +445,7 @@ pub struct AuthorizedTokens {
     /// Where either token may be revoked.
     pub revocation_url: Option<String>,
     /// The word before the access token in the `Authorization` header:
-    /// `Bearer`, or the provider's own (Zoho's `Zoho-oauthtoken`).
+    /// `Bearer`, or the provider's own (e.g. `Zoho-oauthtoken`).
     scheme: &'static str,
     /// Claims of the access token this process is told, where the provider
     /// puts what a connection needs in the token itself.
@@ -457,10 +454,6 @@ pub struct AuthorizedTokens {
 
 /// The field an authorization-code connection's client secret is held in.
 pub const CLIENT_SECRET_FIELD: &str = "client_secret";
-
-/// The claim of a Xero access token naming the consent it came from, by
-/// which the organisation just authorized is told from the user's others.
-pub const XERO_EVENT_CLAIM: &str = "authentication_event_id";
 
 /// The field a sealed access token is presented as: the name seal seals it
 /// under as it comes back from the token endpoint.
@@ -805,57 +798,9 @@ fn azure_blob_secrets(params: &Value) -> Option<Vec<Secret>> {
 /// The client-credentials types, and the parameter that holds each one's
 /// client secret.
 const CLIENT_CREDENTIALS_TYPES: &[(&str, &str)] = &[
-    ("shopify_client_credentials", "client_secret"),
     ("microsoft_entra_client_credentials", "client_secret"),
     ("http_oauth2_client_credentials", "client_secret"),
-    ("zendesk_client_credentials", "client_secret"),
-    ("shopware_client_credentials", "client_secret"),
-    ("prestashop_client_credentials", "client_secret"),
-    ("ups_client_credentials", "client_secret"),
-    ("paypal_client_credentials", "client_secret"),
-    ("zapier_client_credentials", "client_secret"),
     ("teams_bot", "app_password"),
-];
-
-/// Zapier API path prefixes the `zapier` agent uses.
-///
-/// Zapier serves SDK credential-management routes, connection management
-/// (`/v2/authentications`, `/v2/authorize`, `/connections/`), and third-party
-/// proxy endpoints on the same `api.zapier.com` host as Tables, Stored Actions,
-/// and Trigger Inboxes. Allowlisting only the required operational prefixes
-/// keeps the sealed Bearer access token off credential-minting,
-/// connection-admin, and proxy routes even through the generic `http` agent.
-const ZAPIER_ALLOWED_PATHS: &[&str] = &[
-    "/actions/v1/stored-actions",
-    "/actions/v2/runs",
-    "/tables/v2/tables",
-    "/trigger-inbox/v1/inboxes",
-];
-
-/// PrestaShop 9 Admin API path prefixes the `prestashop` agent uses.
-///
-/// PrestaShop serves credential-minting (`/admin-api/api-clients`,
-/// `/admin-api/webservice-keys`), admin/RBAC (`/admin-api/employees`,
-/// `/admin-api/profiles`), and code-execution module management
-/// (`/admin-api/modules`, `/admin-api/hooks`, `/admin-api/tabs`) on the same
-/// `/admin-api` host as products, categories, customers, and discounts.
-/// Allowlisting only these operational commerce prefixes keeps the sealed
-/// Bearer token off credential-minting and store-admin routes even when the
-/// connection is used through the generic `http` agent.
-const PRESTASHOP_ALLOWED_PATHS: &[&str] = &[
-    "/admin-api/products",
-    "/admin-api/categories",
-    "/admin-api/customers",
-    "/admin-api/addresses",
-    "/admin-api/order-returns",
-    "/admin-api/order-return-states",
-    "/admin-api/order-messages",
-    "/admin-api/languages",
-    "/admin-api/carriers",
-    "/admin-api/countries",
-    "/admin-api/tax-rules-groups",
-    "/admin-api/manufacturers",
-    "/admin-api/suppliers",
 ];
 
 /// The Bot Connector hosts, where a Teams bot's replies go: the ones a
@@ -875,6 +820,13 @@ const SECRET_STAND_IN: &str = "(sealed)";
 /// The parameter holding a client-credentials connection's secret. A type
 /// an agent declared holds it where its base does.
 pub fn client_secret_field(integration_id: &str) -> Option<&'static str> {
+    if let Some(declared) = crate::declared::find(integration_id) {
+        return declared
+            .declaration
+            .client_credentials
+            .as_ref()
+            .map(|cc| cc.secret_field.as_str());
+    }
     let declared = crate::derived::find(integration_id);
     let integration_id = declared
         .as_ref()
@@ -929,27 +881,24 @@ fn token_grant(integration_id: &str, params: &Value) -> Option<TokenGrant> {
             name: "client_secret".to_owned(),
         },
     };
+    let declared_paths = crate::declared::find(integration_id).and_then(|declared| {
+        let cc = declared.declaration.client_credentials.as_ref()?;
+        (!cc.api_paths.is_empty()).then(|| cc.api_paths.clone())
+    });
     let api = match integration_id {
+        _ if declared_paths.is_some() => {
+            let base = base_url?;
+            let base = base.trim_end_matches('/');
+            declared_paths
+                .unwrap_or_default()
+                .iter()
+                .map(|path| (format!("{base}{path}"), false))
+                .collect()
+        }
         "teams_bot" => TEAMS_BOT_CONNECTORS
             .iter()
             .map(|host| (format!("https://{host}"), true))
             .collect(),
-        "zapier_client_credentials" => {
-            let base = base_url?;
-            let base = base.trim_end_matches('/');
-            ZAPIER_ALLOWED_PATHS
-                .iter()
-                .map(|path| (format!("{base}{path}"), false))
-                .collect()
-        }
-        "prestashop_client_credentials" => {
-            let base = base_url?;
-            let base = base.trim_end_matches('/');
-            PRESTASHOP_ALLOWED_PATHS
-                .iter()
-                .map(|path| (format!("{base}{path}"), false))
-                .collect()
-        }
         _ => vec![(base_url?, false)],
     };
     Some(TokenGrant {
@@ -981,54 +930,45 @@ pub fn authorized_tokens(integration_id: &str, params: &Value) -> Option<Authori
     if effective.token_url.is_empty() {
         return None;
     }
-    let mut api = match (integration_id, config.hosts) {
-        // Asana serves admin/export/webhook/batch routes on app.asana.com
-        // alongside /api/1.0/tasks, /projects, etc. Pin OAuth access tokens to
-        // the exact operational prefixes under /api/1.0.
-        ("asana_oauth", _) => asana_api_targets(ASANA_API_BASE_URL),
-        // Zoho binds a token to an organisation in one environment, which
-        // the connection learns only after the code exchange, from the
-        // production host. The token is sealed for the data centre's API
-        // hosts, whichever environment the organisation turns out to be in.
-        ("zoho_crm_oauth", Some(hosts)) => {
-            let api: Vec<(String, bool)> = ["production", "developer", "sandbox"]
-                .into_iter()
-                .filter_map(|environment| {
-                    let mut of_environment = params.clone();
-                    of_environment["environment"] = json!(environment);
-                    Some(hosts(&of_environment)?.base_url).filter(|base| !base.is_empty())
-                })
-                .map(|base| (base, false))
-                .collect();
-            if api.is_empty() {
-                return None;
+    let declared = crate::declared::find(integration_id);
+    let mut api = if let Some(declared) = declared.as_ref() {
+        // A declared type says where its access token goes; on a platform
+        // app, in either environment, as a compiled type's does.
+        if on_platform_app(params) {
+            let mut api = Vec::new();
+            for of_environment in &environments(params) {
+                for entry in declared.oauth_api(of_environment, None)? {
+                    if !api.contains(&entry) {
+                        api.push(entry);
+                    }
+                }
             }
             api
+        } else {
+            declared.oauth_api(params, None)?
         }
+    } else if on_platform_app(params) {
         // A connection on a platform app uses the app's client secret, which
         // is sealed once for every connection on the app: for the API's
         // hosts in either environment, since the policy of the tokens it
         // gets is sealed inside it.
-        _ if on_platform_app(params) => {
-            let mut api = Vec::new();
-            for of_environment in &environments(params) {
-                let base_url =
-                    crate::auth::provider_auth::resolve_oauth_base_url(config, of_environment)?;
-                let entry = (base_url, !config.base_url_path_template.is_empty());
-                if !api.contains(&entry) {
-                    api.push(entry);
-                }
+        let mut api = Vec::new();
+        for of_environment in &environments(params) {
+            let base_url =
+                crate::auth::provider_auth::resolve_oauth_base_url(config, of_environment)?;
+            let entry = (base_url, !config.base_url_path_template.is_empty());
+            if !api.contains(&entry) {
+                api.push(entry);
             }
-            api
         }
-        _ => {
-            let base_url = crate::auth::provider_auth::resolve_oauth_base_url(config, params)?;
-            // A base that takes part of its path from the authorization
-            // itself (a QuickBooks company) is not known until a flow
-            // completes, and the proxy holds requests to it. The token is
-            // sealed for the API's host.
-            vec![(base_url, !config.base_url_path_template.is_empty())]
-        }
+        api
+    } else {
+        let base_url = crate::auth::provider_auth::resolve_oauth_base_url(config, params)?;
+        // A base that takes part of its path from the authorization itself
+        // (a company id from the callback) is not known until a flow
+        // completes, and the proxy holds requests to it. The token is sealed
+        // for the API's host.
+        vec![(base_url, !config.base_url_path_template.is_empty())]
     };
     let endpoint_environments = if on_platform_app(params) {
         environments(params)
@@ -1050,10 +990,15 @@ pub fn authorized_tokens(integration_id: &str, params: &Value) -> Option<Authori
         api,
         scheme: crate::auth::provider_auth::token_header_scheme(config),
         revocation_url: Some(effective.revocation_endpoint).filter(|url| !url.is_empty()),
-        claims: match integration_id {
-            "xero_oauth" => vec![XERO_EVENT_CLAIM.to_owned()],
-            _ => Vec::new(),
-        },
+        claims: declared
+            .and_then(|declared| {
+                declared
+                    .declaration
+                    .oauth
+                    .as_ref()
+                    .map(|oauth| oauth.expose_claims.clone())
+            })
+            .unwrap_or_default(),
     })
 }
 
@@ -1120,11 +1065,7 @@ pub fn shared_client_policy(
     }
     let mut tokens = authorized_tokens(integration_id, params)?;
     if let Some(api_base) = allowances.api_bases.get(integration_id) {
-        tokens.api = if integration_id == "asana_oauth" {
-            asana_api_targets(api_base)
-        } else {
-            vec![(api_base.clone(), true)]
-        };
+        tokens.api = vec![(api_base.clone(), true)];
     }
     let client = client_inject(integration_id, params)?;
     authorized_client_policy(&tokens, &client, true, allowances)
@@ -1336,92 +1277,6 @@ pub fn signs_with_sigv4(integration_id: &str, params: &Value) -> bool {
         })
 }
 
-/// SendGrid API path prefixes the `sendgrid` agent uses.
-///
-/// SendGrid exposes credential-management and account-administration endpoints
-/// (`/v3/api_keys`, `/v3/subusers`, `/v3/teammates`, `/v3/sso`,
-/// `/v3/access_settings`) on the same regional host as mail sending. A Full
-/// Access key (or one with `api_keys.create`) can mint a new plaintext API key
-/// via `POST /v3/api_keys` and receive it in the response body. Allowlisting
-/// only the required operational prefixes keeps the sealed key off every
-/// credential-minting and admin route even through the generic `http` agent.
-const SENDGRID_ALLOWED_PATHS: &[&str] = &[
-    "/v3/mail/send",
-    "/v3/templates",
-    "/v3/verified_senders",
-    "/v3/suppression/bounces",
-    "/v3/suppression/unsubscribes",
-    "/v3/asm/suppressions/global",
-    "/v3/marketing/contacts",
-    "/v3/marketing/lists",
-];
-
-fn sendgrid_secrets(params: &Value, api_base: Option<&str>) -> Option<Vec<Secret>> {
-    let default_base = sendgrid_region_url(params)?;
-    let base_url = api_base
-        .map(|stand_in| stand_in.trim_end_matches('/').to_owned())
-        .unwrap_or(default_base);
-    let targets = SENDGRID_ALLOWED_PATHS
-        .iter()
-        .map(|path| Target {
-            base_url: format!("{base_url}{path}"),
-            inject: bearer(),
-            exact_path: false,
-            methods: None,
-            plain: Vec::new(),
-        })
-        .collect();
-    Some(vec![Secret {
-        field: "api_key",
-        usage: Usage::Targets(targets),
-    }])
-}
-
-/// Server-managed companion field sealed with the fixed Freshdesk Basic Auth
-/// dummy password (`"X"`). Freshdesk API v2 authenticates with
-/// `Authorization: Basic base64(<api_key>:X)`; because `seal`'s
-/// `Inject::Basic` places the rule's own value in the password position and
-/// reads the username from a `Part::Field`, sealing `"X"` here with
-/// `username: Part::Field("api_key")` lets `api_key` stay sealed as a
-/// `Companion` secret without ever exposing it outside `seal`.
-pub const FRESHDESK_BASIC_PASSWORD_FIELD: &str = "basic_password";
-
-/// Freshdesk API v2 operational path prefixes that require numeric-ID subpaths
-/// (`/api/v2/{resource}/{id}`, plus ticket conversations/reply/notes).
-///
-/// Freshdesk hosts privilege-escalation and admin endpoints (`/api/v2/agents`,
-/// `/api/v2/roles`, `/api/v2/automations`, `/api/v2/settings`,
-/// `/api/v2/email_configs`, `/api/v2/sla_policies`, `/api/v2/account`) on the
-/// same `<subdomain>.freshdesk.com` origin. `seal` enforces host pinning,
-/// exact-path matching on [`FRESHDESK_EXACT_PATHS`], and segment-boundary
-/// prefix matching here; [`check_request`] additionally enforces the exact
-/// `(method, path-shape)` allowlist before transmission to exclude contact
-/// agent-creation (`PUT /api/v2/contacts/{id}/make_agent`), other unlisted
-/// sub-actions, and non-`GET` methods on read-only endpoints.
-const FRESHDESK_ALLOWED_PREFIXES: &[&str] =
-    &["/api/v2/tickets", "/api/v2/contacts", "/api/v2/companies"];
-
-/// Exact read-only Freshdesk paths that must not match sibling or child routes
-/// (for example `/api/v2/agents/me` without opening `/api/v2/agents`, and
-/// `/api/v2/groups` / `/api/v2/ticket_fields` without opening `/{id}` admin
-/// routes).
-const FRESHDESK_EXACT_PATHS: &[&str] = &[
-    "/api/v2/search/tickets",
-    "/api/v2/search/contacts",
-    "/api/v2/search/companies",
-    "/api/v2/groups",
-    "/api/v2/ticket_fields",
-    "/api/v2/agents/me",
-];
-
-fn freshdesk_crud_methods() -> Vec<Method> {
-    vec![Method::Get, Method::Post, Method::Put, Method::Delete]
-}
-
-fn freshdesk_read_methods() -> Vec<Method> {
-    vec![Method::Get]
-}
-
 /// Reason an outbound request was refused before being handed to `seal`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RequestRefusal {
@@ -1431,246 +1286,20 @@ pub(super) enum RequestRefusal {
     PolicyDenied(&'static str),
 }
 
-fn is_freshdesk_id(segment: &str) -> bool {
-    !segment.is_empty() && segment.bytes().all(|b| b.is_ascii_digit())
+/// Whether [`check_request`] lets `method` on `url` through (test support).
+#[cfg(any(test, feature = "test-util"))]
+pub fn check_request_for_conformance(
+    integration_id: &str,
+    method: &str,
+    url: &str,
+    path: &str,
+) -> bool {
+    check_request(integration_id, method, url, path).is_ok()
 }
 
-fn freshdesk_request_allowed(method: &str, path: &str) -> bool {
-    let Some(rest) = path.strip_prefix('/') else {
-        return false;
-    };
-    let segments: Vec<&str> = rest.split('/').collect();
-    match (method, segments.as_slice()) {
-        // Tickets and ticket conversations
-        ("GET" | "POST", ["api", "v2", "tickets"]) => true,
-        ("GET" | "PUT" | "DELETE", ["api", "v2", "tickets", id]) if is_freshdesk_id(id) => true,
-        ("GET", ["api", "v2", "tickets", id, "conversations"]) if is_freshdesk_id(id) => true,
-        ("POST", ["api", "v2", "tickets", id, "reply" | "notes"]) if is_freshdesk_id(id) => true,
-        // Contacts — intentionally allows only collection and single-contact CRUD,
-        // excluding `PUT /api/v2/contacts/{id}/make_agent` and all other sub-actions.
-        ("GET" | "POST", ["api", "v2", "contacts"]) => true,
-        ("GET" | "PUT" | "DELETE", ["api", "v2", "contacts", id]) if is_freshdesk_id(id) => true,
-        // Companies
-        ("GET" | "POST", ["api", "v2", "companies"]) => true,
-        ("GET" | "PUT" | "DELETE", ["api", "v2", "companies", id]) if is_freshdesk_id(id) => true,
-        // Search and read-only reference metadata
-        ("GET", ["api", "v2", "search", "tickets" | "contacts" | "companies"]) => true,
-        ("GET", ["api", "v2", "groups"]) => true,
-        ("GET", ["api", "v2", "ticket_fields"]) => true,
-        ("GET", ["api", "v2", "agents", "me"]) => true,
-        _ => false,
-    }
-}
-
-/// Asana API v1 operational path prefixes under `https://app.asana.com`.
-///
-/// `app.asana.com` hosts both web/OAuth endpoints and high-privilege API
-/// routes (`/api/1.0/batch` request multiplexing, `/api/1.0/organization_exports`,
-/// `/api/1.0/exports`, `/api/1.0/webhooks`, `/api/1.0/access_requests`,
-/// `/api/1.0/roles`, `/api/1.0/workspace_memberships`, `/api/1.0/team_memberships`,
-/// `/api/1.0/workspaces/{gid}/audit_log_events`, and `addUser`/`removeUser`).
-/// `seal` enforces host and segment-boundary prefix matching here;
-/// [`check_request`] additionally enforces the exact `(method, path-shape)`
-/// allowlist to exclude admin/membership mutations under `/workspaces`,
-/// `/teams`, `/users`, and `/projects`.
-/// Operational Asana API v1 path prefixes and the minimal HTTP methods each
-/// prefix may carry at the `seal` broker boundary.
-///
-/// Deliberately excludes `/api/1.0/batch`, `/api/1.0/organization_exports`,
-/// `/api/1.0/exports`, `/api/1.0/webhooks`, `/api/1.0/access_requests`,
-/// `/api/1.0/roles`, `/api/1.0/memberships`, `/api/1.0/teams`, and `/-/oauth_*`
-/// so neither PAT nor OAuth credentials can be attached to batch smuggling,
-/// bulk exports, webhook/team-membership administration, or OAuth routes.
-const ASANA_ALLOWED_TARGETS: &[(&str, &[Method])] = &[
-    (
-        "/api/1.0/tasks",
-        &[Method::Get, Method::Post, Method::Put, Method::Delete],
-    ),
-    (
-        "/api/1.0/projects",
-        &[Method::Get, Method::Post, Method::Put, Method::Delete],
-    ),
-    (
-        "/api/1.0/sections",
-        &[Method::Get, Method::Post, Method::Put, Method::Delete],
-    ),
-    (
-        "/api/1.0/stories",
-        &[Method::Get, Method::Put, Method::Delete],
-    ),
-    (
-        "/api/1.0/tags",
-        &[Method::Get, Method::Post, Method::Put, Method::Delete],
-    ),
-    ("/api/1.0/workspaces", &[Method::Get, Method::Post]),
-    ("/api/1.0/users", &[Method::Get]),
-];
-
-fn asana_api_targets(base: &str) -> Vec<(String, bool)> {
-    let base = base.trim_end_matches('/');
-    ASANA_ALLOWED_TARGETS
-        .iter()
-        .map(|(path, _)| (format!("{base}{path}"), false))
-        .collect()
-}
-
-fn asana_access_token_secrets(api_base: Option<&str>) -> Option<Vec<Secret>> {
-    let base_url = api_base
-        .map(|stand_in| stand_in.trim_end_matches('/'))
-        .unwrap_or(ASANA_API_BASE_URL);
-    let targets = ASANA_ALLOWED_TARGETS
-        .iter()
-        .map(|(path, methods)| Target {
-            base_url: format!("{base_url}{path}"),
-            inject: bearer(),
-            exact_path: false,
-            methods: Some(methods.to_vec()),
-            plain: Vec::new(),
-        })
-        .collect();
-    Some(vec![Secret {
-        field: "access_token",
-        usage: Usage::Targets(targets),
-    }])
-}
-
-/// Validates an Asana opaque resource GID path segment (never allows dots,
-/// semicolons, percent-encoding, slashes, or control characters).
-fn is_asana_gid_segment(segment: &str) -> bool {
-    !segment.is_empty()
-        && segment
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-}
-
-/// Validates an Asana `/api/1.0/users/{user_gid}` segment: `"me"`, an opaque
-/// GID, or a user email address (plain or with `%40` / `%2B` percent-encoding).
-/// Rejects dot traversal, semicolon path parameters, double-encoding (`%25`),
-/// and encoded delimiters or control bytes (`%2e`, `%2f`, `%5c`, `%3b`, `%3f`,
-/// `%23`, `%00`–`%1f`).
-fn is_asana_user_segment(segment: &str) -> bool {
-    if segment.is_empty()
-        || matches!(segment, "." | "..")
-        || segment.starts_with('.')
-        || segment.ends_with('.')
-        || segment.contains("..")
-    {
-        return false;
-    }
-    let bytes = segment.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b == b'%' {
-            if i + 2 >= bytes.len() {
-                return false;
-            }
-            let hex = &segment[i + 1..i + 3];
-            let Ok(decoded) = u8::from_str_radix(hex, 16) else {
-                return false;
-            };
-            if !matches!(decoded, b'@' | b'+') {
-                return false;
-            }
-            i += 3;
-            continue;
-        }
-        if !(b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'@' | b'+')) {
-            return false;
-        }
-        i += 1;
-    }
-    true
-}
-
-fn asana_request_allowed(method: &str, path: &str) -> bool {
-    let Some(rest) = path.strip_prefix('/') else {
-        return false;
-    };
-    let segments: Vec<&str> = rest.split('/').collect();
-    match (method, segments.as_slice()) {
-        // Workspaces — read-only metadata, lists, paid task search, and tag creation.
-        // Excludes PUT /workspaces/{gid}, addUser, removeUser, audit_log_events, events.
-        ("GET", ["api", "1.0", "workspaces"]) => true,
-        ("GET", ["api", "1.0", "workspaces", id]) if is_asana_gid_segment(id) => true,
-        (
-            "GET",
-            [
-                "api",
-                "1.0",
-                "workspaces",
-                id,
-                "users" | "teams" | "projects" | "tags",
-            ],
-        ) if is_asana_gid_segment(id) => true,
-        ("POST", ["api", "1.0", "workspaces", id, "tags"]) if is_asana_gid_segment(id) => true,
-        ("GET", ["api", "1.0", "workspaces", id, "tasks", "search"])
-            if is_asana_gid_segment(id) =>
-        {
-            true
-        }
-        // Users — read-only (supports "me", email, or opaque GID).
-        // Excludes PUT /users/{gid} and notification mutations.
-        ("GET", ["api", "1.0", "users"]) => true,
-        ("GET", ["api", "1.0", "users", id]) if is_asana_user_segment(id) => true,
-        // Projects — CRUD, sections, and task lists.
-        // Excludes addMembers, removeMembers, addFollowers, removeFollowers, saveAsTemplate.
-        ("GET" | "POST", ["api", "1.0", "projects"]) => true,
-        ("GET" | "PUT" | "DELETE", ["api", "1.0", "projects", id]) if is_asana_gid_segment(id) => {
-            true
-        }
-        ("GET" | "POST", ["api", "1.0", "projects", id, "sections"])
-            if is_asana_gid_segment(id) =>
-        {
-            true
-        }
-        ("GET", ["api", "1.0", "projects", id, "tasks" | "task_counts"])
-            if is_asana_gid_segment(id) =>
-        {
-            true
-        }
-        // Sections — CRUD, tasks listing, and adding a task to a section.
-        ("GET" | "PUT" | "DELETE", ["api", "1.0", "sections", id]) if is_asana_gid_segment(id) => {
-            true
-        }
-        ("GET", ["api", "1.0", "sections", id, "tasks"]) if is_asana_gid_segment(id) => true,
-        ("POST", ["api", "1.0", "sections", id, "addTask"]) if is_asana_gid_segment(id) => true,
-        // Tasks — CRUD, subtasks, stories (comments), project/tag/parent associations.
-        ("GET" | "POST", ["api", "1.0", "tasks"]) => true,
-        ("GET" | "PUT" | "DELETE", ["api", "1.0", "tasks", id]) if is_asana_gid_segment(id) => true,
-        ("GET" | "POST", ["api", "1.0", "tasks", id, "subtasks" | "stories"])
-            if is_asana_gid_segment(id) =>
-        {
-            true
-        }
-        ("GET", ["api", "1.0", "tasks", id, "projects" | "tags"]) if is_asana_gid_segment(id) => {
-            true
-        }
-        (
-            "POST",
-            [
-                "api",
-                "1.0",
-                "tasks",
-                id,
-                "addProject" | "removeProject" | "addTag" | "removeTag" | "setParent",
-            ],
-        ) if is_asana_gid_segment(id) => true,
-        // Stories (comments) — read, update, delete.
-        ("GET" | "PUT" | "DELETE", ["api", "1.0", "stories", id]) if is_asana_gid_segment(id) => {
-            true
-        }
-        // Tags — CRUD and tasks listing.
-        ("GET" | "POST", ["api", "1.0", "tags"]) => true,
-        ("GET" | "PUT" | "DELETE", ["api", "1.0", "tags", id]) if is_asana_gid_segment(id) => true,
-        ("GET", ["api", "1.0", "tags", id, "tasks"]) if is_asana_gid_segment(id) => true,
-        _ => false,
-    }
-}
-
-/// Checks per-integration route and HTTP method restrictions that `seal`'s
-/// `path`/`path_prefix` rules cannot express alone (such as excluding
-/// `PUT /api/v2/contacts/{id}/make_agent` under `/api/v2/contacts` and
+/// Checks the route and HTTP method restrictions a declared connection type
+/// states (`allowedRequests`) that `seal`'s `path`/`path_prefix` rules cannot
+/// express alone (such as excluding one sub-action under an allowed prefix, or
 /// restricting read-only metadata endpoints to `GET`).
 pub(super) fn check_request(
     integration_id: &str,
@@ -1678,12 +1307,11 @@ pub(super) fn check_request(
     raw_url: &str,
     written_path: &str,
 ) -> Result<(), RequestRefusal> {
-    if !matches!(
-        integration_id,
-        "freshdesk_api_key" | "asana_access_token" | "asana_oauth"
-    ) {
+    let Some(declared) = crate::declared::find(integration_id)
+        .filter(|declared| !declared.declaration.allowed_requests.is_empty())
+    else {
         return Ok(());
-    }
+    };
     let parsed = url::Url::parse(raw_url).map_err(|_| RequestRefusal::BadRequest("invalid URL"))?;
     if parsed.fragment().is_some() {
         return Err(RequestRefusal::BadRequest(
@@ -1695,18 +1323,12 @@ pub(super) fn check_request(
             "URL path would change when normalised",
         ));
     }
-    match integration_id {
-        "freshdesk_api_key" if !freshdesk_request_allowed(method, written_path) => {
-            Err(RequestRefusal::PolicyDenied(
-                "request method or path is not allowed by the freshdesk_api_key policy",
-            ))
-        }
-        "asana_access_token" | "asana_oauth" if !asana_request_allowed(method, written_path) => {
-            Err(RequestRefusal::PolicyDenied(
-                "request method or path is not allowed by the Asana policy",
-            ))
-        }
-        _ => Ok(()),
+    if declared.request_allowed(method, written_path) {
+        Ok(())
+    } else {
+        Err(RequestRefusal::PolicyDenied(
+            "request method or path is not allowed by the connection type's policy",
+        ))
     }
 }
 
@@ -1715,10 +1337,7 @@ pub(super) fn check_request(
 pub fn synthetic_secrets(
     integration_id: &str,
 ) -> &'static [(&'static str, &'static str, &'static str)] {
-    match integration_id {
-        "freshdesk_api_key" => &[(FRESHDESK_BASIC_PASSWORD_FIELD, "api_key", "X")],
-        _ => &[],
-    }
+    crate::declared::find(integration_id).map_or(&[], |declared| declared.synthetic)
 }
 
 /// Whether `field` is a server-managed synthetic companion secret for
@@ -1727,47 +1346,6 @@ pub fn is_synthetic_secret(integration_id: &str, field: &str) -> bool {
     synthetic_secrets(integration_id)
         .iter()
         .any(|(name, _, _)| *name == field)
-}
-
-fn freshdesk_secrets(params: &Value, api_base: Option<&str>) -> Option<Vec<Secret>> {
-    let default_base = freshdesk_account_url(params)?;
-    let base_url = api_base
-        .map(|stand_in| stand_in.trim_end_matches('/').to_owned())
-        .unwrap_or(default_base);
-    let targets_for = |inject: Inject| {
-        FRESHDESK_ALLOWED_PREFIXES
-            .iter()
-            .map(|path| Target {
-                base_url: format!("{base_url}{path}"),
-                inject: inject.clone(),
-                exact_path: false,
-                methods: Some(freshdesk_crud_methods()),
-                plain: Vec::new(),
-            })
-            .chain(FRESHDESK_EXACT_PATHS.iter().map(|path| Target {
-                base_url: format!("{base_url}{path}"),
-                inject: inject.clone(),
-                exact_path: true,
-                methods: Some(freshdesk_read_methods()),
-                plain: Vec::new(),
-            }))
-            .collect()
-    };
-    let api_key_field = FieldName::new("api_key").ok()?;
-    Some(vec![
-        Secret {
-            field: "api_key",
-            usage: Usage::Targets(targets_for(Inject::Companion {
-                allow_presign: false,
-            })),
-        },
-        Secret {
-            field: FRESHDESK_BASIC_PASSWORD_FIELD,
-            usage: Usage::Targets(targets_for(Inject::Basic {
-                username: Part::Field(api_key_field),
-            })),
-        },
-    ])
 }
 
 /// An MCP server's secrets. The one its `auth_mode` names is sent; the other,
@@ -1822,62 +1400,155 @@ fn mcp_secrets(params: &Value) -> Option<Vec<Secret>> {
     )
 }
 
-/// Twilio credentials: HTTP Basic with Account SID (or optional API Key SID)
-/// as username and Auth Token / API Key Secret as password.
-///
-/// On `api.twilio.com`, seal rules are scoped to explicit messaging, voice,
-/// and phone-number sub-paths under `/2010-04-01/Accounts/{account_sid}`
-/// rather than the account root itself, because `GET /2010-04-01/Accounts/{sid}`
-/// (XML) returns `<AuthToken>` for primary credentials and `/Keys.json` can
-/// mint new API key secrets. The descriptor's named endpoints (`lookups`,
-/// `verify`) are included alongside.
-fn twilio_secrets(params: &Value, api_base: Option<&str>) -> Option<Vec<Secret>> {
-    let account_sid = filled(params, "account_sid")?;
-    let api_key_sid = match params.get("api_key_sid") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(s)) => Some(s.as_str()),
-        Some(_) => return None,
+/// The secrets of a type declared whole ([`crate::declared`]), built as a
+/// compiled type builds its own, so the same declaration makes the same
+/// policy. `None` when a destination does not render: the connection is not
+/// sealed, and nothing is sent.
+fn declared_secrets(
+    declared: &crate::declared::DeclaredType,
+    params: &Value,
+    api_base: Option<&str>,
+) -> Option<Vec<Secret>> {
+    use runtara_dsl::declared_connection::{InjectSpec, SecretUsage};
+    let declaration = declared.declaration;
+    let integration_id = declared.id();
+    // A connection without a field it must have sends nothing: no secret
+    // of it is sealed for anywhere.
+    if declaration
+        .requires_present
+        .iter()
+        .any(|name| !params[name.as_str()].is_string())
+    {
+        return None;
+    }
+    let env = declaration.evaluate(params);
+    let base = || match api_base {
+        Some(base) => Some(base.trim_end_matches('/').to_owned()),
+        None => declared.base_url(params),
     };
-    let username = twilio_basic_username(account_sid, api_key_sid).ok()?;
-    let default_base = twilio_account_url(params)?;
-    let base_url = api_base
-        .map(|stand_in| stand_in.trim_end_matches('/').to_owned())
-        .unwrap_or(default_base);
-    let inject = basic(username);
-    let mut targets: Vec<Target> = [
-        "/Messages.json",
-        "/Messages",
-        "/Calls.json",
-        "/Calls",
-        "/IncomingPhoneNumbers.json",
-        "/IncomingPhoneNumbers",
-    ]
-    .into_iter()
-    .map(|suffix| Target {
-        base_url: format!("{base_url}{suffix}"),
-        inject: inject.clone(),
-        exact_path: false,
-        methods: None,
-        plain: Vec::new(),
-    })
-    .collect();
-    if let Some(meta) = find_connection_type("twilio_credentials") {
-        for endpoint in meta.named_endpoints {
-            if let Ok(resolved) = resolve_named_endpoint(meta, endpoint.name, params) {
-                targets.push(Target {
-                    base_url: resolved.base_url,
-                    inject: inject.clone(),
-                    exact_path: false,
-                    methods: None,
-                    plain: Vec::new(),
-                });
+    let url_of = |template: &Option<String>| match template {
+        None => base(),
+        Some(template) => match api_base {
+            Some(base) => Some(base.trim_end_matches('/').to_owned()),
+            None => declaration
+                .render_url(template, &env)
+                .ok()
+                .map(|url| url.trim_end_matches('/').to_owned()),
+        },
+    };
+    let inject = |spec: &InjectSpec| -> Option<Inject> {
+        Some(match spec {
+            InjectSpec::Bearer => bearer(),
+            InjectSpec::Header { name, format } => header(name, format),
+            InjectSpec::Basic {
+                username,
+                as_stored,
+            } => {
+                let username = declaration.render(username, &env).ok()?;
+                // As `http_basic_auth` refuses it: the header could not be
+                // read back.
+                if !as_stored && (username.contains(':') || username.contains(char::is_whitespace))
+                {
+                    return None;
+                }
+                basic(&username)
             }
+            InjectSpec::BasicWithField { username_field } => Inject::Basic {
+                username: Part::Field(FieldName::new(username_field.as_str()).ok()?),
+            },
+            InjectSpec::Companion => Inject::Companion {
+                allow_presign: false,
+            },
+            InjectSpec::Path { prefix } => Inject::Path {
+                prefix: prefix.clone(),
+            },
+        })
+    };
+    let methods = |methods: &Option<Vec<String>>| -> Option<Option<Vec<Method>>> {
+        match methods {
+            None => Some(None),
+            Some(methods) => Some(Some(
+                methods
+                    .iter()
+                    .map(|m| serde_json::from_value(json!(m.to_ascii_uppercase())).ok())
+                    .collect::<Option<Vec<Method>>>()?,
+            )),
+        }
+    };
+    let mut secrets = Vec::new();
+    if declaration.oauth.is_some() {
+        let tokens = authorized_tokens(integration_id, params)?;
+        secrets.push(Secret {
+            field: ACCESS_TOKEN_FIELD,
+            usage: Usage::Token(TokenRole::Access, tokens.clone()),
+        });
+        secrets.push(Secret {
+            field: REFRESH_TOKEN_FIELD,
+            usage: Usage::Token(TokenRole::Refresh, tokens.clone()),
+        });
+        if let Some(client) = authorized_client(integration_id, params) {
+            secrets.push(Secret {
+                field: CLIENT_SECRET_FIELD,
+                usage: Usage::AuthorizedClient(tokens, client),
+            });
         }
     }
-    Some(vec![Secret {
-        field: "auth_token",
-        usage: Usage::Targets(targets),
-    }])
+    for secret in &declaration.secrets {
+        let field = secret.field.as_str();
+        let usage = match &secret.usage {
+            SecretUsage::Send(send) => Usage::Send {
+                base_url: url_of(&send.url)?,
+                inject: inject(&send.inject)?,
+                any_path: send.any_path,
+                presented: true,
+            },
+            SecretUsage::Targets(specs) => {
+                let mut targets = Vec::new();
+                for spec in specs {
+                    let url = url_of(&spec.url)?;
+                    let inject = inject(&spec.inject)?;
+                    let methods = methods(&spec.methods)?;
+                    let paths: Vec<&str> = if spec.paths.is_empty() {
+                        vec![""]
+                    } else {
+                        spec.paths.iter().map(String::as_str).collect()
+                    };
+                    for path in paths {
+                        targets.push(Target {
+                            base_url: format!("{url}{path}"),
+                            inject: inject.clone(),
+                            exact_path: spec.exact_path,
+                            methods: methods.clone(),
+                            plain: Vec::new(),
+                        });
+                    }
+                    if spec.named_endpoints {
+                        for endpoint in &declaration.named_endpoints {
+                            if let Ok(resolved) = declared.named_endpoint(&endpoint.name, params) {
+                                targets.push(Target {
+                                    base_url: resolved.base_url,
+                                    inject: inject.clone(),
+                                    exact_path: false,
+                                    methods: None,
+                                    plain: Vec::new(),
+                                });
+                            }
+                        }
+                    }
+                }
+                Usage::Targets(targets)
+            }
+            // Never sealed: no policy.
+            SecretUsage::Readable => continue,
+            SecretUsage::Verify => Usage::Verify(HmacHash::Sha256),
+            SecretUsage::VerifyToken => Usage::VerifyToken,
+            // The authorization-code client's secret is among the tokens'.
+            SecretUsage::ClientSecret if declaration.oauth.is_some() => continue,
+            SecretUsage::ClientSecret => Usage::ClientSecret(token_grant(integration_id, params)?),
+        };
+        secrets.push(Secret { field, usage });
+    }
+    Some(secrets)
 }
 
 /// The connection types whose secrets are sealed, and what each secret is
@@ -1899,6 +1570,10 @@ fn secrets_for(
         let (base, base_params) = translated.ok()?;
         return secrets_for(base, &base_params, None);
     }
+    // A type declared whole says where each of its secrets goes.
+    if let Some(declared) = crate::declared::find(integration_id) {
+        return declared_secrets(&declared, params, api_base);
+    }
     let one = |field, base_url: &str, inject| Some(vec![sent(field, base_url, inject)]);
     match integration_id {
         "openai_api_key" => one("api_key", &openai_proxy_base_url(params), bearer()),
@@ -1918,70 +1593,6 @@ fn secrets_for(
             "api_key",
             &crate::auth::provider_auth::openai_compatible_base_url(params)?,
             bearer(),
-        ),
-        "shopify_access_token" => one(
-            "access_token",
-            &format!("https://{}", filled(params, "shop_domain")?),
-            header("X-Shopify-Access-Token", "{}"),
-        ),
-        "hubspot_access_token" => one("access_token", "https://api.hubapi.com", bearer()),
-        "stripe_api_key" => one("secret_key", "https://api.stripe.com", bearer()),
-        "pipedrive_api_token" => one(
-            "api_token",
-            "https://api.pipedrive.com",
-            header("x-api-token", "{}"),
-        ),
-        "shippo_api_token" => one(
-            "api_token",
-            SHIPPO_API_BASE_URL,
-            header("Authorization", "ShippoToken {}"),
-        ),
-        // Sent only under the store's own path on BigCommerce's host.
-        "bigcommerce_api_token" => one(
-            "access_token",
-            &bigcommerce_store_url(params)?,
-            header("X-Auth-Token", "{}"),
-        ),
-        // Sent only under the store's own address, a host the user names.
-        "magento_access_token" => one("access_token", &magento_store_url(params)?, bearer()),
-        // HTTP Basic, the consumer key as its user, under the store's own
-        // address. A key with a `:` could not be read back from the header,
-        // and one with whitespace inside is no key WooCommerce made.
-        "woocommerce_api_key" => {
-            let consumer_key = filled(params, "consumer_key")?.trim();
-            if consumer_key.contains(':') || consumer_key.contains(char::is_whitespace) {
-                return None;
-            }
-            one(
-                "consumer_secret",
-                &woocommerce_store_url(params)?,
-                basic(consumer_key),
-            )
-        }
-        // HTTP Basic, the public key as its user, to the environment's own
-        // host. A public key with a `:` could not be read back from the
-        // header, and one with whitespace inside is no key Braintree made.
-        "braintree_api_keys" => {
-            let public_key = filled(params, "public_key")?.trim();
-            if public_key.contains(':') || public_key.contains(char::is_whitespace) {
-                return None;
-            }
-            one(
-                "private_key",
-                &braintree_environment_url(params)?,
-                basic(public_key),
-            )
-        }
-        // HTTP Basic with Account SID (or optional API Key SID) as username
-        // and Auth Token / API Key Secret as password. Scoped to explicit
-        // messaging, voice, and phone-number sub-paths on api.twilio.com (never
-        // the bare Account path, where XML GET echoes `<AuthToken>`, nor
-        // `/Keys.json`) plus the descriptor's named endpoints (`lookups`, `verify`).
-        "twilio_credentials" => twilio_secrets(params, api_base),
-        "jira_api_token" => one(
-            "api_token",
-            &jira_account_url(params)?,
-            basic(filled(params, "email")?),
         ),
         // Telegram takes the token in the URL's path: `/bot<token>/<method>`.
         // A request names the method only, and seal puts the token before it.
@@ -2014,9 +1625,6 @@ fn secrets_for(
                 verifies("webhook_signing_key"),
             ])
         }
-        "sendgrid_api_key" => sendgrid_secrets(params, api_base),
-        "freshdesk_api_key" => freshdesk_secrets(params, api_base),
-        "asana_access_token" => asana_access_token_secrets(api_base),
         "mcp" => mcp_secrets(params),
         // The private key of a client certificate. The certificate, and any
         // CA the server is checked with, are public: they are part of the
@@ -2446,6 +2054,8 @@ fn url_problem(text: &str, allowances: &Allowances) -> Option<&'static str> {
 /// parameters.
 pub fn is_sealable_type(integration_id: &str) -> bool {
     SEALABLE_TYPES.contains(&integration_id)
+        // A type declared whole says where each secret goes.
+        || crate::declared::find(integration_id).is_some()
         // A type an agent declared, by its base.
         || crate::derived::find(integration_id)
             .is_some_and(|derived| SEALABLE_TYPES.contains(&derived.base.integration_id))
@@ -2459,46 +2069,17 @@ pub const SEALABLE_TYPES: &[&str] = &[
     "bedrock_api_key",
     "mistral_api_key",
     "openai_compatible",
-    "shopify_access_token",
-    "hubspot_access_token",
-    "stripe_api_key",
-    "pipedrive_api_token",
-    "shippo_api_token",
-    "bigcommerce_api_token",
-    "magento_access_token",
-    "woocommerce_api_key",
-    "braintree_api_keys",
-    "twilio_credentials",
-    "jira_api_token",
     "telegram_bot",
     "slack_bot",
     "mailgun",
-    "sendgrid_api_key",
-    "freshdesk_api_key",
-    "asana_access_token",
     "mcp",
     "aws_credentials",
     "s3_compatible",
     "azure_blob_storage",
     "http_mtls",
-    "shopify_client_credentials",
     "microsoft_entra_client_credentials",
     "http_oauth2_client_credentials",
-    "zendesk_client_credentials",
-    "shopware_client_credentials",
-    "prestashop_client_credentials",
-    "ups_client_credentials",
-    "paypal_client_credentials",
-    "zapier_client_credentials",
     "teams_bot",
-    "hubspot_private_app",
-    "quickbooks_online",
-    "xero_oauth",
-    "freshbooks_oauth",
-    "zoho_crm_oauth",
-    "ebay_oauth",
-    "dropbox_oauth",
-    "asana_oauth",
     "http_oauth2_authorization_code",
     "postgres",
     "http_bearer",
@@ -2643,8 +2224,8 @@ pub fn policies(
             Usage::Token(role, tokens) => {
                 let mut tokens = tokens.clone();
                 if let Some(api_base) = allowances.api_bases.get(integration_id) {
-                    tokens.api = if integration_id == "asana_oauth" {
-                        asana_api_targets(api_base)
+                    tokens.api = if let Some(declared) = crate::declared::find(integration_id) {
+                        declared.oauth_api(params, Some(api_base))?
                     } else {
                         vec![(api_base.clone(), true)]
                     };
@@ -2654,8 +2235,8 @@ pub fn policies(
             Usage::AuthorizedClient(tokens, client) => {
                 let mut tokens = tokens.clone();
                 if let Some(api_base) = allowances.api_bases.get(integration_id) {
-                    tokens.api = if integration_id == "asana_oauth" {
-                        asana_api_targets(api_base)
+                    tokens.api = if let Some(declared) = crate::declared::find(integration_id) {
+                        declared.oauth_api(params, Some(api_base))?
                     } else {
                         vec![(api_base.clone(), true)]
                     };
@@ -2664,16 +2245,14 @@ pub fn policies(
             }
             Usage::ClientSecret(grant) => {
                 let mut grant = grant.clone();
+                let declared_paths = crate::declared::find(integration_id).and_then(|declared| {
+                    let cc = declared.declaration.client_credentials.as_ref()?;
+                    (!cc.api_paths.is_empty()).then(|| cc.api_paths.clone())
+                });
                 if let Some(api_base) = allowances.api_bases.get(integration_id) {
-                    if integration_id == "zapier_client_credentials" {
+                    if let Some(paths) = declared_paths {
                         let base = api_base.trim_end_matches('/');
-                        grant.api = ZAPIER_ALLOWED_PATHS
-                            .iter()
-                            .map(|path| (format!("{base}{path}"), false))
-                            .collect();
-                    } else if integration_id == "prestashop_client_credentials" {
-                        let base = api_base.trim_end_matches('/');
-                        grant.api = PRESTASHOP_ALLOWED_PATHS
+                        grant.api = paths
                             .iter()
                             .map(|path| (format!("{base}{path}"), false))
                             .collect();
@@ -2781,77 +2360,6 @@ mod tests {
     fn each_static_type_sends_its_secret_where_the_proxy_did() {
         let cases = [
             (
-                "shopify_access_token",
-                json!({"access_token": "s", "shop_domain": "acme.myshopify.com"}),
-                "access_token",
-                json!({"scheme": "https", "host": "acme.myshopify.com"}),
-                json!({"header": {"name": "X-Shopify-Access-Token", "format": "{}"}}),
-            ),
-            (
-                "hubspot_access_token",
-                json!({"access_token": "s"}),
-                "access_token",
-                json!({"scheme": "https", "host": "api.hubapi.com"}),
-                json!({"header": {"name": "Authorization", "format": "Bearer {}"}}),
-            ),
-            (
-                "stripe_api_key",
-                json!({"secret_key": "s"}),
-                "secret_key",
-                json!({"scheme": "https", "host": "api.stripe.com"}),
-                json!({"header": {"name": "Authorization", "format": "Bearer {}"}}),
-            ),
-            (
-                "pipedrive_api_token",
-                json!({"api_token": "s"}),
-                "api_token",
-                json!({"scheme": "https", "host": "api.pipedrive.com"}),
-                json!({"header": {"name": "x-api-token", "format": "{}"}}),
-            ),
-            (
-                "shippo_api_token",
-                json!({"api_token": "s"}),
-                "api_token",
-                json!({"scheme": "https", "host": "api.goshippo.com"}),
-                json!({"header": {"name": "Authorization", "format": "ShippoToken {}"}}),
-            ),
-            (
-                "bigcommerce_api_token",
-                json!({"access_token": "s", "store_hash": "abc123"}),
-                "access_token",
-                json!({"scheme": "https", "host": "api.bigcommerce.com", "path_prefix": "/stores/abc123"}),
-                json!({"header": {"name": "X-Auth-Token", "format": "{}"}}),
-            ),
-            (
-                "magento_access_token",
-                json!({"access_token": "s", "store_url": "https://example.com/shop/"}),
-                "access_token",
-                json!({"scheme": "https", "host": "example.com", "path_prefix": "/shop"}),
-                json!({"header": {"name": "Authorization", "format": "Bearer {}"}}),
-            ),
-            (
-                "woocommerce_api_key",
-                json!({
-                    "consumer_key": " ck_abc\n",
-                    "consumer_secret": "s",
-                    "store_url": "https://example.com/shop/wp-json/wc/v3/"
-                }),
-                "consumer_secret",
-                json!({"scheme": "https", "host": "example.com", "path_prefix": "/shop"}),
-                json!({"basic": {"username": {"literal": "ck_abc"}}}),
-            ),
-            (
-                "braintree_api_keys",
-                json!({
-                    "environment": "sandbox",
-                    "public_key": " pubkey\n",
-                    "private_key": "s"
-                }),
-                "private_key",
-                json!({"scheme": "https", "host": "payments.sandbox.braintree-api.com"}),
-                json!({"basic": {"username": {"literal": "pubkey"}}}),
-            ),
-            (
                 "http_bearer",
                 json!({"token": "s", "base_url": "https://api.example.com/v2/"}),
                 "token",
@@ -2923,358 +2431,6 @@ mod tests {
     }
 
     #[test]
-    fn jira_sends_the_token_as_the_password_of_the_accounts_email() {
-        let (field, policy) = only(
-            "jira_api_token",
-            json!({"api_token": "s", "email": "ada@example.com", "site": "acme"}),
-        );
-        assert_eq!(field, "api_token");
-        assert_eq!(
-            policy["rules"][0]["inject"],
-            json!({"basic": {"username": {"literal": "ada@example.com"}}})
-        );
-        assert_eq!(policy["rules"][0]["destination"]["scheme"], "https");
-    }
-
-    #[test]
-    fn a_bigcommerce_token_without_a_valid_store_is_not_sealed() {
-        for store_hash in [
-            json!("abc/../other"),
-            json!("https://evil.example/stores/abc"),
-        ] {
-            let params = json!({"access_token": "s", "store_hash": store_hash});
-            assert_eq!(
-                policies("bigcommerce_api_token", &params, &Allowances::default()),
-                None,
-                "{store_hash}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_magento_token_without_a_valid_store_is_not_sealed() {
-        for store_url in [
-            json!("https://user@shop.example.com"),
-            json!("https://shop.example.com?x=1"),
-            json!("shop.example.com"),
-            Value::Null,
-        ] {
-            let params = json!({"access_token": "s", "store_url": store_url});
-            assert_eq!(
-                policies("magento_access_token", &params, &Allowances::default()),
-                None,
-                "{store_url}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_magento_store_on_plain_http_is_sealed_only_where_the_deployment_allows_it() {
-        let params = json!({"access_token": "s", "store_url": "http://localhost:8090"});
-        assert_eq!(
-            policies("magento_access_token", &params, &Allowances::default()),
-            None
-        );
-        let allowances = Allowances {
-            private_hosts: vec!["localhost:8090".to_owned()],
-            plain_http_hosts: vec!["localhost".to_owned()],
-            ..Allowances::default()
-        };
-        let policy = policies("magento_access_token", &params, &allowances).unwrap();
-        assert_eq!(
-            canonical(&policy["access_token"])["rules"][0]["destination"],
-            json!({"scheme": "http", "host": "localhost", "port": 8090})
-        );
-    }
-
-    #[test]
-    fn a_braintree_private_key_goes_only_to_its_environments_host() {
-        for (environment, host) in [
-            (json!("sandbox"), "payments.sandbox.braintree-api.com"),
-            (json!("production"), "payments.braintree-api.com"),
-            // A missing environment is production, as the connection form's
-            // default.
-            (Value::Null, "payments.braintree-api.com"),
-        ] {
-            let params = json!({
-                "environment": environment,
-                "public_key": "pubkey",
-                "private_key": "s"
-            });
-            let policy =
-                policies("braintree_api_keys", &params, &Allowances::default()).expect("sealed");
-            assert_eq!(
-                canonical(&policy["private_key"]),
-                json!({"rules": [{
-                    "destination": {"scheme": "https", "host": host},
-                    "inject": {"basic": {"username": {"literal": "pubkey"}}},
-                }]}),
-                "{environment}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_braintree_key_pair_without_a_known_environment_or_valid_public_key_is_not_sealed() {
-        for (environment, public_key) in [
-            (json!("evil.com"), json!("pubkey")),
-            (json!("staging"), json!("pubkey")),
-            (json!(1), json!("pubkey")),
-            (json!("sandbox"), json!("pub:key")),
-            (json!("sandbox"), json!("pub key")),
-            (json!("sandbox"), json!(" ")),
-            (json!("sandbox"), Value::Null),
-        ] {
-            let params = json!({
-                "environment": environment,
-                "public_key": public_key,
-                "private_key": "s"
-            });
-            assert_eq!(
-                policies("braintree_api_keys", &params, &Allowances::default()),
-                None,
-                "{params}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_twilio_credential_is_sealed_for_account_and_named_endpoints() {
-        let account_sid = "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-        let api_key_sid = "SKaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-
-        let with_account_sid = policies(
-            "twilio_credentials",
-            &json!({"account_sid": format!(" {account_sid}\n"), "auth_token": "s"}),
-            &Allowances::default(),
-        )
-        .expect("sealed");
-        let expected_rules = |username: &str| {
-            let inject = json!({"basic": {"username": {"literal": username}}});
-            let mut rules: Vec<Value> = [
-                "/Messages.json",
-                "/Messages",
-                "/Calls.json",
-                "/Calls",
-                "/IncomingPhoneNumbers.json",
-                "/IncomingPhoneNumbers",
-            ]
-            .into_iter()
-            .map(|suffix| {
-                json!({
-                    "destination": {
-                        "scheme": "https",
-                        "host": "api.twilio.com",
-                        "path_prefix": format!("/2010-04-01/Accounts/{account_sid}{suffix}"),
-                    },
-                    "inject": inject,
-                })
-            })
-            .collect();
-            rules.push(json!({
-                "destination": {"scheme": "https", "host": "lookups.twilio.com"},
-                "inject": inject,
-            }));
-            rules.push(json!({
-                "destination": {"scheme": "https", "host": "verify.twilio.com"},
-                "inject": inject,
-            }));
-            json!({"rules": rules})
-        };
-        assert_eq!(
-            canonical(&with_account_sid["auth_token"]),
-            expected_rules(account_sid)
-        );
-
-        // Blank, whitespace-only, or null `api_key_sid` falls back to `account_sid`.
-        for blank in [json!(""), json!("  \n"), Value::Null] {
-            let fallback = policies(
-                "twilio_credentials",
-                &json!({"account_sid": account_sid, "api_key_sid": blank, "auth_token": "s"}),
-                &Allowances::default(),
-            )
-            .expect("sealed");
-            assert_eq!(
-                canonical(&fallback["auth_token"]),
-                expected_rules(account_sid)
-            );
-        }
-
-        let with_api_key = policies(
-            "twilio_credentials",
-            &json!({
-                "account_sid": account_sid,
-                "api_key_sid": format!(" {api_key_sid}\n"),
-                "auth_token": "s",
-            }),
-            &Allowances::default(),
-        )
-        .expect("sealed");
-        assert_eq!(
-            canonical(&with_api_key["auth_token"]),
-            expected_rules(api_key_sid)
-        );
-
-        for bad in [
-            json!({"account_sid": "not-an-account-sid", "auth_token": "s"}),
-            json!({"account_sid": "acaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "auth_token": "s"}),
-            json!({"account_sid": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "auth_token": "s"}),
-            json!({"account_sid": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaag", "auth_token": "s"}),
-            json!({"account_sid": format!("{account_sid}/../other"), "auth_token": "s"}),
-            json!({"account_sid": account_sid, "api_key_sid": "bad:key", "auth_token": "s"}),
-            json!({"account_sid": account_sid, "api_key_sid": "skaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "auth_token": "s"}),
-            json!({"account_sid": account_sid, "api_key_sid": 123, "auth_token": "s"}),
-        ] {
-            assert_eq!(
-                policies("twilio_credentials", &bad, &Allowances::default()),
-                None,
-                "{bad}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_woocommerce_key_without_a_valid_store_or_key_is_not_sealed() {
-        for (store_url, consumer_key) in [
-            (json!("https://user@shop.example.com"), json!("ck_abc")),
-            (
-                json!("https://shop.example.com/?rest_route=/wc/v3"),
-                json!("ck_abc"),
-            ),
-            (json!("shop.example.com"), json!("ck_abc")),
-            (Value::Null, json!("ck_abc")),
-            (json!("https://shop.example.com"), json!("ck:abc")),
-            (json!("https://shop.example.com"), json!("ck abc")),
-            (json!("https://shop.example.com"), json!(" ")),
-            (json!("https://shop.example.com"), Value::Null),
-        ] {
-            let params = json!({
-                "consumer_key": consumer_key,
-                "consumer_secret": "s",
-                "store_url": store_url
-            });
-            assert_eq!(
-                policies("woocommerce_api_key", &params, &Allowances::default()),
-                None,
-                "{params}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_shopware_secret_goes_to_the_stores_token_endpoint_and_its_tokens_under_the_store() {
-        let (field, policy) = client_secret(
-            "shopware_client_credentials",
-            json!({
-                "store_url": "https://example.com/shop/admin",
-                "client_id": "SWIAEXAMPLE",
-                "client_secret": "s"
-            }),
-        );
-        assert_eq!(field, "client_secret");
-        assert_eq!(
-            policy["rules"],
-            json!([{
-                "destination": {
-                    "scheme": "https", "host": "example.com",
-                    "path": "/shop/api/oauth/token",
-                },
-                "inject": {"json_field": {"pointer": "/client_secret"}},
-                "seal_response": sealed_access_token(),
-            }])
-        );
-        assert_eq!(
-            policy["definitions"]["api"]["rules"],
-            json!([{
-                "destination": {"scheme": "https", "host": "example.com", "path_prefix": "/shop"},
-                "inject": {"header": {"name": "Authorization", "format": "Bearer {}"}},
-            }])
-        );
-    }
-
-    #[test]
-    fn a_shopware_secret_without_a_valid_store_or_key_id_is_not_sealed() {
-        for (store_url, client_id) in [
-            (json!("https://user@shop.example.com"), json!("SWIA")),
-            (json!("https://shop.example.com/?x=1"), json!("SWIA")),
-            (json!("shop.example.com"), json!("SWIA")),
-            (Value::Null, json!("SWIA")),
-            (json!("https://shop.example.com"), json!(" ")),
-            (json!("https://shop.example.com"), Value::Null),
-        ] {
-            let params = json!({
-                "client_id": client_id,
-                "client_secret": "s",
-                "store_url": store_url
-            });
-            assert_eq!(
-                policies(
-                    "shopware_client_credentials",
-                    &params,
-                    &Allowances::default()
-                ),
-                None,
-                "{params}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_shopware_store_on_plain_http_is_sealed_only_where_the_deployment_allows_it() {
-        let params = json!({
-            "client_id": "SWIAEXAMPLE",
-            "client_secret": "s",
-            "store_url": "http://localhost:8092"
-        });
-        assert_eq!(
-            policies(
-                "shopware_client_credentials",
-                &params,
-                &Allowances::default()
-            ),
-            None
-        );
-        let allowances = Allowances {
-            private_hosts: vec!["localhost:8092".to_owned()],
-            plain_http_hosts: vec!["localhost".to_owned()],
-            ..Allowances::default()
-        };
-        let policy = policies("shopware_client_credentials", &params, &allowances).unwrap();
-        let policy = canonical(&policy["client_secret"]);
-        assert_eq!(
-            policy["rules"][0]["destination"],
-            json!({"scheme": "http", "host": "localhost", "port": 8092, "path": "/api/oauth/token"})
-        );
-        assert_eq!(
-            policy["definitions"]["api"]["rules"][0]["destination"],
-            json!({"scheme": "http", "host": "localhost", "port": 8092})
-        );
-    }
-
-    #[test]
-    fn a_woocommerce_store_on_plain_http_is_sealed_only_where_the_deployment_allows_it() {
-        let params = json!({
-            "consumer_key": "ck_abc",
-            "consumer_secret": "s",
-            "store_url": "http://localhost:8091"
-        });
-        assert_eq!(
-            policies("woocommerce_api_key", &params, &Allowances::default()),
-            None
-        );
-        let allowances = Allowances {
-            private_hosts: vec!["localhost:8091".to_owned()],
-            plain_http_hosts: vec!["localhost".to_owned()],
-            ..Allowances::default()
-        };
-        let policy = policies("woocommerce_api_key", &params, &allowances).unwrap();
-        assert_eq!(
-            canonical(&policy["consumer_secret"])["rules"][0]["destination"],
-            json!({"scheme": "http", "host": "localhost", "port": 8091})
-        );
-    }
-
-    #[test]
     fn every_listed_type_is_one_the_registry_knows() {
         for integration_id in SEALABLE_TYPES {
             assert!(
@@ -3289,11 +2445,6 @@ mod tests {
     #[test]
     fn designated_tokens_trim_and_passwords_preserve_whitespace() {
         for (integration_id, expected) in [
-            ("woocommerce_api_key", vec!["consumer_secret"]),
-            ("jira_api_token", vec!["api_token"]),
-            ("freshdesk_api_key", vec!["api_key"]),
-            ("asana_access_token", vec!["access_token"]),
-            ("asana_oauth", vec!["client_secret"]),
             ("http_bearer", vec!["token"]),
             ("http_basic", vec![]),
             ("postgres", vec![]),
@@ -3303,8 +2454,6 @@ mod tests {
             assert_eq!(trimmed_fields(meta), expected, "{integration_id}");
         }
         // A readable field is never one a caller trims: the server does.
-        let woocommerce = find_connection_type("woocommerce_api_key").unwrap();
-        assert_eq!(trimmed_fields(woocommerce), ["consumer_secret"]);
         let readable = |integration_id: &str, name: &str| {
             find_connection_type(integration_id)
                 .unwrap()
@@ -3314,11 +2463,8 @@ mod tests {
                 .unwrap()
                 .trims
         };
-        assert!(readable("woocommerce_api_key", "consumer_key"));
-        assert!(readable("jira_api_token", "email"));
         assert!(readable("http_oauth2_client_credentials", "client_id"));
         assert!(!readable("http_basic", "username"));
-        assert!(!readable("woocommerce_api_key", "store_url"));
     }
 
     /// The secret's parameter is one the type marks secret, so that nothing
@@ -3327,18 +2473,13 @@ mod tests {
     fn the_sealed_parameter_is_the_types_only_secret() {
         let params = json!({
             "api_key": "s", "access_token": "s", "secret_key": "s", "api_token": "s",
-            "token": "s", "password": "s", "username": "u", "email": "e@example.com",
-            "site": "acme", "shop_domain": "acme.myshopify.com",
+            "token": "s", "password": "s", "username": "u",
             "base_url": "https://api.example.com", "url": "https://mcp.example.com/mcp",
             "access_key_id": "AKIA", "aws_access_key_id": "AKIA",
             "account_name": "account",
             "client_certificate_pem": "-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----",
             "client_id": "client", "client_secret": "s", "app_id": "app", "app_password": "s",
-            "tenant_id": "tenant", "scope": "read", "subdomain": "acme", "store_hash": "abc123",
-            "store_url": "https://shop.example.com",
-            "consumer_key": "ck_abc", "consumer_secret": "s",
-            "public_key": "pubkey", "private_key": "s",
-            "account_sid": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "auth_token": "s",
+            "tenant_id": "tenant", "scope": "read", "subdomain": "acme",
             "token_url": "https://auth.example.com/token",
             "database_target": "postgres://app@db.example.com:5432/orders",
         });
@@ -3670,63 +2811,9 @@ mod tests {
         );
     }
 
-    /// A PayPal app's Secret goes to its environment's token endpoint as HTTP
-    /// Basic, and the token it mints to that environment's API only.
-    #[test]
-    fn a_paypal_secret_and_token_stay_on_their_environments_host() {
-        for (environment, host) in [
-            ("sandbox", "api-m.sandbox.paypal.com"),
-            ("production", "api-m.paypal.com"),
-        ] {
-            let (field, policy) = client_secret(
-                "paypal_client_credentials",
-                json!({"environment": environment, "client_id": "cid", "client_secret": "s"}),
-            );
-            assert_eq!(field, "client_secret");
-            assert_eq!(
-                policy,
-                json!({
-                    "rules": [{
-                        "destination": {
-                            "scheme": "https", "host": host, "path": "/v1/oauth2/token",
-                        },
-                        "inject": {"basic": {"username": {"literal": "cid"}}},
-                        "seal_response": sealed_access_token(),
-                    }],
-                    "definitions": {"api": {"rules": [{
-                        "destination": {"scheme": "https", "host": host},
-                        "inject": {"header": {"name": "Authorization", "format": "Bearer {}"}},
-                    }]}},
-                }),
-                "{environment}"
-            );
-        }
-        // An environment PayPal does not run is no destination.
-        assert!(
-            policies(
-                "paypal_client_credentials",
-                &json!({"environment": "evil.com", "client_id": "c", "client_secret": "s"}),
-                &Allowances::default()
-            )
-            .is_none()
-        );
-    }
-
     #[test]
     fn each_client_credentials_type_sends_its_secret_as_it_always_did() {
         // In an `Authorization: Basic` header, with the client's id.
-        let (_, ups) = client_secret(
-            "ups_client_credentials",
-            json!({"client_id": "cid", "client_secret": "s"}),
-        );
-        assert_eq!(
-            ups["rules"][0]["inject"],
-            json!({"basic": {"username": {"literal": "cid"}}})
-        );
-        assert_eq!(
-            ups["rules"][0]["destination"]["path"],
-            "/security/v1/oauth/token"
-        );
         let (_, generic) = client_secret(
             "http_oauth2_client_credentials",
             json!({
@@ -3740,48 +2827,41 @@ mod tests {
             json!({"basic": {"username": {"literal": "cid"}}})
         );
 
-        // In a JSON body, and the token in the provider's own header.
-        let (_, shopify) = client_secret(
-            "shopify_client_credentials",
-            json!({"shop_domain": "acme.myshopify.com", "client_id": "cid", "client_secret": "s"}),
-        );
+        // In a JSON body, and the token in the provider's own header, to
+        // the type's API paths only.
+        crate::conformance::examples::register();
+        let m2m = crate::conformance::examples::M2M;
+        let params = json!({"client_id": "cid", "client_secret": "s"});
+        let (_, json_body) = client_secret(m2m, params.clone());
         assert_eq!(
-            shopify["rules"][0],
+            json_body["rules"][0],
             json!({
                 "destination": {
-                    "scheme": "https", "host": "acme.myshopify.com",
-                    "path": "/admin/oauth/access_token",
+                    "scheme": "https", "host": "auth.m2m.example.com", "path": "/oauth/token",
                 },
                 "inject": {"json_field": {"pointer": "/client_secret"}},
                 "seal_response": sealed_access_token(),
             })
         );
+        let header = json!({"header": {"name": "X-Example-Token", "format": "{}"}});
         assert_eq!(
-            shopify["definitions"]["api"]["rules"],
-            json!([{
-                "destination": {"scheme": "https", "host": "acme.myshopify.com"},
-                "inject": {"header": {"name": "X-Shopify-Access-Token", "format": "{}"}},
-            }])
+            json_body["definitions"]["api"]["rules"],
+            json!([
+                {
+                    "destination": {
+                        "scheme": "https", "host": "api.m2m.example.com", "path_prefix": "/v1/orders",
+                    },
+                    "inject": header,
+                },
+                {
+                    "destination": {
+                        "scheme": "https", "host": "api.m2m.example.com", "path_prefix": "/v1/items",
+                    },
+                    "inject": header,
+                },
+            ])
         );
-        assert_eq!(
-            injected_headers(
-                "shopify_client_credentials",
-                &json!({"shop_domain": "acme.myshopify.com", "client_id": "cid", "client_secret": "s"})
-            ),
-            ["X-Shopify-Access-Token"]
-        );
-        let (_, zendesk) = client_secret(
-            "zendesk_client_credentials",
-            json!({"subdomain": "acme", "client_id": "cid", "client_secret": "s"}),
-        );
-        assert_eq!(
-            zendesk["rules"][0]["inject"],
-            json!({"json_field": {"pointer": "/client_secret"}})
-        );
-        assert_eq!(
-            zendesk["rules"][0]["destination"]["host"],
-            "acme.zendesk.com"
-        );
+        assert_eq!(injected_headers(m2m, &params), ["X-Example-Token"]);
 
         // In a form body, to the tenant's own Entra authority.
         let (_, entra) = client_secret(
@@ -3805,133 +2885,12 @@ mod tests {
         );
     }
 
-    /// Zoho binds a token to an organisation in one environment, learnt only
-    /// after the exchange: the token is sealed for its data centre's API
-    /// hosts, after Zoho's own header word, whatever the environment.
-    #[test]
-    fn a_zoho_token_goes_to_its_data_centres_hosts_after_zohos_scheme() {
-        let of = |data_center: &str, environment: &str| {
-            let params = json!({
-                "client_id": "1000.cid", "client_secret": "s",
-                "data_center": data_center, "environment": environment,
-            });
-            canonical(
-                &policies("zoho_crm_oauth", &params, &Allowances::default())
-                    .expect("zoho is sealed")["access_token"],
-            )
-        };
-        let eu = of("eu", "production");
-        let rules = eu["rules"].as_array().unwrap();
-        let hosts: Vec<&str> = rules
-            .iter()
-            .filter_map(|rule| rule["destination"]["host"].as_str())
-            .collect();
-        for host in [
-            "www.zohoapis.eu",
-            "developer.zohoapis.eu",
-            "sandbox.zohoapis.eu",
-        ] {
-            assert!(hosts.contains(&host), "{host}: {hosts:?}");
-        }
-        assert!(!hosts.iter().any(|host| host.ends_with("zohoapis.com")));
-        for rule in rules.iter().filter(|rule| {
-            rule["destination"]["host"]
-                .as_str()
-                .is_some_and(|h| h.contains("zohoapis"))
-        }) {
-            assert_eq!(
-                rule["inject"],
-                json!({"header": {"name": "Authorization", "format": "Zoho-oauthtoken {}"}})
-            );
-        }
-        // The environment the organisation turns out to be in changes
-        // nothing; another data centre is another place.
-        assert_eq!(of("eu", "developer"), eu);
-        assert_eq!(of("eu", "sandbox"), eu);
-        assert_ne!(of("us", "production"), eu);
-        // China has no Developer Edition: the token is for the hosts it has.
-        let cn = of("cn", "developer");
-        let hosts: Vec<&str> = cn["rules"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|rule| rule["destination"]["host"].as_str())
-            .collect();
-        assert!(
-            hosts.contains(&"www.zohoapis.com.cn") && !hosts.contains(&"developer.zohoapis.com.cn")
-        );
-        // A data centre the table does not know is no destination.
-        assert!(
-            policies(
-                "zoho_crm_oauth",
-                &json!({"client_id": "c", "client_secret": "s", "data_center": "mars"}),
-                &Allowances::default()
-            )
-            .is_none()
-        );
-    }
-
-    /// An eBay connection's tokens go to its environment's API host, and its
-    /// Cert ID to that environment's token endpoint as HTTP Basic.
-    #[test]
-    fn ebay_tokens_and_cert_id_go_to_their_environments_hosts() {
-        let hosts_of = |policy: &Value| -> Vec<String> {
-            policy["rules"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter_map(|rule| rule["destination"]["host"].as_str().map(str::to_owned))
-                .collect()
-        };
-        let of = |environment: &str| {
-            let params = json!({
-                "client_id": "App-SBX-1", "client_secret": "s", "ru_name": "App-RuName",
-                "environment": environment,
-            });
-            policies("ebay_oauth", &params, &Allowances::default()).expect("ebay is sealed")
-        };
-        for (environment, api) in [
-            ("sandbox", "api.sandbox.ebay.com"),
-            ("production", "api.ebay.com"),
-        ] {
-            let policies = of(environment);
-            assert_eq!(
-                policies.keys().collect::<Vec<_>>(),
-                ["access_token", "client_secret", "refresh_token"]
-            );
-            let access = canonical(&policies["access_token"]);
-            assert!(hosts_of(&access).contains(&api.to_owned()), "{environment}");
-            assert!(
-                access["rules"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|rule| rule["inject"]
-                        == json!({"header": {"name": "Authorization", "format": "Bearer {}"}})),
-                "{environment}: {access}"
-            );
-            let client = canonical(&policies["client_secret"]);
-            assert_eq!(hosts_of(&client), [api.to_owned()], "{environment}");
-        }
-        assert_ne!(
-            canonical(&of("sandbox")["access_token"]),
-            canonical(&of("production")["access_token"])
-        );
-        // An environment eBay does not run is no destination.
-        assert!(
-            policies(
-                "ebay_oauth",
-                &json!({"client_id": "c", "client_secret": "s", "environment": "staging"}),
-                &Allowances::default()
-            )
-            .is_none()
-        );
-    }
-
     #[test]
     fn an_authorizations_tokens_go_to_the_api_and_back_for_the_next_pair() {
+        crate::conformance::examples::register();
+        let books = crate::conformance::examples::BOOKS;
         let params = json!({"client_id": "cid", "client_secret": "s", "realm_id": "123"});
-        let policies = policies("quickbooks_online", &params, &Allowances::default()).unwrap();
+        let policies = policies(books, &params, &Allowances::default()).unwrap();
         assert_eq!(
             policies.keys().collect::<Vec<_>>(),
             ["access_token", "client_secret", "refresh_token"]
@@ -3939,8 +2898,8 @@ mod tests {
         let bearer = json!({"header": {"name": "Authorization", "format": "Bearer {}"}});
         let revoke = json!({
             "destination": {
-                "scheme": "https", "host": "developer.api.intuit.com",
-                "path": "/v2/oauth2/tokens/revoke",
+                "scheme": "https", "host": "auth.example.com",
+                "path": "/oauth2/revoke",
             },
             "inject": {"json_field": {"pointer": "/token"}},
         });
@@ -3948,12 +2907,12 @@ mod tests {
         // the type's other endpoint, and revocation.
         let to_api = json!([
             {
-                "destination": {"scheme": "https", "host": "quickbooks.api.intuit.com"},
+                "destination": {"scheme": "https", "host": "books.example.com"},
                 "inject": bearer,
             },
             {
                 "destination": {
-                    "scheme": "https", "host": "qb.api.intuit.com", "path_prefix": "/graphql",
+                    "scheme": "https", "host": "graph.example.com", "path_prefix": "/graphql",
                 },
                 "inject": bearer,
             },
@@ -3962,12 +2921,15 @@ mod tests {
         let to_token_endpoint = json!([
             {
                 "destination": {
-                    "scheme": "https", "host": "oauth.platform.intuit.com",
-                    "path": "/oauth2/v1/tokens/bearer",
+                    "scheme": "https", "host": "auth.example.com",
+                    "path": "/oauth2/token",
                 },
                 "inject": {"form_field": {"name": "refresh_token"}},
                 "seal_response": {"format": "json", "fields": [
-                    {"at": "/access_token", "as": "access_token", "policy": "api"},
+                    {
+                        "at": "/access_token", "as": "access_token", "policy": "api",
+                        "expose_claims": ["authentication_event_id"],
+                    },
                     {"at": "/refresh_token", "as": "refresh_token", "policy": "refresh"},
                 ]},
             },
@@ -3998,7 +2960,7 @@ mod tests {
         }
         // The client's secret goes to the token endpoint, where what comes
         // back is sealed as the tokens' own policies say, and to revocation:
-        // Intuit has the client say who it is with HTTP Basic at both.
+        // the type has the client say who it is with HTTP Basic at both.
         let basic = json!({"basic": {"username": {"literal": "cid"}}});
         assert_eq!(
             canonical(&policies["client_secret"]),
@@ -4015,13 +2977,13 @@ mod tests {
             })
         );
         assert!(client_secret_revokes(
-            "quickbooks_online",
+            books,
             &json!({"client_id": "cid", "client_secret": {"$sealed": {}}})
         ));
         // A connection on a platform OAuth app holds no client secret.
-        let on_app = json!({"oauth_app": "intuit", "client_id": "cid", "client_secret": "s"});
+        let on_app = json!({"oauth_app": "books", "client_id": "cid", "client_secret": "s"});
         assert_eq!(
-            super::policies("quickbooks_online", &on_app, &Allowances::default())
+            super::policies(books, &on_app, &Allowances::default())
                 .unwrap()
                 .keys()
                 .collect::<Vec<_>>(),
@@ -4030,9 +2992,8 @@ mod tests {
         // The app's secret is the platform's: shared, for a tenant's own
         // grants only, and for the API in either environment, as are the
         // tokens it gets.
-        let shared = canonical(
-            &shared_client_policy("quickbooks_online", &on_app, &Allowances::default()).unwrap(),
-        );
+        let shared =
+            canonical(&shared_client_policy(books, &on_app, &Allowances::default()).unwrap());
         assert_eq!(shared["shared"], true);
         assert_eq!(
             shared["rules"][0]["require_form"],
@@ -4048,24 +3009,18 @@ mod tests {
                 .collect()
         };
         let hosts = api_hosts(&shared);
+        assert!(hosts.contains(&"books.example.com".to_owned()), "{hosts:?}");
         assert!(
-            hosts.contains(&"quickbooks.api.intuit.com".to_owned()),
-            "{hosts:?}"
-        );
-        assert!(
-            hosts.contains(&"sandbox-quickbooks.api.intuit.com".to_owned()),
+            hosts.contains(&"sandbox-books.example.com".to_owned()),
             "{hosts:?}"
         );
         let mut in_sandbox = on_app.clone();
         in_sandbox["environment"] = json!("sandbox");
         assert_eq!(
-            canonical(
-                &shared_client_policy("quickbooks_online", &in_sandbox, &Allowances::default())
-                    .unwrap()
-            ),
+            canonical(&shared_client_policy(books, &in_sandbox, &Allowances::default()).unwrap()),
             shared
         );
-        let of_app = super::policies("quickbooks_online", &on_app, &Allowances::default()).unwrap();
+        let of_app = super::policies(books, &on_app, &Allowances::default()).unwrap();
         assert_eq!(
             canonical(&of_app["access_token"])["definitions"],
             shared["definitions"]
@@ -4077,110 +3032,18 @@ mod tests {
                 .is_none()
         );
         assert!(
-            shared_client_policy(
-                "quickbooks_online",
-                &json!({"client_id": "cid"}),
-                &Allowances::default()
-            )
-            .is_none()
-        );
-        // Xero's access token says which consent it came from, and this
-        // process is told that much of it.
-        let xero = super::policies(
-            "xero_oauth",
-            &json!({"client_id": "cid", "client_secret": "s"}),
-            &Allowances::default(),
-        )
-        .unwrap();
-        assert_eq!(
-            canonical(&xero["refresh_token"])["rules"][0]["seal_response"]["fields"][0],
-            json!({
-                "at": "/access_token", "as": "access_token", "policy": "api",
-                "expose_claims": ["authentication_event_id"],
-            })
+            shared_client_policy(books, &json!({"client_id": "cid"}), &Allowances::default())
+                .is_none()
         );
         // A request presents the access token only.
-        assert_eq!(
-            request_fields("quickbooks_online", &params),
-            ["access_token"]
-        );
-        assert_eq!(
-            injected_headers("quickbooks_online", &params),
-            ["Authorization"]
-        );
+        assert_eq!(request_fields(books, &params), ["access_token"]);
+        assert_eq!(injected_headers(books, &params), ["Authorization"]);
         // The company does not change what the tokens are sealed for.
         let other = json!({"client_id": "cid", "client_secret": "s", "realm_id": "456"});
         assert_eq!(
-            super::policies("quickbooks_online", &other, &Allowances::default()).unwrap(),
+            super::policies(books, &other, &Allowances::default()).unwrap(),
             policies
         );
-
-        // Dropbox seals the access token for both api.dropboxapi.com (RPC) and
-        // content.dropboxapi.com (named_endpoint "content"), and the client
-        // secret for the token endpoint with HTTP Basic.
-        let dropbox = super::policies(
-            "dropbox_oauth",
-            &json!({"client_id": "app_key", "client_secret": "s"}),
-            &Allowances::default(),
-        )
-        .unwrap();
-        assert_eq!(
-            canonical(&dropbox["access_token"])["rules"],
-            json!([
-                {
-                    "destination": {"scheme": "https", "host": "api.dropboxapi.com"},
-                    "inject": {"header": {"name": "Authorization", "format": "Bearer {}"}},
-                },
-                {
-                    "destination": {"scheme": "https", "host": "content.dropboxapi.com"},
-                    "inject": {"header": {"name": "Authorization", "format": "Bearer {}"}},
-                },
-            ])
-        );
-        assert_eq!(
-            canonical(&dropbox["client_secret"])["rules"][0]["destination"],
-            json!({
-                "scheme": "https",
-                "host": "api.dropboxapi.com",
-                "path": "/oauth2/token",
-            })
-        );
-    }
-
-    #[test]
-    fn freshbooks_tokens_reach_the_apis_host_and_its_revocation() {
-        // Before the account is known, and after: the account is the
-        // proxy's to hold a request to, and the token also asks the identity
-        // API on the same host which accounts the login has.
-        let unbound = json!({"client_id": "cid", "client_secret": "s"});
-        let bound = json!({"client_id": "cid", "client_secret": "s", "account_id": "zDmNq"});
-        let policies =
-            super::policies("freshbooks_oauth", &unbound, &Allowances::default()).unwrap();
-        assert_eq!(
-            super::policies("freshbooks_oauth", &bound, &Allowances::default()).unwrap(),
-            policies
-        );
-        assert_eq!(
-            canonical(&policies["access_token"])["rules"],
-            json!([
-                {
-                    "destination": {"scheme": "https", "host": "api.freshbooks.com"},
-                    "inject": {"header": {"name": "Authorization", "format": "Bearer {}"}},
-                },
-                {
-                    "destination": {
-                        "scheme": "https", "host": "api.freshbooks.com",
-                        "path": "/auth/oauth/revoke",
-                    },
-                    "inject": {"json_field": {"pointer": "/token"}},
-                },
-            ])
-        );
-        // FreshBooks has the client say who it is when a token is revoked.
-        assert!(client_secret_revokes(
-            "freshbooks_oauth",
-            &json!({"client_id": "cid", "client_secret": {"$sealed": {}}})
-        ));
     }
 
     #[test]
@@ -4785,8 +3648,8 @@ mod tests {
         // Parameters that name no destination.
         assert_eq!(
             policies(
-                "shopify_access_token",
-                &json!({"access_token": "s"}),
+                "http_bearer",
+                &json!({"token": "s"}),
                 &Allowances::default()
             ),
             None
@@ -4948,11 +3811,6 @@ mod tests {
                 json!({"base_url": "https://a.example.com", "header_name": "X-Token"}),
                 "X-Token",
             ),
-            (
-                "shopify_access_token",
-                json!({"shop_domain": "acme.myshopify.com"}),
-                "X-Shopify-Access-Token",
-            ),
         ];
         for (integration_id, params, header) in cases {
             assert_eq!(
@@ -4962,6 +3820,81 @@ mod tests {
             );
         }
         assert!(injected_headers("nope", &json!({})).is_empty());
+    }
+
+    #[test]
+    fn a_declared_api_key_goes_as_basic_with_its_synthetic_password_to_allowed_requests_only() {
+        crate::conformance::examples::register();
+        let helpdesk = crate::conformance::examples::HELPDESK;
+        assert_eq!(
+            synthetic_secrets(helpdesk),
+            [("basic_password", "api_key", "X")]
+        );
+        assert!(is_synthetic_secret(helpdesk, "basic_password"));
+        assert!(!is_synthetic_secret(helpdesk, "api_key"));
+        let params = json!({"subdomain": "Acme", "api_key": "s", "basic_password": "X"});
+        let policies = policies(helpdesk, &params, &Allowances::default()).unwrap();
+        assert_eq!(
+            policies.keys().collect::<Vec<_>>(),
+            ["api_key", "basic_password"]
+        );
+        let password = canonical(&policies["basic_password"]);
+        assert_eq!(
+            password["rules"][0],
+            json!({
+                "destination": {
+                    "scheme": "https", "host": "acme.helpdesk.example.com",
+                    "path_prefix": "/api/v2/tickets",
+                },
+                "inject": {"basic": {"username": {"field": "api_key"}}},
+                "methods": ["GET", "POST", "PUT", "DELETE"],
+            })
+        );
+        assert_eq!(
+            password["rules"][1]["destination"],
+            json!({
+                "scheme": "https", "host": "acme.helpdesk.example.com",
+                "path": "/api/v2/agents/me",
+            })
+        );
+        assert_eq!(
+            canonical(&policies["api_key"])["rules"][0]["inject"],
+            json!({"companion": {}})
+        );
+        // What seal's rules cannot say, the request check does: a method or
+        // a path shape the type does not allow is refused before seal.
+        let base = "https://acme.helpdesk.example.com";
+        let check = |method: &str, path: &str| {
+            check_request(helpdesk, method, &format!("{base}{path}"), path)
+        };
+        assert_eq!(check("GET", "/api/v2/tickets"), Ok(()));
+        assert_eq!(check("DELETE", "/api/v2/tickets/42"), Ok(()));
+        assert!(matches!(
+            check("POST", "/api/v2/tickets/42"),
+            Err(RequestRefusal::PolicyDenied(_))
+        ));
+        assert!(matches!(
+            check("GET", "/api/v2/tickets/abc"),
+            Err(RequestRefusal::PolicyDenied(_))
+        ));
+        assert!(matches!(
+            check("PUT", "/api/v2/tickets/42/make_admin"),
+            Err(RequestRefusal::PolicyDenied(_))
+        ));
+        assert!(matches!(
+            check_request(
+                helpdesk,
+                "GET",
+                &format!("{base}/api/v2/tickets/../agents"),
+                "/api/v2/tickets/../agents"
+            ),
+            Err(RequestRefusal::BadRequest(_))
+        ));
+        // A type that states no allow-list is not checked here.
+        assert_eq!(
+            check_request("http_bearer", "DELETE", "https://api.example.com/x", "/x"),
+            Ok(())
+        );
     }
 
     #[test]
@@ -4979,864 +3912,5 @@ mod tests {
             first,
             policies("http_bearer", &other, &Allowances::default()).unwrap()
         );
-    }
-
-    #[test]
-    fn a_sendgrid_api_key_goes_only_to_its_regions_allowed_paths() {
-        let of = |params: Value| {
-            canonical(
-                &policies("sendgrid_api_key", &params, &Allowances::default())
-                    .expect("sendgrid_api_key is sealed")["api_key"],
-            )
-        };
-        let expected_rules = |host: &str| {
-            Value::Array(
-                SENDGRID_ALLOWED_PATHS
-                    .iter()
-                    .map(|path_prefix| {
-                        json!({
-                            "destination": {
-                                "scheme": "https",
-                                "host": host,
-                                "path_prefix": path_prefix,
-                            },
-                            "inject": {"header": {"name": "Authorization", "format": "Bearer {}"}},
-                        })
-                    })
-                    .collect(),
-            )
-        };
-
-        let global = of(json!({"api_key": "k", "region": "global"}));
-        assert_eq!(global["rules"], expected_rules("api.sendgrid.com"));
-        // Every rule carries an explicit path_prefix — no host-wide wildcard
-        // rule may admit credential-management endpoints such as `/v3/api_keys`.
-        let prefixes: Vec<&str> = global["rules"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|r| {
-                r["destination"]["path_prefix"]
-                    .as_str()
-                    .expect("every SendGrid rule must scope path_prefix")
-            })
-            .collect();
-        assert!(!prefixes.iter().any(|p| p.contains("api_keys")));
-
-        // Omitting or leaving `region` blank defaults to global.
-        assert_eq!(of(json!({"api_key": "k"})), global);
-        assert_eq!(of(json!({"api_key": "k", "region": ""})), global);
-        assert_eq!(of(json!({"api_key": "k", "region": null})), global);
-
-        let eu = of(json!({"api_key": "k", "region": "eu"}));
-        assert_eq!(eu["rules"], expected_rules("api.eu.sendgrid.com"));
-        assert_ne!(global, eu);
-        assert_eq!(
-            injected_headers("sendgrid_api_key", &json!({"region": "eu"})),
-            ["Authorization"]
-        );
-        assert_eq!(
-            request_fields("sendgrid_api_key", &json!({"region": "global"})),
-            ["api_key"]
-        );
-
-        // An unknown region names no destination.
-        assert!(
-            policies(
-                "sendgrid_api_key",
-                &json!({"api_key": "k", "region": "mars"}),
-                &Allowances::default()
-            )
-            .is_none()
-        );
-    }
-
-    #[test]
-    fn a_zapier_client_secret_and_token_stay_on_allowed_paths() {
-        let (field, policy) = client_secret(
-            "zapier_client_credentials",
-            json!({"client_id": "cid", "client_secret": "s"}),
-        );
-        assert_eq!(field, "client_secret");
-        assert_eq!(
-            policy["rules"],
-            json!([{
-                "destination": {
-                    "scheme": "https",
-                    "host": "zapier.com",
-                    "path": "/oauth/token",
-                },
-                "inject": {"form_field": {"name": "client_secret"}},
-                "seal_response": sealed_access_token(),
-            }])
-        );
-
-        fn expected_api_rules(
-            scheme: &str,
-            host: &str,
-            port: Option<u16>,
-            allow_local: bool,
-        ) -> Value {
-            Value::Array(
-                ZAPIER_ALLOWED_PATHS
-                    .iter()
-                    .map(|path_prefix| {
-                        let mut dest = json!({
-                            "scheme": scheme,
-                            "host": host,
-                            "path_prefix": path_prefix,
-                        });
-                        if let Some(p) = port {
-                            dest["port"] = json!(p);
-                        }
-                        let mut rule = json!({
-                            "destination": dest,
-                            "inject": {"header": {"name": "Authorization", "format": "Bearer {}"}},
-                        });
-                        if allow_local {
-                            rule["allow_plain_http"] = json!(true);
-                            rule["allow_private_destination"] = json!(true);
-                        }
-                        rule
-                    })
-                    .collect(),
-            )
-        }
-        assert_eq!(
-            policy["definitions"]["api"]["rules"],
-            expected_api_rules("https", "api.zapier.com", None, false)
-        );
-        // Every API rule carries an explicit operational path_prefix — never a
-        // host-wide rule and never credential-minting or auth-admin endpoints.
-        let prefixes: Vec<&str> = policy["definitions"]["api"]["rules"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|r| {
-                r["destination"]["path_prefix"]
-                    .as_str()
-                    .expect("every Zapier API rule must scope path_prefix")
-            })
-            .collect();
-        for forbidden in [
-            "authentications",
-            "authorize",
-            "client-credentials",
-            "connections",
-            "proxy",
-        ] {
-            assert!(
-                !prefixes.iter().any(|p| p.contains(forbidden)),
-                "forbidden prefix {forbidden} present in {prefixes:?}"
-            );
-        }
-
-        // Test stand-ins preserve every path prefix rather than widening to the whole host.
-        let stand_in_allowances = Allowances {
-            private_hosts: vec!["127.0.0.1:9999".to_owned()],
-            plain_http_hosts: vec!["127.0.0.1".to_owned()],
-            api_bases: [(
-                "zapier_client_credentials".to_owned(),
-                "http://127.0.0.1:9999".to_owned(),
-            )]
-            .into_iter()
-            .collect(),
-            ..Default::default()
-        };
-        let stand_in = canonical(
-            &policies(
-                "zapier_client_credentials",
-                &json!({"client_id": "cid", "client_secret": "s"}),
-                &stand_in_allowances,
-            )
-            .expect("stand-in Zapier policy builds")["client_secret"],
-        );
-        assert_eq!(
-            stand_in["definitions"]["api"]["rules"],
-            expected_api_rules("http", "127.0.0.1", Some(9999), true)
-        );
-
-        assert_eq!(
-            injected_headers(
-                "zapier_client_credentials",
-                &json!({"client_id": "cid", "client_secret": {"$sealed": {}}})
-            ),
-            ["Authorization"]
-        );
-        assert_eq!(
-            request_fields(
-                "zapier_client_credentials",
-                &json!({"client_id": "cid", "client_secret": {"$sealed": {}}})
-            ),
-            ["access_token"]
-        );
-
-        // Missing or blank client_id produces no seal policy.
-        for params in [
-            json!({"client_secret": "s"}),
-            json!({"client_id": "   ", "client_secret": "s"}),
-        ] {
-            assert!(
-                policies("zapier_client_credentials", &params, &Allowances::default()).is_none()
-            );
-        }
-    }
-
-    #[test]
-    fn a_freshdesk_api_key_goes_only_to_its_helpdesks_allowed_paths() {
-        let params = json!({"subdomain": "acme", "api_key": "k"});
-        let all = policies("freshdesk_api_key", &params, &Allowances::default())
-            .expect("freshdesk_api_key is sealed");
-        assert!(all.contains_key("api_key"));
-        assert!(all.contains_key(FRESHDESK_BASIC_PASSWORD_FIELD));
-
-        let api_key_policy = canonical(&all["api_key"]);
-        let password_policy = canonical(&all[FRESHDESK_BASIC_PASSWORD_FIELD]);
-        let expected_rules = |inject: Value| -> Value {
-            let mut rules: Vec<Value> = FRESHDESK_ALLOWED_PREFIXES
-                .iter()
-                .map(|path| {
-                    json!({
-                        "destination": {
-                            "scheme": "https",
-                            "host": "acme.freshdesk.com",
-                            "path_prefix": path,
-                        },
-                        "methods": ["GET", "POST", "PUT", "DELETE"],
-                        "inject": inject,
-                    })
-                })
-                .collect();
-            for path in FRESHDESK_EXACT_PATHS {
-                rules.push(json!({
-                    "destination": {
-                        "scheme": "https",
-                        "host": "acme.freshdesk.com",
-                        "path": path,
-                    },
-                    "methods": ["GET"],
-                    "inject": inject,
-                }));
-            }
-            Value::Array(rules)
-        };
-        assert_eq!(
-            api_key_policy["rules"],
-            expected_rules(json!({"companion": {}}))
-        );
-        assert_eq!(
-            password_policy["rules"],
-            expected_rules(json!({"basic": {"username": {"field": "api_key"}}}))
-        );
-
-        // No rule opens agent administration or helpdesk settings.
-        let destinations = password_policy["rules"].as_array().unwrap();
-        for forbidden in [
-            "/api/v2/agents",
-            "/api/v2/roles",
-            "/api/v2/automations",
-            "/api/v2/settings",
-            "/api/v2/email_configs",
-            "/api/v2/sla_policies",
-            "/api/v2/account",
-        ] {
-            assert!(
-                !destinations.iter().any(|r| {
-                    r["destination"]["path_prefix"].as_str() == Some(forbidden)
-                        || r["destination"]["path"].as_str() == Some(forbidden)
-                }),
-                "forbidden destination {forbidden} present"
-            );
-        }
-
-        // check_request allows all 24 Freshdesk capability route/method pairs
-        // and refuses contact agent promotion and mutating metadata calls.
-        for (method, path) in [
-            ("GET", "/api/v2/tickets"),
-            ("POST", "/api/v2/tickets"),
-            ("GET", "/api/v2/tickets/42"),
-            ("PUT", "/api/v2/tickets/42"),
-            ("DELETE", "/api/v2/tickets/42"),
-            ("GET", "/api/v2/tickets/42/conversations"),
-            ("POST", "/api/v2/tickets/42/reply"),
-            ("POST", "/api/v2/tickets/42/notes"),
-            ("GET", "/api/v2/search/tickets"),
-            ("GET", "/api/v2/contacts"),
-            ("POST", "/api/v2/contacts"),
-            ("GET", "/api/v2/contacts/42"),
-            ("PUT", "/api/v2/contacts/42"),
-            ("DELETE", "/api/v2/contacts/42"),
-            ("GET", "/api/v2/search/contacts"),
-            ("GET", "/api/v2/companies"),
-            ("POST", "/api/v2/companies"),
-            ("GET", "/api/v2/companies/42"),
-            ("PUT", "/api/v2/companies/42"),
-            ("DELETE", "/api/v2/companies/42"),
-            ("GET", "/api/v2/search/companies"),
-            ("GET", "/api/v2/groups"),
-            ("GET", "/api/v2/ticket_fields"),
-            ("GET", "/api/v2/agents/me"),
-        ] {
-            let url = format!("https://acme.freshdesk.com{path}");
-            assert!(
-                check_request("freshdesk_api_key", method, &url, path).is_ok(),
-                "expected {method} {path} to be allowed"
-            );
-        }
-        for (method, path) in [
-            ("PUT", "/api/v2/contacts/42/make_agent"),
-            ("POST", "/api/v2/contacts/42/make_agent"),
-            ("PUT", "/api/v2/contacts/42/make_agent/"),
-            ("PUT", "/api/v2/contacts/42/%6dake_agent"),
-            ("PUT", "/api/v2/contacts/42%2fmake_agent"),
-            ("POST", "/api/v2/contacts/42/send_invite"),
-            ("DELETE", "/api/v2/contacts/42/hard_delete"),
-            ("PUT", "/api/v2/contacts/42/restore"),
-            ("POST", "/api/v2/contacts/merge"),
-            ("POST", "/api/v2/groups"),
-            ("PUT", "/api/v2/groups/1"),
-            ("DELETE", "/api/v2/groups/1"),
-            ("GET", "/api/v2/groups/1"),
-            ("POST", "/api/v2/ticket_fields"),
-            ("PUT", "/api/v2/ticket_fields/1"),
-            ("DELETE", "/api/v2/ticket_fields/1"),
-            ("GET", "/api/v2/ticket_fields/1"),
-            ("POST", "/api/v2/agents/me"),
-            ("PUT", "/api/v2/agents/me"),
-            ("DELETE", "/api/v2/agents/me"),
-            ("POST", "/api/v2/search/tickets"),
-            ("PUT", "/api/v2/search/contacts"),
-            ("DELETE", "/api/v2/search/companies"),
-            ("GET", "/api/v2/tickets/42/reply"),
-            ("POST", "/api/v2/tickets/42/conversations"),
-        ] {
-            let url = format!("https://acme.freshdesk.com{path}");
-            assert!(
-                matches!(
-                    check_request("freshdesk_api_key", method, &url, path),
-                    Err(RequestRefusal::PolicyDenied(_))
-                ),
-                "expected {method} {path} to be denied"
-            );
-        }
-
-        assert_eq!(
-            injected_headers("freshdesk_api_key", &json!({"subdomain": "acme"})),
-            ["Authorization"]
-        );
-        assert_eq!(
-            request_fields("freshdesk_api_key", &json!({"subdomain": "acme"})),
-            ["api_key", FRESHDESK_BASIC_PASSWORD_FIELD]
-        );
-
-        // Invalid or Freshworks portal subdomains produce no policy.
-        for bad in [
-            json!({"api_key": "k"}),
-            json!({"subdomain": "acme.myfreshworks.com", "api_key": "k"}),
-            json!({"subdomain": "evil.example.com", "api_key": "k"}),
-        ] {
-            assert!(policies("freshdesk_api_key", &bad, &Allowances::default()).is_none());
-        }
-    }
-
-    #[test]
-    fn a_prestashop_client_secret_and_token_stay_on_allowed_paths() {
-        let (field, policy) = client_secret(
-            "prestashop_client_credentials",
-            json!({
-                "store_url": "https://example.com/shop/admin-api",
-                "client_id": "ps-client",
-                "client_secret": "s"
-            }),
-        );
-        assert_eq!(field, "client_secret");
-        assert_eq!(
-            policy["rules"],
-            json!([{
-                "destination": {
-                    "scheme": "https",
-                    "host": "example.com",
-                    "path": "/shop/admin-api/access_token",
-                },
-                "inject": {"form_field": {"name": "client_secret"}},
-                "seal_response": sealed_access_token(),
-            }])
-        );
-
-        fn expected_api_rules(
-            scheme: &str,
-            host: &str,
-            port: Option<u16>,
-            prefix: &str,
-            allow_local: bool,
-        ) -> Value {
-            Value::Array(
-                PRESTASHOP_ALLOWED_PATHS
-                    .iter()
-                    .map(|path_prefix| {
-                        let mut dest = json!({
-                            "scheme": scheme,
-                            "host": host,
-                            "path_prefix": format!("{prefix}{path_prefix}"),
-                        });
-                        if let Some(p) = port {
-                            dest["port"] = json!(p);
-                        }
-                        let mut rule = json!({
-                            "destination": dest,
-                            "inject": {"header": {"name": "Authorization", "format": "Bearer {}"}},
-                        });
-                        if allow_local {
-                            rule["allow_plain_http"] = json!(true);
-                            rule["allow_private_destination"] = json!(true);
-                        }
-                        rule
-                    })
-                    .collect(),
-            )
-        }
-
-        assert_eq!(
-            policy["definitions"]["api"]["rules"],
-            expected_api_rules("https", "example.com", None, "/shop", false)
-        );
-        let prefixes: Vec<&str> = policy["definitions"]["api"]["rules"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|r| {
-                r["destination"]["path_prefix"]
-                    .as_str()
-                    .expect("every PrestaShop API rule must scope path_prefix")
-            })
-            .collect();
-        for forbidden in [
-            "api-client",
-            "webservice-key",
-            "employee",
-            "profile",
-            "module",
-            "hook",
-            "tab",
-            "access_token",
-        ] {
-            assert!(
-                !prefixes.iter().any(|p| p.contains(forbidden)),
-                "forbidden prefix {forbidden} present in {prefixes:?}"
-            );
-        }
-
-        // Plain HTTP local store requires deployment allowances and keeps every path prefix.
-        let local_params = json!({
-            "store_url": "http://localhost:8090",
-            "client_id": "ps-client",
-            "client_secret": "s"
-        });
-        assert!(
-            policies(
-                "prestashop_client_credentials",
-                &local_params,
-                &Allowances::default()
-            )
-            .is_none()
-        );
-        let local_allowances = Allowances {
-            private_hosts: vec!["localhost:8090".to_owned()],
-            plain_http_hosts: vec!["localhost".to_owned()],
-            ..Allowances::default()
-        };
-        let local_policy = canonical(
-            &policies(
-                "prestashop_client_credentials",
-                &local_params,
-                &local_allowances,
-            )
-            .expect("local PrestaShop policy builds with allowances")["client_secret"],
-        );
-        assert_eq!(
-            local_policy["rules"][0]["destination"],
-            json!({
-                "scheme": "http",
-                "host": "localhost",
-                "port": 8090,
-                "path": "/admin-api/access_token",
-            })
-        );
-        assert_eq!(
-            local_policy["definitions"]["api"]["rules"],
-            expected_api_rules("http", "localhost", Some(8090), "", true)
-        );
-
-        // Stand-in api_bases preserve every path prefix rather than widening to the whole host.
-        let stand_in_allowances = Allowances {
-            private_hosts: vec!["127.0.0.1:9999".to_owned()],
-            plain_http_hosts: vec!["127.0.0.1".to_owned()],
-            api_bases: [(
-                "prestashop_client_credentials".to_owned(),
-                "http://127.0.0.1:9999".to_owned(),
-            )]
-            .into_iter()
-            .collect(),
-            ..Default::default()
-        };
-        let stand_in = canonical(
-            &policies(
-                "prestashop_client_credentials",
-                &json!({
-                    "store_url": "https://shop.example.com",
-                    "client_id": "ps-client",
-                    "client_secret": "s"
-                }),
-                &stand_in_allowances,
-            )
-            .expect("stand-in PrestaShop policy builds")["client_secret"],
-        );
-        assert_eq!(
-            stand_in["definitions"]["api"]["rules"],
-            expected_api_rules("http", "127.0.0.1", Some(9999), "", true)
-        );
-
-        assert_eq!(
-            injected_headers(
-                "prestashop_client_credentials",
-                &json!({
-                    "store_url": "https://shop.example.com",
-                    "client_id": "ps-client",
-                    "client_secret": {"$sealed": {}}
-                })
-            ),
-            ["Authorization"]
-        );
-        assert_eq!(
-            request_fields(
-                "prestashop_client_credentials",
-                &json!({
-                    "store_url": "https://shop.example.com",
-                    "client_id": "ps-client",
-                    "client_secret": {"$sealed": {}}
-                })
-            ),
-            ["access_token"]
-        );
-
-        // Invalid store URL or blank client_id produces no policy.
-        for bad in [
-            json!({"client_id": "cid", "client_secret": "s"}),
-            json!({"store_url": "shop.example.com", "client_id": "cid", "client_secret": "s"}),
-            json!({"store_url": "https://shop.example.com", "client_id": "   ", "client_secret": "s"}),
-        ] {
-            assert!(
-                policies(
-                    "prestashop_client_credentials",
-                    &bad,
-                    &Allowances::default()
-                )
-                .is_none()
-            );
-        }
-    }
-
-    #[test]
-    fn asana_tokens_are_scoped_to_operational_paths_and_guard_admin_routes() {
-        fn expected_rules(
-            scheme: &str,
-            host: &str,
-            port: Option<u16>,
-            local: bool,
-            with_methods: bool,
-        ) -> Value {
-            Value::Array(
-                ASANA_ALLOWED_TARGETS
-                    .iter()
-                    .map(|(prefix, methods)| {
-                        let mut dest = json!({
-                            "scheme": scheme,
-                            "host": host,
-                            "path_prefix": prefix,
-                        });
-                        if let Some(port) = port {
-                            dest["port"] = json!(port);
-                        }
-                        let mut rule = json!({
-                            "destination": dest,
-                            "inject": {"header": {"name": "Authorization", "format": "Bearer {}"}},
-                        });
-                        if with_methods {
-                            rule["methods"] = json!(methods);
-                        }
-                        if local {
-                            rule["allow_private_destination"] = json!(true);
-                            rule["allow_plain_http"] = json!(true);
-                        }
-                        rule
-                    })
-                    .collect(),
-            )
-        }
-
-        let pat = policies(
-            "asana_access_token",
-            &json!({"access_token": "s"}),
-            &Allowances::default(),
-        )
-        .expect("asana_access_token is sealed");
-        assert_eq!(
-            canonical(&pat["access_token"])["rules"],
-            expected_rules("https", "app.asana.com", None, false, true)
-        );
-        assert_eq!(
-            injected_headers("asana_access_token", &json!({})),
-            ["Authorization"]
-        );
-        assert_eq!(
-            request_fields("asana_access_token", &json!({})),
-            ["access_token"]
-        );
-
-        let oauth = policies(
-            "asana_oauth",
-            &json!({"client_id": "cid", "client_secret": "s"}),
-            &Allowances::default(),
-        )
-        .expect("asana_oauth is sealed");
-        let oauth_api_rules = expected_rules("https", "app.asana.com", None, false, false);
-        assert_eq!(canonical(&oauth["access_token"])["rules"], oauth_api_rules);
-        assert_eq!(
-            canonical(&oauth["client_secret"])["definitions"]["api"]["rules"],
-            oauth_api_rules
-        );
-        assert_eq!(
-            canonical(&oauth["refresh_token"])["definitions"]["api"]["rules"],
-            oauth_api_rules
-        );
-        assert_eq!(
-            canonical(&oauth["client_secret"])["rules"][0]["destination"],
-            json!({
-                "scheme": "https",
-                "host": "app.asana.com",
-                "path": "/-/oauth_token",
-            })
-        );
-        assert_eq!(
-            canonical(&oauth["client_secret"])["rules"][0]["inject"],
-            json!({"form_field": {"name": "client_secret"}})
-        );
-
-        // Platform OAuth app (`shared_client_policy`) uses the same scoped API rules.
-        let on_platform_app = json!({
-            crate::oauth_apps::OAUTH_APP_PARAM: "asana-platform-app",
-            "client_id": "cid",
-        });
-        assert!(
-            shared_client_policy(
-                "asana_oauth",
-                &json!({"client_id": "cid"}),
-                &Allowances::default()
-            )
-            .is_none()
-        );
-        let shared_default =
-            shared_client_policy("asana_oauth", &on_platform_app, &Allowances::default())
-                .expect("asana_oauth shared client policy builds");
-        assert_eq!(
-            canonical(&shared_default)["definitions"]["api"]["rules"],
-            oauth_api_rules
-        );
-
-        // Stand-in api_bases preserve every path prefix (and PAT methods) for both Asana types
-        // and for platform OAuth apps.
-        let stand_in_allowances = Allowances {
-            private_hosts: vec!["127.0.0.1:9999".to_owned()],
-            plain_http_hosts: vec!["127.0.0.1".to_owned()],
-            api_bases: [
-                (
-                    "asana_access_token".to_owned(),
-                    "http://127.0.0.1:9999".to_owned(),
-                ),
-                ("asana_oauth".to_owned(), "http://127.0.0.1:9999".to_owned()),
-            ]
-            .into_iter()
-            .collect(),
-            ..Default::default()
-        };
-        let pat_stand_in = policies(
-            "asana_access_token",
-            &json!({"access_token": "s"}),
-            &stand_in_allowances,
-        )
-        .expect("stand-in PAT policy builds");
-        assert_eq!(
-            canonical(&pat_stand_in["access_token"])["rules"],
-            expected_rules("http", "127.0.0.1", Some(9999), true, true)
-        );
-        let oauth_stand_in = policies(
-            "asana_oauth",
-            &json!({"client_id": "cid", "client_secret": "s"}),
-            &stand_in_allowances,
-        )
-        .expect("stand-in OAuth policy builds");
-        let stand_in_oauth_rules = expected_rules("http", "127.0.0.1", Some(9999), true, false);
-        assert_eq!(
-            canonical(&oauth_stand_in["access_token"])["rules"],
-            stand_in_oauth_rules
-        );
-        assert_eq!(
-            canonical(&oauth_stand_in["client_secret"])["definitions"]["api"]["rules"],
-            stand_in_oauth_rules
-        );
-        assert_eq!(
-            canonical(&oauth_stand_in["refresh_token"])["definitions"]["api"]["rules"],
-            stand_in_oauth_rules
-        );
-        let shared_stand_in =
-            shared_client_policy("asana_oauth", &on_platform_app, &stand_in_allowances)
-                .expect("stand-in shared client policy builds");
-        assert_eq!(
-            canonical(&shared_stand_in)["definitions"]["api"]["rules"],
-            stand_in_oauth_rules
-        );
-
-        // check_request allows operational routes and blocks admin/export/smuggling routes.
-        for integration_id in ["asana_access_token", "asana_oauth"] {
-            for (method, path) in [
-                ("GET", "/api/1.0/workspaces"),
-                ("GET", "/api/1.0/workspaces/120001"),
-                ("GET", "/api/1.0/workspaces/120001/users"),
-                ("GET", "/api/1.0/workspaces/120001/teams"),
-                ("GET", "/api/1.0/workspaces/120001/projects"),
-                ("GET", "/api/1.0/workspaces/120001/tags"),
-                ("POST", "/api/1.0/workspaces/120001/tags"),
-                ("GET", "/api/1.0/workspaces/120001/tasks/search"),
-                ("GET", "/api/1.0/users/me"),
-                ("GET", "/api/1.0/users/120009"),
-                ("GET", "/api/1.0/users/alice@example.com"),
-                ("GET", "/api/1.0/users/alice%40example.com"),
-                ("GET", "/api/1.0/users/alice.bob%2Btag%40example.com"),
-                ("GET", "/api/1.0/projects"),
-                ("POST", "/api/1.0/projects"),
-                ("PUT", "/api/1.0/projects/120002"),
-                ("DELETE", "/api/1.0/projects/120002"),
-                ("GET", "/api/1.0/projects/120002/sections"),
-                ("POST", "/api/1.0/projects/120002/sections"),
-                ("GET", "/api/1.0/projects/120002/tasks"),
-                ("POST", "/api/1.0/sections/120003/addTask"),
-                ("GET", "/api/1.0/tasks"),
-                ("POST", "/api/1.0/tasks"),
-                ("GET", "/api/1.0/tasks/120004"),
-                ("PUT", "/api/1.0/tasks/120004"),
-                ("DELETE", "/api/1.0/tasks/120004"),
-                ("GET", "/api/1.0/tasks/120004/subtasks"),
-                ("POST", "/api/1.0/tasks/120004/subtasks"),
-                ("POST", "/api/1.0/tasks/120004/addProject"),
-                ("POST", "/api/1.0/tasks/120004/removeProject"),
-                ("POST", "/api/1.0/tasks/120004/addTag"),
-                ("POST", "/api/1.0/tasks/120004/removeTag"),
-                ("GET", "/api/1.0/tasks/120004/stories"),
-                ("POST", "/api/1.0/tasks/120004/stories"),
-            ] {
-                let url = format!("https://app.asana.com{path}");
-                assert!(
-                    check_request(integration_id, method, &url, path).is_ok(),
-                    "{integration_id} {method} {path}"
-                );
-            }
-
-            for (case, method, path) in [
-                ("batch_smuggling", "POST", "/api/1.0/batch"),
-                ("org_exports", "POST", "/api/1.0/organization_exports"),
-                ("webhooks", "POST", "/api/1.0/webhooks"),
-                ("access_requests", "POST", "/api/1.0/access_requests"),
-                ("workspace_update", "PUT", "/api/1.0/workspaces/120001"),
-                (
-                    "workspace_add_user",
-                    "POST",
-                    "/api/1.0/workspaces/120001/addUser",
-                ),
-                (
-                    "workspace_remove_user",
-                    "POST",
-                    "/api/1.0/workspaces/120001/removeUser",
-                ),
-                (
-                    "workspace_audit_logs",
-                    "GET",
-                    "/api/1.0/workspaces/120001/audit_log_events",
-                ),
-                (
-                    "workspace_user_update",
-                    "PUT",
-                    "/api/1.0/workspaces/120001/users/120009",
-                ),
-                ("team_get", "GET", "/api/1.0/teams/120005"),
-                ("team_create", "POST", "/api/1.0/teams"),
-                ("team_add_user", "POST", "/api/1.0/teams/120005/addUser"),
-                (
-                    "team_remove_user",
-                    "POST",
-                    "/api/1.0/teams/120005/removeUser",
-                ),
-                ("user_update", "PUT", "/api/1.0/users/me"),
-                (
-                    "project_add_members",
-                    "POST",
-                    "/api/1.0/projects/120002/addMembers",
-                ),
-                (
-                    "project_remove_members",
-                    "POST",
-                    "/api/1.0/projects/120002/removeMembers",
-                ),
-                ("oauth_token_route", "POST", "/-/oauth_token"),
-                ("prefix_lookalike", "GET", "/api/1.0/tasks_admin"),
-                (
-                    "encoded_dot_segment",
-                    "GET",
-                    "/api/1.0/tasks/%2e%2e/webhooks",
-                ),
-                ("gid_semicolon_dotdot", "GET", "/api/1.0/tasks/..;"),
-                ("gid_semicolon_param", "GET", "/api/1.0/tasks/120001;foo"),
-                ("gid_encoded_semicolon", "GET", "/api/1.0/tasks/120001%3b"),
-                (
-                    "gid_double_encoded_slash",
-                    "POST",
-                    "/api/1.0/workspaces/120001%252faddUser/tags",
-                ),
-                ("gid_double_encoded_dot", "GET", "/api/1.0/tasks/%252e%252e"),
-                (
-                    "gid_double_encoded_backslash",
-                    "GET",
-                    "/api/1.0/tasks/120001%255cfoo",
-                ),
-                ("gid_encoded_query", "GET", "/api/1.0/tasks/120001%3ffoo"),
-                ("gid_encoded_hash", "GET", "/api/1.0/tasks/120001%23foo"),
-                ("gid_encoded_nul", "GET", "/api/1.0/tasks/120001%00"),
-                ("gid_encoded_lf", "GET", "/api/1.0/tasks/120001%0a"),
-                ("gid_encoded_cr", "GET", "/api/1.0/tasks/120001%0d"),
-                ("user_semicolon_dotdot", "GET", "/api/1.0/users/..;"),
-                ("user_encoded_semicolon", "GET", "/api/1.0/users/alice%3b"),
-                (
-                    "user_double_encoded_dot",
-                    "GET",
-                    "/api/1.0/users/%252e%252e",
-                ),
-                (
-                    "user_double_encoded_slash",
-                    "GET",
-                    "/api/1.0/users/alice%252fadmin",
-                ),
-                ("user_encoded_query", "GET", "/api/1.0/users/alice%3fadmin"),
-                ("user_encoded_hash", "GET", "/api/1.0/users/alice%23admin"),
-                ("user_encoded_nul", "GET", "/api/1.0/users/alice%00"),
-                ("user_encoded_lf", "GET", "/api/1.0/users/alice%0a"),
-                ("user_encoded_cr", "GET", "/api/1.0/users/alice%0d"),
-                ("user_embedded_dotdot", "GET", "/api/1.0/users/a..b"),
-            ] {
-                let url = format!("https://app.asana.com{path}");
-                assert!(
-                    check_request(integration_id, method, &url, path).is_err(),
-                    "{integration_id}: {case}"
-                );
-            }
-        }
     }
 }

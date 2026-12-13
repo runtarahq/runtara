@@ -50,8 +50,8 @@ pub enum OAuthError {
     /// Token exchange failed
     TokenExchangeFailed(String),
     /// The provider issued tokens, but which of its accounts they were
-    /// authorized for could not be told (Xero names its organisation only
-    /// through its connections endpoint).
+    /// authorized for could not be told (a declared type's hook refused or
+    /// failed).
     AccountUnresolved(String),
     /// Internal error
     Internal(String),
@@ -583,7 +583,28 @@ impl OAuthService {
         if !crate::sealed::policy::sealed_authorized_client(&flow.integration_id, exchanging) {
             return Err(OAuthError::MissingParameter("client_secret".to_string()));
         }
-        check_callback_region(&flow.integration_id, oauth_config, &params, callback_params)?;
+        // A declared type's own check of the callback, before the code is
+        // spent.
+        let declared = crate::declared::find(&flow.integration_id);
+        if let Some(declared) = &declared
+            && declared
+                .declaration
+                .hooks
+                .as_ref()
+                .is_some_and(|hooks| hooks.check_callback)
+        {
+            self.run_hook(
+                tenant_id,
+                &flow.connection_id,
+                declared,
+                crate::hooks::HookPhase::Callback,
+                &params,
+                callback_params,
+                None,
+                started_by.is_some(),
+            )
+            .await?;
+        }
 
         let sealed = &self.sealed;
         let grant = sealed
@@ -615,16 +636,35 @@ impl OAuthService {
         }
 
         let mut granted = granted_fields(&token_response, oauth_config, callback_params)?;
-        add_provider_account_fields_through_seal(
-            sealed,
-            tenant_id,
-            &flow.connection_id,
-            &flow.integration_id,
-            &mut granted,
-            &params,
-            access_token_claims.as_ref(),
-        )
-        .await?;
+        // A declared type's hook finds the account the authorization is for,
+        // asking the provider with the tokens just granted.
+        let mut hook_account = None;
+        if let Some(declared) = &declared
+            && declared
+                .declaration
+                .hooks
+                .as_ref()
+                .is_some_and(|hooks| hooks.after_authorization)
+        {
+            let mut presenting = params.clone();
+            if let Some(obj) = presenting.as_object_mut() {
+                obj.extend(granted.clone());
+            }
+            let output = self
+                .run_hook(
+                    tenant_id,
+                    &flow.connection_id,
+                    declared,
+                    crate::hooks::HookPhase::Authorized,
+                    &presenting,
+                    callback_params,
+                    access_token_claims.as_ref(),
+                    started_by.is_some(),
+                )
+                .await?;
+            granted.extend(output.fields);
+            hook_account = output.account;
+        }
         let mut updated_params = params.clone();
         let status = match started_by {
             None => {
@@ -636,7 +676,8 @@ impl OAuthService {
             Some(started_by) => {
                 // Held apart until a member confirms: nothing that uses a
                 // connection's tokens finds these.
-                let account = oauth_account(&flow.integration_id, &granted).await;
+                let account = hook_account
+                    .map(|account| json!({ "id": account.id, "display": account.display }));
                 let previous_status = self
                     .connection_repo
                     .get_by_id(&flow.connection_id, tenant_id)
@@ -698,6 +739,89 @@ impl OAuthService {
         Ok(CompletedFlow {
             connection_id: flow.connection_id,
             pending_confirmation: status == ConnectionStatus::PendingConfirmation,
+        })
+    }
+
+    /// Runs `declared`'s hook in `phase` for a flow of `connection_id`
+    /// whose connection holds `params` (with the tokens just granted, once
+    /// they are). Its requests go through seal as that connection; what it
+    /// hands back is held to the declaration. A hook that says the
+    /// authorization cannot be used, or that could not be run, fails the
+    /// flow as an account that could not be found does.
+    #[allow(clippy::too_many_arguments)]
+    async fn run_hook(
+        &self,
+        tenant_id: &str,
+        connection_id: &str,
+        declared: &crate::declared::DeclaredType,
+        phase: crate::hooks::HookPhase,
+        params: &Value,
+        callback_params: &std::collections::HashMap<String, String>,
+        claims: Option<&Value>,
+        confirmed_later: bool,
+    ) -> Result<crate::hooks::HookOutput, OAuthError> {
+        use crate::hooks::{HookPhase, HookRefusal};
+        let declaration = declared.declaration;
+        let component = declared
+            .component
+            .clone()
+            .ok_or_else(|| OAuthError::Internal("the type's hooks ship no component".into()))?;
+        let input = crate::hooks::input(
+            declaration,
+            phase,
+            connection_id,
+            params,
+            callback_params,
+            claims,
+            confirmed_later,
+        );
+        let max_requests = match phase {
+            HookPhase::Callback => 0,
+            HookPhase::Authorized => declaration
+                .hooks
+                .as_ref()
+                .and_then(|hooks| hooks.max_requests)
+                .unwrap_or(runtara_dsl::declared_connection::DEFAULT_HOOK_REQUESTS),
+        };
+        let request = crate::hooks::HookRequest {
+            tenant_id: tenant_id.to_owned(),
+            connection_id: connection_id.to_owned(),
+            integration_id: declaration.integration_id.clone(),
+            component,
+            input: serde_json::to_vec(&input).map_err(|e| OAuthError::Internal(e.to_string()))?,
+            max_requests,
+        };
+        let http = Arc::new(crate::hooks::SealedHookHttp {
+            sealed: self.sealed.clone(),
+            tenant_id: tenant_id.to_owned(),
+            connection_id: connection_id.to_owned(),
+            integration_id: declaration.integration_id.clone(),
+            params: params.clone(),
+        });
+        let display = &declaration.display_name;
+        let bytes = self
+            .host_hooks
+            .run_connection_hook(request, http)
+            .await
+            .map_err(|error| {
+                let message = match error {
+                    crate::config::ConnectionHostError::NotFound(m)
+                    | crate::config::ConnectionHostError::Invalid(m)
+                    | crate::config::ConnectionHostError::Internal(m) => m,
+                };
+                tracing::warn!(connection_id, integration_id = %declaration.integration_id, ?phase, %message, "a connection hook did not run");
+                OAuthError::AccountUnresolved(format!(
+                    "{display}: the account could not be found right now; authorize again"
+                ))
+            })?;
+        crate::hooks::checked_output(declaration, phase, &bytes).map_err(|refusal| match refusal {
+            HookRefusal::Said(message) => OAuthError::AccountUnresolved(format!("{display}: {message}")),
+            HookRefusal::Invalid(problem) => {
+                tracing::warn!(connection_id, integration_id = %declaration.integration_id, ?phase, %problem, "a connection hook's output was refused");
+                OAuthError::AccountUnresolved(format!(
+                    "{display}: the account could not be found; authorize again"
+                ))
+            }
         })
     }
 
@@ -956,531 +1080,6 @@ fn pending_expired(pending: &Value, now: chrono::DateTime<chrono::Utc>) -> bool 
         .is_none_or(|until| until <= now)
 }
 
-/// The provider account a flow connected, for whoever confirms it: a stable
-/// id and a display string, never a secret. `None` when the provider does not
-/// say.
-async fn oauth_account(
-    integration_id: &str,
-    granted: &serde_json::Map<String, Value>,
-) -> Option<Value> {
-    match integration_id {
-        // Intuit names the company (its realm) in the callback.
-        "quickbooks_online" => granted
-            .get("realm_id")
-            .and_then(Value::as_str)
-            .map(|realm| json!({ "id": realm, "display": format!("QuickBooks company {realm}") })),
-        // Xero's organisation was looked up after the exchange.
-        "xero_oauth" => {
-            let tenant = granted.get("tenant_id")?.as_str()?;
-            let name = granted
-                .get("tenant_name")
-                .and_then(Value::as_str)
-                .unwrap_or(tenant);
-            Some(json!({ "id": tenant, "display": format!("Xero organisation {name}") }))
-        }
-        // Zoho's organisation was looked up after the exchange.
-        "zoho_crm_oauth" => {
-            let environment = granted.get("environment")?.as_str()?;
-            let id = granted.get("org_id").and_then(Value::as_str);
-            let name = granted
-                .get("org_name")
-                .and_then(Value::as_str)
-                .or(id)
-                .unwrap_or("?");
-            Some(json!({
-                "id": id,
-                "display": format!("Zoho CRM organisation {name} ({environment})"),
-            }))
-        }
-        // FreshBooks' business was looked up after the exchange.
-        "freshbooks_oauth" => {
-            let account = granted.get("account_id")?.as_str()?;
-            let name = granted
-                .get("business_name")
-                .and_then(Value::as_str)
-                .unwrap_or(account);
-            Some(json!({ "id": account, "display": format!("FreshBooks business {name}") }))
-        }
-        // HubSpot names an account only to whoever shows it the token, in a
-        // URL: a sealed token is shown to no one.
-        _ => None,
-    }
-}
-
-/// Refuses a callback from another region's login server than the one the
-/// code is exchanged at. Zoho names the account's login server on the
-/// callback (`accounts-server`); a code from another data centre cannot be
-/// exchanged at this connection's, so the flow says which data centre the
-/// account is in instead of failing at the exchange.
-fn check_callback_region(
-    integration_id: &str,
-    oauth_config: &OAuthConfig,
-    params: &Value,
-    callback_params: &std::collections::HashMap<String, String>,
-) -> Result<(), OAuthError> {
-    if integration_id != "zoho_crm_oauth" {
-        return Ok(());
-    }
-    let Some(server) = callback_params.get("accounts-server") else {
-        return Ok(());
-    };
-    let token_url =
-        crate::auth::provider_auth::resolve_effective_oauth_config(oauth_config, params).token_url;
-    let expected = token_url
-        .trim_start_matches("https://")
-        .split('/')
-        .next()
-        .unwrap_or_default();
-    let actual = server
-        .trim()
-        .trim_start_matches("https://")
-        .trim_end_matches('/');
-    if actual.eq_ignore_ascii_case(expected) {
-        return Ok(());
-    }
-    Err(OAuthError::AccountUnresolved(
-        match crate::extractors::connection_types::zoho_data_center_of(server) {
-            Some(data_center) => format!(
-                "this Zoho account is in the `{data_center}` data centre; set the connection's \
-                 data centre to `{data_center}` and connect again"
-            ),
-            None => format!(
-                "this Zoho account signed in at {actual}, which is no Zoho data centre this \
-                 connection knows"
-            ),
-        },
-    ))
-}
-
-/// Xero's list of the organisations a user has authorized for the app.
-const XERO_CONNECTIONS_URL: &str = "https://api.xero.com/connections";
-
-/// Fields a provider names only through its API, looked up with the tokens
-/// just issued and stored with them. `params` are the connection's own, from
-/// before this authorization. A failure fails the flow: the connection could
-/// not reach the account the user chose.
-///
-/// The tokens came back sealed: the lookup goes through seal, which attaches
-/// the token, and what the token says of its consent is what seal read from
-/// it.
-async fn add_provider_account_fields_through_seal(
-    sealed: &crate::sealed::SealedCredentials,
-    tenant_id: &str,
-    connection_id: &str,
-    integration_id: &str,
-    granted: &mut serde_json::Map<String, Value>,
-    params: &Value,
-    access_token_claims: Option<&Value>,
-) -> Result<(), OAuthError> {
-    let lookup = AccountLookup {
-        sealed,
-        tenant_id,
-        connection_id,
-        integration_id,
-    };
-    match integration_id {
-        "xero_oauth" => add_xero_organisation(&lookup, granted, params, access_token_claims).await,
-        "zoho_crm_oauth" => add_zoho_organisation(&lookup, granted, params).await,
-        "freshbooks_oauth" => add_freshbooks_account(&lookup, granted, params).await,
-        _ => Ok(()),
-    }
-}
-
-/// A lookup made with the access token just issued, which is sealed: seal
-/// attaches it, and sends the request only where the token may go.
-struct AccountLookup<'a> {
-    sealed: &'a crate::sealed::SealedCredentials,
-    tenant_id: &'a str,
-    connection_id: &'a str,
-    integration_id: &'a str,
-}
-
-impl AccountLookup<'_> {
-    /// GETs `url` as the connection `params` describe, with the access token
-    /// in `granted`. Returns the status and the body.
-    async fn get(
-        &self,
-        granted: &serde_json::Map<String, Value>,
-        params: &Value,
-        url: &str,
-    ) -> Result<(u16, Vec<u8>), String> {
-        let mut presenting = params.clone();
-        presenting[crate::sealed::policy::ACCESS_TOKEN_FIELD] = granted
-            .get(crate::sealed::policy::ACCESS_TOKEN_FIELD)
-            .cloned()
-            .ok_or_else(|| "no access_token".to_string())?;
-        let response = self
-            .sealed
-            .send_bounded(
-                self.tenant_id,
-                self.connection_id,
-                self.integration_id,
-                &presenting,
-                "GET",
-                url,
-                [("accept".to_string(), "application/json".to_string())],
-                None,
-                1024 * 1024,
-            )
-            .await
-            .map_err(|error| match error {
-                // seal's detail has identifiers and static text only.
-                crate::sealed::SendError::Seal(error) => error.to_string(),
-                other => format!("{other:?}"),
-            })?;
-        Ok((response.status, response.body))
-    }
-}
-
-async fn add_xero_organisation(
-    lookup: &AccountLookup<'_>,
-    granted: &mut serde_json::Map<String, Value>,
-    params: &Value,
-    access_token_claims: Option<&Value>,
-) -> Result<(), OAuthError> {
-    let unresolved =
-        |cause: String| OAuthError::AccountUnresolved(format!("Xero organisations: {cause}"));
-    let (status, body) = lookup
-        .get(granted, params, XERO_CONNECTIONS_URL)
-        .await
-        .map_err(unresolved)?;
-    if !(200..300).contains(&status) {
-        return Err(unresolved(format!("HTTP {status}")));
-    }
-    let connections: Value =
-        serde_json::from_slice(&body).map_err(|e| unresolved(e.to_string()))?;
-    let event = access_token_claims
-        .and_then(|claims| claims[crate::sealed::policy::XERO_EVENT_CLAIM].as_str())
-        .map(str::to_owned);
-    let fields = xero_account_fields(&connections, event, params["tenant_id"].as_str())
-        .map_err(OAuthError::AccountUnresolved)?;
-    granted.extend(fields);
-    Ok(())
-}
-
-/// FreshBooks' identity API, which names the businesses a login belongs to.
-const FRESHBOOKS_ME_URL: &str = "https://api.freshbooks.com/auth/api/v1/users/me";
-
-/// A FreshBooks token reaches every business its login belongs to, and the
-/// accounting API names the business's account in its paths. The identity
-/// API lists the login's businesses; the connection takes the account it
-/// names, or else the only one there is.
-///
-/// FreshBooks keeps one authorization per login and app: the code exchange
-/// has already ended any earlier one, so a connection whose lookup fails
-/// here no longer works with its earlier tokens either. Every failure says
-/// so, and that it takes authorizing again.
-async fn add_freshbooks_account(
-    lookup: &AccountLookup<'_>,
-    granted: &mut serde_json::Map<String, Value>,
-    params: &Value,
-) -> Result<(), OAuthError> {
-    let unresolved = |cause: String| {
-        OAuthError::AccountUnresolved(format!(
-            "FreshBooks business: {cause}. FreshBooks keeps only the latest authorization of a \
-             login and app, so an earlier one of this connection no longer works: authorize \
-             again once this is fixed"
-        ))
-    };
-    let (status, body) = lookup
-        .get(granted, params, FRESHBOOKS_ME_URL)
-        .await
-        .map_err(unresolved)?;
-    if !(200..300).contains(&status) {
-        return Err(unresolved(match status {
-            401 | 403 => format!(
-                "HTTP {status}; the connection's scopes must include user:profile:read, \
-                 which finding the business's account needs"
-            ),
-            _ => format!("HTTP {status}"),
-        }));
-    }
-    let me: Value = serde_json::from_slice(&body).map_err(|e| unresolved(e.to_string()))?;
-    let configured = params["account_id"]
-        .as_str()
-        .map(str::trim)
-        .filter(|account| !account.is_empty());
-    let fields = freshbooks_account_fields(&me, configured).map_err(unresolved)?;
-    granted.extend(fields);
-    Ok(())
-}
-
-/// The fields a FreshBooks connection stores for the business it uses: the
-/// account its requests go to, and the business's name (`null` when FreshBooks
-/// gives none, so an earlier business's name does not stay).
-///
-/// `configured` is the account the connection names, entered by the user or
-/// kept from an earlier authorization: it must be one of the login's, so a
-/// connection never moves to another business. Without one the connection
-/// takes the login's only business; a login with several must name one.
-///
-/// Only a business the login works in counts: a `client` membership is
-/// another business's, which bills the login and whose books it cannot
-/// reach. Each account counts once, however many memberships name it.
-fn freshbooks_account_fields(
-    me: &Value,
-    configured: Option<&str>,
-) -> Result<serde_json::Map<String, Value>, String> {
-    use crate::extractors::connection_types::is_freshbooks_account_id;
-    let memberships = me["response"]["business_memberships"]
-        .as_array()
-        .ok_or("FreshBooks named no businesses for this login")?;
-    let mut businesses: Vec<(&str, Option<&str>)> = Vec::new();
-    for membership in memberships {
-        if membership["role"].as_str() == Some("client") {
-            continue;
-        }
-        let business = &membership["business"];
-        let Some(account) = business["account_id"]
-            .as_str()
-            .filter(|account| is_freshbooks_account_id(account))
-        else {
-            continue;
-        };
-        if !businesses.iter().any(|(listed, _)| *listed == account) {
-            businesses.push((account, business["name"].as_str()));
-        }
-    }
-    let listing = || {
-        businesses
-            .iter()
-            .map(|(account, name)| match name {
-                Some(name) => format!("{name} ({account})"),
-                None => (*account).to_string(),
-            })
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    let (account, name) = match (configured, businesses.as_slice()) {
-        (Some(wanted), _) => *businesses
-            .iter()
-            .find(|(account, _)| *account == wanted)
-            .ok_or_else(|| match businesses.as_slice() {
-                [] => format!(
-                    "the connection's account ID is {wanted}, and this FreshBooks login has no \
-                     business account"
-                ),
-                _ => format!(
-                    "the connection's account ID is {wanted}, which is none of this FreshBooks \
-                     login's businesses: {}; correct the Account ID, or clear it if the login \
-                     has one business, and authorize again",
-                    listing()
-                ),
-            })?,
-        (None, [only]) => *only,
-        (None, []) => {
-            return Err(
-                "this FreshBooks login belongs to no business it works in (it is only a \
-                 client of some); authorize as the business's owner or a member of its team"
-                    .to_string(),
-            );
-        }
-        (None, several) => {
-            return Err(format!(
-                "this FreshBooks login belongs to {} businesses: {}; enter the account ID of \
-                 the one this connection is for in the connection's Account ID and authorize \
-                 again. A connection for another of them needs another FreshBooks app: \
-                 authorizing it with this app would end this connection's authorization",
-                several.len(),
-                listing()
-            ));
-        }
-    };
-    let mut fields = serde_json::Map::new();
-    fields.insert("account_id".to_string(), json!(account));
-    fields.insert(
-        "business_name".to_string(),
-        name.map_or(Value::Null, |name| json!(name)),
-    );
-    Ok(fields)
-}
-
-/// Zoho binds a token to the organisation chosen on its consent screen, in one
-/// environment (production, a Developer Edition, a sandbox), and refuses it on
-/// another environment's API host (`DOMAIN_TOKEN_MISMATCH`). The Organization
-/// API on the data centre's `www.` host answers for any environment, with the
-/// organisation's `type`, so the connection takes its environment from there.
-async fn add_zoho_organisation(
-    lookup: &AccountLookup<'_>,
-    granted: &mut serde_json::Map<String, Value>,
-    params: &Value,
-) -> Result<(), OAuthError> {
-    use crate::extractors::connection_types::zoho_hosts;
-    let unresolved =
-        |cause: String| OAuthError::AccountUnresolved(format!("Zoho CRM organisation: {cause}"));
-    let mut production = params.clone();
-    production["environment"] = json!("production");
-    let base = zoho_hosts(&production)
-        .ok_or_else(|| unresolved("the connection names no Zoho data centre".to_string()))?
-        .base_url;
-    let (status, body) = lookup
-        .get(granted, params, &format!("{base}/crm/v8/org"))
-        .await
-        .map_err(unresolved)?;
-    if !(200..300).contains(&status) {
-        return Err(unresolved(zoho_lookup_refused(status)));
-    }
-    let org: Value = serde_json::from_slice(&body).map_err(|e| unresolved(e.to_string()))?;
-    let fields = zoho_account_fields(&org, params).map_err(OAuthError::AccountUnresolved)?;
-    granted.extend(fields);
-    Ok(())
-}
-
-/// Why Zoho refused the organisation lookup. A token without
-/// `ZohoCRM.org.READ` (scopes narrowed on the connection) gets a 401 or 403,
-/// which says nothing of the scope, so the message names it.
-fn zoho_lookup_refused(status: u16) -> String {
-    match status {
-        401 | 403 => format!(
-            "HTTP {status}; the connection's scopes must include ZohoCRM.org.READ, \
-             which the organisation lookup needs"
-        ),
-        _ => format!("HTTP {status}"),
-    }
-}
-
-/// The fields a Zoho connection stores for the organisation its token is
-/// bound to: the environment its API calls go to, and the organisation's ID
-/// and name. All are always written, so nothing of an earlier one stays.
-fn zoho_account_fields(
-    org: &Value,
-    params: &Value,
-) -> Result<serde_json::Map<String, Value>, String> {
-    let org = org["org"]
-        .as_array()
-        .and_then(|orgs| orgs.first())
-        .ok_or("Zoho named no organisation for this authorization")?;
-    let environment = org["type"]
-        .as_str()
-        .filter(|kind| matches!(*kind, "production" | "developer" | "sandbox"))
-        .ok_or(
-            "Zoho named no environment (production, developer or sandbox) for the organisation",
-        )?;
-    let mut bound = params.clone();
-    bound["environment"] = json!(environment);
-    if crate::extractors::connection_types::zoho_hosts(&bound)
-        .is_none_or(|hosts| hosts.base_url.is_empty())
-    {
-        return Err(format!(
-            "Zoho has no API host for a {environment} organisation in the `{}` data centre",
-            params["data_center"].as_str().unwrap_or("us")
-        ));
-    }
-    let id = match &org["id"] {
-        Value::String(id) => Value::String(id.clone()),
-        Value::Number(id) => Value::String(id.to_string()),
-        _ => Value::Null,
-    };
-    let mut fields = serde_json::Map::new();
-    fields.insert("environment".to_string(), json!(environment));
-    fields.insert("org_id".to_string(), id);
-    fields.insert(
-        "org_name".to_string(),
-        org["company_name"]
-            .as_str()
-            .map_or(Value::Null, |name| json!(name)),
-    );
-    Ok(fields)
-}
-
-/// The fields a Xero connection stores for the organisation it uses. The name
-/// is always written, `null` when Xero gives none, so that a name from an
-/// earlier organisation does not stay.
-fn xero_account_fields(
-    connections: &Value,
-    event: Option<String>,
-    previous: Option<&str>,
-) -> Result<serde_json::Map<String, Value>, String> {
-    let (tenant_id, tenant_name) = select_xero_tenant_of_event(connections, event, previous)?;
-    let mut fields = serde_json::Map::new();
-    fields.insert("tenant_id".to_string(), Value::String(tenant_id));
-    fields.insert(
-        "tenant_name".to_string(),
-        tenant_name.map_or(Value::Null, Value::String),
-    );
-    Ok(fields)
-}
-
-/// The organisation a Xero consent authorized, from Xero's connections list:
-/// the organisation whose `authEventId` is `event`, the access token's
-/// `authentication_event_id` as seal read it.
-///
-/// Reconnecting authorizes no organisation anew: Xero's consent screen shows
-/// those already connected as fixed, and the token's event names none of them.
-/// The connection then keeps the organisation it had (`previous`) while Xero
-/// still lists it, and fails once Xero does not: it never moves to another
-/// organisation the consent did not name. A new connection whose consent named
-/// none takes the only organisation Xero lists, as does one whose token does
-/// not say. One consent can authorize several organisations, but a connection
-/// works with one, so several (none of them the connection's own) is an error.
-fn select_xero_tenant_of_event(
-    connections: &Value,
-    event: Option<String>,
-    previous: Option<&str>,
-) -> Result<(String, Option<String>), String> {
-    let organisations: Vec<&Value> = connections
-        .as_array()
-        .ok_or("Xero's connections list is not a list")?
-        .iter()
-        .filter(|c| c["tenantType"].as_str() == Some("ORGANISATION"))
-        .collect();
-    let previous = previous.filter(|tenant| !tenant.is_empty());
-    let authorized: Vec<&Value> = match event {
-        Some(event) => organisations
-            .iter()
-            .copied()
-            .filter(|c| c["authEventId"].as_str() == Some(event.as_str()))
-            .collect(),
-        None => Vec::new(),
-    };
-    fn listed<'a>(list: &[&'a Value], tenant: Option<&str>) -> Option<&'a Value> {
-        let tenant = tenant?;
-        list.iter()
-            .copied()
-            .find(|c| c["tenantId"].as_str() == Some(tenant))
-    }
-    let chosen = match (authorized.as_slice(), previous) {
-        ([one], _) => *one,
-        ([_, _, ..], _) => listed(&authorized, previous).ok_or_else(|| {
-            format!(
-                "{} Xero organisations were authorized at once; a connection uses one, \
-                 so authorize again and choose only the organisation this connection is for",
-                authorized.len()
-            )
-        })?,
-        ([], Some(_)) => listed(&organisations, previous).ok_or(
-            "Xero no longer lists the organisation this connection used; \
-             authorize again and choose it",
-        )?,
-        ([], None) => match organisations.as_slice() {
-            [only] => *only,
-            [] => {
-                return Err(
-                    "the authorization named no Xero organisation; authorize again and choose one"
-                        .to_string(),
-                );
-            }
-            several => {
-                return Err(format!(
-                    "the authorization named no new Xero organisation, and the app is already \
-                     connected to {}, which Xero does not offer to choose again; to use one of \
-                     them here, disconnect it in Xero under Settings → Connected apps, then \
-                     authorize again and choose it",
-                    several.len()
-                ));
-            }
-        },
-    };
-    let tenant_id = chosen["tenantId"]
-        .as_str()
-        .filter(|id| uuid::Uuid::parse_str(id).is_ok())
-        .ok_or("Xero's connection has no valid tenantId")?;
-    Ok((
-        tenant_id.to_string(),
-        chosen["tenantName"].as_str().map(str::to_string),
-    ))
-}
-
 /// What a completed flow adds to a connection: the tokens, their expiry, the
 /// time of authorization, and the descriptor's extra callback params.
 fn granted_fields(
@@ -1508,12 +1107,12 @@ fn granted_fields(
         Value::String(chrono::Utc::now().to_rfc3339()),
     );
     // Capture provider-specific callback params declared by the descriptor
-    // (e.g. Intuit returns `realmId`, needed for every QuickBooks API path).
+    // (e.g. a `realmId` that every API path of the provider names).
     merge_extra_callback_params(&mut obj, oauth_config, callback_params)?;
     Ok(obj)
 }
 
-/// Merge the descriptor's declared extra callback params (e.g. Intuit `realmId`) from
+/// Merge the descriptor's declared extra callback params (e.g. `realmId`) from
 /// the callback query into the connection params object. Errors if a required one is
 /// missing.
 fn merge_extra_callback_params(
@@ -1574,10 +1173,10 @@ mod tests {
             revocation_endpoint: "",
             pkce_required: false,
             params_driven: false,
-            hosts: None,
             authorize_params: "",
             token_header_prefix: "",
             redirect_uri_param: "",
+            declared: None,
         }
     }
 
@@ -1639,385 +1238,5 @@ mod tests {
         let mut obj = serde_json::Map::new();
         merge_extra_callback_params(&mut obj, &cfg, &HashMap::new()).unwrap();
         assert!(obj.is_empty());
-    }
-
-    /// The consent a token with `claims` names, as seal reads it.
-    fn token_with(claims: Value) -> Option<String> {
-        claims["authentication_event_id"]
-            .as_str()
-            .map(str::to_owned)
-    }
-
-    const ORG_A: &str = "a3b9b4c0-1d2e-4f50-8a6b-7c8d9e0f1a2b";
-    const ORG_B: &str = "b4c0d1e2-2e3f-4a61-9b7c-8d9e0f1a2b3c";
-
-    fn connection(tenant: &str, name: &str, event: &str, kind: &str) -> Value {
-        json!({
-            "id": "e1eede29-f875-4a5d-8470-17f6a29a88b1",
-            "authEventId": event,
-            "tenantId": tenant,
-            "tenantType": kind,
-            "tenantName": name,
-        })
-    }
-
-    #[test]
-    fn xero_tenant_is_the_organisation_of_this_consent() {
-        let connections = json!([
-            connection(ORG_A, "Earlier Org", "event-1", "ORGANISATION"),
-            connection(ORG_B, "Demo Company (UK)", "event-2", "ORGANISATION"),
-        ]);
-        let token = token_with(json!({ "authentication_event_id": "event-2" }));
-        assert_eq!(
-            select_xero_tenant_of_event(&connections, token.clone(), None).unwrap(),
-            (ORG_B.to_string(), Some("Demo Company (UK)".to_string()))
-        );
-    }
-
-    #[test]
-    fn xero_tenant_falls_back_to_the_only_organisation() {
-        // A token that does not name its event, or names one no organisation
-        // carries, still has an answer when only one organisation is connected.
-        let connections = json!([
-            connection(ORG_A, "Demo Company (US)", "event-1", "ORGANISATION"),
-            connection(ORG_B, "Practice", "event-1", "PRACTICEMANAGER"),
-        ]);
-        for token in [
-            None,
-            token_with(json!({ "authentication_event_id": "event-9" })),
-        ] {
-            assert_eq!(
-                select_xero_tenant_of_event(&connections, token.clone(), None)
-                    .unwrap()
-                    .0,
-                ORG_A,
-                "{token:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn xero_tenant_refuses_several_organisations_or_none() {
-        let token = token_with(json!({ "authentication_event_id": "event-1" }));
-        let both = json!([
-            connection(ORG_A, "One", "event-1", "ORGANISATION"),
-            connection(ORG_B, "Two", "event-1", "ORGANISATION"),
-        ]);
-        let err = select_xero_tenant_of_event(&both, token.clone(), None).unwrap_err();
-        assert!(err.contains("2 Xero organisations"), "{err}");
-
-        for connections in [json!([]), json!({ "not": "a list" })] {
-            assert!(select_xero_tenant_of_event(&connections, token.clone(), None).is_err());
-        }
-        let invalid = json!([connection("not-a-uuid", "Bad", "event-1", "ORGANISATION")]);
-        assert!(select_xero_tenant_of_event(&invalid, token.clone(), None).is_err());
-    }
-
-    #[test]
-    fn xero_reconnect_keeps_the_connections_organisation() {
-        // Reconnecting: both organisations were connected by earlier consents,
-        // so this consent's event names neither.
-        let token = token_with(json!({ "authentication_event_id": "event-3" }));
-        let connected = json!([
-            connection(ORG_A, "One", "event-1", "ORGANISATION"),
-            connection(ORG_B, "Two", "event-2", "ORGANISATION"),
-        ]);
-        assert_eq!(
-            select_xero_tenant_of_event(&connected, token.clone(), Some(ORG_B)).unwrap(),
-            (ORG_B.to_string(), Some("Two".to_string()))
-        );
-        // An organisation Xero no longer lists is not kept.
-        let gone = "c5d1e2f3-3f40-4b72-8c8d-9e0f1a2b3c4d";
-        assert!(select_xero_tenant_of_event(&connected, token.clone(), Some(gone)).is_err());
-        // Several authorized at once, one of them the connection's: that one.
-        let both_now = json!([
-            connection(ORG_A, "One", "event-3", "ORGANISATION"),
-            connection(ORG_B, "Two", "event-3", "ORGANISATION"),
-        ]);
-        assert_eq!(
-            select_xero_tenant_of_event(&both_now, token.clone(), Some(ORG_A))
-                .unwrap()
-                .0,
-            ORG_A
-        );
-        // A new organisation chosen on reconnect replaces the old one.
-        let switched = json!([
-            connection(ORG_A, "One", "event-1", "ORGANISATION"),
-            connection(ORG_B, "Two", "event-3", "ORGANISATION"),
-        ]);
-        assert_eq!(
-            select_xero_tenant_of_event(&switched, token.clone(), Some(ORG_A))
-                .unwrap()
-                .0,
-            ORG_B
-        );
-    }
-
-    #[test]
-    fn xero_reconnect_never_moves_to_another_organisation() {
-        // The connection's organisation was disconnected in Xero; the one
-        // Xero still lists came from an earlier consent, not this one.
-        let token = token_with(json!({ "authentication_event_id": "event-3" }));
-        let other = json!([connection(ORG_A, "Other", "event-1", "ORGANISATION")]);
-        let err = select_xero_tenant_of_event(&other, token.clone(), Some(ORG_B)).unwrap_err();
-        assert!(err.contains("no longer lists"), "{err}");
-        // Nor when the token does not name its consent.
-        assert!(select_xero_tenant_of_event(&other, None, Some(ORG_B)).is_err());
-        // A new connection (no organisation yet, or an empty one) takes it.
-        for previous in [None, Some("")] {
-            assert_eq!(
-                select_xero_tenant_of_event(&other, token.clone(), previous)
-                    .unwrap()
-                    .0,
-                ORG_A,
-                "{previous:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn xero_tenant_errors_say_what_to_do() {
-        let token = token_with(json!({ "authentication_event_id": "event-3" }));
-        // A new connection where every organisation is already connected:
-        // Xero's consent screen offers none of them.
-        let connected = json!([
-            connection(ORG_A, "One", "event-1", "ORGANISATION"),
-            connection(ORG_B, "Two", "event-2", "ORGANISATION"),
-        ]);
-        let err = select_xero_tenant_of_event(&connected, token.clone(), None).unwrap_err();
-        assert!(err.contains("Settings → Connected apps"), "{err}");
-
-        let both = json!([
-            connection(ORG_A, "One", "event-3", "ORGANISATION"),
-            connection(ORG_B, "Two", "event-3", "ORGANISATION"),
-        ]);
-        let err = select_xero_tenant_of_event(&both, token.clone(), None).unwrap_err();
-        for message in [
-            err,
-            select_xero_tenant_of_event(&connected, token.clone(), None).unwrap_err(),
-        ] {
-            assert!(!message.contains("  "), "{message}");
-        }
-    }
-
-    #[test]
-    fn xero_account_fields_replace_an_earlier_name() {
-        let token = token_with(json!({ "authentication_event_id": "event-1" }));
-        let unnamed = json!([{
-            "authEventId": "event-1",
-            "tenantId": ORG_A,
-            "tenantType": "ORGANISATION",
-        }]);
-        let mut params = json!({ "tenant_id": ORG_B, "tenant_name": "Earlier Org" });
-        let fields = xero_account_fields(&unnamed, token, Some(ORG_B)).unwrap();
-        params.as_object_mut().unwrap().extend(fields);
-        assert_eq!(params, json!({ "tenant_id": ORG_A, "tenant_name": null }));
-    }
-
-    fn freshbooks_me(businesses: &[(&str, Option<&str>)]) -> Value {
-        let memberships: Vec<Value> = businesses
-            .iter()
-            .enumerate()
-            .map(|(i, (account, name))| {
-                json!({
-                    "id": 1000 + i,
-                    "role": "owner",
-                    "business": { "id": 77128 + i, "name": name, "account_id": account },
-                })
-            })
-            .collect();
-        json!({ "response": { "id": 1, "business_memberships": memberships } })
-    }
-
-    #[test]
-    fn freshbooks_connection_takes_the_logins_only_business() {
-        let fields =
-            freshbooks_account_fields(&freshbooks_me(&[("zDmNq", Some("BillSpring"))]), None)
-                .unwrap();
-        assert_eq!(fields["account_id"], json!("zDmNq"));
-        assert_eq!(fields["business_name"], json!("BillSpring"));
-        // A business without a name writes null over an earlier one.
-        let fields = freshbooks_account_fields(&freshbooks_me(&[("zDmNq", None)]), None).unwrap();
-        assert_eq!(fields["business_name"], Value::Null);
-        // A membership without a usable account (a client's) is not a choice.
-        let me = json!({ "response": { "business_memberships": [
-            { "role": "client", "business": { "id": 5, "name": "Someone else's" } },
-            { "role": "owner", "business": { "id": 6, "name": "Odd", "account_id": "a/b" } },
-            { "role": "owner", "business": { "id": 7, "name": "Mine", "account_id": "e6Wmk" } },
-        ] } });
-        assert_eq!(
-            freshbooks_account_fields(&me, None).unwrap()["account_id"],
-            json!("e6Wmk")
-        );
-    }
-
-    #[test]
-    fn freshbooks_counts_the_businesses_a_login_works_in_once_each() {
-        // A client of another business is listed with that business's
-        // account; it is no business of the login's.
-        let me = json!({ "response": { "business_memberships": [
-            { "role": "client", "business": { "id": 5, "name": "Supplier", "account_id": "k9Pq2" } },
-            { "role": "owner", "business": { "id": 7, "name": "Mine", "account_id": "e6Wmk" } },
-            { "role": "business_manager", "business": { "id": 7, "name": "Mine", "account_id": "e6Wmk" } },
-        ] } });
-        let fields = freshbooks_account_fields(&me, None).unwrap();
-        assert_eq!(fields["account_id"], json!("e6Wmk"));
-        assert_eq!(fields["business_name"], json!("Mine"));
-        // Nor can a connection name a business the login is only a client of.
-        let err = freshbooks_account_fields(&me, Some("k9Pq2")).unwrap_err();
-        assert!(err.contains("Mine (e6Wmk)"), "{err}");
-        // A login that is only a client somewhere has no business of its own.
-        let client = json!({ "response": { "business_memberships": [
-            { "role": "client", "business": { "id": 5, "name": "Supplier", "account_id": "k9Pq2" } },
-        ] } });
-        let err = freshbooks_account_fields(&client, None).unwrap_err();
-        assert!(err.contains("no business it works in"), "{err}");
-    }
-
-    #[test]
-    fn freshbooks_connection_with_several_businesses_needs_one_named() {
-        let me = freshbooks_me(&[("zDmNq", Some("BillSpring")), ("e6Wmk", Some("Side Shop"))]);
-        let err = freshbooks_account_fields(&me, None).unwrap_err();
-        assert!(err.contains("2 businesses"), "{err}");
-        assert!(
-            err.contains("BillSpring (zDmNq), Side Shop (e6Wmk)"),
-            "{err}"
-        );
-        assert!(err.contains("Account ID"), "{err}");
-        // A connection per business takes an app per business.
-        assert!(err.contains("another FreshBooks app"), "{err}");
-        let fields = freshbooks_account_fields(&me, Some("e6Wmk")).unwrap();
-        assert_eq!(fields["account_id"], json!("e6Wmk"));
-        assert_eq!(fields["business_name"], json!("Side Shop"));
-    }
-
-    #[test]
-    fn freshbooks_connection_never_moves_to_another_business() {
-        let me = freshbooks_me(&[("zDmNq", Some("BillSpring"))]);
-        // The account a connection names (entered, or kept from an earlier
-        // authorization) must be the login's, even when it has one business.
-        let err = freshbooks_account_fields(&me, Some("e6Wmk")).unwrap_err();
-        assert!(err.contains("e6Wmk"), "{err}");
-        assert!(err.contains("BillSpring (zDmNq)"), "{err}");
-        let err = freshbooks_account_fields(&freshbooks_me(&[]), Some("e6Wmk")).unwrap_err();
-        assert!(err.contains("no business account"), "{err}");
-    }
-
-    #[test]
-    fn freshbooks_login_without_a_business_is_refused() {
-        let err = freshbooks_account_fields(&freshbooks_me(&[]), None).unwrap_err();
-        assert!(err.contains("no business"), "{err}");
-        assert!(freshbooks_account_fields(&json!({ "response": {} }), None).is_err());
-        assert!(freshbooks_account_fields(&json!([]), None).is_err());
-    }
-
-    #[tokio::test]
-    async fn freshbooks_pending_confirmation_names_the_business() {
-        let mut granted = serde_json::Map::new();
-        granted.insert("account_id".into(), json!("zDmNq"));
-        granted.insert("business_name".into(), json!("BillSpring"));
-        assert_eq!(
-            oauth_account("freshbooks_oauth", &granted).await,
-            Some(json!({ "id": "zDmNq", "display": "FreshBooks business BillSpring" }))
-        );
-    }
-
-    #[test]
-    fn zoho_connection_takes_the_environment_its_token_is_bound_to() {
-        let org = |kind: &str| json!({ "org": [{ "id": "4150868000000225013", "company_name": "Zylker", "type": kind }] });
-        let params = json!({ "data_center": "eu", "environment": "production", "org_name": "Old" });
-        for kind in ["production", "developer", "sandbox"] {
-            let fields = zoho_account_fields(&org(kind), &params).unwrap();
-            assert_eq!(
-                Value::Object(fields),
-                json!({ "environment": kind, "org_id": "4150868000000225013", "org_name": "Zylker" }),
-                "{kind}"
-            );
-        }
-        // A numeric ID, and no name: nothing of an earlier organisation stays.
-        let fields = zoho_account_fields(
-            &json!({ "org": [{ "id": 42, "type": "developer" }] }),
-            &params,
-        )
-        .unwrap();
-        assert_eq!(fields["org_id"], json!("42"));
-        assert_eq!(fields["org_name"], Value::Null);
-    }
-
-    #[test]
-    fn a_refused_zoho_lookup_names_the_scope_it_needs() {
-        for status in [401, 403] {
-            let message = zoho_lookup_refused(status);
-            assert!(message.contains("ZohoCRM.org.READ"), "{message}");
-        }
-        assert_eq!(zoho_lookup_refused(502), "HTTP 502");
-    }
-
-    #[test]
-    fn zoho_organisation_errors_say_what_is_missing() {
-        let eu = json!({ "data_center": "eu" });
-        for org in [json!({}), json!({ "org": [] })] {
-            let err = zoho_account_fields(&org, &eu).unwrap_err();
-            assert!(err.contains("no organisation"), "{err}");
-        }
-        for kind in [json!("staging"), Value::Null] {
-            let err = zoho_account_fields(&json!({ "org": [{ "type": kind }] }), &eu).unwrap_err();
-            assert!(err.contains("no environment"), "{err}");
-        }
-        // China has no Developer Edition host.
-        let err = zoho_account_fields(
-            &json!({ "org": [{ "type": "developer" }] }),
-            &json!({ "data_center": "cn" }),
-        )
-        .unwrap_err();
-        assert!(
-            err.contains("no API host for a developer organisation"),
-            "{err}"
-        );
-    }
-
-    #[test]
-    fn a_zoho_callback_from_another_data_centre_is_refused_before_the_exchange() {
-        let cfg = find_connection_type("zoho_crm_oauth")
-            .and_then(|meta| meta.oauth_config)
-            .unwrap();
-        let params = json!({ "data_center": "eu" });
-        let callback = |server: &str| {
-            std::collections::HashMap::from([("accounts-server".to_string(), server.to_string())])
-        };
-        for server in ["https://accounts.zoho.eu", "https://accounts.zoho.eu/"] {
-            assert!(
-                check_callback_region("zoho_crm_oauth", cfg, &params, &callback(server)).is_ok(),
-                "{server}"
-            );
-        }
-        assert!(check_callback_region("zoho_crm_oauth", cfg, &params, &HashMap::new()).is_ok());
-        match check_callback_region(
-            "zoho_crm_oauth",
-            cfg,
-            &params,
-            &callback("https://accounts.zoho.com"),
-        ) {
-            Err(OAuthError::AccountUnresolved(message)) => {
-                assert!(message.contains("in the `us` data centre"))
-            }
-            other => panic!("{other:?}"),
-        }
-        match check_callback_region(
-            "zoho_crm_oauth",
-            cfg,
-            &params,
-            &callback("https://evil.example"),
-        ) {
-            Err(OAuthError::AccountUnresolved(message)) => {
-                assert!(message.contains("no Zoho data centre"))
-            }
-            other => panic!("{other:?}"),
-        }
-        // Other providers' callbacks are not read for it.
-        let xero = find_connection_type("xero_oauth")
-            .and_then(|meta| meta.oauth_config)
-            .unwrap();
-        assert!(check_callback_region("xero_oauth", xero, &params, &callback("x")).is_ok());
     }
 }

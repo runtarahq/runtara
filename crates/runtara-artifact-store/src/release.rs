@@ -35,6 +35,26 @@ pub struct ReleaseIndex {
     pub agents: Vec<ReleaseEntry>,
     /// Sorted by id.
     pub components: Vec<ReleaseEntry>,
+    /// Connection types declared outside runtara
+    /// (`runtara_connection_<id>.meta.json`, with the `.wasm` of their hooks
+    /// if they have any). Sorted by id. Left out of an index that holds none,
+    /// so such an index's digest is what it was before there were any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub connection_types: Vec<ConnectionTypeEntry>,
+}
+
+/// One connection type of a release: its declaration's bytes, and the
+/// component its hooks are in.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionTypeEntry {
+    /// The connection type's id (its `integration_id`).
+    pub id: String,
+    /// The digest of `runtara_connection_<id>.meta.json`.
+    pub declaration: Digest,
+    /// The digest of `runtara_connection_<id>.wasm`, if it ships one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub component: Option<Digest>,
 }
 
 impl ReleaseIndex {
@@ -55,6 +75,9 @@ pub struct ReleasedComponent {
 }
 
 const AGENT_PREFIX: &str = "runtara_agent_";
+
+/// The file stem of a connection type's declaration and component.
+pub const CONNECTION_PREFIX: &str = "runtara_connection_";
 
 /// The key of a release's index.
 pub fn index_key(release: &str) -> Result<String, ArtifactError> {
@@ -85,13 +108,17 @@ pub async fn publish_dir(
 
     let mut agents = Vec::new();
     let mut components = Vec::new();
-    for path in files {
+    for path in &files {
         if path.extension().and_then(|s| s.to_str()) != Some("wasm") {
             continue;
         }
         let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
             continue;
         };
+        // A connection type's hooks: published with its declaration, below.
+        if stem.starts_with(CONNECTION_PREFIX) {
+            continue;
+        }
         let agent = stem
             .strip_prefix(AGENT_PREFIX)
             .map(|id| id.replace('_', "-"));
@@ -109,7 +136,7 @@ pub async fn publish_dir(
                 )));
             }
         };
-        let content = store.put(&tokio::fs::read(&path).await?).await?;
+        let content = store.put(&tokio::fs::read(path).await?).await?;
         let manifest = Manifest::new(content.clone(), &meta).map_err(|error| {
             release_error(format!(
                 "{}: metadata is not JSON: {error}",
@@ -135,10 +162,53 @@ pub async fn publish_dir(
     agents.sort_by(|a, b| a.id.cmp(&b.id));
     components.sort_by(|a, b| a.id.cmp(&b.id));
 
+    // Connection types: each declaration, and the component of its hooks.
+    let mut connection_types = Vec::new();
+    for path in &files {
+        let Some(id) = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix(".meta.json"))
+            .and_then(|stem| stem.strip_prefix(CONNECTION_PREFIX))
+        else {
+            continue;
+        };
+        let declaration = store.put(&tokio::fs::read(path).await?).await?;
+        let wasm = dir.join(format!("{CONNECTION_PREFIX}{id}.wasm"));
+        let component = match tokio::fs::read(&wasm).await {
+            Ok(bytes) => Some(store.put(&bytes).await?),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        };
+        connection_types.push(ConnectionTypeEntry {
+            id: id.to_owned(),
+            declaration,
+            component,
+        });
+    }
+    for path in &files {
+        let Some(stem) = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix(".wasm"))
+            .and_then(|stem| stem.strip_prefix(CONNECTION_PREFIX))
+        else {
+            continue;
+        };
+        if !connection_types.iter().any(|entry| entry.id == stem) {
+            return Err(release_error(format!(
+                "{}: a connection type's component without its declaration",
+                path.display()
+            )));
+        }
+    }
+    connection_types.sort_by(|a, b| a.id.cmp(&b.id));
+
     let index = ReleaseIndex {
         release: release.to_owned(),
         agents,
         components,
+        connection_types,
     };
     let document = serde_json::to_vec(&index).expect("a release index serializes");
     let content = store.put(&document).await?;
@@ -231,6 +301,21 @@ pub async fn materialize(
             )
             .await?;
         }
+        for entry in &index.connection_types {
+            let stem = format!("{CONNECTION_PREFIX}{}", entry.id);
+            tokio::fs::write(
+                staging.join(format!("{stem}.meta.json")),
+                read_verified(store, &entry.declaration).await?,
+            )
+            .await?;
+            if let Some(component) = &entry.component {
+                tokio::fs::write(
+                    staging.join(format!("{stem}.wasm")),
+                    read_verified(store, component).await?,
+                )
+                .await?;
+            }
+        }
         match tokio::fs::rename(&staging, dir).await {
             // Another writer put the same release there first.
             Err(_) if tokio::fs::try_exists(dir).await.unwrap_or(false) => {
@@ -245,6 +330,15 @@ pub async fn materialize(
         let _ = tokio::fs::remove_dir_all(&staging).await;
     }
     written
+}
+
+/// A connection type's declaration, read back and checked against the
+/// index.
+pub async fn read_connection_declaration(
+    store: &dyn ArtifactStore,
+    entry: &ConnectionTypeEntry,
+) -> Result<Vec<u8>, ArtifactError> {
+    read_verified(store, &entry.declaration).await
 }
 
 /// The bytes of `digest`, checked against it.
@@ -352,6 +446,77 @@ mod tests {
         assert!(!view.join("scratch.wasm").exists());
         let left: Vec<_> = std::fs::read_dir(view_dir.path()).unwrap().collect();
         assert_eq!(left.len(), 1, "no staging left behind: {left:?}");
+    }
+
+    #[tokio::test]
+    async fn connection_types_are_published_with_their_hooks() {
+        let bundle_dir = tempfile::tempdir().unwrap();
+        bundle(bundle_dir.path());
+        let dir = bundle_dir.path();
+        std::fs::write(
+            dir.join("runtara_connection_acme_crm.meta.json"),
+            b"{\"integrationId\":\"acme_crm\"}",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("runtara_connection_books.meta.json"),
+            b"{\"integrationId\":\"books\"}",
+        )
+        .unwrap();
+        std::fs::write(dir.join("runtara_connection_books.wasm"), b"hooks").unwrap();
+        let store_dir = tempfile::tempdir().unwrap();
+        let store = FilesystemArtifactStore::new(store_dir.path());
+
+        let published = publish_dir(&store, dir, "9.0.1").await.unwrap();
+        let ids =
+            |entries: &[ReleaseEntry]| entries.iter().map(|e| e.id.clone()).collect::<Vec<_>>();
+        assert_eq!(
+            ids(&published.components),
+            ["runtara_workflow_stdlib"],
+            "hooks are no shared component"
+        );
+        let types: Vec<(&str, bool)> = published
+            .connection_types
+            .iter()
+            .map(|t| (t.id.as_str(), t.component.is_some()))
+            .collect();
+        assert_eq!(types, [("acme_crm", false), ("books", true)]);
+        assert_eq!(
+            read_connection_declaration(&store, &published.connection_types[1])
+                .await
+                .unwrap(),
+            b"{\"integrationId\":\"books\"}"
+        );
+        assert_eq!(load(&store, "9.0.1").await.unwrap().unwrap(), published);
+
+        let view_dir = tempfile::tempdir().unwrap();
+        let view = view_dir.path().join(published.digest().as_str());
+        materialize(&store, &published, &view).await.unwrap();
+        assert_eq!(
+            std::fs::read(view.join("runtara_connection_books.wasm")).unwrap(),
+            b"hooks"
+        );
+        assert!(view.join("runtara_connection_acme_crm.meta.json").exists());
+        assert!(!view.join("runtara_connection_acme_crm.wasm").exists());
+
+        // A component without its declaration is no connection type.
+        std::fs::write(dir.join("runtara_connection_stray.wasm"), b"x").unwrap();
+        assert!(publish_dir(&store, dir, "9.0.2").await.is_err());
+    }
+
+    #[test]
+    fn an_index_without_connection_types_reads_as_before() {
+        let index = ReleaseIndex {
+            release: "1".into(),
+            agents: Vec::new(),
+            components: Vec::new(),
+            connection_types: Vec::new(),
+        };
+        let text = serde_json::to_string(&index).unwrap();
+        assert!(!text.contains("connectionTypes"), "{text}");
+        let old: ReleaseIndex =
+            serde_json::from_str(r#"{"release":"1","agents":[],"components":[]}"#).unwrap();
+        assert_eq!(old, index);
     }
 
     #[tokio::test]

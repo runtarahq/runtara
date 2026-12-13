@@ -23,50 +23,22 @@ pub const HTTP_INTEGRATION_IDS: &[&str] = &[
     "http_basic",
     "http_api_key",
     "http_mtls",
-    "shopify_access_token",
-    "shopify_client_credentials",
     "openai_api_key",
     "microsoft_entra_client_credentials",
     "http_oauth2_client_credentials",
     "http_oauth2_authorization_code",
     "mailgun",
-    "hubspot_private_app",
-    "hubspot_access_token",
-    "quickbooks_online",
-    "xero_oauth",
-    "freshbooks_oauth",
-    "zoho_crm_oauth",
-    "ebay_oauth",
-    "dropbox_oauth",
-    "stripe_api_key",
-    "pipedrive_api_token",
-    "shippo_api_token",
-    "bigcommerce_api_token",
-    "magento_access_token",
-    "woocommerce_api_key",
-    "shopware_client_credentials",
-    "prestashop_client_credentials",
     "gemini_api_key",
     "anthropic_api_key",
     "bedrock_api_key",
     "mistral_api_key",
     "openai_compatible",
-    "zendesk_client_credentials",
-    "jira_api_token",
-    "ups_client_credentials",
-    "paypal_client_credentials",
-    "braintree_api_keys",
-    "twilio_credentials",
-    "sendgrid_api_key",
-    "freshdesk_api_key",
-    "asana_access_token",
-    "asana_oauth",
-    "zapier_client_credentials",
     "mcp",
 ];
 
-/// Returns all integration_ids supported by the generic HTTP client,
-/// including declared connection types whose base is HTTP-compatible.
+/// Returns all integration_ids supported by the generic HTTP client: the
+/// built-in ones, the agents' derived types over one of them, and every type
+/// declared whole.
 pub fn get_http_extractor_ids() -> Vec<&'static str> {
     let mut ids: Vec<&'static str> = HTTP_INTEGRATION_IDS.to_vec();
     let derived: Vec<&'static str> = crate::derived::all()
@@ -75,6 +47,8 @@ pub fn get_http_extractor_ids() -> Vec<&'static str> {
         .map(|t| t.meta.integration_id)
         .collect();
     ids.extend(derived);
+    // A type declared whole is reached through the proxy, as these are.
+    ids.extend(crate::declared::all().iter().map(|t| t.meta.integration_id));
     ids
 }
 

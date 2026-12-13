@@ -4325,11 +4325,11 @@ mod tests {
             cut: None,
         };
 
-        let stripe_conn = ConnectionContext {
+        let openai_conn = ConnectionContext {
             info: SpaceConnectionInfo {
-                id: "c_stripe".to_string(),
-                title: "Stripe Prod".to_string(),
-                integration_id: Some("stripe_api_key".to_string()),
+                id: "c_openai".to_string(),
+                title: "OpenAI Prod".to_string(),
+                integration_id: Some("openai_api_key".to_string()),
                 status: "ACTIVE".to_string(),
                 space_id: Some("top".to_string()),
                 tags: vec![],
@@ -4352,8 +4352,8 @@ mod tests {
             tags: vec![],
         };
 
-        let stripe_summary = build_connection_summary(&data, &stripe_conn, &scope);
-        assert_eq!(stripe_summary.app, "Stripe");
+        let openai_summary = build_connection_summary(&data, &openai_conn, &scope);
+        assert_eq!(openai_summary.app, "OpenAI");
         let custom_summary = build_connection_summary(&data, &custom_conn, &scope);
         assert_eq!(custom_summary.app, "Custom");
     }

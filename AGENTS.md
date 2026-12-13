@@ -54,13 +54,28 @@ scoped README files, examples.
   package generator. Do not add WIT anywhere else.
 - `crates/runtara-component-host` is the server's side of the workflow API:
   what runs on runners reach. No guest runs in the server's process.
-- Workflow agents are standalone component crates under
-  `crates/agents/runtara-agent-*`. Generate an integration agent from the
-  vendor's spec with `scripts/connector_gen` (its `README.md`). Register every
-  crate under `crates/agents/` in `runtara-agent-bundle-emit` in the same
-  change, or the server fails at boot.
-- A connection type is compiled into `runtara-connections`: its `ConnectionParams` struct
-  in `extractors/connection_types.rs`, listed in
+- Workflow agents are standalone component crates. The platform's own
+  (HTTP, transforms, files, control, Postgres, MCP, AI tools, storage, and
+  the chat platforms HITL uses) are under `crates/agents/runtara-agent-*`:
+  register every one in `runtara-agent-bundle-emit` in the same change, or
+  the server fails at boot. A vendor's agent is in
+  [runtarahq/runtara-integrations](https://github.com/runtarahq/runtara-integrations)
+  (`agents/<id>`), generated from the vendor's spec with
+  `scripts/connector_gen` (its `README.md`), and built into that repository's
+  archive, which runtara pins (`INTEGRATIONS`) and stages beside its own
+  components (`scripts/fetch-integrations.sh`,
+  `stage-agent-components.py --integrations`). Do not add a vendor's agent
+  here.
+- A vendor's connection type is declared, not compiled: its declaration is
+  `connections/<id>/connection.json` in
+  [runtarahq/runtara-integrations](https://github.com/runtarahq/runtara-integrations)
+  (`runtara-dsl`'s `declared_connection`, read by `runtara-connections`'
+  `declared`), with what only code can do as hooks in its component. Prove
+  it with the conformance tool (`cargo run -p runtara-connections --features
+  test-util --example connection_conformance -- check <dir>`). Only a
+  platform type (the generic `http_*` types, AI providers, storage, chat
+  platforms, `postgres`, `mcp`) is compiled into `runtara-connections`: its
+  `ConnectionParams` struct in `extractors/connection_types.rs`, listed in
   `HTTP_INTEGRATION_IDS` (if HTTP-compatible) and `static_registry.rs`; its base URL and the headers
   that are no secret in `auth/provider_auth.rs`; each
   secret's one destination in `sealed::policy` (and `SEALABLE_TYPES`); and a
@@ -222,9 +237,9 @@ scoped README files, examples.
 - Agent `.wasm` and `.meta.json` files are produced under
   `target/wasm32-wasip2/release` by
   `scripts/build-agent-components.sh`.
-- Generated agents: `crates/agents/*/src/generated.rs`, `spec.slice.json` and
-  the fetched `tests/fixtures/*.json` are produced by `scripts/connector_gen`
-  from the crate's `connector.yaml`. Change `connector.yaml` and regenerate;
+- Generated agents (in runtara-integrations): `agents/*/src/generated.rs`,
+  `spec.slice.json` and the fetched `tests/fixtures/*.json` are produced by
+  `scripts/connector_gen` from the crate's `connector.yaml`. Change `connector.yaml` and regenerate;
   changing a generated file any other way, or the templates in
   `scripts/connector_gen/templates/`, needs explicit approval from the user.
 - The AI model catalogs, `crates/runtara-ai/src/providers/*_models.generated.json`,

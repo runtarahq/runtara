@@ -59,6 +59,18 @@ fn map_space_error(err: SpaceError) -> ConnectionHostError {
 }
 
 impl ConnectionHostHooks for ServerConnectionHostHooks {
+    fn run_connection_hook<'a>(
+        &'a self,
+        request: runtara_connections::hooks::HookRequest,
+        http: std::sync::Arc<dyn runtara_connections::hooks::HookHttp>,
+    ) -> HostHookFuture<'a, Vec<u8>> {
+        Box::pin(async move {
+            crate::connection_hooks_placed::run(request, http)
+                .await
+                .map_err(ConnectionHostError::Internal)
+        })
+    }
+
     fn resolve_space_and_tags<'a>(
         &'a self,
         tenant_id: &'a str,

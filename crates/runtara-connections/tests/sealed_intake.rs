@@ -459,6 +459,8 @@ async fn a_connection_type_says_which_fields_are_sent_sealed() {
 
 #[tokio::test]
 async fn a_caller_trims_what_it_seals_and_the_server_trims_what_it_reads() {
+    use runtara_connections::conformance::examples;
+    examples::register();
     let fixture = Fixture::start_without_valkey().await;
     let api = api_for(&fixture, "acme");
     let trimmed_fields = |integration_id: &'static str| {
@@ -477,11 +479,8 @@ async fn a_caller_trims_what_it_seals_and_the_server_trims_what_it_reads() {
 
     // A key or token a provider issued is listed for a caller to trim before
     // sealing it; a password a person chose is not, and is sealed as typed.
-    assert_eq!(trimmed_fields("jira_api_token").await, ["api_token"]);
-    assert_eq!(
-        trimmed_fields("woocommerce_api_key").await,
-        ["consumer_secret"]
-    );
+    assert_eq!(trimmed_fields(examples::HELPDESK).await, ["api_key"]);
+    assert_eq!(trimmed_fields(examples::M2M).await, ["client_secret"]);
     assert_eq!(trimmed_fields("http_bearer").await, ["token"]);
     assert!(trimmed_fields("http_basic").await.is_empty());
     assert!(trimmed_fields("postgres").await.is_empty());
@@ -493,11 +492,9 @@ async fn a_caller_trims_what_it_seals_and_the_server_trims_what_it_reads() {
         "POST",
         "/connections",
         json!({
-            "title": "Jira",
-            "integrationId": "jira_api_token",
-            "connectionParameters": {
-                "site": "acme", "email": " me@example.com \n", "api_token": SECRET
-            }
+            "title": "M2M",
+            "integrationId": examples::M2M,
+            "connectionParameters": {"client_id": " cid \n", "client_secret": SECRET}
         }),
     )
     .await;
@@ -505,45 +502,28 @@ async fn a_caller_trims_what_it_seals_and_the_server_trims_what_it_reads() {
     let id = created["connectionId"].as_str().unwrap().to_owned();
     let uri = format!("/connections/{id}");
     let (stored, _) = fixture.stored(&id).await;
-    assert_eq!(stored["email"], "me@example.com", "{stored}");
-    assert!(is_sealed(&stored["api_token"]), "{stored}");
+    assert_eq!(stored["client_id"], "cid", "{stored}");
+    assert!(is_sealed(&stored["client_secret"]), "{stored}");
 
-    // ...and on an update. Pasted again with a newline, the same email leaves
-    // the token's policy as it was, so the token is kept and not asked again.
+    // ...and on an update. Pasted again with a newline, the same client id
+    // leaves the secret's policy as it was, so the secret is kept and not
+    // asked again.
     let (_, held) = send(&api, "GET", &uri, None).await;
     let update = json!({
         "version": held["connection"]["editProjection"]["version"],
-        "connectionParameterPatch": {"set": {"email": "me@example.com\n"}}
+        "connectionParameterPatch": {"set": {"client_id": "cid\n"}}
     });
     let (status, answer) = send(&api, "PUT", &uri, Some(update)).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     let (after, _) = fixture.stored(&id).await;
-    assert_eq!(after["email"], "me@example.com", "{after}");
-    assert_eq!(after["api_token"], stored["api_token"]);
+    assert_eq!(after["client_id"], "cid", "{after}");
+    assert_eq!(after["client_secret"], stored["client_secret"]);
 
     // A value the connection already holds is left as it is, though its
     // type trims it: only what a request supplies is trimmed.
-    let (status, created) = save(
-        &api,
-        "POST",
-        "/connections",
-        json!({
-            "title": "Shop",
-            "integrationId": "woocommerce_api_key",
-            "connectionParameters": {
-                "store_url": "https://shop.example.com",
-                "consumer_key": "ck_held",
-                "consumer_secret": SECRET
-            }
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "{created}");
-    let id = created["connectionId"].as_str().unwrap().to_owned();
-    let uri = format!("/connections/{id}");
     sqlx::query(
         "UPDATE connection_data_entity SET connection_parameters = \
-         jsonb_set(connection_parameters, '{consumer_key}', '\"ck_held \"') WHERE id = $1",
+         jsonb_set(connection_parameters, '{client_id}', '\"cid_held \"') WHERE id = $1",
     )
     .bind(&id)
     .execute(&fixture.pool)
@@ -552,10 +532,10 @@ async fn a_caller_trims_what_it_seals_and_the_server_trims_what_it_reads() {
     let (_, held) = send(&api, "GET", &uri, None).await;
     let update = json!({
         "version": held["connection"]["editProjection"]["version"],
-        "connectionParameterPatch": {"set": {"store_url": "https://shop.example.com"}}
+        "connectionParameterPatch": {"set": {"note": "kept"}}
     });
     let (status, answer) = send(&api, "PUT", &uri, Some(update)).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     let (after, _) = fixture.stored(&id).await;
-    assert_eq!(after["consumer_key"], "ck_held ", "{after}");
+    assert_eq!(after["client_id"], "cid_held ", "{after}");
 }

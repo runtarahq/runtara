@@ -222,7 +222,21 @@ if [ "${RUNTARA_ONLY_WORKFLOW_COMPONENTS:-}" != "1" ]; then
 
     # Stage the exact workspace component set. Old Cargo outputs are left intact
     # but can never reintroduce a removed agent into the runtime/release bundle.
-    python3 "$workspace/scripts/stage-agent-components.py" "$out_dir" "$target_dir/agent-components"
+    # runtara's integrations (runtara-integrations: the vendor agents and
+    # connection types) are staged beside, from an extracted archive
+    # (RUNTARA_INTEGRATIONS_DIR), or the one INTEGRATIONS pins
+    # (RUNTARA_INTEGRATIONS=fetch). Without either, the directory holds
+    # runtara's own components only.
+    integrations_args=()
+    if [ -n "${RUNTARA_INTEGRATIONS_DIR:-}" ]; then
+        integrations_args=(--integrations "$RUNTARA_INTEGRATIONS_DIR")
+    elif [ "${RUNTARA_INTEGRATIONS:-}" = "fetch" ]; then
+        "$workspace/scripts/fetch-integrations.sh" "$target_dir/integrations"
+        integrations_args=(--integrations "$target_dir/integrations")
+    else
+        echo "==> no runtara-integrations staged (RUNTARA_INTEGRATIONS=fetch or RUNTARA_INTEGRATIONS_DIR adds them)"
+    fi
+    python3 "$workspace/scripts/stage-agent-components.py" "$out_dir" "$target_dir/agent-components" ${integrations_args[@]+"${integrations_args[@]}"}
     wasm_count=$count
     meta_count=$count
 fi

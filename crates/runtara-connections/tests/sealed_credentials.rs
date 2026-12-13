@@ -683,6 +683,8 @@ async fn an_mcp_connections_extra_headers_are_stored_sealed() {
 #[tokio::test]
 async fn a_platform_oauth_app_is_stored_sealed_and_read_back() {
     use runtara_connections::oauth_apps::{self, OAuthApps, StoredOAuthApps};
+    runtara_connections::conformance::examples::register();
+    let crm = runtara_connections::conformance::examples::CRM;
     let fixture = Fixture::new().await;
     // As the server's migration makes it.
     sqlx::query(include_str!(
@@ -693,20 +695,20 @@ async fn a_platform_oauth_app_is_stored_sealed_and_read_back() {
     .unwrap();
     let sealed = fixture.sealed();
     let app = runtara_connections::NewOAuthApp {
-        id: "zoho-eu".into(),
-        integration_id: "zoho_crm_oauth".into(),
-        display_name: "Zoho (EU)".into(),
+        id: "crm-eu".into(),
+        integration_id: crm.into(),
+        display_name: "Example CRM (EU)".into(),
         client_id: "1000.client".into(),
-        scopes: "ZohoCRM.modules.ALL".into(),
+        scopes: "crm.read".into(),
         required_scopes: String::new(),
-        parameters: json!({"data_center": "eu"}),
+        parameters: json!({"region": "eu"}),
     };
     let apps = StoredOAuthApps::load(fixture.pool.clone(), &sealed)
         .await
         .unwrap();
     assert!(apps.available("acme").is_empty());
 
-    oauth_apps::put(&fixture.pool, &sealed, &app, "zoho-CANARY")
+    oauth_apps::put(&fixture.pool, &sealed, &app, "crm-CANARY")
         .await
         .unwrap();
     let stored: Value = sqlx::query_scalar("SELECT to_jsonb(a) FROM platform_oauth_app a")
@@ -721,23 +723,21 @@ async fn a_platform_oauth_app_is_stored_sealed_and_read_back() {
     );
 
     // Seen once it is read again, by an instance with the same keys.
-    assert!(apps.get("acme", "zoho-eu").is_none());
+    assert!(apps.get("acme", "crm-eu").is_none());
     apps.reload(&fixture.sealed()).await.unwrap();
-    let held = apps.get("acme", "zoho-eu").expect("the app is offered");
-    assert_eq!(apps.available("acme")[0].display_name, "Zoho (EU)");
-    let on_app = |data_center: &str| json!({"oauth_app": "zoho-eu", "data_center": data_center});
-    sealed
-        .with_app("zoho_crm_oauth", &on_app("eu"), &held)
-        .unwrap();
+    let held = apps.get("acme", "crm-eu").expect("the app is offered");
+    assert_eq!(apps.available("acme")[0].display_name, "Example CRM (EU)");
+    let on_app = |region: &str| json!({"oauth_app": "crm-eu", "region": region});
+    sealed.with_app(crm, &on_app("eu"), &held).unwrap();
     // The app's region is its connections': one elsewhere cannot use it.
     let error = sealed
-        .with_app("zoho_crm_oauth", &on_app("us"), &held)
+        .with_app(crm, &on_app("us"), &held)
         .unwrap_err()
         .to_string();
     assert!(error.contains("region differs"), "{error}");
 
     // Entered again, it is replaced; an app that cannot be is refused whole.
-    oauth_apps::put(&fixture.pool, &sealed, &app, "zoho-2-CANARY")
+    oauth_apps::put(&fixture.pool, &sealed, &app, "crm-2-CANARY")
         .await
         .unwrap();
     let mut generic = app.clone();
@@ -759,10 +759,10 @@ async fn a_platform_oauth_app_is_stored_sealed_and_read_back() {
         .await
         .unwrap();
     apps.reload(&fixture.sealed()).await.unwrap();
-    assert!(apps.get("acme", "zoho-eu").is_none());
+    assert!(apps.get("acme", "crm-eu").is_none());
 
-    assert!(oauth_apps::remove(&fixture.pool, "zoho-eu").await.unwrap());
-    assert!(!oauth_apps::remove(&fixture.pool, "zoho-eu").await.unwrap());
+    assert!(oauth_apps::remove(&fixture.pool, "crm-eu").await.unwrap());
+    assert!(!oauth_apps::remove(&fixture.pool, "crm-eu").await.unwrap());
 }
 
 /// The repository stores a secret sealed or not at all: whatever writes the

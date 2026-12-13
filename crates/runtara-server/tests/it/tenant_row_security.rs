@@ -289,12 +289,13 @@ async fn the_platforms_seal_key_is_reached_from_inside_a_tenants_scope() {
     )
     .unwrap();
     let tenant = format!("tenant-{}", Uuid::new_v4().simple());
+    runtara_connections::conformance::examples::register();
 
     let marker = scoped(
         tenant.clone(),
         sealed.seal_app_secret(
             "probe",
-            "hubspot_private_app",
+            runtara_connections::conformance::examples::BOOKS,
             "client",
             &serde_json::json!({}),
             "not-a-real-secret",

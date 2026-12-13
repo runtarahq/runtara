@@ -2,7 +2,7 @@
 //! interactive-OAuth (authorization-code) connection types, driven through the
 //! real `ConnectionService` against a live Postgres.
 //!
-//! An authorization-code connection (QuickBooks, or the generic
+//! An authorization-code connection (a declared type such as `example_books`, or the generic
 //! `http_oauth2_authorization_code`) created WITHOUT tokens must start
 //! `REQUIRES_RECONNECTION`, so the UI surfaces the reconnect affordance instead of
 //! a misleading "Connected". Provider state and status are server-managed:
@@ -68,6 +68,7 @@ impl PgFixture {
 }
 
 fn service(pool: &PgPool) -> ConnectionService {
+    runtara_connections::conformance::examples::register();
     let repo = Arc::new(ConnectionRepository::new(pool.clone()));
     let compat = Arc::new(IntegrationCompatibility::new(HashMap::new()));
     ConnectionService::new(
@@ -147,12 +148,12 @@ async fn create_assigns_reconnection_status_for_unauthorized_oauth() {
     let fx = PgFixture::start().await;
     let svc = service(&fx.pool);
 
-    // A. QuickBooks, no tokens → REQUIRES_RECONNECTION (the reported bug: was ACTIVE).
+    // A. A declared authorization-code type, no tokens → REQUIRES_RECONNECTION (the reported bug: was ACTIVE).
     let a = create(
         &svc,
         "t",
         json!({
-            "title": "qb-noauth", "integrationId": "quickbooks_online",
+            "title": "qb-noauth", "integrationId": "example_books",
             "connectionParameters": {"client_id": "C", "client_secret": "S", "environment": "sandbox"}
         }),
     )
@@ -163,14 +164,14 @@ async fn create_assigns_reconnection_status_for_unauthorized_oauth() {
     // public create contract.
     for unsafe_body in [
         json!({
-            "title": "qb-seeded", "integrationId": "quickbooks_online",
+            "title": "qb-seeded", "integrationId": "example_books",
             "connectionParameters": {
                 "client_id": "C", "client_secret": "S",
                 "access_token": "at", "refresh_token": "rt"
             }
         }),
         json!({
-            "title": "qb-explicit", "integrationId": "quickbooks_online",
+            "title": "qb-explicit", "integrationId": "example_books",
             "status": "ACTIVE",
             "connectionParameters": {"client_id": "C", "client_secret": "S"}
         }),
@@ -222,13 +223,13 @@ async fn editing_params_applies_descriptor_owned_reauthorization() {
     let fx = PgFixture::start().await;
     let svc = service(&fx.pool);
 
-    // --- QuickBooks (curated): environment selects a different API host and
+    // --- A declared (curated) type: environment selects a different API host and
     // therefore invalidates the captured grant. ---
     let id = create(
         &svc,
         "t",
         json!({
-            "title": "qb-prod", "integrationId": "quickbooks_online",
+            "title": "qb-prod", "integrationId": "example_books",
             "connectionParameters": {
                 "client_id": "QBCID", "client_secret": "QBSEC", "environment": "production"
             }
@@ -392,7 +393,7 @@ async fn title_only_update_preserves_absent_defaults_tokens_and_rejects_stale_ve
         &svc,
         "t",
         json!({
-            "title": "legacy-qb", "integrationId": "quickbooks_online",
+            "title": "legacy-qb", "integrationId": "example_books",
             "connectionParameters": {
                 "client_id": "client", "client_secret": "secret"
             }
@@ -523,10 +524,10 @@ async fn explicit_secret_replace_clear_and_forbidden_clear_are_enforced() {
         &svc,
         "t",
         json!({
-            "title": "qb", "integrationId": "quickbooks_online",
+            "title": "qb", "integrationId": "example_books",
             "connectionParameters": {
                 "client_id": "client", "client_secret": "required-secret",
-                "environment": "sandbox", "scopes": "com.intuit.quickbooks.accounting"
+                "environment": "sandbox", "scopes": "accounting"
             }
         }),
     )
@@ -613,7 +614,7 @@ async fn a_held_client_id_pasted_again_trimmed_keeps_the_grant() {
         &svc,
         "t",
         json!({
-            "title": "qb", "integrationId": "quickbooks_online",
+            "title": "qb", "integrationId": "example_books",
             "connectionParameters": {
                 "client_id": "QBCID", "client_secret": "QBSEC", "environment": "production"
             }

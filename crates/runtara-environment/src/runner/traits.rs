@@ -374,6 +374,31 @@ pub struct CompileElsewhere {
     pub memory_bytes: u64,
     /// How long it may take, from when it is placed.
     pub timeout: Duration,
+    /// Whether a warm compiler may take it: only a compile by the compiler
+    /// warm compilers run is one. Any other guest placed this way (the
+    /// validator) is placed on its own, never handed to a warm compiler.
+    pub warm: bool,
+}
+
+/// A connection type's hook, to be run as a guest that is given its input
+/// and its connection's requests (through `http`), and nothing else
+/// ([`Runner::connection_hook_elsewhere`]).
+pub struct ConnectionHookElsewhere {
+    /// Whose connection it is.
+    pub tenant_id: String,
+    /// The hook's component, in the artifact store: a WASI command that
+    /// reads its input and posts its outcome over the workflow API.
+    pub component: runtara_artifact_store::Digest,
+    /// What it is given to read.
+    pub input: Vec<u8>,
+    /// What answers its requests.
+    pub http: std::sync::Arc<dyn runtara_component_host::api_launches::ConnectionHookHttp>,
+    /// How many requests it may make.
+    pub max_requests: u32,
+    /// The hook's memory.
+    pub memory_bytes: u64,
+    /// How long it may take, from when it is placed.
+    pub timeout: Duration,
 }
 
 /// One ephemeral call (an agent capability test or WASM REPL eval), to be run
@@ -805,6 +830,16 @@ pub trait Runner: Send + Sync {
         &self,
         _compile: CompileElsewhere,
     ) -> Option<std::result::Result<CompiledElsewhere, String>> {
+        None
+    }
+
+    /// Runs a connection type's hook where this runner runs its guests, and
+    /// answers with what it posted as its outcome. `None` from a runner that
+    /// runs its guests in this process, which has nowhere else to place one.
+    async fn connection_hook_elsewhere(
+        &self,
+        _hook: ConnectionHookElsewhere,
+    ) -> Option<std::result::Result<Vec<u8>, String>> {
         None
     }
 

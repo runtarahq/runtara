@@ -110,6 +110,9 @@ pub mod agent_meta;
 // Connection types agents declare as presets of generic types
 pub mod derived_connection;
 
+/// Connection types declared whole, outside runtara.
+pub mod declared_connection;
+
 // `{param}` templates filled from connection parameters
 pub mod url_template;
 

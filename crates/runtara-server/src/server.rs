@@ -2175,6 +2175,22 @@ where
 /// it, and queues the run it asks for. It holds no runtime database and no
 /// key, is given the way to neither, and asks seal only whether a signature
 /// is good. See docs/splitting-the-engine.md.
+/// Registers the connection types a release declares whole
+/// ([`runtara_connections::declared`]).
+fn register_declared_types(
+    types: Vec<runtara_component_host::agent_metadata::DeclaredTypeFile>,
+) -> Result<usize, String> {
+    runtara_connections::declared::register(
+        types
+            .into_iter()
+            .map(|file| runtara_connections::declared::Registration {
+                declaration: file.declaration,
+                component: file.component,
+            })
+            .collect(),
+    )
+}
+
 async fn start_as_intake(pool: PgPool) -> Result<(), Box<dyn std::error::Error>> {
     use crate::roles::Role;
     let workers = crate::roles::Workers::new(crate::roles::Roles::only(Role::Intake));
@@ -2490,14 +2506,20 @@ async fn start_as_api(pool: PgPool) -> Result<(), Box<dyn std::error::Error>> {
         described.catalog.agents().len(),
         components_dir.display()
     );
-    let agent_catalog = Arc::new(runtara_connections::extractors::augment_catalog(
-        &described.catalog,
-    ));
+    // Connection types first: the generic http agent's integration list,
+    // which `augment_catalog` resolves, takes in the declared ones.
     if let Err(error) = runtara_connections::derived::register(described.declared_connection_types)
     {
         eprintln!("❌ Connection types declared by agents: {error}");
         std::process::exit(1);
     }
+    if let Err(error) = register_declared_types(described.connection_types) {
+        eprintln!("❌ Connection types of the release: {error}");
+        std::process::exit(1);
+    }
+    let agent_catalog = Arc::new(runtara_connections::extractors::augment_catalog(
+        &described.catalog,
+    ));
 
     let product_events_config = product_events::ProductEventConfig::from_env();
     let (product_event_tx, product_event_rx) =
@@ -2857,7 +2879,7 @@ async fn start_as_platform(
     // workflows are compiled and validated against, and what the agents API
     // lists. This process never instantiates an agent's component: agents
     // run on runners.
-    let (raw_agent_catalog, declared_connection_types) = {
+    let (raw_agent_catalog, declared_connection_types, connection_types) = {
         let Some(release) = &release else {
             eprintln!(
                 "❌ RUNTARA_AGENT_COMPONENTS_DIR is not set and the artifact store holds no \
@@ -2894,7 +2916,11 @@ async fn start_as_platform(
                     loaded.len(),
                     loaded.join(", ")
                 );
-                (meta.catalog, meta.declared_connection_types)
+                (
+                    meta.catalog,
+                    meta.declared_connection_types,
+                    meta.connection_types,
+                )
             }
             Err(e) => {
                 eprintln!(
@@ -2905,19 +2931,6 @@ async fn start_as_platform(
             }
         }
     };
-
-    // Snapshot the runtime agent catalog once at boot. Validators in app state
-    // read this — sourced from component `meta.json` — never a statically-linked
-    // agent registry.
-    //
-    // `augment_catalog` resolves the integration ids a component can't declare
-    // for itself (the generic http agent's list IS the host's extractor
-    // registry). Doing it here, at the one place the catalog is snapshotted,
-    // is what keeps the connection picker, `IntegrationCompatibility`, graph
-    // validation and the agents API answering the same question the same way.
-    let agent_catalog: Arc<runtara_dsl::agent_meta::AgentCatalog> = Arc::new(
-        runtara_connections::extractors::augment_catalog(&raw_agent_catalog),
-    );
 
     // Connection types the loaded agents declare (presets of generic types,
     // e.g. a vendor's branded connection over http_basic). Registered before
@@ -2931,6 +2944,31 @@ async fn start_as_platform(
             std::process::exit(1);
         }
     }
+    // Connection types the release declares whole, beside their hooks'
+    // components. A declaration that does not validate fails boot.
+    match register_declared_types(connection_types) {
+        Ok(0) => {}
+        Ok(count) => println!("✓ Connection types of the release: {count}"),
+        Err(error) => {
+            eprintln!("❌ Connection types of the release: {error}");
+            std::process::exit(1);
+        }
+    }
+
+    // Snapshot the runtime agent catalog once at boot. Validators in app state
+    // read this — sourced from component `meta.json` — never a statically-linked
+    // agent registry.
+    //
+    // `augment_catalog` resolves the integration ids a component can't declare
+    // for itself (the generic http agent's list IS the host's extractor
+    // registry). Doing it here, at the one place the catalog is snapshotted,
+    // is what keeps the connection picker, `IntegrationCompatibility`, graph
+    // validation and the agents API answering the same question the same way.
+    // After the connection types are registered: the declared ones are among
+    // what the http agent accepts.
+    let agent_catalog: Arc<runtara_dsl::agent_meta::AgentCatalog> = Arc::new(
+        runtara_connections::extractors::augment_catalog(&raw_agent_catalog),
+    );
 
     // Derive the connection-defaults compatibility map from the runtime
     // agent catalog. Encapsulates the `default_for → integration_ids` view
@@ -4978,5 +5016,55 @@ mod openapi_doc_tests {
         let err_json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(err_json["error"], "API_KEY_SCOPE_DENIED");
         assert_eq!(err_json["code"], "API_KEY_SCOPE_DENIED");
+    }
+}
+
+#[cfg(test)]
+mod release_components_tests {
+    /// A components directory with runtara-integrations staged in
+    /// (`RUNTARA_TEST_MERGED_COMPONENTS_DIR`) is one a server boots with: its
+    /// agents are described, its connection types register, and every
+    /// connection type an agent names is one the server knows.
+    #[test]
+    fn a_merged_components_directory_boots_its_registries() {
+        let Some(dir) = std::env::var_os("RUNTARA_TEST_MERGED_COMPONENTS_DIR") else {
+            eprintln!("skipped: RUNTARA_TEST_MERGED_COMPONENTS_DIR names no directory");
+            return;
+        };
+        let described =
+            runtara_component_host::agent_metadata::metadata_from_dir(std::path::Path::new(&dir))
+                .expect("the directory's descriptions");
+        runtara_connections::derived::register(described.declared_connection_types)
+            .expect("connection types agents declare");
+        let declared = super::register_declared_types(described.connection_types)
+            .expect("connection types the release declares");
+        assert!(declared > 0, "the directory declares no connection types");
+        let catalog = runtara_connections::extractors::augment_catalog(&described.catalog);
+        let mut unknown = Vec::new();
+        for agent in catalog.agents() {
+            for id in &agent.integration_ids {
+                if runtara_connections::registry::find_connection_type(id).is_none() {
+                    unknown.push(format!("{} names {id}", agent.id));
+                }
+            }
+        }
+        assert!(unknown.is_empty(), "{unknown:?}");
+        // The generic http agent accepts every declared type.
+        let http = catalog
+            .agents()
+            .iter()
+            .find(|agent| agent.id == "http")
+            .expect("the http agent");
+        for declared in runtara_connections::declared::all() {
+            assert!(
+                http.integration_ids.iter().any(|id| id == declared.id()),
+                "http does not accept {}",
+                declared.id()
+            );
+        }
+        eprintln!(
+            "{} agents, {declared} declared connection types",
+            catalog.agents().len()
+        );
     }
 }
