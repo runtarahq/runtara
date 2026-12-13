@@ -49,8 +49,36 @@ pub(crate) fn agent_metadata(
     Ok((info, declared))
 }
 
+/// A connection type declared outside runtara, as a release ships it.
+#[derive(Debug, Clone)]
+pub struct DeclaredTypeFile {
+    pub declaration: runtara_dsl::declared_connection::DeclaredConnectionType,
+    /// Its hooks' component: the digest in the store, or the file in a
+    /// directory. `None` for a type without hooks.
+    pub component: Option<String>,
+}
+
+/// A declaration's bytes, read as the declaration of `id`.
+fn declared_type(id: &str, bytes: &[u8], component: Option<String>) -> Result<DeclaredTypeFile> {
+    let declaration: runtara_dsl::declared_connection::DeclaredConnectionType =
+        serde_json::from_slice(bytes)
+            .with_context(|| format!("connection type `{id}`: failed to parse its declaration"))?;
+    anyhow::ensure!(
+        declaration.integration_id == id,
+        "connection type file `{id}` declares `{}`",
+        declaration.integration_id
+    );
+    Ok(DeclaredTypeFile {
+        declaration,
+        component,
+    })
+}
+
 /// What a bundle's agents say of themselves, without the agents.
 pub struct AgentMetadata {
+    /// The connection types the bundle declares whole
+    /// (`runtara_connection_<id>.meta.json`).
+    pub connection_types: Vec<DeclaredTypeFile>,
     /// The agents.
     pub catalog: Arc<runtara_dsl::agent_meta::AgentCatalog>,
     /// The connection types they declare, each with the agent declaring it.
@@ -66,10 +94,23 @@ pub struct AgentMetadata {
 pub fn metadata_from_dir(component_dir: &Path) -> Result<AgentMetadata> {
     let mut agents = Vec::new();
     let mut declared_connection_types = Vec::new();
+    let mut connection_types = Vec::new();
     let entries = std::fs::read_dir(component_dir)
         .with_context(|| format!("read component directory {}", component_dir.display()))?;
     for entry in entries {
         let path = entry?.path();
+        if let Some(id) = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix(".meta.json"))
+            .and_then(|stem| stem.strip_prefix(runtara_artifact_store::release::CONNECTION_PREFIX))
+        {
+            let bytes = std::fs::read(&path).with_context(|| format!("read {}", path.display()))?;
+            let wasm = runtara_dsl::declared_connection::wasm_file_name(id);
+            let component = component_dir.join(&wasm).exists().then_some(wasm);
+            connection_types.push(declared_type(id, &bytes, component)?);
+            continue;
+        }
         let Some(stem_id) = path
             .file_name()
             .and_then(|name| name.to_str())
@@ -86,9 +127,15 @@ pub fn metadata_from_dir(component_dir: &Path) -> Result<AgentMetadata> {
     }
     agents.sort_by(|a, b| a.id.cmp(&b.id));
     declared_connection_types.sort_by(|a, b| a.0.cmp(&b.0));
+    connection_types.sort_by(|a, b| {
+        a.declaration
+            .integration_id
+            .cmp(&b.declaration.integration_id)
+    });
     Ok(AgentMetadata {
         catalog: Arc::new(runtara_dsl::agent_meta::AgentCatalog::from_agents(agents)),
         declared_connection_types,
+        connection_types,
     })
 }
 
@@ -134,9 +181,29 @@ pub async fn metadata_from_release(
     }
     agents.sort_by(|a, b| a.id.cmp(&b.id));
     declared_connection_types.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut connection_types = Vec::with_capacity(index.connection_types.len());
+    for entry in &index.connection_types {
+        let bytes = runtara_artifact_store::release::read_connection_declaration(store, entry)
+            .await
+            .with_context(|| {
+                format!(
+                    "read the declaration of connection type `{}` of release {}",
+                    entry.id, index.release
+                )
+            })?;
+        connection_types.push(declared_type(
+            &entry.id,
+            &bytes,
+            entry
+                .component
+                .as_ref()
+                .map(|digest| digest.as_str().to_owned()),
+        )?);
+    }
     Ok(AgentMetadata {
         catalog: Arc::new(runtara_dsl::agent_meta::AgentCatalog::from_agents(agents)),
         declared_connection_types,
+        connection_types,
     })
 }
 
@@ -176,6 +243,47 @@ mod tests {
             .collect();
         assert_eq!(ids, ["crypto", "postgres"]);
         assert!(described.declared_connection_types.is_empty());
+
+        // A connection type declared whole, with and without its hooks.
+        std::fs::write(
+            dir.path().join("runtara_connection_acme_crm.meta.json"),
+            serde_json::json!({"integrationId": "acme_crm", "displayName": "Acme"}).to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("runtara_connection_books.meta.json"),
+            serde_json::json!({"integrationId": "books", "displayName": "Books"}).to_string(),
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("runtara_connection_books.wasm"), b"").unwrap();
+        let described = metadata_from_dir(dir.path()).unwrap();
+        let types: Vec<(&str, Option<&str>)> = described
+            .connection_types
+            .iter()
+            .map(|t| {
+                (
+                    t.declaration.integration_id.as_str(),
+                    t.component.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            types,
+            [
+                ("acme_crm", None),
+                ("books", Some("runtara_connection_books.wasm"))
+            ]
+        );
+        std::fs::write(
+            dir.path().join("runtara_connection_other.meta.json"),
+            serde_json::json!({"integrationId": "acme_crm", "displayName": "Acme"}).to_string(),
+        )
+        .unwrap();
+        assert!(
+            metadata_from_dir(dir.path()).is_err(),
+            "a file declares its own type"
+        );
+        std::fs::remove_file(dir.path().join("runtara_connection_other.meta.json")).unwrap();
 
         // A description that names another agent than its file is refused, as
         // it is when the agent is loaded.

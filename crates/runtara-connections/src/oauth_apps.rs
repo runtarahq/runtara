@@ -41,8 +41,8 @@ pub struct OAuthAppCredentials {
     /// here can read it.
     pub client_secret: Value,
     /// The parameters of the app's connections that say where its client
-    /// secret goes, for a type with several token endpoints (a Zoho
-    /// `data_center`): an object. The secret is sealed for those, and a
+    /// secret goes, for a type with several token endpoints (a region,
+    /// say): an object. The secret is sealed for those, and a
     /// connection elsewhere cannot use the app.
     pub parameters: Value,
     /// The scopes the app was registered for, space-separated.
@@ -458,7 +458,7 @@ pub(crate) mod tests {
         OAuthAppCredentials {
             app_id: id.into(),
             integration_id: integration.into(),
-            display_name: "HubSpot".into(),
+            display_name: "Example Books".into(),
             client_id: "platform-client".into(),
             client_secret: serde_json::json!({"$sealed": {"record": "oauth-app:test"}}),
             scopes: "oauth crm.objects.contacts.read crm.objects.deals.read".into(),
@@ -469,6 +469,8 @@ pub(crate) mod tests {
 
     #[test]
     fn an_app_is_checked_as_it_is_entered() {
+        crate::conformance::examples::register();
+        let books = crate::conformance::examples::BOOKS;
         let entered = |integration: &str, required: &str, parameters: Value| NewOAuthApp {
             id: "app".into(),
             integration_id: integration.into(),
@@ -479,32 +481,26 @@ pub(crate) mod tests {
             parameters,
         };
         let none = || serde_json::json!({});
-        check_app(&entered("hubspot_private_app", "a", none())).unwrap();
+        check_app(&entered(books, "a", none())).unwrap();
         check_app(&entered(
-            "zoho_crm_oauth",
+            books,
             "",
-            serde_json::json!({"data_center": "eu"}),
+            serde_json::json!({"environment": "sandbox"}),
         ))
         .unwrap();
-        assert!(!format!("{:?}", app("hubspot", "hubspot_private_app")).contains("client_secret"));
+        assert!(!format!("{:?}", app("books", books)).contains("client_secret"));
         for (bad, why) in [
             (
                 entered("http_oauth2_authorization_code", "", none()),
                 "takes its endpoints",
             ),
             (entered("stripe", "", none()), "not an authorization-code"),
-            (
-                entered("hubspot_private_app", "b", none()),
-                "requires scope 'b'",
-            ),
-            (
-                entered("hubspot_private_app", "", serde_json::json!([])),
-                "not an object",
-            ),
+            (entered(books, "b", none()), "requires scope 'b'"),
+            (entered(books, "", serde_json::json!([])), "not an object"),
             (
                 NewOAuthApp {
-                    id: "hub spot/eu".into(),
-                    ..entered("hubspot_private_app", "", none())
+                    id: "example books/eu".into(),
+                    ..entered(books, "", none())
                 },
                 "letters, digits",
             ),
@@ -516,7 +512,9 @@ pub(crate) mod tests {
 
     #[test]
     fn a_connection_asks_for_the_apps_scopes_or_fewer() {
-        let app = app("hubspot", "hubspot_private_app");
+        crate::conformance::examples::register();
+        let books = crate::conformance::examples::BOOKS;
+        let app = app("books", books);
         let default = "oauth crm.objects.contacts.read crm.objects.contacts.write";
         assert_eq!(scopes_for(&app, None, default).unwrap(), app.scopes);
         assert_eq!(scopes_for(&app, Some(" "), default).unwrap(), app.scopes);
@@ -570,25 +568,30 @@ pub(crate) mod tests {
 
     #[test]
     fn an_app_is_resolved_only_for_its_tenant_and_type() {
-        let apps = One(Arc::new(app("hubspot", "hubspot_private_app")));
-        let params = serde_json::json!({ "oauth_app": "hubspot" });
+        crate::conformance::examples::register();
+        let books = crate::conformance::examples::BOOKS;
+        let apps = One(Arc::new(app("books", books)));
+        let params = serde_json::json!({ "oauth_app": "books" });
         assert!(
-            app_for(Some(&apps), "acme", "hubspot_private_app", &params)
+            app_for(Some(&apps), "acme", books, &params)
                 .unwrap()
                 .is_some()
         );
-        assert!(app_for(Some(&apps), "beta", "hubspot_private_app", &params).is_err());
-        assert!(app_for(Some(&apps), "acme", "quickbooks_online", &params).is_err());
-        assert!(app_for(None, "acme", "hubspot_private_app", &params).is_err());
+        assert!(app_for(Some(&apps), "beta", books, &params).is_err());
         assert!(
             app_for(
                 Some(&apps),
                 "acme",
-                "hubspot_private_app",
-                &serde_json::json!({})
+                "http_oauth2_authorization_code",
+                &params
             )
-            .unwrap()
-            .is_none()
+            .is_err()
+        );
+        assert!(app_for(None, "acme", books, &params).is_err());
+        assert!(
+            app_for(Some(&apps), "acme", books, &serde_json::json!({}))
+                .unwrap()
+                .is_none()
         );
     }
 }

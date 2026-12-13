@@ -18,7 +18,7 @@ pub struct AgentSummary {
     pub description: String,
     #[serde(rename = "supportsConnections")]
     pub supports_connections: bool,
-    /// Connection types this agent can use (e.g. "shopify_access_token",
+    /// Connection types this agent can use (e.g. "http_bearer",
     /// "openai_api_key"). Pass any of these to `list_connections` as the
     /// `integration_id` filter to find usable connections.
     #[serde(rename = "integrationIds")]

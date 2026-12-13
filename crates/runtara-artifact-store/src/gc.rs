@@ -75,6 +75,14 @@ pub async fn plan(
             named_records.insert(entry.manifest.clone());
             marked.insert(entry.content.clone());
         }
+        // A connection type's declaration and hooks have no record: the
+        // index names their content.
+        for entry in &index.connection_types {
+            marked.insert(entry.declaration.clone());
+            if let Some(component) = &entry.component {
+                marked.insert(component.clone());
+            }
+        }
     }
 
     let mut plan = Plan {

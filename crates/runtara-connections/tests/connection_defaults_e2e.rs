@@ -123,7 +123,7 @@ fn create_request(
                 title.replace(' ', "_")
             )
         }),
-        "stripe_api_key" => json!({ "secret_key": "sk_test_fixture" }),
+        "openai_api_key" => json!({ "api_key": "sk-test-fixture" }),
         "http_bearer" => json!({
             "token": "fixture-token",
             "base_url": "https://api.example.com"
@@ -224,21 +224,21 @@ async fn create_applies_default_rate_limit_for_known_integration() {
     // per-integration default (SYN-493).
     let id = service
         .create_connection_entering(
-            create_request("Stripe Live", "stripe_api_key", None),
+            create_request("OpenAI Live", "openai_api_key", None),
             tenant_id,
         )
         .await
-        .expect("create stripe connection");
+        .expect("create openai connection");
 
     let conn = service
         .get_connection(&id, tenant_id)
         .await
-        .expect("load stripe connection");
+        .expect("load openai connection");
     let cfg = conn
         .rate_limit_config
         .expect("a known integration must receive its default rate limit at create time");
-    assert_eq!(cfg.requests_per_second, 20);
-    assert_eq!(cfg.burst_size, 40);
+    assert_eq!(cfg.requests_per_second, 5);
+    assert_eq!(cfg.burst_size, 10);
     assert!(cfg.retry_on_limit);
 }
 
@@ -248,7 +248,7 @@ async fn create_preserves_explicit_rate_limit_over_default() {
     let tenant_id = "tenant_rate_limit_explicit";
     let (_repo, service) = service(fixture.pool.clone());
 
-    let mut request = create_request("Stripe Custom", "stripe_api_key", None);
+    let mut request = create_request("OpenAI Custom", "openai_api_key", None);
     request.rate_limit_config = Some(RateLimitConfigDto {
         requests_per_second: 3,
         burst_size: 3,
@@ -259,12 +259,12 @@ async fn create_preserves_explicit_rate_limit_over_default() {
     let id = service
         .create_connection_entering(request, tenant_id)
         .await
-        .expect("create stripe connection with explicit limit");
+        .expect("create openai connection with explicit limit");
 
     let conn = service
         .get_connection(&id, tenant_id)
         .await
-        .expect("load stripe connection");
+        .expect("load openai connection");
     let cfg = conn
         .rate_limit_config
         .expect("explicit rate limit must be preserved");
@@ -311,7 +311,7 @@ async fn create_rejects_a_zero_rate_limit() {
 
     // requests_per_second=0 looks "configured" but the limiter treats it as
     // "no limit" — a silent bypass. The service must reject it (SYN-500).
-    let mut request = create_request("Zero RPS Stripe", "stripe_api_key", None);
+    let mut request = create_request("Zero RPS OpenAI", "openai_api_key", None);
     request.rate_limit_config = Some(RateLimitConfigDto {
         requests_per_second: 0,
         burst_size: 4,

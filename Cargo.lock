@@ -4791,19 +4791,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "runtara-agent-asana"
-version = "0.0.0"
-dependencies = [
- "runtara-agent-kit",
- "runtara-agent-macro",
- "runtara-dsl",
- "runtara-http",
- "serde",
- "serde_json",
- "wit-bindgen 0.58.0",
-]
-
-[[package]]
 name = "runtara-agent-azure-blob-storage"
 version = "0.0.0"
 dependencies = [
@@ -4820,100 +4807,31 @@ dependencies = [
 ]
 
 [[package]]
-name = "runtara-agent-bedrock"
-version = "0.0.0"
-dependencies = [
- "runtara-agent-kit",
- "runtara-agent-macro",
- "runtara-dsl",
- "runtara-http",
- "serde",
- "serde_json",
- "tokio",
- "wit-bindgen 0.58.0",
-]
-
-[[package]]
-name = "runtara-agent-bigcommerce"
-version = "0.0.0"
-dependencies = [
- "runtara-agent-kit",
- "runtara-agent-macro",
- "runtara-dsl",
- "runtara-http",
- "serde",
- "serde_json",
- "wit-bindgen 0.58.0",
-]
-
-[[package]]
-name = "runtara-agent-braintree"
-version = "0.0.0"
-dependencies = [
- "runtara-agent-kit",
- "runtara-agent-macro",
- "runtara-dsl",
- "runtara-http",
- "serde",
- "serde_json",
- "wit-bindgen 0.58.0",
-]
-
-[[package]]
 name = "runtara-agent-bundle-emit"
 version = "0.0.0"
 dependencies = [
  "anyhow",
  "runtara-agent-ai-tools",
- "runtara-agent-asana",
  "runtara-agent-azure-blob-storage",
- "runtara-agent-bedrock",
- "runtara-agent-bigcommerce",
- "runtara-agent-braintree",
  "runtara-agent-compression",
  "runtara-agent-control",
  "runtara-agent-crypto",
  "runtara-agent-csv",
- "runtara-agent-dropbox",
- "runtara-agent-ebay",
- "runtara-agent-freshbooks",
- "runtara-agent-freshdesk",
  "runtara-agent-http",
- "runtara-agent-hubspot",
- "runtara-agent-jira",
- "runtara-agent-magento",
  "runtara-agent-mailgun",
  "runtara-agent-mcp",
  "runtara-agent-openai",
- "runtara-agent-paypal",
- "runtara-agent-pipedrive",
  "runtara-agent-postgres",
- "runtara-agent-prestashop",
- "runtara-agent-quickbooks",
  "runtara-agent-s3-storage",
- "runtara-agent-sendgrid",
- "runtara-agent-sharepoint",
- "runtara-agent-shippo",
- "runtara-agent-shopify",
- "runtara-agent-shopware",
  "runtara-agent-slack",
- "runtara-agent-slack-web-api",
  "runtara-agent-sqs",
- "runtara-agent-stripe",
  "runtara-agent-teams",
  "runtara-agent-testkit",
  "runtara-agent-text",
  "runtara-agent-transform",
- "runtara-agent-twilio",
- "runtara-agent-ups",
  "runtara-agent-utils",
- "runtara-agent-woocommerce",
- "runtara-agent-xero",
  "runtara-agent-xlsx",
  "runtara-agent-xml",
- "runtara-agent-zapier",
- "runtara-agent-zendesk",
- "runtara-agent-zoho-crm",
  "runtara-dsl",
  "serde_json",
  "sha2 0.10.9",
@@ -4980,33 +4898,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "runtara-agent-dropbox"
-version = "0.0.0"
-dependencies = [
- "base64 0.22.1",
- "runtara-agent-kit",
- "runtara-agent-macro",
- "runtara-dsl",
- "runtara-http",
- "serde",
- "serde_json",
- "wit-bindgen 0.58.0",
-]
-
-[[package]]
-name = "runtara-agent-ebay"
-version = "0.0.0"
-dependencies = [
- "runtara-agent-kit",
- "runtara-agent-macro",
- "runtara-dsl",
- "runtara-http",
- "serde",
- "serde_json",
- "wit-bindgen 0.58.0",
-]
-
-[[package]]
 name = "runtara-agent-encoding"
 version = "0.0.0"
 dependencies = [
@@ -5015,32 +4906,6 @@ dependencies = [
  "runtara-dsl",
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "runtara-agent-freshbooks"
-version = "0.0.0"
-dependencies = [
- "runtara-agent-kit",
- "runtara-agent-macro",
- "runtara-dsl",
- "runtara-http",
- "serde",
- "serde_json",
- "wit-bindgen 0.58.0",
-]
-
-[[package]]
-name = "runtara-agent-freshdesk"
-version = "0.0.0"
-dependencies = [
- "runtara-agent-kit",
- "runtara-agent-macro",
- "runtara-dsl",
- "runtara-http",
- "serde",
- "serde_json",
- "wit-bindgen 0.58.0",
 ]
 
 [[package]]
@@ -5058,32 +4923,6 @@ dependencies = [
  "tokio",
  "url",
  "wiremock",
- "wit-bindgen 0.58.0",
-]
-
-[[package]]
-name = "runtara-agent-hubspot"
-version = "0.0.0"
-dependencies = [
- "runtara-agent-kit",
- "runtara-agent-macro",
- "runtara-dsl",
- "runtara-http",
- "serde",
- "serde_json",
- "wit-bindgen 0.58.0",
-]
-
-[[package]]
-name = "runtara-agent-jira"
-version = "0.0.0"
-dependencies = [
- "runtara-agent-kit",
- "runtara-agent-macro",
- "runtara-dsl",
- "runtara-http",
- "serde",
- "serde_json",
  "wit-bindgen 0.58.0",
 ]
 
@@ -5110,19 +4949,6 @@ dependencies = [
  "serde_json",
  "syn 2.0.117",
  "trybuild",
-]
-
-[[package]]
-name = "runtara-agent-magento"
-version = "0.0.0"
-dependencies = [
- "runtara-agent-kit",
- "runtara-agent-macro",
- "runtara-dsl",
- "runtara-http",
- "serde",
- "serde_json",
- "wit-bindgen 0.58.0",
 ]
 
 [[package]]
@@ -5168,32 +4994,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "runtara-agent-paypal"
-version = "0.0.0"
-dependencies = [
- "runtara-agent-kit",
- "runtara-agent-macro",
- "runtara-dsl",
- "runtara-http",
- "serde",
- "serde_json",
- "wit-bindgen 0.58.0",
-]
-
-[[package]]
-name = "runtara-agent-pipedrive"
-version = "0.0.0"
-dependencies = [
- "runtara-agent-kit",
- "runtara-agent-macro",
- "runtara-dsl",
- "runtara-http",
- "serde",
- "serde_json",
- "wit-bindgen 0.58.0",
-]
-
-[[package]]
 name = "runtara-agent-postgres"
 version = "0.0.0"
 dependencies = [
@@ -5210,32 +5010,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "runtara-agent-prestashop"
-version = "0.0.0"
-dependencies = [
- "runtara-agent-kit",
- "runtara-agent-macro",
- "runtara-dsl",
- "runtara-http",
- "serde",
- "serde_json",
- "wit-bindgen 0.58.0",
-]
-
-[[package]]
-name = "runtara-agent-quickbooks"
-version = "0.0.0"
-dependencies = [
- "runtara-agent-kit",
- "runtara-agent-macro",
- "runtara-dsl",
- "runtara-http",
- "serde",
- "serde_json",
- "wit-bindgen 0.58.0",
-]
-
-[[package]]
 name = "runtara-agent-s3-storage"
 version = "0.0.0"
 dependencies = [
@@ -5246,73 +5020,6 @@ dependencies = [
  "runtara-http",
  "runtara-workflow-api",
  "runtara-workflow-sdk",
- "serde",
- "serde_json",
- "wit-bindgen 0.58.0",
-]
-
-[[package]]
-name = "runtara-agent-sendgrid"
-version = "0.0.0"
-dependencies = [
- "runtara-agent-kit",
- "runtara-agent-macro",
- "runtara-dsl",
- "runtara-http",
- "runtara-workflow-sdk",
- "serde",
- "serde_json",
- "wit-bindgen 0.58.0",
-]
-
-[[package]]
-name = "runtara-agent-sharepoint"
-version = "0.0.0"
-dependencies = [
- "base64 0.22.1",
- "runtara-agent-kit",
- "runtara-agent-macro",
- "runtara-dsl",
- "runtara-http",
- "serde",
- "serde_json",
- "wit-bindgen 0.58.0",
-]
-
-[[package]]
-name = "runtara-agent-shippo"
-version = "0.0.0"
-dependencies = [
- "runtara-agent-kit",
- "runtara-agent-macro",
- "runtara-dsl",
- "runtara-http",
- "serde",
- "serde_json",
- "wit-bindgen 0.58.0",
-]
-
-[[package]]
-name = "runtara-agent-shopify"
-version = "0.0.0"
-dependencies = [
- "runtara-agent-kit",
- "runtara-agent-macro",
- "runtara-dsl",
- "runtara-http",
- "serde",
- "serde_json",
- "wit-bindgen 0.58.0",
-]
-
-[[package]]
-name = "runtara-agent-shopware"
-version = "0.0.0"
-dependencies = [
- "runtara-agent-kit",
- "runtara-agent-macro",
- "runtara-dsl",
- "runtara-http",
  "serde",
  "serde_json",
  "wit-bindgen 0.58.0",
@@ -5334,33 +5041,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "runtara-agent-slack-web-api"
-version = "0.0.0"
-dependencies = [
- "runtara-agent-kit",
- "runtara-agent-macro",
- "runtara-dsl",
- "runtara-http",
- "serde",
- "serde_json",
- "wit-bindgen 0.58.0",
-]
-
-[[package]]
 name = "runtara-agent-sqs"
-version = "0.0.0"
-dependencies = [
- "runtara-agent-kit",
- "runtara-agent-macro",
- "runtara-dsl",
- "runtara-http",
- "serde",
- "serde_json",
- "wit-bindgen 0.58.0",
-]
-
-[[package]]
-name = "runtara-agent-stripe"
 version = "0.0.0"
 dependencies = [
  "runtara-agent-kit",
@@ -5439,63 +5120,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "runtara-agent-twilio"
-version = "0.0.0"
-dependencies = [
- "runtara-agent-kit",
- "runtara-agent-macro",
- "runtara-dsl",
- "runtara-http",
- "serde",
- "serde_json",
- "wit-bindgen 0.58.0",
-]
-
-[[package]]
-name = "runtara-agent-ups"
-version = "0.0.0"
-dependencies = [
- "runtara-agent-kit",
- "runtara-agent-macro",
- "runtara-dsl",
- "runtara-http",
- "serde",
- "serde_json",
- "wit-bindgen 0.58.0",
-]
-
-[[package]]
 name = "runtara-agent-utils"
 version = "0.0.0"
 dependencies = [
  "runtara-agent-macro",
  "runtara-dsl",
- "serde",
- "serde_json",
- "wit-bindgen 0.58.0",
-]
-
-[[package]]
-name = "runtara-agent-woocommerce"
-version = "0.0.0"
-dependencies = [
- "runtara-agent-kit",
- "runtara-agent-macro",
- "runtara-dsl",
- "runtara-http",
- "serde",
- "serde_json",
- "wit-bindgen 0.58.0",
-]
-
-[[package]]
-name = "runtara-agent-xero"
-version = "0.0.0"
-dependencies = [
- "runtara-agent-kit",
- "runtara-agent-macro",
- "runtara-dsl",
- "runtara-http",
  "serde",
  "serde_json",
  "wit-bindgen 0.58.0",
@@ -5525,45 +5154,6 @@ dependencies = [
  "runtara-agent-kit",
  "runtara-agent-macro",
  "runtara-dsl",
- "serde",
- "serde_json",
- "wit-bindgen 0.58.0",
-]
-
-[[package]]
-name = "runtara-agent-zapier"
-version = "0.0.0"
-dependencies = [
- "runtara-agent-kit",
- "runtara-agent-macro",
- "runtara-dsl",
- "runtara-http",
- "serde",
- "serde_json",
- "wit-bindgen 0.58.0",
-]
-
-[[package]]
-name = "runtara-agent-zendesk"
-version = "0.0.0"
-dependencies = [
- "runtara-agent-kit",
- "runtara-agent-macro",
- "runtara-dsl",
- "runtara-http",
- "serde",
- "serde_json",
- "wit-bindgen 0.58.0",
-]
-
-[[package]]
-name = "runtara-agent-zoho-crm"
-version = "0.0.0"
-dependencies = [
- "runtara-agent-kit",
- "runtara-agent-macro",
- "runtara-dsl",
- "runtara-http",
  "serde",
  "serde_json",
  "wit-bindgen 0.58.0",

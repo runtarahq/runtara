@@ -70,6 +70,7 @@ impl Provider for WorkerProvider {
         let (router, ended, id) = (self.router.clone(), self.ended.clone(), run.clone());
         tokio::spawn(async move {
             let bearer = format!("Bearer {credential}");
+            let mut took = 0;
             loop {
                 let (status, body) = call(
                     &router,
@@ -80,8 +81,39 @@ impl Provider for WorkerProvider {
                 )
                 .await;
                 if status != 200 {
+                    if took == 0 {
+                        // Not a warm compiler: a guest placed on its own,
+                        // which reads its one input and posts it back.
+                        let (status, input) = call(
+                            &router,
+                            Request::get("/v1/run/input")
+                                .header("authorization", &bearer)
+                                .body(Body::empty())
+                                .unwrap(),
+                        )
+                        .await;
+                        assert_eq!(status, 200, "a guest of its own reads its input");
+                        let outcome =
+                            json!({"own": serde_json::from_slice::<Value>(&input).unwrap()});
+                        let (status, _body) = call(
+                            &router,
+                            Request::post("/v1/run/outcome")
+                                .header("authorization", &bearer)
+                                .header("runtara-outcome", "completed")
+                                .header("idempotency-key", "outcome")
+                                .body(Body::from(serde_json::to_vec(&outcome).unwrap()))
+                                .unwrap(),
+                        )
+                        .await;
+                        assert!(
+                            status < 300,
+                            "its outcome is taken: {status} {}",
+                            String::from_utf8_lossy(&_body)
+                        );
+                    }
                     break;
                 }
+                took += 1;
                 let next: Value = serde_json::from_slice(&body).unwrap();
                 let outcome = serde_json::to_vec(&next["request"]).unwrap();
                 let (status, _) = call(
@@ -119,6 +151,7 @@ fn compile(tenant: &str, n: u64, compiler: &runtara_artifact_store::Digest) -> C
         components: Default::default(),
         memory_bytes: 64 << 20,
         timeout: Duration::from_secs(10),
+        warm: true,
     }
 }
 
@@ -127,6 +160,7 @@ async fn a_tenants_compiles_go_to_one_warm_compiler() {
     let dir = tempfile::tempdir().unwrap();
     let artifacts = Arc::new(FilesystemArtifactStore::new(dir.path().join("artifacts")));
     let compiler = artifacts.put(b"\0asm\x01\0\0\0").await.unwrap();
+    let runner_artifacts = artifacts.clone();
     let launches = Arc::new(ApiLaunches::default());
     let placed = Arc::new(AtomicUsize::new(0));
     let provider = Arc::new(WorkerProvider {
@@ -179,6 +213,41 @@ async fn a_tenants_compiles_go_to_one_warm_compiler() {
         .unwrap()
         .unwrap();
     assert_eq!(placed.load(Ordering::SeqCst), 2);
+
+    // A guest that is not a compile (the validator) is never handed to the
+    // tenant's warm compiler, which runs another guest: it is placed on its
+    // own.
+    let validator = runner_artifacts
+        .put(b"\0asm\x01\0\0\0 validator")
+        .await
+        .unwrap();
+    let mut validation = compile("acme", 7, &validator);
+    validation.warm = false;
+    let made = runner
+        .compile_elsewhere(validation)
+        .await
+        .expect("guests are placed")
+        .expect("validated");
+    let outcome: Value = serde_json::from_slice(&made.outcome).unwrap();
+    assert_eq!(outcome, json!({"own": {"compile": 7}}));
+    assert_eq!(placed.load(Ordering::SeqCst), 3, "placed on its own");
+
+    // A compile by another compiler is not taken by a warm compiler of the
+    // first one either.
+    let other = runner_artifacts
+        .put(b"\0asm\x01\0\0\0 other")
+        .await
+        .unwrap();
+    runner
+        .compile_elsewhere(compile("acme", 8, &other))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        placed.load(Ordering::SeqCst),
+        4,
+        "a warm compiler of its own"
+    );
 }
 
 /// A provider that keeps what it is offered for prewarm.

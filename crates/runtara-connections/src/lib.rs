@@ -1,11 +1,15 @@
 pub mod auth;
 pub mod config;
+#[cfg(any(test, feature = "test-util"))]
+pub mod conformance;
+pub mod declared;
 pub mod derived;
 pub mod error;
 pub mod events;
 pub mod extractors;
 pub mod facade;
 pub mod handler;
+pub mod hooks;
 pub mod integration_compatibility;
 pub mod net;
 pub mod oauth_apps;

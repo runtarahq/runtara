@@ -203,8 +203,21 @@ assemble_bundle() {
     # ── Agent components ──
     # Stage the declared component set, excluding stale artifacts from removed agents.
     info "Copying agent and direct workflow WASM components"
+    # With runtara's integrations (the vendor agents and connection types),
+    # from the archive INTEGRATIONS pins or RUNTARA_INTEGRATIONS_DIR:
+    # RUNTARA_SKIP_INTEGRATIONS=1 bundles runtara's own components only.
+    local integrations_args=()
+    if [ -n "${RUNTARA_INTEGRATIONS_DIR:-}" ]; then
+        integrations_args=(--integrations "$RUNTARA_INTEGRATIONS_DIR")
+    elif [ "${RUNTARA_SKIP_INTEGRATIONS:-}" != "1" ]; then
+        "$ROOT_DIR/scripts/fetch-integrations.sh" "${TARGET_DIR}/integrations"
+        integrations_args=(--integrations "${TARGET_DIR}/integrations")
+    else
+        warn "Bundling without runtara-integrations (RUNTARA_SKIP_INTEGRATIONS=1)"
+    fi
     python3 "$ROOT_DIR/scripts/stage-agent-components.py" \
-        "${TARGET_DIR}/wasm32-wasip2/release" "$bundle/agents"
+        "${TARGET_DIR}/wasm32-wasip2/release" "$bundle/agents" \
+        ${integrations_args[@]+"${integrations_args[@]}"}
     local wasm_count workflow_component_count
     wasm_count=$(find "$bundle/agents" -maxdepth 1 -name 'runtara_agent_*.wasm' | wc -l | tr -d ' ')
     workflow_component_count=$(find "$bundle/agents" -maxdepth 1 -name 'runtara_api_component.wasm' | wc -l | tr -d ' ')

@@ -169,6 +169,7 @@ impl PlacedValidator {
                 components: Default::default(),
                 memory_bytes: MEMORY_BYTES,
                 timeout: TIMEOUT,
+                warm: false,
             })
             .await
             .ok_or("this runner places no guests")??;

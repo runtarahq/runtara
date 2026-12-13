@@ -96,3 +96,7 @@ tower = { version = "0.5", features = ["util"] }
 # seal's service, run inside a test as the process a deployment would run.
 seal = { git = "https://github.com/runtarahq/seal", rev = "825efe61920926f9b4affd0ac2735e61a9cc55b4" }
 tempfile = "3"
+
+[[example]]
+name = "connection_conformance"
+required-features = ["test-util"]

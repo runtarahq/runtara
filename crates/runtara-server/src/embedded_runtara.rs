@@ -117,6 +117,7 @@ impl EmbeddedRuntara {
             .map_err(|e| anyhow::anyhow!("place compiles with the runner: {e}"))?;
         }
         crate::prewarm::runner_is_up(runner.clone());
+        crate::connection_hooks_placed::runner_is_up(runner.clone());
         crate::agent_test_placed::runner_is_up(runner.clone(), config.artifacts.clone());
         crate::repl_placed::runner_is_up(runner.clone(), config.artifacts.clone());
         if crate::validation_placed::installed() {

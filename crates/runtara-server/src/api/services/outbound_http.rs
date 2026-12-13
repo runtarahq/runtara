@@ -1542,7 +1542,7 @@ mod tests {
                 "https://storage-europe-west1.api.mailgun.net/v3/domains/inbound.example/messages",
             ),
         ] {
-            let mut resolved = qbo_resolved();
+            let mut resolved = books_resolved();
             let mut headers = HashMap::new();
             apply_named_endpoint_override(
                 Some(endpoint),
@@ -1758,15 +1758,14 @@ mod tests {
 
     // ── Named-endpoint override ──────────────────────────────────────────
     //
-    // Exercised against the REAL `quickbooks_online` descriptor, so these also
-    // guard the declaration itself: if the `graphql` named endpoint is dropped or
-    // renamed, these fail rather than silently un-shipping the fix.
+    // Exercised against a declared type (`example_books`), whose `graphql`
+    // named endpoint is a second host its token may reach.
 
-    const QBO_BASE: &str = "https://quickbooks.api.intuit.com/v3/company/9130000";
+    const BOOKS_BASE: &str = "https://books.example.com/v3/company/9130000";
 
-    fn qbo_resolved() -> ResolvedConnectionAuth {
+    fn books_resolved() -> ResolvedConnectionAuth {
         ResolvedConnectionAuth {
-            base_url: Some(QBO_BASE.into()),
+            base_url: Some(BOOKS_BASE.into()),
             aws_signing: None,
             azure_signing: None,
             sealed_parameters: None,
@@ -1775,7 +1774,8 @@ mod tests {
         }
     }
 
-    fn qbo_params() -> Value {
+    fn books_params() -> Value {
+        runtara_connections::conformance::examples::register();
         json!({ "environment": "production", "realm_id": "9130000", "client_id": "abc" })
     }
 
@@ -1785,10 +1785,11 @@ mod tests {
         headers: &mut HashMap<String, String>,
         resolved: &mut ResolvedConnectionAuth,
     ) -> Result<(), (u16, Value)> {
+        runtara_connections::conformance::examples::register();
         apply_named_endpoint_override(
             endpoint,
             "conn-1",
-            "quickbooks_online",
+            runtara_connections::conformance::examples::BOOKS,
             params,
             headers,
             resolved,
@@ -1799,9 +1800,9 @@ mod tests {
     fn named_endpoint_noop_without_a_selector() {
         for selector in [None, Some(""), Some("   ")] {
             let mut headers = HashMap::new();
-            let mut resolved = qbo_resolved();
-            apply_named(selector, &qbo_params(), &mut headers, &mut resolved).unwrap();
-            assert_eq!(resolved.base_url.as_deref(), Some(QBO_BASE));
+            let mut resolved = books_resolved();
+            apply_named(selector, &books_params(), &mut headers, &mut resolved).unwrap();
+            assert_eq!(resolved.base_url.as_deref(), Some(BOOKS_BASE));
             assert!(headers.is_empty(), "selector={selector:?}");
         }
     }
@@ -1809,24 +1810,28 @@ mod tests {
     #[test]
     fn named_endpoint_swaps_base_url_to_the_declared_host() {
         let mut headers = HashMap::new();
-        let mut resolved = qbo_resolved();
-        apply_named(Some("graphql"), &qbo_params(), &mut headers, &mut resolved).unwrap();
+        let mut resolved = books_resolved();
+        apply_named(
+            Some("graphql"),
+            &books_params(),
+            &mut headers,
+            &mut resolved,
+        )
+        .unwrap();
 
         assert_eq!(
             resolved.base_url.as_deref(),
-            Some("https://qb.api.intuit.com/graphql")
+            Some("https://graph.example.com/graphql")
         );
     }
 
-    /// The QBO `graphql` endpoint declares no headers today (see the descriptor:
-    /// Intuit's docs don't confirm a realm header, and a declared template is
-    /// strict). A connection that never completed OAuth — hence no `realm_id` —
-    /// must therefore still reach it, rather than fail closed on a guessed
-    /// requirement.
+    /// The `graphql` endpoint declares no headers. A connection that never
+    /// completed OAuth — hence no `realm_id` — must therefore still reach it,
+    /// rather than fail closed on a guessed requirement.
     #[test]
     fn named_endpoint_resolves_without_a_realm() {
         let mut headers = HashMap::new();
-        let mut resolved = qbo_resolved();
+        let mut resolved = books_resolved();
         apply_named(
             Some("graphql"),
             &json!({ "environment": "production", "client_id": "abc" }),
@@ -1837,7 +1842,7 @@ mod tests {
 
         assert_eq!(
             resolved.base_url.as_deref(),
-            Some("https://qb.api.intuit.com/graphql")
+            Some("https://graph.example.com/graphql")
         );
         assert!(headers.is_empty(), "got {headers:?}");
     }
@@ -1846,8 +1851,14 @@ mod tests {
     fn named_endpoint_never_overwrites_the_injected_credential() {
         let mut headers =
             HashMap::from([("Authorization".to_string(), "Bearer injected".to_string())]);
-        let mut resolved = qbo_resolved();
-        apply_named(Some("graphql"), &qbo_params(), &mut headers, &mut resolved).unwrap();
+        let mut resolved = books_resolved();
+        apply_named(
+            Some("graphql"),
+            &books_params(),
+            &mut headers,
+            &mut resolved,
+        )
+        .unwrap();
 
         assert_eq!(
             headers.get("Authorization").map(String::as_str),
@@ -1858,10 +1869,10 @@ mod tests {
     #[test]
     fn named_endpoint_unknown_name_rejects_and_leaves_base_url_intact() {
         let mut headers = HashMap::new();
-        let mut resolved = qbo_resolved();
+        let mut resolved = books_resolved();
         let err = apply_named(
             Some("graphqll"), // typo
-            &qbo_params(),
+            &books_params(),
             &mut headers,
             &mut resolved,
         )
@@ -1869,19 +1880,19 @@ mod tests {
 
         assert_eq!(err.0, 403);
         // The critical property: NO fall-through to the default base. A typo must
-        // not quietly send the Intuit token to the Accounting API and read as a 404.
-        assert_eq!(resolved.base_url.as_deref(), Some(QBO_BASE));
+        // not quietly send the token to the default API and read as a 404.
+        assert_eq!(resolved.base_url.as_deref(), Some(BOOKS_BASE));
         assert!(headers.is_empty());
     }
 
     #[test]
     fn named_endpoint_rejects_when_the_integration_declares_none() {
         let mut headers = HashMap::new();
-        let mut resolved = qbo_resolved();
+        let mut resolved = books_resolved();
         let err = apply_named_endpoint_override(
             Some("graphql"),
             "conn-1",
-            "stripe_api_key",
+            "openai_api_key",
             &json!({}),
             &mut headers,
             &mut resolved,
@@ -1889,7 +1900,7 @@ mod tests {
         .unwrap_err();
 
         assert_eq!(err.0, 403);
-        assert_eq!(resolved.base_url.as_deref(), Some(QBO_BASE));
+        assert_eq!(resolved.base_url.as_deref(), Some(BOOKS_BASE));
     }
 
     /// The end-to-end decision the fix turns on: the pin is what blocks the
@@ -1897,7 +1908,7 @@ mod tests {
     /// relaxing the pin for anything else.
     #[test]
     fn named_endpoint_round_trips_through_the_pin() {
-        let agent_url = "https://qb.api.intuit.com/graphql";
+        let agent_url = "https://graph.example.com/graphql";
 
         // Without the selector: re-rooted onto the Accounting API host, then
         // rejected because /graphql escapes /v3/company/{realm}. This is exactly
@@ -1905,7 +1916,7 @@ mod tests {
         assert!(matches!(
             proxy_url::pin_url_to_base(
                 agent_url,
-                Some(QBO_BASE),
+                Some(BOOKS_BASE),
                 true,
                 &proxy_url::PinOptions::strict(),
             ),
@@ -1915,8 +1926,14 @@ mod tests {
         // With the selector: the base becomes the declared endpoint and the same
         // request pins cleanly (path equality), credentials still host-pinned.
         let mut headers = HashMap::new();
-        let mut resolved = qbo_resolved();
-        apply_named(Some("graphql"), &qbo_params(), &mut headers, &mut resolved).unwrap();
+        let mut resolved = books_resolved();
+        apply_named(
+            Some("graphql"),
+            &books_params(),
+            &mut headers,
+            &mut resolved,
+        )
+        .unwrap();
 
         let pinned = proxy_url::pin_url_to_base(
             agent_url,
@@ -1925,7 +1942,7 @@ mod tests {
             &proxy_url::PinOptions::strict(),
         )
         .expect("selected endpoint should pin");
-        assert_eq!(pinned, "https://qb.api.intuit.com/graphql");
+        assert_eq!(pinned, "https://graph.example.com/graphql");
 
         // And the selector does NOT become a general escape hatch: a third host
         // is still re-rooted onto the selected endpoint, never reached.

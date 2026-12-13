@@ -323,6 +323,61 @@ mod material_tests {
         }
     }
 
+    /// A trigger bound to a connection of a type declared outside runtara
+    /// keeps the declaration's check, so intake, which registers no
+    /// declarations, checks its webhooks from what is kept.
+    #[test]
+    fn a_declared_types_check_is_kept_with_its_trigger() {
+        let declaration: runtara_dsl::declared_connection::DeclaredConnectionType =
+            serde_json::from_value(serde_json::json!({
+                "integrationId": "example_chat_hooks",
+                "displayName": "Example Chat",
+                "rateLimitOptOut": "a test type",
+                "fields": [
+                    {"name": "bot_token", "secret": true},
+                    {"name": "signing_secret", "secret": true}
+                ],
+                "baseUrl": "https://api.chat.example",
+                "secrets": [
+                    {"field": "bot_token", "send": {"inject": "bearer"}},
+                    {"field": "signing_secret", "verify": null}
+                ],
+                "webhook": {
+                    "secretField": "signing_secret",
+                    "kind": "hmacSha256",
+                    "message": "v1:{header:x-example-timestamp}:{body}",
+                    "signature": "{header:x-example-signature}",
+                    "encoding": "hex"
+                }
+            }))
+            .unwrap();
+        runtara_connections::conformance::add_declared(declaration).unwrap();
+        let sealed = serde_json::json!({"$sealed": {"envelope": "e", "policy": "p"}});
+        let connection = ConnectionWithParameters {
+            id: "c-9".into(),
+            tenant_id: Some("acme".into()),
+            integration_id: Some("example_chat_hooks".into()),
+            connection_subtype: None,
+            connection_parameters: Some(serde_json::json!({
+                "bot_token": sealed,
+                "signing_secret": sealed,
+            })),
+            rate_limit_config: None,
+            sealed: true,
+        };
+        let kept = Material::of(&connection);
+        let check = kept.check.clone().expect("the declared check is kept");
+        assert_eq!(check.secret_field, "signing_secret");
+        assert_eq!(
+            kept.secret.as_ref().map(|(field, _)| field.as_str()),
+            Some("signing_secret")
+        );
+        // Read back where nothing is registered (intake), the kept check is
+        // the one used.
+        let read: Material = serde_json::from_value(serde_json::to_value(&kept).unwrap()).unwrap();
+        assert_eq!(read.declared(), Some(check));
+    }
+
     fn mailgun(secret: Option<&str>) -> Material {
         Material {
             connection_id: "c-1".into(),

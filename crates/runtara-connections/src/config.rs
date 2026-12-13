@@ -131,6 +131,22 @@ pub trait ConnectionHostHooks: Send + Sync {
         connection_id: &'a str,
     ) -> HostHookFuture<'a, Option<serde_json::Value>>;
 
+    /// Runs a declared connection type's hook as a guest where this host
+    /// places them (a runner), its requests answered by `http`, and hands
+    /// back what it posted. A host that places no guests refuses: a type
+    /// with hooks cannot be connected through it.
+    fn run_connection_hook<'a>(
+        &'a self,
+        _request: crate::hooks::HookRequest,
+        _http: std::sync::Arc<dyn crate::hooks::HookHttp>,
+    ) -> HostHookFuture<'a, Vec<u8>> {
+        Box::pin(async {
+            Err(ConnectionHostError::Internal(
+                "this server runs no connection hooks".to_owned(),
+            ))
+        })
+    }
+
     /// Notified after a connection mutation commits to PostgreSQL.
     fn on_connection_changed<'a>(
         &'a self,
@@ -183,10 +199,12 @@ impl ConnectionHostHooks for NoOpConnectionHostHooks {
     }
 }
 
-/// Whether connection type `integration_id` is offered: a compiled type, or
-/// one an installed agent declared. Unknown types are not offered.
+/// Whether connection type `integration_id` is offered: a compiled type, one
+/// declared whole (`crate::declared`), or one an installed agent declared.
+/// Unknown types are not offered.
 pub fn connection_type_offered(integration_id: &str) -> bool {
     crate::registry::find_compiled_connection_type(integration_id).is_some()
+        || crate::declared::find(integration_id).is_some()
         || crate::derived::find(integration_id).is_some()
 }
 

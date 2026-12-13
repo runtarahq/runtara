@@ -71,6 +71,9 @@ pub struct LaunchSlot {
     /// A compile run on a compiler elsewhere (M7.15): the components it may
     /// fetch and what it made. `None` for every other launch.
     compile: Option<CompileWork>,
+    /// A connection type's hook: what answers its requests, and how many it
+    /// may still make. `None` for every other launch.
+    hook: Option<HookWork>,
     /// True when this launch is an upgrade check's shadow replay. Stored
     /// immutably on the slot so the shadow allowlist fails closed even if
     /// `runtime` is dropped on cancellation before `finish` runs.
@@ -90,6 +93,35 @@ pub struct LaunchSlot {
     /// Woken when the launch posts its outcome: its runner waits on this
     /// rather than polling for the outcome.
     posted: tokio::sync::Notify,
+}
+
+/// What answers a connection hook's `/v1/http` (`begin_connection_hook`):
+/// the engine's, which sends each request through seal with the connection's
+/// parameters and the authorization just granted, held for the hook alone
+/// and never stored. The hook names no connection: it has the one.
+#[async_trait]
+pub trait ConnectionHookHttp: Send + Sync {
+    async fn send(
+        &self,
+        meta: OutboundMeta,
+        body: Option<Vec<u8>>,
+    ) -> Result<OutboundReply, (OutboundFailure, Vec<u8>)>;
+}
+
+/// A connection hook's launch: where its requests go, and how many it may
+/// still make.
+struct HookWork {
+    http: Arc<dyn ConnectionHookHttp>,
+    remaining: Mutex<u32>,
+}
+
+/// What a connection hook's launch is served: its input, its outcome and
+/// the requests it makes for its connection.
+fn hook_path(path: &str) -> bool {
+    matches!(
+        path,
+        "/v1/run" | "/v1/run/input" | "/v1/run/outcome" | "/v1/http"
+    )
 }
 
 /// A compile launch's components, which it may fetch by SHA-256, and the
@@ -241,6 +273,7 @@ impl ApiLaunches {
                 standalone: None,
                 run_state_override,
                 compile: None,
+                hook: None,
                 shadow,
                 had_runtime,
                 pending_waits: Mutex::default(),
@@ -312,6 +345,7 @@ impl ApiLaunches {
                 standalone: Some(control),
                 run_state_override: None,
                 compile: None,
+                hook: None,
                 shadow: false,
                 had_runtime: false,
                 pending_waits: Mutex::default(),
@@ -383,6 +417,34 @@ impl ApiLaunches {
         slot.had_runtime = upgraded.is_some();
         drop(upgraded);
         slot.runtime = runtime;
+        Ok(())
+    }
+
+    /// Start serving `binding` as a connection type's hook: a standalone
+    /// launch with no trusted execution or control, whose input is `input`,
+    /// served its run, input, outcome and `/v1/http`, which `http` answers,
+    /// at most `max_requests` times. What it posts as its outcome
+    /// [`Self::finish`] answers.
+    pub fn begin_connection_hook(
+        &self,
+        binding: Binding,
+        input: Vec<u8>,
+        http: Arc<dyn ConnectionHookHttp>,
+        max_requests: u32,
+    ) -> Result<(), String> {
+        let launch_id = binding.launch_id.clone();
+        self.begin_standalone(binding, StandaloneControl::Denied)?;
+        let mut slots = self.slots.lock().expect("workflow API launches poisoned");
+        let slot = slots
+            .get_mut(&launch_id)
+            .and_then(Arc::get_mut)
+            .ok_or_else(|| format!("launch {launch_id} is already in use"))?;
+        slot.input = input;
+        slot.info.launch_kind = "connection-hook".into();
+        slot.hook = Some(HookWork {
+            http,
+            remaining: Mutex::new(max_requests),
+        });
         Ok(())
     }
 
@@ -709,6 +771,16 @@ impl ApiLaunches {
                         return runtara_workflow_api::server::error_response(&ApiError::new(
                             ErrorCode::Denied,
                             "a compile launch is served only its run, input, outcome and artifacts",
+                        ));
+                    }
+                    // A connection hook reaches its own connection and
+                    // nothing else: no other connection, database, run or
+                    // public URL.
+                    let hooked = slot.as_ref().is_some_and(|slot| slot.hook.is_some());
+                    if hooked && !hook_path(request.uri().path()) {
+                        return runtara_workflow_api::server::error_response(&ApiError::new(
+                            ErrorCode::Denied,
+                            "a connection hook is served only its run, input, outcome and its connection's requests",
                         ));
                     }
                     if let Some(shadow_slot) = slot.as_ref().filter(|slot| slot.shadow) {
@@ -2061,6 +2133,25 @@ impl WorkflowApiBackend for Backend {
                 "an upgrade check is served only the run's own calls",
             ));
         }
+        if let Some(hook) = &slot.hook {
+            {
+                let mut remaining = hook.remaining.lock().expect("hook budget poisoned");
+                if *remaining == 0 {
+                    return Err(ApiError::new(
+                        ErrorCode::Denied,
+                        "the connection hook made all the requests it may",
+                    ));
+                }
+                *remaining -= 1;
+            }
+            if !matches!(meta.destination, OutboundDestination::Connection(_)) {
+                return Err(ApiError::new(
+                    ErrorCode::Denied,
+                    "a connection hook sends only its connection's requests",
+                ));
+            }
+            return Ok(hook.http.send(meta, body).await);
+        }
         // A launch outside any run has no instance.
         let host = crate::outbound_http::for_run(
             self.0.outbound_http.get(),
@@ -2121,6 +2212,12 @@ impl WorkflowApiBackend for Backend {
             return Err(ApiError::new(
                 ErrorCode::Denied,
                 "an upgrade check is served only the run's own calls",
+            ));
+        }
+        if slot.hook.is_some() {
+            return Err(ApiError::new(
+                ErrorCode::Denied,
+                "a connection hook's requests are answered whole",
             ));
         }
         // A launch outside any run has no instance.
@@ -2696,6 +2793,94 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(denied.status(), 403);
+    }
+
+    struct EchoHook(Mutex<Vec<String>>);
+
+    #[async_trait]
+    impl ConnectionHookHttp for EchoHook {
+        async fn send(
+            &self,
+            meta: OutboundMeta,
+            _body: Option<Vec<u8>>,
+        ) -> Result<OutboundReply, (OutboundFailure, Vec<u8>)> {
+            let OutboundDestination::Connection(target) = meta.destination else {
+                unreachable!("refused before it is sent")
+            };
+            self.0.lock().unwrap().push(target.url.clone());
+            Ok(OutboundReply {
+                status: 200,
+                headers: Vec::new(),
+                body: format!("answered {}", target.url).into_bytes(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_connection_hook_reaches_its_connection_and_nothing_else() {
+        let launches = Arc::new(ApiLaunches::default());
+        let sent = Arc::new(EchoHook(Mutex::default()));
+        launches
+            .begin_connection_hook(binding(1), b"{\"hookApi\":1}".to_vec(), sent.clone(), 2)
+            .unwrap();
+        let app = launches.router();
+        let call = |method: &str, path: &str, key: &str, outbound: Option<serde_json::Value>| {
+            let mut request = axum::http::Request::builder()
+                .method(method)
+                .uri(path)
+                .header("idempotency-key", key);
+            if let Some(meta) = outbound {
+                request = request.header("runtara-outbound", meta.to_string());
+            }
+            let mut request = request.body(Body::empty()).unwrap();
+            request.extensions_mut().insert(binding(1));
+            app.clone().oneshot(request)
+        };
+        let to_connection = |url: &str| {
+            serde_json::json!({
+                "method": "GET",
+                "destination": {"connection": {"connectionId": "conn-1", "url": url}},
+            })
+        };
+        let input = call("GET", "/v1/run/input", "i", None).await.unwrap();
+        assert_eq!(
+            to_bytes(input.into_body(), 1 << 20).await.unwrap().as_ref(),
+            b"{\"hookApi\":1}"
+        );
+        let answered = call(
+            "POST",
+            "/v1/http",
+            "h1",
+            Some(to_connection("/connections")),
+        )
+        .await
+        .unwrap();
+        assert_eq!(answered.status(), 200);
+        // Anything else of the API, and a public URL, are refused.
+        for path in [
+            "/v1/connections/conn-1",
+            "/v1/sql",
+            "/v1/events",
+            "/v1/presign",
+        ] {
+            let refused = call("POST", path, path, None).await.unwrap();
+            assert_eq!(refused.status(), 403, "{path}");
+        }
+        let public = call(
+            "POST",
+            "/v1/http",
+            "h2",
+            Some(serde_json::json!({"method": "GET", "destination": {"public": "https://example.com"}})),
+        )
+        .await
+        .unwrap();
+        assert_eq!(public.status(), 403);
+        // Its budget was two requests; the public one counted.
+        let over = call("POST", "/v1/http", "h3", Some(to_connection("/again")))
+            .await
+            .unwrap();
+        assert_eq!(over.status(), 403);
+        assert_eq!(*sent.0.lock().unwrap(), ["/connections"]);
     }
 
     #[tokio::test]

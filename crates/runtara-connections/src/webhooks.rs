@@ -85,6 +85,10 @@ pub fn declared(integration_id: &str) -> Option<WebhookCheck> {
             max_age_secs: None,
         },
     };
+    // A type declared whole says its own.
+    if let Some(declared) = crate::declared::find(integration_id) {
+        return declared.webhook.clone();
+    }
     match integration_id {
         // HMAC-SHA256(key, timestamp + token), all three in the body: under
         // `signature`, or at the top level as older webhooks have them.

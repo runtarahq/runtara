@@ -763,9 +763,9 @@ pub async fn delete_connection_handler(
 /// - Direct match: connection_type = operatorName (case-insensitive)
 /// - Integration match: integration_id IN operator.integrationIds
 ///
-/// For example, "Shopify" operator finds connections with:
-/// - connection_type = "shopify" (direct Shopify connections)
-/// - integration_id = "shopify_access_token" (HTTP connections for Shopify)
+/// For example, the "OpenAI" operator finds connections with:
+/// - connection_type = "openai" (direct OpenAI connections)
+/// - integration_id = "openai_api_key" (HTTP connections for OpenAI)
 ///
 /// The operator's supported integration_ids are automatically looked up from the operator registry.
 ///
@@ -774,7 +774,7 @@ pub async fn delete_connection_handler(
     get,
     path = "/api/runtime/connections/operator/{operatorName}",
     params(
-        ("operatorName" = String, Path, description = "Operator name (e.g., 'HTTP', 'Shopify', 'MCP')"),
+        ("operatorName" = String, Path, description = "Operator name (e.g., 'HTTP', 'OpenAI', 'MCP')"),
         ("status" = Option<String>, Query, description = "Filter by status (UNKNOWN, ACTIVE, REQUIRES_RECONNECTION, INVALID_CREDENTIALS, PENDING_CONFIRMATION)")
     ),
     responses(
@@ -850,7 +850,7 @@ use crate::registry::{find_connection_type, get_all_connection_types};
 use crate::util::rate_limit_defaults::get_default_rate_limit_config;
 
 /// Convert ConnectionTypeMeta to ConnectionTypeDto
-fn meta_to_dto(meta: &runtara_dsl::agent_meta::ConnectionTypeMeta) -> ConnectionTypeDto {
+pub(crate) fn meta_to_dto(meta: &runtara_dsl::agent_meta::ConnectionTypeMeta) -> ConnectionTypeDto {
     ConnectionTypeDto {
         integration_id: meta.integration_id.to_string(),
         display_name: meta.display_name.to_string(),
@@ -872,7 +872,11 @@ fn meta_to_dto(meta: &runtara_dsl::agent_meta::ConnectionTypeMeta) -> Connection
         }),
         managed_apps: Vec::new(),
         icon_url: crate::derived::find(meta.integration_id)
-            .and_then(|derived| derived.declaration.icon_url.clone()),
+            .and_then(|derived| derived.declaration.icon_url.clone())
+            .or_else(|| {
+                crate::declared::find(meta.integration_id)
+                    .and_then(|declared| declared.declaration.icon_url.clone())
+            }),
     }
 }
 
@@ -990,7 +994,7 @@ pub async fn list_connection_auth_types_handler() -> Json<ListConnectionAuthType
     get,
     path = "/api/runtime/connections/types/{integration_id}",
     params(
-        ("integration_id" = String, Path, description = "Connection type integration ID (e.g., 'shopify_access_token', 'http_bearer')")
+        ("integration_id" = String, Path, description = "Connection type integration ID (e.g., 'openai_api_key', 'http_bearer')")
     ),
     responses(
         (status = 200, description = "Connection type with its schema", body = ConnectionTypeResponse),
@@ -1238,7 +1242,7 @@ mod tests {
             &app_reject_tags,
             "POST",
             "/connections/offer",
-            r#"{"title":"Orders","integrationId":"stripe_api_key","tags":["bad"]}"#,
+            r#"{"title":"Orders","integrationId":"openai_api_key","tags":["bad"]}"#,
         )
         .await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");

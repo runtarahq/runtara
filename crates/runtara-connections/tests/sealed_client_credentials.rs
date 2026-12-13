@@ -337,14 +337,66 @@ async fn a_teams_bots_app_password_gets_a_token_for_the_bot_connector() {
     assert_eq!(response.status, 201);
 }
 
+/// A self-hosted store's client credentials: the token endpoint under the
+/// store's own address, and the token for a few of its API's paths only.
+const STORE: &str = "example_store";
+
+fn register_store() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let declaration = serde_json::from_value(json!({
+            "integrationId": STORE,
+            "displayName": "Example Store",
+            "rateLimitOptOut": "a test type",
+            "authType": "oauth2_client_credentials",
+            "fields": [
+                {"name": "store_url", "displayName": "Store URL", "required": true},
+                {"name": "client_id", "displayName": "Client ID", "required": true, "trim": true},
+                {"name": "client_secret", "displayName": "Client Secret", "secret": true,
+                 "required": true, "trim": true, "access": "write"},
+                {"name": "scope", "displayName": "Scope", "optional": true,
+                 "default": "product_read"}
+            ],
+            "values": [
+                {"name": "store", "field": {"from": "store_url",
+                    "steps": [{"storeOrigin": {"apiPath": "/admin-api"}}],
+                    "error": "Invalid store URL"}},
+                {"name": "client", "field": {"from": "client_id", "steps": ["trim"]}},
+                {"name": "scopes", "field": {"from": "scope", "steps": ["trim"],
+                    "default": "product_read"}}
+            ],
+            "baseUrl": "{store}",
+            "secrets": [{"field": "client_secret", "clientSecret": null}],
+            "clientCredentials": {
+                "secretField": "client_secret",
+                "tokenUrl": "{store}/admin-api/access_token",
+                "body": "form",
+                "bodyFields": [
+                    {"name": "grant_type", "value": "client_credentials"},
+                    {"name": "client_id", "value": "{client}"},
+                    {"name": "client_secret", "value": "{secret}"},
+                    {"name": "scope", "value": "{scopes}"}
+                ],
+                "headerPrefix": "Bearer ",
+                "cacheKey": ["{store}", "{client}", "{scopes}"],
+                "apiPaths": ["/admin-api/products", "/admin-api/categories"]
+            }
+        }))
+        .expect("example_store declaration");
+        runtara_connections::conformance::add_declared(declaration)
+            .expect("example_store registers");
+    });
+}
+
 #[tokio::test]
-async fn a_prestashop_client_secret_mints_a_subpath_scoped_token() {
+async fn a_declared_client_secret_mints_a_subpath_scoped_token() {
     allow_loopback();
+    register_store();
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/shop/admin-api/access_token"))
         .and(body_string_contains("grant_type=client_credentials"))
-        .and(body_string_contains("client_id=ps-client"))
+        .and(body_string_contains("client_id=store-client"))
         .and(body_string_contains(
             format!("client_secret={SECRET}").as_str(),
         ))
@@ -366,15 +418,15 @@ async fn a_prestashop_client_secret_mints_a_subpath_scoped_token() {
         .await;
 
     let sealed = sealed_for(&server, &[]);
-    let connection = "conn-sealed-prestashop";
+    let connection = "conn-sealed-store";
     let stored = sealed
         .seal_parameters(
             TENANT,
             connection,
-            "prestashop_client_credentials",
+            STORE,
             &json!({
                 "store_url": format!("{}/shop/admin-api/", server.uri()),
-                "client_id": "ps-client",
+                "client_id": "store-client",
                 "client_secret": SECRET,
                 "scope": "product_read category_read",
             }),
@@ -382,28 +434,23 @@ async fn a_prestashop_client_secret_mints_a_subpath_scoped_token() {
         )
         .await
         .unwrap()
-        .expect("prestashop_client_credentials is sealed");
+        .expect("the store type is sealed");
     assert!(is_sealed(&stored["client_secret"]));
     assert!(!without_sealed(&stored).to_string().contains(SECRET));
 
     // Minting goes through seal's form-body client_secret injection, and the
     // returned access token stays sealed inside seal.
-    let parameters = presenting(
-        &sealed,
-        connection,
-        "prestashop_client_credentials",
-        &stored,
-    )
-    .await
-    .unwrap();
+    let parameters = presenting(&sealed, connection, STORE, &stored)
+        .await
+        .unwrap();
     assert!(!without_sealed(&parameters).to_string().contains(TOKEN));
 
-    // Allowed commerce subpath receives the minted Bearer token.
+    // An allowed subpath receives the minted Bearer token.
     let response = sealed
         .send_bounded(
             TENANT,
             connection,
-            "prestashop_client_credentials",
+            STORE,
             &parameters,
             "GET",
             &format!("{}/shop/admin-api/products", server.uri()),
@@ -418,7 +465,7 @@ async fn a_prestashop_client_secret_mints_a_subpath_scoped_token() {
     // Same-host credential/admin routes and wrong subpaths are refused by seal.
     for (case, disallowed_path) in [
         ("api_clients", "/shop/admin-api/api-clients"),
-        ("modules_upload", "/shop/admin-api/modules/upload-archive"),
+        ("modules", "/shop/admin-api/modules/upload-archive"),
         ("wrong_subpath", "/admin-api/products"),
         ("prefix_lookalike", "/shop/admin-api/products-evil"),
     ] {
@@ -426,7 +473,7 @@ async fn a_prestashop_client_secret_mints_a_subpath_scoped_token() {
             .send_bounded(
                 TENANT,
                 connection,
-                "prestashop_client_credentials",
+                STORE,
                 &parameters,
                 "GET",
                 &format!("{}{disallowed_path}", server.uri()),

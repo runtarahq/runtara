@@ -77,5 +77,65 @@ class ComponentStagingTests(unittest.TestCase):
         self.assertEqual(stale.read_text(), "old")
 
 
+
+
+class IntegrationsStagingTests(ComponentStagingTests):
+    def integrations(self, mutate=None):
+        import hashlib, json
+        directory = self.root / "integrations"
+        directory.mkdir(exist_ok=True)
+        files = {
+            "runtara_agent_acme.wasm": b"\0asm acme",
+            "runtara_agent_acme.meta.json": b'{"id": "acme"}',
+            "runtara_connection_acme_crm.meta.json": b'{"integrationId": "acme_crm"}',
+        }
+        for name, data in files.items():
+            (directory / name).write_bytes(data)
+        sha = lambda name: hashlib.sha256(files[name]).hexdigest()
+        manifest = {
+            "agentWit": module.AGENT_WIT,
+            "hookApi": module.HOOK_API,
+            "agents": [{"id": "acme", "wasm": "runtara_agent_acme.wasm", "wasmSha256": sha("runtara_agent_acme.wasm"),
+                        "meta": "runtara_agent_acme.meta.json", "metaSha256": sha("runtara_agent_acme.meta.json")}],
+            "connectionTypes": [{"id": "acme_crm", "meta": "runtara_connection_acme_crm.meta.json",
+                                 "metaSha256": sha("runtara_connection_acme_crm.meta.json")}],
+        }
+        if mutate:
+            mutate(manifest, directory)
+        (directory / "manifest.json").write_text(json.dumps(manifest))
+        return directory
+
+    def test_integrations_are_staged_beside_runtaras_own(self):
+        module.stage(self.root, self.source, self.destination, self.integrations())
+        names = {path.name for path in self.destination.iterdir()}
+        self.assertIn("runtara_agent_acme.wasm", names)
+        self.assertIn("runtara_connection_acme_crm.meta.json", names)
+        self.assertIn("runtara_agent_http.wasm", names)
+        self.assertNotIn("manifest.json", names)
+
+    def test_a_file_that_is_not_what_the_manifest_says_is_refused(self):
+        def tamper(manifest, directory):
+            (directory / "runtara_agent_acme.wasm").write_bytes(b"\0asm other")
+        with self.assertRaisesRegex(ValueError, "not what the manifest says"):
+            module.stage(self.root, self.source, self.destination, self.integrations(tamper))
+
+    def test_an_agent_runtara_builds_is_refused_from_integrations(self):
+        def collide(manifest, directory):
+            import hashlib
+            (directory / "runtara_agent_http.wasm").write_bytes(b"x")
+            manifest["agents"].append({"id": "http", "wasm": "runtara_agent_http.wasm",
+                                       "wasmSha256": hashlib.sha256(b"x").hexdigest(),
+                                       "meta": "runtara_agent_acme.meta.json",
+                                       "metaSha256": manifest["agents"][0]["metaSha256"]})
+        with self.assertRaisesRegex(ValueError, "what runtara builds itself"):
+            module.stage(self.root, self.source, self.destination, self.integrations(collide))
+
+    def test_another_interface_is_refused(self):
+        def other(manifest, directory):
+            manifest["agentWit"] = "runtara:agent@2.0.0"
+        with self.assertRaisesRegex(ValueError, "speak"):
+            module.stage(self.root, self.source, self.destination, self.integrations(other))
+
+
 if __name__ == "__main__":
     unittest.main()

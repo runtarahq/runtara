@@ -267,6 +267,7 @@ impl Compiler for Arc<PlacedCompiler> {
             components,
             memory_bytes: MEMORY_BYTES,
             timeout: TIMEOUT,
+            warm: true,
         };
         // A compile is asked for from a blocking thread or from inside the
         // runtime; a thread of its own waits for it either way.
