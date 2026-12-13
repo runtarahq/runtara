@@ -113,17 +113,17 @@ runtara-dsl = { path = "crates/runtara-dsl", version = "0.0.0", default-features
 #   [patch."https://github.com/runtarahq/runtara-compiler"]
 #   runtara-lisp = { path = "../runtara-compiler/crates/runtara-lisp" }
 #   ...
-runtara-lisp = { git = "https://github.com/runtarahq/runtara-compiler", rev = "b96480105790aacde566d44a55044cc488b94982" }
-runtara-lisp-analysis = { git = "https://github.com/runtarahq/runtara-compiler", rev = "b96480105790aacde566d44a55044cc488b94982" }
-runtara-lisp-forms = { git = "https://github.com/runtarahq/runtara-compiler", rev = "b96480105790aacde566d44a55044cc488b94982" }
-runtara-lisp-rt = { git = "https://github.com/runtarahq/runtara-compiler", rev = "b96480105790aacde566d44a55044cc488b94982" }
-runtara-plug-durable = { git = "https://github.com/runtarahq/runtara-compiler", rev = "b96480105790aacde566d44a55044cc488b94982" }
-runtara-compiler = { git = "https://github.com/runtarahq/runtara-compiler", rev = "b96480105790aacde566d44a55044cc488b94982" }
-runtara-rt-plain = { git = "https://github.com/runtarahq/runtara-compiler", rev = "b96480105790aacde566d44a55044cc488b94982" }
+runtara-lisp = { git = "https://github.com/runtarahq/runtara-compiler", rev = "abab99002f6b6d03dc1b69a1857ea2f52a7a3e1f" }
+runtara-lisp-analysis = { git = "https://github.com/runtarahq/runtara-compiler", rev = "abab99002f6b6d03dc1b69a1857ea2f52a7a3e1f" }
+runtara-lisp-forms = { git = "https://github.com/runtarahq/runtara-compiler", rev = "abab99002f6b6d03dc1b69a1857ea2f52a7a3e1f" }
+runtara-lisp-rt = { git = "https://github.com/runtarahq/runtara-compiler", rev = "abab99002f6b6d03dc1b69a1857ea2f52a7a3e1f" }
+runtara-plug-durable = { git = "https://github.com/runtarahq/runtara-compiler", rev = "abab99002f6b6d03dc1b69a1857ea2f52a7a3e1f" }
+runtara-compiler = { git = "https://github.com/runtarahq/runtara-compiler", rev = "abab99002f6b6d03dc1b69a1857ea2f52a7a3e1f" }
+runtara-rt-plain = { git = "https://github.com/runtarahq/runtara-compiler", rev = "abab99002f6b6d03dc1b69a1857ea2f52a7a3e1f" }
 # The durability keys a run's records are stored under: built and read only here
 # (`docs/lisp-module.md`). Dependency-free, so the store, the server and the
 # runtime module all take it.
-runtara-durable-keys = { git = "https://github.com/runtarahq/runtara-durable-keys", rev = "98f63e75ed18bb7befb38d8fff417d7675ce6835" }
+runtara-durable-keys = { git = "https://github.com/runtarahq/runtara-durable-keys", rev = "9d1ab592e26b45f38a2afa2dd06ca3f5daec473e" }
 serde = { version = "1.0", features = ["derive"] }
 # `float_roundtrip` makes float parsing correctly rounded. Without it serde_json's
 # fast path can move a value by one ULP on parse, and workflow values are

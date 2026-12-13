@@ -83,6 +83,19 @@ pub fn retried_records(step_ids: &[String], parents: &[Option<u32>], first: usiz
         .collect()
 }
 
+/// No groups and no sites.
+struct EmptyTables;
+
+impl runtara_durable_keys::Tables for EmptyTables {
+    fn group(&self, _: u32) -> Option<runtara_durable_keys::Group<'_>> {
+        None
+    }
+
+    fn site(&self, _: u32) -> Option<runtara_durable_keys::Site<'_>> {
+        None
+    }
+}
+
 /// An effect site: one place in a workflow where an effect is called.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModuleSite {
@@ -92,6 +105,50 @@ pub struct ModuleSite {
     /// The site's place among the sites of its step, from 0: what its
     /// record's key numbers it by (`_e<ordinal>`).
     pub ordinal: u32,
+    /// What each entry of the site's path is, as the durability keys read it.
+    pub path: Vec<runtara_durable_keys::Entry>,
+}
+
+/// The description's tables as durability keys are made from them, made once when it is read.
+/// They follow from the rest of the description, so two descriptions equal in the rest have
+/// equal ones.
+#[derive(Clone)]
+pub struct KeyCache(std::sync::Arc<runtara_durable_keys::KeyTables>);
+
+impl Default for KeyCache {
+    fn default() -> Self {
+        Self(std::sync::Arc::new(runtara_durable_keys::KeyTables::new(
+            &EmptyTables,
+        )))
+    }
+}
+
+impl std::fmt::Debug for KeyCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("KeyCache")
+    }
+}
+
+impl PartialEq for KeyCache {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for KeyCache {}
+
+/// Path entries in a description's JSON: a pass as the number of the step that counts it, a
+/// parallel body as `null`.
+fn entries(value: &Value) -> Vec<runtara_durable_keys::Entry> {
+    value["path"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|at| match at.as_u64() {
+            Some(at) => runtara_durable_keys::Entry::Pass(at as u32),
+            None => runtara_durable_keys::Entry::Branch,
+        })
+        .collect()
 }
 
 /// What a compiled module says of itself.
@@ -101,9 +158,9 @@ pub struct ModuleDescription {
     pub sites: Vec<ModuleSite>,
     pub has_plug: bool,
     pub fingerprint: String,
-    /// For each step, the place among the steps of the step that counts
-    /// each entry of its path, as the durability keys read it.
-    counted_in: Vec<Vec<Option<u32>>>,
+    /// For each step, what each entry of its path is, as the durability keys read it.
+    counted_in: Vec<Vec<runtara_durable_keys::Entry>>,
+    keys: KeyCache,
 }
 
 impl runtara_durable_keys::Tables for ModuleDescription {
@@ -116,12 +173,13 @@ impl runtara_durable_keys::Tables for ModuleDescription {
         })
     }
 
-    fn site(&self, site: u32) -> Option<runtara_durable_keys::Site> {
+    fn site(&self, site: u32) -> Option<runtara_durable_keys::Site<'_>> {
         self.sites
             .get(site as usize)
             .map(|site| runtara_durable_keys::Site {
                 group: site.step,
                 ordinal: site.ordinal,
+                path: &site.path,
             })
     }
 }
@@ -136,7 +194,7 @@ impl ModuleDescription {
     pub fn scopes(&self, group: u32, path: &[u32]) -> (Option<String>, Option<String>) {
         let own = self.counted_in.get(group as usize).map_or(0, Vec::len);
         let path = &path[..path.len().min(own)];
-        match runtara_durable_keys::group_key(group, path, self, None) {
+        match runtara_durable_keys::group_key(group, path, &self.keys.0, None) {
             Ok(key) => {
                 let frames = key.frames();
                 runtara_dsl::lisp_steps::pass_scopes(&frames[..frames.len().saturating_sub(1)])
@@ -217,22 +275,16 @@ impl ModuleDescription {
                 ordinal: site["ordinal"]
                     .as_u64()
                     .map_or(index as u32, |ordinal| ordinal as u32),
+                path: entries(site),
             });
         }
         let counted_in = value["steps"]
             .as_array()
             .into_iter()
             .flatten()
-            .map(|step| {
-                step["path"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|at| at.as_u64().map(|at| at as u32))
-                    .collect()
-            })
+            .map(entries)
             .collect();
-        Ok(Self {
+        let mut description = Self {
             steps,
             sites,
             counted_in,
@@ -241,6 +293,14 @@ impl ModuleDescription {
                 .as_str()
                 .unwrap_or_default()
                 .to_string(),
-        })
+            keys: KeyCache::default(),
+        };
+        let keys = runtara_durable_keys::KeyTables::new(&description);
+        // Tables that could give two places one key are refused: their records could be
+        // replayed for, or deleted with, another place's.
+        runtara_durable_keys::check_tables(&keys)
+            .map_err(|e| anyhow::anyhow!("the description's tables: {e}"))?;
+        description.keys = KeyCache(std::sync::Arc::new(keys));
+        Ok(description)
     }
 }
