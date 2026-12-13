@@ -144,6 +144,12 @@ pub struct StepSummaryResponse {
     /// Parent scope ID for nesting
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent_scope_id: Option<String>,
+    /// The version the step ran on, for a step of an earlier version of the
+    /// workflow that the run's current version does not have (the run was
+    /// moved onto another version since); `null` for a step of the run's
+    /// current version.
+    #[serde(default)]
+    pub from_version: Option<i32>,
 }
 
 fn error_from_output_envelope(outputs: Option<&Value>) -> Option<Value> {
@@ -405,6 +411,9 @@ fn build_run_step_json(
         "continuationOf".to_string(),
         json!(identity.continuation_of),
     );
+    // The version the step ran on, where it is not the run's current one:
+    // set for a step of an earlier version the run was moved from.
+    obj.insert("fromVersion".to_string(), Value::Null);
     if let Some(stats) = iteration_stats {
         obj.insert("iterationStats".to_string(), stats);
     }
@@ -857,6 +866,7 @@ pub async fn get_step_summaries(
                             iteration_stats: None,
                             scope_id: step.scope_id,
                             parent_scope_id: step.parent_scope_id,
+                            from_version: None,
                         }
                     })
                     .collect();
@@ -958,6 +968,10 @@ pub async fn get_step_summaries(
         .as_deref()
         .map(crate::api::services::lisp_module_steps::ordered_module_steps)
         .unwrap_or_default();
+    let upgrades = client
+        .run_upgrade_history(&tenant_id, &instance_id)
+        .await
+        .unwrap_or_default();
     let mut all_steps = assemble_run_steps_over(
         instance_info.status,
         instance_info.retried_at,
@@ -967,6 +981,7 @@ pub async fn get_step_summaries(
         archived_attempts,
         &conn_titles,
         ancestry.as_ref(),
+        &upgrades,
     );
 
     if query
@@ -1007,6 +1022,95 @@ pub async fn get_step_summaries(
 /// workflow as its compiled module artifact describes them
 /// (`lisp_module_steps::ordered_module_steps`).
 #[allow(clippy::too_many_arguments)]
+/// The version a run was on at `at`, from its moves onto other versions
+/// (oldest first): `None` where it was on its current one.
+fn version_at(
+    upgrades: &[runtara_environment::run_upgrade::RunUpgradeRecord],
+    at: DateTime<Utc>,
+) -> Option<i32> {
+    upgrades
+        .iter()
+        .find(|upgrade| upgrade.at > at)
+        .map(|upgrade| runtara_environment::run_upgrade::image_version(&upgrade.from_image_name))
+}
+
+/// The steps a moved run ran on an earlier version that its current version
+/// does not have, after its own, in the order they ran, each with the
+/// version it ran on (`fromVersion`). A run never moved has none: what its
+/// version does not name is not shown, as before.
+fn earlier_version_steps(
+    root_summary_by_step: HashMap<String, crate::runtime_types::StepSummary>,
+    mut archived_by_step: HashMap<String, Vec<runtara_core::persistence::StepAttemptRecord>>,
+    instance_status: crate::runtime_types::InstanceStatus,
+    numbered: i32,
+    upgrades: &[runtara_environment::run_upgrade::RunUpgradeRecord],
+) -> Vec<Value> {
+    if upgrades.is_empty() {
+        return Vec::new();
+    }
+    let mut left: Vec<_> = root_summary_by_step
+        .into_values()
+        .filter_map(|rec| version_at(upgrades, rec.started_at).map(|version| (rec, version)))
+        .collect();
+    left.sort_by_key(|(rec, _)| rec.started_at);
+    left.into_iter()
+        .enumerate()
+        .map(|(i, (rec, version))| {
+            let (outcome, eff_err) = run_step_status_and_error(
+                rec.status,
+                instance_status,
+                rec.outputs.as_ref(),
+                rec.error,
+            );
+            let mut attempts: Vec<RunStepAttempt> = archived_by_step
+                .remove(&rec.step_id)
+                .unwrap_or_default()
+                .into_iter()
+                .map(build_archived_attempt)
+                .collect();
+            let next_attempt = attempts.iter().map(|a| a.attempt).max().unwrap_or(0) + 1;
+            let err_str = eff_err.as_ref().map(format_attempt_error_text);
+            let text = attempt_text(outcome, err_str.as_deref());
+            attempts.push(RunStepAttempt {
+                at: rec.started_at.to_rfc3339(),
+                attempt: next_attempt,
+                outcome: outcome.to_string(),
+                started_at: rec.started_at,
+                completed_at: rec.completed_at,
+                duration_ms: rec.duration_ms.unwrap_or(0),
+                waited_ms_before: None,
+                manual: false,
+                text,
+                error: err_str,
+            });
+            let mut step = build_run_step_json(
+                &rec.step_id,
+                numbered + 1 + i as i32,
+                rec.step_name,
+                &rec.step_type,
+                &rec.step_type,
+                outcome,
+                Some(rec.started_at),
+                rec.completed_at,
+                rec.duration_ms,
+                rec.inputs,
+                rec.outputs,
+                eff_err,
+                None,
+                attempts,
+                None,
+                StepIdentity {
+                    named: true,
+                    continuation_of: None,
+                },
+            );
+            step["fromVersion"] = json!(version);
+            step
+        })
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn assemble_run_steps_over(
     instance_status: crate::runtime_types::InstanceStatus,
     retried_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -1016,6 +1120,7 @@ pub(crate) fn assemble_run_steps_over(
     archived_attempts: Vec<runtara_core::persistence::StepAttemptRecord>,
     conn_titles: &HashMap<String, String>,
     ancestry: Option<&ScopeAncestry>,
+    upgrades: &[runtara_environment::run_upgrade::RunUpgradeRecord],
 ) -> Vec<Value> {
     let mut archived_by_step: HashMap<String, Vec<runtara_core::persistence::StepAttemptRecord>> =
         HashMap::new();
@@ -1054,7 +1159,8 @@ pub(crate) fn assemble_run_steps_over(
 
     let subgraph_counts = subgraph_step_counts_by_id(&ordered);
     if !ordered.is_empty() {
-        ordered
+        let numbered = ordered.len() as i32;
+        let mut steps: Vec<Value> = ordered
             .into_iter()
             .map(|meta| {
                 let identity = StepIdentity::of(&meta);
@@ -1179,7 +1285,15 @@ pub(crate) fn assemble_run_steps_over(
                     )
                 }
             })
-            .collect()
+            .collect();
+        steps.extend(earlier_version_steps(
+            root_summary_by_step,
+            archived_by_step,
+            instance_status,
+            numbered,
+            upgrades,
+        ));
+        steps
     } else {
         let mut collected: Vec<_> = root_summary_by_step.into_values().collect();
         collected.sort_by_key(|s| s.started_at);
@@ -1350,6 +1464,7 @@ mod tests {
             vec![],
             &HashMap::new(),
             None,
+            &[],
         );
         let got: Vec<(&str, &str)> = steps
             .iter()
@@ -1365,6 +1480,84 @@ mod tests {
             ]
         );
         assert_eq!(steps[2]["iterationStats"]["total"], 2);
+    }
+
+    #[test]
+    fn a_step_a_moved_run_ran_on_an_earlier_version_is_listed_with_that_version() {
+        let ordered = vec![
+            ord_step(1, "fetch", "fetch", "Agent", &[]),
+            ord_step(2, "welcome-email", "welcome-email", "Agent", &[]),
+        ];
+        let at =
+            |seconds: i64| DateTime::<Utc>::from_timestamp(1_765_000_000 + seconds, 0).unwrap();
+        let summary =
+            |step_id: &str, started_at: DateTime<Utc>| crate::runtime_types::StepSummary {
+                step_id: step_id.into(),
+                step_name: Some(format!("{step_id} (named)")),
+                step_type: "Agent".into(),
+                status: StepStatus::Completed,
+                started_at,
+                completed_at: Some(started_at),
+                duration_ms: Some(1),
+                launched_at_ms: None,
+                settled_at_ms: None,
+                inputs: None,
+                outputs: None,
+                error: None,
+                scope_id: None,
+                parent_scope_id: None,
+            };
+        let summaries = || vec![summary("fetch", at(0)), summary("send-welcome", at(1))];
+        let moved = [runtara_environment::run_upgrade::RunUpgradeRecord {
+            from_image_name: "wf:3@abc".into(),
+            to_image_name: "wf:4@def".into(),
+            asked_by: Some("user-1".into()),
+            decisions: Default::default(),
+            at: at(10),
+        }];
+        let steps = assemble_run_steps_over(
+            InstanceStatus::Suspended,
+            None,
+            None,
+            ordered.clone(),
+            summaries(),
+            vec![],
+            &HashMap::new(),
+            None,
+            &moved,
+        );
+        let got: Vec<(&str, i64, Value)> = steps
+            .iter()
+            .map(|s| {
+                (
+                    s["stepId"].as_str().unwrap(),
+                    s["number"].as_i64().unwrap(),
+                    s["fromVersion"].clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("fetch", 1, Value::Null),
+                ("welcome-email", 2, Value::Null),
+                ("send-welcome", 3, json!(3)),
+            ]
+        );
+        assert_eq!(steps[2]["stepName"], "send-welcome (named)");
+        // A run never moved shows only its version's steps, as before.
+        let steps = assemble_run_steps_over(
+            InstanceStatus::Suspended,
+            None,
+            None,
+            ordered,
+            summaries(),
+            vec![],
+            &HashMap::new(),
+            None,
+            &[],
+        );
+        assert_eq!(steps.len(), 2);
     }
 
     #[test]
@@ -1743,6 +1936,7 @@ mod tests {
             vec![],
             &HashMap::new(),
             None,
+            &[],
         );
         assert_eq!(steps.len(), 3);
         assert_eq!(steps[0]["stepId"], "dup");
@@ -1889,6 +2083,7 @@ mod tests {
             vec![],
             &HashMap::new(),
             None,
+            &[],
         );
         let body_step = steps.iter().find(|s| s["stepId"] == "loop_body").unwrap();
         assert_eq!(body_step["status"], "failed");
@@ -1987,6 +2182,7 @@ mod tests {
             archived_attempts,
             &HashMap::new(),
             None,
+            &[],
         );
         assert_eq!(steps.len(), 2, "expected container + inner step: {steps:?}");
         assert_eq!(steps[0]["stepId"], "my_split");
@@ -2060,6 +2256,7 @@ mod tests {
             vec![],
             &HashMap::new(),
             Some(&ancestry),
+            &[],
         );
         let children: Vec<_> = steps.iter().filter(|s| s["stepId"] == "child").collect();
         assert_eq!(children.len(), 2, "{steps:?}");
@@ -2117,6 +2314,7 @@ mod tests {
             Vec::new(),
             &HashMap::new(),
             None,
+            &[],
         );
         let listed: Vec<(i64, &str, &str, &str, &str, Value)> = steps
             .iter()

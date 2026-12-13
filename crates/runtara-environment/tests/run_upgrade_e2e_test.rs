@@ -28,14 +28,21 @@ use runtara_core::domain::InstanceStatus;
 use runtara_core::persistence::Persistence;
 use runtara_environment::launch_queue::LaunchKind;
 use runtara_environment::run_upgrade::{
-    ApplyRequest, CheckRequest, RunUpgrades, UpgradeCheck, UpgradeDecision, Verdict,
+    ApplyRequest, CheckRequest, DecisionChoice, ParkedOn, ReplayEnd, RunUpgrades, UpgradeCheck,
+    UpgradeDecision, Verdict,
 };
+use runtara_environment::run_upgrade_jobs::UpgradeJobState;
 use runtara_environment::runner::{HostServices, LaunchOptions, Runner};
 use runtara_store_postgres::PostgresPersistence;
 use runtara_test_runner::{Settings, TestRunner};
 use runtara_workflows::compile_request::{LispCompilationInput, compile_lisp_workflow_direct};
 use serde_json::{Value, json};
 use uuid::Uuid;
+
+/// Items as text, to compare against what a test expects.
+fn texts<T: ToString>(items: &[T]) -> Vec<String> {
+    items.iter().map(ToString::to_string).collect()
+}
 
 /// How long version 1 parks: long enough to check and move the run before
 /// it is due.
@@ -482,8 +489,8 @@ async fn a_parked_run_is_checked_moved_and_finishes_on_the_new_version() {
         "{after_the_pause:#?}"
     );
     assert_eq!(
-        after_the_pause.baseline.as_ref().unwrap().wakes,
-        after_the_pause.target.as_ref().unwrap().wakes
+        texts(&after_the_pause.baseline.as_ref().unwrap().wakes),
+        texts(&after_the_pause.target.as_ref().unwrap().wakes)
     );
 
     // The step the run finished calls another capability: refused.
@@ -499,9 +506,15 @@ async fn a_parked_run_is_checked_moved_and_finishes_on_the_new_version() {
     assert_eq!(new_step.verdict, Verdict::Decision, "{new_step:#?}");
     let needed = &new_step.decisions[0];
     assert_eq!(needed.capability, "text/slugify", "{new_step:#?}");
-    assert!(needed.choices.contains(&"run".to_owned()), "{needed:?}");
+    // Named as the run's step view names it: a step bound to a name has it
+    // for its id.
+    assert_eq!(needed.step_name.as_deref(), Some("note"), "{needed:?}");
+    assert!(needed.choices.contains(&DecisionChoice::Run), "{needed:?}");
     // Its value is read: it may not be skipped.
-    assert!(!needed.choices.contains(&"skip".to_owned()), "{needed:?}");
+    assert!(
+        !needed.choices.contains(&DecisionChoice::Skip),
+        "{needed:?}"
+    );
 
     // Nothing the checks did reached the run.
     assert_eq!(h.records(&run).await, records);
@@ -526,6 +539,31 @@ async fn a_parked_run_is_checked_moved_and_finishes_on_the_new_version() {
         .expect("the run moves");
     assert!(applied.woken);
     assert_eq!(h.bound(&run).await, v2.id);
+    // The run list says the version the run is on now.
+    let listed = runtara_environment::instance_repository::InstanceRepository::new(h.pool.clone())
+        .list(
+            &runtara_environment::instance_repository::ListInstancesOptions {
+                tenant_id: Some(h.tenant.clone()),
+                exact_instance_id: Some(run.clone()),
+                limit: 10,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(listed.instances.len(), 1);
+    assert_eq!(
+        listed.instances[0].image_id.as_deref(),
+        Some(v2.id.as_str())
+    );
+    assert!(
+        listed.instances[0]
+            .image_name
+            .as_deref()
+            .is_some_and(|name| runtara_environment::run_upgrade::image_version(name) == 2),
+        "{:?}",
+        listed.instances[0].image_name
+    );
 
     // Woken on version 2: the new step runs, the finished one is not run
     // again, and the run parks on its pause until it is due.
@@ -576,7 +614,9 @@ async fn a_run_waiting_for_an_answer_parks_on_the_same_wait() {
     assert_eq!(check.verdict, Verdict::Pass, "{check:#?}");
     let wakes = &check.baseline.as_ref().unwrap().wakes;
     assert!(
-        wakes.iter().any(|wake| wake.starts_with("signal:")),
+        wakes
+            .iter()
+            .any(|wake| matches!(wake, ParkedOn::Signal { .. })),
         "{check:#?}"
     );
     assert_eq!(wakes, &check.target.as_ref().unwrap().wakes);
@@ -620,7 +660,7 @@ async fn a_skipped_step_never_runs() {
     let check = h.check(&run, &v2, BTreeMap::new()).await;
     assert_eq!(check.verdict, Verdict::Decision, "{check:#?}");
     let needed = &check.decisions[0];
-    assert!(needed.choices.contains(&"skip".to_owned()), "{needed:?}");
+    assert!(needed.choices.contains(&DecisionChoice::Skip), "{needed:?}");
     let skip = BTreeMap::from([(needed.key.clone(), UpgradeDecision::Skip)]);
     let decided = h.check(&run, &v2, skip.clone()).await;
     assert_eq!(decided.verdict, Verdict::Pass, "{decided:#?}");
@@ -669,7 +709,15 @@ async fn a_renamed_step_takes_its_record() {
     assert_eq!(check.verdict, Verdict::Decision, "{check:#?}");
     let needed = &check.decisions[0];
     assert_eq!(needed.key, "welcome-email", "{needed:?}");
-    assert_eq!(needed.map_from, ["send-welcome"], "{needed:?}");
+    assert_eq!(
+        needed
+            .map_from
+            .iter()
+            .map(|record| record.key.as_str())
+            .collect::<Vec<_>>(),
+        ["send-welcome"],
+        "{needed:?}"
+    );
     let map = BTreeMap::from([(
         needed.key.clone(),
         UpgradeDecision::Map {
@@ -729,8 +777,12 @@ async fn a_bulk_upgrade_moves_the_workflows_parked_runs() {
             .await
             .expect("a batch")
     );
-    let view = jobs.get(&h.tenant, job.id).await.unwrap().unwrap();
-    assert_eq!(view.job.state, "done", "{view:#?}");
+    let view = jobs
+        .get(&h.tenant, job.id, &Default::default())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(view.job.state, UpgradeJobState::Done, "{view:#?}");
     assert_eq!((view.job.moved, view.job.stayed), (2, 0), "{view:#?}");
 
     for (run, text) in runs.iter().zip(["abc", "xyz"]) {
@@ -1029,8 +1081,8 @@ async fn a_run_parked_on_its_child_run_is_moved_and_takes_the_childs_output() {
     let check = h.check(&run, &v2, BTreeMap::new()).await;
     assert_eq!(check.verdict, Verdict::Pass, "{check:#?}");
     // The replay is told the call is under way, and parks on it.
-    assert_eq!(check.baseline.as_ref().unwrap().ended, "parked");
-    assert_eq!(check.target.as_ref().unwrap().wakes, ["call:rest"]);
+    assert_eq!(check.baseline.as_ref().unwrap().ended, ReplayEnd::Parked);
+    assert_eq!(texts(&check.target.as_ref().unwrap().wakes), ["call:rest"]);
     // The check started no child.
     assert_eq!(children.started.lock().unwrap().len(), 1);
     h.apply(&run, &v2, &check, BTreeMap::new()).await;
@@ -1095,7 +1147,10 @@ async fn a_new_state_write_needs_a_decision() {
     assert_eq!(needed.capability, "runtara.core/set-state", "{needed:?}");
     assert_eq!(needed.key, "noted", "{needed:?}");
     assert_eq!(needed.input, json!({"stage": "noted"}), "{needed:?}");
-    assert!(!needed.choices.contains(&"skip".to_owned()), "{needed:?}");
+    assert!(
+        !needed.choices.contains(&DecisionChoice::Skip),
+        "{needed:?}"
+    );
 
     let run_it = BTreeMap::from([(needed.key.clone(), UpgradeDecision::Run)]);
     let decided = h.check(&run, &v2, run_it.clone()).await;
@@ -1168,12 +1223,8 @@ async fn a_run_parked_on_parallel_child_runs_is_compared_at_each() {
 
     let check = h.check(&run, &v2, BTreeMap::new()).await;
     assert_eq!(check.verdict, Verdict::Pass, "{check:#?}");
-    let calls: Vec<&String> = check
-        .baseline
-        .as_ref()
-        .unwrap()
-        .wakes
-        .iter()
+    let calls: Vec<String> = texts(&check.baseline.as_ref().unwrap().wakes)
+        .into_iter()
         .filter(|wake| wake.starts_with("call:"))
         .collect();
     assert_eq!(calls, ["call:rest-a", "call:rest-b"], "{check:#?}");
@@ -1366,13 +1417,15 @@ async fn scenario_04b_pure_branch_flipped_orphaned_effect() {
     .await;
     let check = h.check(&run, &v2, BTreeMap::new()).await;
     assert_eq!(check.verdict, Verdict::Warn, "{check:#?}");
-    assert!(
-        check
-            .orphaned
-            .iter()
-            .any(|record| record.key == "add-vip-tag"),
-        "{check:#?}"
-    );
+    let vip = check
+        .orphaned
+        .iter()
+        .find(|record| record.key == "add-vip-tag")
+        .unwrap_or_else(|| panic!("{check:#?}"));
+    // Named by the step of the version the run is on, which made it.
+    assert_eq!(vip.step_id.as_deref(), Some("add-vip-tag"), "{vip:?}");
+    assert_eq!(vip.step_name.as_deref(), Some("add-vip-tag"), "{vip:?}");
+    assert_eq!(vip.version, 1, "{vip:?}");
     let applied = h.apply(&run, &v2, &check, BTreeMap::new()).await;
     assert!(!applied.woken, "it parks where it parked");
     h.wake(&run, &v2.digest).await;
@@ -1395,8 +1448,8 @@ async fn scenario_05_new_side_effect_unused_result() {
     assert_eq!(check.verdict, Verdict::Decision, "{check:#?}");
     let needed = &check.decisions[0];
     assert_eq!(needed.key, "notify-sales", "{needed:?}");
-    assert!(needed.choices.contains(&"run".to_owned()), "{needed:?}");
-    assert!(needed.choices.contains(&"skip".to_owned()), "{needed:?}");
+    assert!(needed.choices.contains(&DecisionChoice::Run), "{needed:?}");
+    assert!(needed.choices.contains(&DecisionChoice::Skip), "{needed:?}");
     let skip = BTreeMap::from([("notify-sales".to_owned(), UpgradeDecision::Skip)]);
     let decided = h.check(&run, &v2, skip.clone()).await;
     assert_eq!(decided.verdict, Verdict::Pass, "{decided:#?}");
@@ -1422,7 +1475,10 @@ async fn scenario_06_new_side_effect_used_result() {
     assert_eq!(check.verdict, Verdict::Decision, "{check:#?}");
     let needed = &check.decisions[0];
     assert_eq!(needed.key, "create-ticket", "{needed:?}");
-    assert!(!needed.choices.contains(&"skip".to_owned()), "{needed:?}");
+    assert!(
+        !needed.choices.contains(&DecisionChoice::Skip),
+        "{needed:?}"
+    );
     let run_it = BTreeMap::from([("create-ticket".to_owned(), UpgradeDecision::Run)]);
     let decided = h.check(&run, &v2, run_it.clone()).await;
     assert_eq!(decided.verdict, Verdict::Warn, "{decided:#?}");
@@ -1456,7 +1512,15 @@ async fn scenario_07_step_renamed_map_record() {
     assert_eq!(check.verdict, Verdict::Decision, "{check:#?}");
     let needed = &check.decisions[0];
     assert_eq!(needed.key, "welcome-email", "{needed:?}");
-    assert_eq!(needed.map_from, ["send-welcome"], "{needed:?}");
+    assert_eq!(
+        needed
+            .map_from
+            .iter()
+            .map(|record| record.key.as_str())
+            .collect::<Vec<_>>(),
+        ["send-welcome"],
+        "{needed:?}"
+    );
     let map = BTreeMap::from([(
         "welcome-email".to_owned(),
         UpgradeDecision::Map {
@@ -1543,7 +1607,10 @@ async fn scenario_10_different_wake_point() {
     assert_eq!(check.verdict, Verdict::Warn, "{check:#?}");
     let target = check.target.as_ref().unwrap();
     assert!(
-        target.wakes.iter().any(|wake| wake.starts_with("signal:")),
+        target
+            .wakes
+            .iter()
+            .any(|wake| matches!(wake, ParkedOn::Signal { .. })),
         "{check:#?}"
     );
     assert_ne!(target.wakes, check.baseline.as_ref().unwrap().wakes);
@@ -1579,7 +1646,9 @@ async fn scenario_11_in_progress_step() {
             .as_ref()
             .unwrap()
             .wakes
-            .contains(&"call:order".to_owned()),
+            .contains(&ParkedOn::Call {
+                key: "order".into()
+            }),
         "{check:#?}"
     );
     h.apply(&run, &v2, &check, BTreeMap::new()).await;

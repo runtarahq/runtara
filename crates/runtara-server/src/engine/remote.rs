@@ -840,11 +840,13 @@ impl Engine for RemoteEngine {
         tenant_id: &str,
         workflow_id: &str,
         job_id: uuid::Uuid,
+        query: super::run_upgrades::UpgradeJobRunsQuery,
     ) -> Result<runtara_environment::run_upgrade_jobs::UpgradeJobView, ExecutionError> {
         self.ask(wire::GetRunUpgrades {
             tenant_id: tenant_id.to_owned(),
             workflow_id: workflow_id.to_owned(),
             job_id,
+            query,
         })
         .await
     }
@@ -1050,6 +1052,18 @@ impl Engine for RemoteEngine {
     ) -> Result<Option<Vec<crate::api::services::lisp_module_steps::LispModuleStep>>, RuntimeError>
     {
         self.ask(wire::LispModuleSteps {
+            tenant_id: tenant_id.to_owned(),
+            instance_id: instance_id.to_owned(),
+        })
+        .await
+    }
+
+    async fn run_upgrade_history(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+    ) -> Result<Vec<runtara_environment::run_upgrade::RunUpgradeRecord>, RuntimeError> {
+        self.ask(wire::RunUpgradeHistory {
             tenant_id: tenant_id.to_owned(),
             instance_id: instance_id.to_owned(),
         })
@@ -2567,6 +2581,12 @@ mod tests {
             ),
             (
                 "LispModuleSteps",
+                vec![get(
+                    "/api/runtime/workflows/{workflowId}/instances/{instanceId}/steps",
+                )],
+            ),
+            (
+                "RunUpgradeHistory",
                 vec![get(
                     "/api/runtime/workflows/{workflowId}/instances/{instanceId}/steps",
                 )],

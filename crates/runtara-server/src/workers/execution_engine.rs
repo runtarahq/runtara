@@ -3116,6 +3116,38 @@ impl ExecutionEngine {
         Ok(outcome)
     }
 
+    /// Tells live views of `instance_id` that the run changed where nothing
+    /// of its own lifecycle said so: it was moved onto another version.
+    pub async fn publish_run_update(&self, tenant_id: &str, instance_id: &str) {
+        if let (Some(client), Some((engine_arc, bus))) =
+            (self.runtime_client.as_ref(), self.live_handles())
+        {
+            crate::api::services::live_events::publish_run_lifecycle(
+                &self.pool,
+                Some(client),
+                engine_arc.as_deref(),
+                &bus,
+                tenant_id,
+                instance_id,
+                false,
+            )
+            .await;
+        }
+    }
+
+    /// How each of `instance_ids` was started, and by whom, where the server
+    /// recorded it: `(started_by, started_by_user)` as the run list says them.
+    pub async fn started_by_of(
+        &self,
+        tenant_id: &str,
+        instance_ids: &[String],
+    ) -> std::collections::HashMap<String, (String, Option<String>)> {
+        self.outbox
+            .request_sources_for_instances(tenant_id, instance_ids)
+            .await
+            .unwrap_or_default()
+    }
+
     /// Resume a suspended workflow instance of `tenant_id` (requires explicit pause
     /// on the public HTTP API).
     pub async fn resume(

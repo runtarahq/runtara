@@ -27,7 +27,7 @@ use uuid::Uuid;
 
 use crate::error::{Error, Result};
 use crate::run_upgrade::{
-    ApplyRequest, CheckRequest, RunUpgrades, UpgradeCheck, UpgradeDecision, Verdict,
+    ApplyRequest, CheckRequest, DecisionChoice, RunUpgrades, UpgradeCheck, UpgradeDecision, Verdict,
 };
 
 /// How many runs one pass of a job works on.
@@ -59,6 +59,48 @@ fn is_transient_upgrade_error(error: &Error) -> bool {
     )
 }
 
+/// Where a bulk upgrade stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum UpgradeJobState {
+    /// Not started yet.
+    Pending,
+    /// Working through the workflow's runs.
+    Running,
+    /// Every run was worked on.
+    Done,
+    /// Stopped: the runs it moved stay moved.
+    Cancelled,
+}
+
+impl UpgradeJobState {
+    /// The state as the table keeps it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Running => "running",
+            Self::Done => "done",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    /// The state the table keeps as `text`; an unknown one reads as done.
+    pub fn parse(text: &str) -> Self {
+        match text {
+            "pending" => Self::Pending,
+            "running" => Self::Running,
+            "cancelled" => Self::Cancelled,
+            _ => Self::Done,
+        }
+    }
+
+    /// Whether the job still works.
+    pub fn is_active(self) -> bool {
+        matches!(self, Self::Pending | Self::Running)
+    }
+}
+
 /// A bulk upgrade.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
@@ -74,8 +116,8 @@ pub struct UpgradeJob {
     pub to_image_id: String,
     /// What a run does at a step that needs a decision; `None`: it stays.
     pub on_upgrade: Option<OnUpgrade>,
-    /// `pending`, `running`, `done` or `cancelled`.
-    pub state: String,
+    /// Where it stands.
+    pub state: UpgradeJobState,
     /// Runs checked.
     pub checked: i32,
     /// Runs moved.
@@ -84,7 +126,9 @@ pub struct UpgradeJob {
     pub stayed: i32,
     /// Runs moved and woken to run a step.
     pub woken: i32,
-    /// Who asked for it.
+    /// Who asked for it: the user id of the caller (the same kind of id as
+    /// a run's `startedByUser`, which a console resolves to a name); none
+    /// where nobody asked.
     pub asked_by: Option<String>,
     /// When it was asked for.
     pub created_at: DateTime<Utc>,
@@ -99,6 +143,22 @@ pub struct UpgradeJob {
 pub struct UpgradeJobRun {
     /// The run.
     pub instance_id: String,
+    /// Its label, if it has one.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub run_label: Option<String>,
+    /// When the run started; none once the run is gone.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub run_created_at: Option<DateTime<Utc>>,
+    /// How the run was started (`manual`, `schedule`, `webhook`,
+    /// `child_run`, …), as the server's run list says it.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub started_by: Option<String>,
+    /// The user who started the run (their user id, as `startedByUser` in
+    /// the run list), when one did.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub started_by_user: Option<String>,
+    /// When the job worked on it.
+    pub worked_at: DateTime<Utc>,
     /// Its last check's verdict.
     pub verdict: Verdict,
     /// Whether it was moved.
@@ -115,8 +175,38 @@ pub struct UpgradeJobView {
     /// The job.
     #[serde(flatten)]
     pub job: UpgradeJob,
-    /// What it did with each run, the latest first (at most 200).
+    /// A page of what it did with each run, the latest first.
     pub runs: Vec<UpgradeJobRun>,
+    /// Pass as `after` for the next page; none on the last.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub next_after: Option<String>,
+}
+
+/// Which of a job's runs a view lists.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct JobRunsPage {
+    /// The `nextAfter` of the page before.
+    pub after: Option<String>,
+    /// How many (at most 500; 200 where none is named).
+    pub limit: Option<i64>,
+    /// Only the runs it moved (`true`), or only those that stay (`false`).
+    pub moved: Option<bool>,
+}
+
+/// Most runs one page of a job's view lists.
+pub const MAX_JOB_RUNS_PAGE: i64 = 500;
+
+/// A page cursor of a job's runs: `<worked at, µs>:<instance id>`.
+fn job_runs_cursor(run: &UpgradeJobRun) -> String {
+    format!("{}:{}", run.worked_at.timestamp_micros(), run.instance_id)
+}
+
+fn parse_job_runs_cursor(cursor: &str) -> Result<(DateTime<Utc>, String)> {
+    let invalid = || Error::InvalidRequest(format!("`after` is not a page cursor: {cursor}"));
+    let (micros, instance_id) = cursor.split_once(':').ok_or_else(invalid)?;
+    let micros: i64 = micros.parse().map_err(|_| invalid())?;
+    let at = DateTime::<Utc>::from_timestamp_micros(micros).ok_or_else(invalid)?;
+    Ok((at, instance_id.to_owned()))
 }
 
 /// What one run's upgrade did.
@@ -133,14 +223,12 @@ pub struct UpgradedRun {
 /// The decision `on_upgrade` makes for a step a check named, if it makes one.
 fn decided(
     on_upgrade: Option<OnUpgrade>,
-    choices: &[String],
+    choices: &[DecisionChoice],
     paused: bool,
 ) -> Option<UpgradeDecision> {
     match on_upgrade? {
-        OnUpgrade::Skip if choices.iter().any(|choice| choice == "skip") => {
-            Some(UpgradeDecision::Skip)
-        }
-        OnUpgrade::Run if !paused && choices.iter().any(|choice| choice == "run") => {
+        OnUpgrade::Skip if choices.contains(&DecisionChoice::Skip) => Some(UpgradeDecision::Skip),
+        OnUpgrade::Run if !paused && choices.contains(&DecisionChoice::Run) => {
             Some(UpgradeDecision::Run)
         }
         _ => None,
@@ -253,7 +341,7 @@ fn job_of(row: &sqlx::postgres::PgRow) -> UpgradeJob {
         on_upgrade: row
             .get::<Option<String>, _>("on_upgrade")
             .and_then(|text| OnUpgrade::parse(&text)),
-        state: row.get("state"),
+        state: UpgradeJobState::parse(row.get::<&str, _>("state")),
         checked: row.get("checked"),
         moved: row.get("moved"),
         stayed: row.get("stayed"),
@@ -329,8 +417,13 @@ impl RunUpgradeJobs {
         Ok(job_of(&row))
     }
 
-    /// A job, with the runs it worked on.
-    pub async fn get(&self, tenant_id: &str, id: Uuid) -> Result<Option<UpgradeJobView>> {
+    /// A job, with a page of the runs it worked on, the latest first.
+    pub async fn get(
+        &self,
+        tenant_id: &str,
+        id: Uuid,
+        page: &JobRunsPage,
+    ) -> Result<Option<UpgradeJobView>> {
         let Some(row) = sqlx::query(&format!(
             "SELECT {JOB_COLUMNS} FROM upgrade_jobs WHERE id = $1 AND tenant_id = $2"
         ))
@@ -341,27 +434,59 @@ impl RunUpgradeJobs {
         else {
             return Ok(None);
         };
-        let runs = sqlx::query(
-            "SELECT instance_id, verdict, moved, reasons::text AS reasons FROM upgrade_job_runs \
-             WHERE job_id = $1 AND tenant_id = $2 \
-             ORDER BY created_at DESC, instance_id LIMIT $3",
+        let limit = page
+            .limit
+            .unwrap_or(LISTED_RUNS)
+            .clamp(1, MAX_JOB_RUNS_PAGE);
+        let after = page
+            .after
+            .as_deref()
+            .map(parse_job_runs_cursor)
+            .transpose()?;
+        let rows = sqlx::query(
+            "SELECT r.instance_id, r.verdict, r.moved, r.reasons::text AS reasons, \
+                    r.created_at AS worked_at, i.run_label, i.created_at AS run_created_at \
+             FROM upgrade_job_runs r \
+             LEFT JOIN instances i ON i.instance_id = r.instance_id AND i.tenant_id = r.tenant_id \
+             WHERE r.job_id = $1 AND r.tenant_id = $2 \
+               AND ($3::boolean IS NULL OR r.moved = $3) \
+               AND ($4::timestamptz IS NULL \
+                    OR r.created_at < $4 OR (r.created_at = $4 AND r.instance_id > $5)) \
+             ORDER BY r.created_at DESC, r.instance_id LIMIT $6",
         )
         .bind(id)
         .bind(tenant_id)
-        .bind(LISTED_RUNS)
+        .bind(page.moved)
+        .bind(after.as_ref().map(|(at, _)| *at))
+        .bind(
+            after
+                .as_ref()
+                .map(|(_, instance)| instance.as_str())
+                .unwrap_or(""),
+        )
+        .bind(limit + 1)
         .fetch_all(&self.pool)
-        .await?
-        .into_iter()
-        .map(|row| UpgradeJobRun {
-            instance_id: row.get("instance_id"),
-            verdict: serde_json::from_value(serde_json::Value::String(row.get("verdict")))
-                .unwrap_or(Verdict::Fail),
-            moved: row.get("moved"),
-            reasons: serde_json::from_str(&row.get::<String, _>("reasons")).unwrap_or_default(),
-        })
-        .collect();
+        .await?;
+        let more = rows.len() as i64 > limit;
+        let runs: Vec<UpgradeJobRun> = rows
+            .into_iter()
+            .take(limit as usize)
+            .map(|row| UpgradeJobRun {
+                instance_id: row.get("instance_id"),
+                run_label: row.get("run_label"),
+                run_created_at: row.get("run_created_at"),
+                started_by: None,
+                started_by_user: None,
+                worked_at: row.get("worked_at"),
+                verdict: serde_json::from_value(serde_json::Value::String(row.get("verdict")))
+                    .unwrap_or(Verdict::Fail),
+                moved: row.get("moved"),
+                reasons: serde_json::from_str(&row.get::<String, _>("reasons")).unwrap_or_default(),
+            })
+            .collect();
         Ok(Some(UpgradeJobView {
             job: job_of(&row),
+            next_after: more.then(|| runs.last().map(job_runs_cursor)).flatten(),
             runs,
         }))
     }
@@ -426,17 +551,24 @@ impl RunUpgradeJobs {
         tenant_id: &str,
         side_effects: &BTreeMap<String, bool>,
     ) -> Result<bool> {
-        self.work_until(tenant_id, side_effects, || false).await
+        self.work_until(tenant_id, side_effects, || false, |_| async {})
+            .await
     }
 
     /// Like [`Self::work`], stopping early between runs when `stop()` returns
-    /// `true` (e.g. graceful shutdown).
-    pub async fn work_until(
+    /// `true` (e.g. graceful shutdown), and calling `on_moved` with each run
+    /// it moved once its move is recorded.
+    pub async fn work_until<Moved, Told>(
         &self,
         tenant_id: &str,
         side_effects: &BTreeMap<String, bool>,
         stop: impl Fn() -> bool,
-    ) -> Result<bool> {
+        on_moved: Moved,
+    ) -> Result<bool>
+    where
+        Moved: Fn(String) -> Told,
+        Told: std::future::Future<Output = ()>,
+    {
         // Phase 1: Claim an active job with a short-lived lease and select the
         // next batch of runs, then commit immediately so no row lock or DB
         // connection is held across external shadow replays.
@@ -605,6 +737,9 @@ impl RunUpgradeJobs {
             .execute(&mut *tx)
             .await?;
             tx.commit().await?;
+            if moved {
+                on_moved(instance_id.clone()).await;
+            }
         }
 
         // Phase 3: Finish the job if this was the last page, or release the
@@ -662,8 +797,45 @@ impl RunUpgradeJobs {
 mod tests {
     use super::*;
 
-    fn choices(names: &[&str]) -> Vec<String> {
-        names.iter().map(|name| (*name).to_owned()).collect()
+    #[test]
+    fn a_job_state_is_said_as_the_table_keeps_it() {
+        for state in [
+            UpgradeJobState::Pending,
+            UpgradeJobState::Running,
+            UpgradeJobState::Done,
+            UpgradeJobState::Cancelled,
+        ] {
+            assert_eq!(UpgradeJobState::parse(state.as_str()), state);
+            assert_eq!(
+                serde_json::to_value(state).unwrap(),
+                serde_json::json!(state.as_str())
+            );
+        }
+    }
+
+    #[test]
+    fn a_page_cursor_of_a_jobs_runs_reads_back() {
+        let run = UpgradeJobRun {
+            instance_id: "run-1".into(),
+            run_label: None,
+            run_created_at: None,
+            started_by: None,
+            started_by_user: None,
+            worked_at: DateTime::<Utc>::from_timestamp_micros(1_765_000_000_123_456).unwrap(),
+            verdict: Verdict::Pass,
+            moved: true,
+            reasons: Vec::new(),
+        };
+        let (at, instance_id) = parse_job_runs_cursor(&job_runs_cursor(&run)).unwrap();
+        assert_eq!((at, instance_id.as_str()), (run.worked_at, "run-1"));
+        assert!(parse_job_runs_cursor("nope").is_err());
+    }
+
+    fn choices(names: &[&str]) -> Vec<DecisionChoice> {
+        names
+            .iter()
+            .map(|name| serde_json::from_value(serde_json::json!(name)).unwrap())
+            .collect()
     }
 
     #[test]

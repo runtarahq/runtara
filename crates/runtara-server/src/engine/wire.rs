@@ -374,11 +374,15 @@ operations! {
     |engine, op| for Some(&op.tenant_id) =>
         engine.upgradable_runs(&op.tenant_id, &op.workflow_id, op.query).await;
 
-    GetRunUpgrades { tenant_id: String, workflow_id: String, job_id: Uuid }
-        -> Result<runtara_environment::run_upgrade_jobs::UpgradeJobView, ExecutionError>,
+    GetRunUpgrades {
+        tenant_id: String,
+        workflow_id: String,
+        job_id: Uuid,
+        query: super::run_upgrades::UpgradeJobRunsQuery,
+    } -> Result<runtara_environment::run_upgrade_jobs::UpgradeJobView, ExecutionError>,
     needs [InvocationHistoryRead],
     |engine, op| for Some(&op.tenant_id) =>
-        engine.get_run_upgrades(&op.tenant_id, &op.workflow_id, op.job_id).await;
+        engine.get_run_upgrades(&op.tenant_id, &op.workflow_id, op.job_id, op.query).await;
 
     CancelRunUpgrades { tenant_id: String, workflow_id: String, job_id: Uuid }
         -> Result<runtara_environment::run_upgrade_jobs::UpgradeJobView, ExecutionError>,
@@ -483,6 +487,12 @@ operations! {
     needs [InvocationHistoryRead],
     |engine, op| for Some(&op.tenant_id) =>
         engine.lisp_module_steps(&op.tenant_id, &op.instance_id).await;
+
+    RunUpgradeHistory { tenant_id: String, instance_id: String }
+        -> Result<Vec<runtara_environment::run_upgrade::RunUpgradeRecord>, RuntimeError>,
+    needs [InvocationHistoryRead],
+    |engine, op| for Some(&op.tenant_id) =>
+        engine.run_upgrade_history(&op.tenant_id, &op.instance_id).await;
 
     ListCheckpoints {
         tenant_id: String,

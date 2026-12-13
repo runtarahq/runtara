@@ -26,6 +26,7 @@ use runtara_environment::launch_queue::{
 use runtara_environment::run_upgrade::{
     ApplyRequest, CheckRequest, RunUpgrades, UpgradeDecision, Verdict,
 };
+use runtara_environment::run_upgrade_jobs::UpgradeJobState;
 use runtara_environment::runner::{
     ContainerMetrics, LaunchOptions, MockRunner, Runner, RunnerHandle, ShadowEnd, ShadowRun,
 };
@@ -34,6 +35,11 @@ use runtara_workflow_api::dry_run::{Answer, AnswerRequest, AnswerStep};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
+
+/// Items as text, to compare against what a test expects.
+fn texts<T: ToString>(items: &[T]) -> Vec<String> {
+    items.iter().map(ToString::to_string).collect()
+}
 
 /// One thing a scripted guest does.
 #[derive(Clone)]
@@ -404,7 +410,7 @@ async fn a_change_after_the_wait_passes_and_moves() {
         .unwrap();
     assert_eq!(check.verdict, Verdict::Pass, "{:?}", check.reasons);
     assert_eq!(
-        check.baseline.as_ref().unwrap().wakes,
+        texts(&check.baseline.as_ref().unwrap().wakes),
         [format!("at:{DUE}")]
     );
     let applied = fixture
@@ -476,7 +482,7 @@ async fn a_new_side_effect_needs_a_decision_and_a_skip_moves_it() {
         (needed.key.as_str(), needed.capability.as_str()),
         ("notify", "mail/send")
     );
-    assert_eq!(needed.choices, ["run", "skip", "map", "stay"]);
+    assert_eq!(texts(&needed.choices), ["run", "skip", "map", "stay"]);
     // A move is refused until the step is decided (even with the check's fingerprint).
     let refused = fixture
         .upgrades
@@ -524,7 +530,12 @@ async fn a_renamed_step_takes_its_old_record() {
             Op::Step("welcome-email", "mail", "send"),
             Op::ParkAt(DUE),
         ],
-        json!([{"stepId": "welcome-email", "kind": "Agent", "effect": "mail/send"}]),
+        json!([{
+            "stepId": "welcome-email",
+            "kind": "Agent",
+            "name": "Welcome email",
+            "effect": "mail/send"
+        }]),
         &[
             ("fetch", record("Agent:shop/get")),
             ("send-welcome", record("Agent:mail/send")),
@@ -537,9 +548,27 @@ async fn a_renamed_step_takes_its_old_record() {
         .await
         .unwrap();
     assert_eq!(check.verdict, Verdict::Decision);
-    assert_eq!(check.decisions[0].map_from, ["send-welcome"]);
+    // The step is named as the target names it; the record it could take,
+    // by the step and version that made it.
+    assert_eq!(
+        check.decisions[0].step_name.as_deref(),
+        Some("Welcome email")
+    );
+    let from = &check.decisions[0].map_from[0];
+    assert_eq!(
+        (from.step_id.as_deref(), from.version),
+        (Some("send-welcome"), 1)
+    );
+    assert_eq!(
+        check.decisions[0]
+            .map_from
+            .iter()
+            .map(|record| record.key.as_str())
+            .collect::<Vec<_>>(),
+        ["send-welcome"]
+    );
     // Its value is read: it may not be skipped.
-    assert_eq!(check.decisions[0].choices, ["run", "map", "stay"]);
+    assert_eq!(texts(&check.decisions[0].choices), ["run", "map", "stay"]);
     let map = BTreeMap::from([(
         "welcome-email".to_owned(),
         UpgradeDecision::Map {
@@ -624,7 +653,7 @@ async fn the_call_the_run_was_making_is_where_it_is() {
         .await
         .unwrap();
     assert_eq!(check.verdict, Verdict::Pass, "{:?}", check.reasons);
-    assert_eq!(check.target.unwrap().wakes, ["call:charge"]);
+    assert_eq!(texts(&check.target.unwrap().wakes), ["call:charge"]);
 }
 
 /// Parked on two calls of parallel bodies: both are found, and a target
@@ -652,7 +681,7 @@ async fn every_call_the_run_was_making_in_parallel_is_compared() {
         .unwrap();
     assert_eq!(check.verdict, Verdict::Pass, "{:?}", check.reasons);
     assert_eq!(
-        check.baseline.as_ref().unwrap().wakes,
+        texts(&check.baseline.as_ref().unwrap().wakes),
         ["call:charge", "call:ship"]
     );
 
@@ -675,7 +704,7 @@ async fn every_call_the_run_was_making_in_parallel_is_compared() {
         .await
         .unwrap();
     assert_eq!(check.verdict, Verdict::Warn, "{:?}", check.reasons);
-    assert_eq!(check.target.unwrap().wakes, ["call:charge"]);
+    assert_eq!(texts(&check.target.unwrap().wakes), ["call:charge"]);
 }
 
 async fn fixture_with_target(context: &TestContext, v1: Vec<Op>, v2: Vec<Op>) -> Fixture {
@@ -716,8 +745,8 @@ async fn a_wait_renamed_parks_elsewhere() {
         .await
         .unwrap();
     assert_eq!(check.verdict, Verdict::Warn, "{:?}", check.reasons);
-    assert_eq!(check.baseline.unwrap().wakes, ["signal:approve_w"]);
-    assert_eq!(check.target.unwrap().wakes, ["signal:review_w"]);
+    assert_eq!(texts(&check.baseline.unwrap().wakes), ["signal:approve_w"]);
+    assert_eq!(texts(&check.target.unwrap().wakes), ["signal:review_w"]);
     // Moving a run whose target parks elsewhere wakes it immediately so it
     // re-parks on the target's waits instead of staying stranded.
     let applied = fixture
@@ -944,8 +973,12 @@ async fn a_job_moves_every_run_the_header_decides_for() {
             .await
             .unwrap()
     );
-    let view = jobs.get(&fixture.tenant_id, job.id).await.unwrap().unwrap();
-    assert_eq!(view.job.state, "done");
+    let view = jobs
+        .get(&fixture.tenant_id, job.id, &Default::default())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(view.job.state, UpgradeJobState::Done);
     assert_eq!(
         (view.job.checked, view.job.moved, view.job.stayed),
         (3, 3, 0)
@@ -981,7 +1014,11 @@ async fn a_run_needing_a_decision_the_header_does_not_make_stays() {
     jobs.work(&fixture.tenant_id, &side_effects())
         .await
         .unwrap();
-    let view = jobs.get(&fixture.tenant_id, job.id).await.unwrap().unwrap();
+    let view = jobs
+        .get(&fixture.tenant_id, job.id, &Default::default())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!((view.job.moved, view.job.stayed), (0, 3));
     assert!(
         view.runs
@@ -1071,6 +1108,9 @@ async fn the_runs_an_upgrade_could_move_are_listed_a_page_at_a_time() {
         Some("sleeping")
     );
     assert!(!first.runs[0].paused);
+    // The first page counts them all; no run is about to wake.
+    assert_eq!(first.total, Some(3));
+    assert!(first.runs.iter().all(|run| !run.wakes_soon));
     let next = fixture
         .upgrades
         .upgradable(
@@ -1084,6 +1124,7 @@ async fn the_runs_an_upgrade_could_move_are_listed_a_page_at_a_time() {
         .unwrap();
     assert_eq!(next.runs.len(), 1);
     assert_eq!(next.next_after, None);
+    assert_eq!(next.total, None);
     // A run on the target, or not parked, is not listed.
     sqlx::query("UPDATE instance_images SET image_id = $2 WHERE instance_id = $1")
         .bind(&runs[0])
@@ -1103,6 +1144,115 @@ async fn the_runs_an_upgrade_could_move_are_listed_a_page_at_a_time() {
         .unwrap();
     assert_eq!(left.runs.len(), 1);
     assert_eq!(left.runs[0].instance_id, runs[2]);
+    assert_eq!(left.total, Some(1));
+    // A run whose wake the scheduler claimed is about to wake.
+    sqlx::query(
+        "UPDATE instances SET wake_claimed_until = now() + interval '1 minute' \
+         WHERE instance_id = $1",
+    )
+    .bind(&runs[2])
+    .execute(&fixture.pool)
+    .await
+    .unwrap();
+    let claimed = fixture
+        .upgrades
+        .upgradable(&fixture.tenant_id, &fixture.workflow, &fixture.v2, None, 10)
+        .await
+        .unwrap();
+    assert!(claimed.runs[0].wakes_soon);
+}
+
+#[tokio::test]
+async fn a_jobs_runs_are_listed_a_page_at_a_time_and_by_what_it_did() {
+    use runtara_dsl::OnUpgrade;
+    let context = TestContext::new().await.expect("context");
+    let (fixture, runs) = three_runs(&context).await;
+    sqlx::query("UPDATE instances SET run_label = 'order-7' WHERE instance_id = $1")
+        .bind(&runs[0])
+        .execute(&fixture.pool)
+        .await
+        .unwrap();
+    let jobs = jobs(&fixture);
+    let job = jobs
+        .start(
+            &fixture.tenant_id,
+            &fixture.workflow,
+            2,
+            &fixture.v2,
+            Some(OnUpgrade::Skip),
+            None,
+        )
+        .await
+        .unwrap();
+    jobs.work(&fixture.tenant_id, &side_effects())
+        .await
+        .unwrap();
+    let page = |after: Option<String>, moved: Option<bool>| {
+        runtara_environment::run_upgrade_jobs::JobRunsPage {
+            after,
+            limit: Some(2),
+            moved,
+        }
+    };
+    let first = jobs
+        .get(&fixture.tenant_id, job.id, &page(None, None))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.runs.len(), 2);
+    let next = jobs
+        .get(
+            &fixture.tenant_id,
+            job.id,
+            &page(first.next_after.clone(), None),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(next.runs.len(), 1);
+    assert_eq!(next.next_after, None);
+    let mut listed: Vec<String> = first
+        .runs
+        .iter()
+        .chain(&next.runs)
+        .map(|run| run.instance_id.clone())
+        .collect();
+    listed.sort();
+    assert_eq!(listed, runs);
+    let labelled = first
+        .runs
+        .iter()
+        .chain(&next.runs)
+        .find(|run| run.instance_id == runs[0])
+        .unwrap();
+    assert_eq!(labelled.run_label.as_deref(), Some("order-7"));
+    assert!(labelled.run_created_at.is_some());
+    // Only the runs it moved, or only those that stay.
+    let stayed = jobs
+        .get(&fixture.tenant_id, job.id, &page(None, Some(false)))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(stayed.runs.is_empty());
+    let moved = jobs
+        .get(&fixture.tenant_id, job.id, &page(None, Some(true)))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(moved.runs.len(), 2);
+    // A cursor that is not one is refused.
+    let refused = jobs
+        .get(
+            &fixture.tenant_id,
+            job.id,
+            &page(Some("not-a-cursor".into()), None),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(refused, runtara_environment::Error::InvalidRequest(_)),
+        "{refused}"
+    );
 }
 
 #[tokio::test]
@@ -1142,7 +1292,7 @@ async fn a_workflows_jobs_are_listed_latest_first() {
         listed.iter().map(|job| job.id).collect::<Vec<_>>(),
         [second.id, first.id]
     );
-    assert_eq!(listed[1].state, "cancelled");
+    assert_eq!(listed[1].state, UpgradeJobState::Cancelled);
     assert!(
         jobs.list(&fixture.tenant_id, "another-workflow", 10)
             .await
@@ -1183,8 +1333,12 @@ async fn a_run_that_always_fails_to_replay_stays_and_the_job_ends() {
         assert!(passes <= 10, "the job never ended");
         // A failed attempt is an error of the pass; the job goes on later.
         let _ = jobs.work(&fixture.tenant_id, &side_effects()).await;
-        let view = jobs.get(&fixture.tenant_id, job.id).await.unwrap().unwrap();
-        if view.job.state == "done" {
+        let view = jobs
+            .get(&fixture.tenant_id, job.id, &Default::default())
+            .await
+            .unwrap()
+            .unwrap();
+        if view.job.state == UpgradeJobState::Done {
             assert_eq!((view.job.moved, view.job.stayed), (0, 1), "{view:#?}");
             assert!(
                 view.runs[0]

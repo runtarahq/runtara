@@ -772,6 +772,11 @@ async fn build_run_steps_with_runtime_client(
             .collect(),
         None => std::collections::HashMap::new(),
     };
+    let upgrades = client
+        .run_upgrades()
+        .history(tenant_id, instance_id)
+        .await
+        .unwrap_or_default();
     Ok(assemble_run_steps_over(
         instance_info.status,
         instance_info.retried_at,
@@ -781,6 +786,7 @@ async fn build_run_steps_with_runtime_client(
         archived_attempts,
         &conn_titles,
         ancestry.as_ref(),
+        &upgrades,
     ))
 }
 
