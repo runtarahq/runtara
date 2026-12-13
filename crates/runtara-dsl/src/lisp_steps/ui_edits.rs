@@ -466,6 +466,8 @@ pub enum UiEdit {
         #[serde(default, deserialize_with = "deserialize_patch")]
         label_required: Option<Option<bool>>,
         #[serde(default, deserialize_with = "deserialize_patch")]
+        on_upgrade: Option<Option<crate::OnUpgrade>>,
+        #[serde(default, deserialize_with = "deserialize_patch")]
         execution_timeout_ms: Option<Option<u64>>,
         #[serde(default)]
         rate_limit_budget_ms: Option<u64>,
@@ -1156,6 +1158,7 @@ fn apply_edit_to_workflow(wf: &mut LispWorkflow, edit: UiEdit) -> Result<(), Dia
             keep_latest_per_label,
             label_concurrency,
             label_required,
+            on_upgrade,
             execution_timeout_ms,
             rate_limit_budget_ms,
             data_param,
@@ -1171,6 +1174,7 @@ fn apply_edit_to_workflow(wf: &mut LispWorkflow, edit: UiEdit) -> Result<(), Dia
                 keep_latest_per_label,
                 label_concurrency,
                 label_required,
+                on_upgrade,
                 execution_timeout_ms,
                 rate_limit_budget_ms,
                 data_param,
@@ -5610,6 +5614,7 @@ struct WorkflowConfigPatch {
     keep_latest_per_label: Option<Option<bool>>,
     label_concurrency: Option<Option<LabelConcurrency>>,
     label_required: Option<Option<bool>>,
+    on_upgrade: Option<Option<crate::OnUpgrade>>,
     execution_timeout_ms: Option<Option<u64>>,
     rate_limit_budget_ms: Option<u64>,
     data_param: Option<String>,
@@ -5682,6 +5687,13 @@ fn handle_update_workflow_config(
     }
     if let Some(lr_opt) = patch.label_required {
         set_setting(wf, "label-required", lr_opt.map(SExpr::Bool));
+    }
+    if let Some(ou_opt) = patch.on_upgrade {
+        set_setting(
+            wf,
+            "on-upgrade",
+            ou_opt.map(|mode| SExpr::Keyword(mode.as_str().to_string())),
+        );
     }
     if let Some(et_opt) = patch.execution_timeout_ms {
         let written = match et_opt {

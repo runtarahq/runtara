@@ -6,8 +6,9 @@
 //! The language keeps a workflow's name, description, inputs, outputs and
 //! variables, and hands every other key over as it was written. These are
 //! Runtara's: whether a run is recorded, the shape of its state, how runs
-//! with the same label behave, and its time limits. A key that is neither
-//! the language's nor one of these is refused.
+//! with the same label behave, how parked runs behave on upgrade
+//! (`:on-upgrade`), and its time limits. A key that is neither the language's
+//! nor one of these is refused.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -17,13 +18,13 @@ use runtara_lisp::{Diagnostic, Spanned};
 use serde_json::Value;
 
 use super::read::schema_fields;
-use crate::LabelConcurrency;
+use crate::{LabelConcurrency, OnUpgrade};
 
 /// How long a run waits on rate limits in all, when its workflow does not say.
 pub const DEFAULT_RATE_LIMIT_BUDGET_MS: u64 = 60_000;
 
 /// The keys of a workflow's header that are Runtara's.
-pub const SETTING_KEYS: [&str; 9] = [
+pub const SETTING_KEYS: [&str; 10] = [
     "state",
     "durable",
     "rate-limit-budget-ms",
@@ -33,6 +34,7 @@ pub const SETTING_KEYS: [&str; 9] = [
     "label-required",
     "keep-latest-per-label",
     "carry-state-forward",
+    "on-upgrade",
 ];
 
 /// Runtara's settings of a workflow.
@@ -51,6 +53,9 @@ pub struct WorkflowSettings {
     pub label_required: Option<bool>,
     pub keep_latest_per_label: Option<bool>,
     pub carry_state_forward: Option<bool>,
+    /// What a run does when the workflow's runs are moved onto a newer
+    /// version and a step needs a decision.
+    pub on_upgrade: Option<OnUpgrade>,
 }
 
 impl Default for WorkflowSettings {
@@ -65,6 +70,7 @@ impl Default for WorkflowSettings {
             label_required: None,
             keep_latest_per_label: None,
             carry_state_forward: None,
+            on_upgrade: None,
         }
     }
 }
@@ -196,6 +202,19 @@ pub fn read_settings(workflow: &LispWorkflow) -> Result<WorkflowSettings, Diagno
             "label-required" => settings.label_required = Some(flag(value, key)?),
             "keep-latest-per-label" => settings.keep_latest_per_label = Some(flag(value, key)?),
             "carry-state-forward" => settings.carry_state_forward = Some(flag(value, key)?),
+            "on-upgrade" => {
+                settings.on_upgrade = Some(match &value.node {
+                    SExpr::Keyword(name) => OnUpgrade::parse(name).ok_or_else(|| {
+                        wrong(
+                            &format!(
+                                "invalid `:on-upgrade` `:{name}` (expected `:skip`, `:run`, or `:pin`)"
+                            ),
+                            value,
+                        )
+                    })?,
+                    _ => return Err(wrong("`:on-upgrade` must be a keyword", value)),
+                });
+            }
             other => {
                 let mut accepted = vec!["name", "description", "inputs", "outputs", "variables"];
                 accepted.extend(SETTING_KEYS);
@@ -227,7 +246,7 @@ mod tests {
         let read = settings(
             r#"{:name "Order" :durable false :rate-limit-budget-ms 5000 :execution-timeout-ms 30000
                 :max-lifetime "30d" :label-concurrency :queue :label-required true
-                :keep-latest-per-label true :carry-state-forward false
+                :keep-latest-per-label true :carry-state-forward false :on-upgrade :skip
                 :state {:stage {:type :string :enum ["new" "done"]} :n {:type :integer :required true}}}"#,
         )
         .unwrap();
@@ -236,6 +255,7 @@ mod tests {
         assert_eq!(read.execution_timeout_ms, Some(30_000));
         assert_eq!(read.max_lifetime.as_deref(), Some("30d"));
         assert_eq!(read.label_concurrency, Some(LabelConcurrency::Queue));
+        assert_eq!(read.on_upgrade, Some(OnUpgrade::Skip));
         assert_eq!(
             (
                 read.label_required,
@@ -275,6 +295,11 @@ mod tests {
         );
         assert_eq!(
             settings("{:execution-timeout-ms 0}").unwrap_err().code,
+            "L023"
+        );
+        assert_eq!(settings("{:on-upgrade :later}").unwrap_err().code, "L023");
+        assert_eq!(
+            settings(r#"{:on-upgrade "skip"}"#).unwrap_err().code,
             "L023"
         );
         assert_eq!(parse_lifetime_secs("2w"), Some(1_209_600));

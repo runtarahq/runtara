@@ -16,6 +16,11 @@
 //! state value that is written fits its field, and a step in a wait's
 //! `:on-wait` shares no id with one around the wait (E152).
 //!
+//! And one warning about what a run parked for long needs of its steps:
+//! an unnamed step before a long wait (W083), whose synthetic id can change
+//! when a step is added or removed above it, so a parked run moved to a new
+//! version of its workflow would not find the step's record.
+//!
 //! A rule is here because a run does what it says, or cannot do what it
 //! refuses. What a run does without one has none: a step among a step's
 //! values is run as a step of its own, and `try` handlers nest as deep as
@@ -25,7 +30,7 @@
 //! expansion makes (the `try` a wait's `:on-timeout` becomes) is taken for
 //! what the author wrote.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use runtara_dsl::agent_meta::{AgentCatalog, CONTROL_AGENT_ID, canonical_agent_id};
 use runtara_dsl::lisp_steps::model::{AgentExpr, Await, Effect, StepNode};
@@ -37,6 +42,7 @@ use runtara_dsl::step_context_rules::{
     step_context_rule,
 };
 use runtara_lisp::ast::{Expr, LispWorkflow, Parallelism};
+use runtara_lisp::node_ids::StepId;
 use runtara_lisp::{Diagnostic, Span, Spanned};
 use serde_json::Value;
 
@@ -49,10 +55,38 @@ struct Scope {
     in_futures: bool,
     handler_depth: usize,
     in_on_wait: bool,
+    in_on_timeout: bool,
     /// Which function's steps these are: the workflow's own, or one
     /// `:on-wait`'s. The language's analysis reports an id used twice within
     /// one; an id shared between two is reported here.
     ids_of: usize,
+    /// The loops (`loop`, `each`) this stands in, outermost first, by their
+    /// number in [`Rules::loops`].
+    loops: Vec<usize>,
+    /// The `parallel` blocks this stands in, outermost first, by their number
+    /// in [`Rules::parallels`].
+    parallels: Vec<usize>,
+}
+
+/// A wait of at least this long, written, parks a run for long enough to
+/// see its workflow change (W083). A shorter one, and a retry's backoff,
+/// does not.
+const LONG_WAIT_MS: i64 = 60 * 60 * 1000;
+
+/// A step that keeps a record, as W083 sees it.
+#[derive(Debug)]
+struct Mark {
+    at: Span,
+    /// [`Scope::ids_of`]: the function whose steps it is among.
+    function: usize,
+    loops: Vec<usize>,
+    parallels: Vec<usize>,
+    in_on_wait: bool,
+    in_on_timeout: bool,
+    /// Neither `:id` nor a `let` name, as the compiler's own `node_ids` sees it.
+    unnamed: bool,
+    /// The run may park here for long.
+    long_wait: bool,
 }
 
 /// The ids of the steps at one position, each with where it was first used
@@ -62,8 +96,17 @@ type Ids = HashMap<String, (Span, usize)>;
 struct Rules<'a> {
     settings: &'a WorkflowSettings,
     catalog: Option<&'a AgentCatalog>,
+    /// The compiler's own step ids by `(span.start, span.end)` so W083 never
+    /// diverges from how the compiler decides whether a step is named.
+    compiler_steps: BTreeMap<(usize, usize), StepId>,
     found: Vec<Diagnostic>,
     on_waits: usize,
+    /// How many loops have been entered.
+    loops: usize,
+    /// How many `parallel` blocks have been entered.
+    parallels: usize,
+    /// The steps that keep a record, in the order they are written.
+    marks: Vec<Mark>,
 }
 
 /// What `workflow`'s steps may not do where they stand, and what is worth a
@@ -77,8 +120,12 @@ pub(crate) fn steps_where_they_stand(
     let mut rules = Rules {
         settings,
         catalog,
+        compiler_steps: runtara_lisp::node_ids::step_ids(workflow),
         found: Vec::new(),
         on_waits: 0,
+        loops: 0,
+        parallels: 0,
+        marks: Vec::new(),
     };
     let scope = Scope {
         durable: settings.durable.unwrap_or(true),
@@ -87,15 +134,20 @@ pub(crate) fn steps_where_they_stand(
         in_futures: false,
         handler_depth: 0,
         in_on_wait: false,
+        in_on_timeout: false,
         ids_of: 0,
+        loops: Vec::new(),
+        parallels: Vec::new(),
     };
     rules.walk(&workflow.body, None, &scope, &mut Ids::new());
+    rules.unnamed_before_long_waits();
     rules.found
 }
 
 impl Rules<'_> {
     fn walk(&mut self, expr: &Spanned<Expr>, bound_as: Option<&str>, scope: &Scope, ids: &mut Ids) {
         self.step_id(expr, bound_as, scope, ids);
+        self.mark(expr, bound_as, scope);
         match &expr.node {
             Expr::Nil
             | Expr::Bool(_)
@@ -155,6 +207,7 @@ impl Rules<'_> {
             Expr::Parallel { branches } => {
                 let mut futures = scope.clone();
                 futures.in_futures = true;
+                futures.parallels.push(self.enter_parallel());
                 for branch in branches {
                     self.walk(&branch.value, Some(&branch.name.node), &futures, ids);
                 }
@@ -213,6 +266,7 @@ impl Rules<'_> {
                 self.walk(&split.collection, None, scope, ids);
                 let mut body = scope.clone();
                 body.in_loop = true;
+                body.loops.push(self.enter_loop());
                 if match split.parallelism {
                     Some(Parallelism::Unlimited) => true,
                     Some(Parallelism::Bounded(n)) => n.get() > 1,
@@ -229,6 +283,7 @@ impl Rules<'_> {
                 }
                 let mut body = scope.clone();
                 body.in_loop = true;
+                body.loops.push(self.enter_loop());
                 self.walk(&looped.body, None, &body, &mut Ids::new());
             }
             Expr::Fn { body, .. } => self.walk(body, None, scope, ids),
@@ -237,12 +292,11 @@ impl Rules<'_> {
                     self.step(&step, expr.span, scope);
                 }
                 let on_wait = on_wait_of(call).map(|(_, body)| std::ptr::from_ref(body));
-                let values = call
-                    .args
-                    .iter()
-                    .chain(call.options.iter().map(|(_, value)| value));
-                for value in values {
-                    self.call_value(value, on_wait, scope, ids);
+                for arg in &call.args {
+                    self.call_value(arg, None, on_wait, scope, ids);
+                }
+                for (key, value) in &call.options {
+                    self.call_value(value, Some(key.as_str()), on_wait, scope, ids);
                 }
             }
         }
@@ -250,10 +304,12 @@ impl Rules<'_> {
 
     /// An argument or an option of a call. A wait's `:on-wait` runs at the
     /// wait's own position: its steps keep the ids of the steps around it,
-    /// and stand in an `:on-wait`.
+    /// and stand in an `:on-wait`. `:on-timeout` runs after the wait times
+    /// out, not before it parks.
     fn call_value(
         &mut self,
         value: &Spanned<Expr>,
+        option_key: Option<&str>,
         on_wait: Option<*const Spanned<Expr>>,
         scope: &Scope,
         ids: &mut Ids,
@@ -266,9 +322,14 @@ impl Rules<'_> {
                 inside.ids_of = self.on_waits;
                 self.walk(body, None, &inside, ids);
             }
+            Expr::Fn { body, .. } if option_key == Some("on-timeout") => {
+                let mut timeout_scope = scope.clone();
+                timeout_scope.in_on_timeout = true;
+                self.walk(body, None, &timeout_scope, ids);
+            }
             Expr::Map(entries) => {
-                for (_, entry) in entries {
-                    self.call_value(entry, on_wait, scope, ids);
+                for (key, entry) in entries {
+                    self.call_value(entry, Some(key.node.as_str()), on_wait, scope, ids);
                 }
             }
             _ => self.walk(value, None, scope, ids),
@@ -320,6 +381,140 @@ impl Rules<'_> {
                 .with_hint("give each checkpointed step (including steps inside `:on-wait`) a unique binding name or `:id`"),
             );
         }
+    }
+
+    fn enter_loop(&mut self) -> usize {
+        self.loops += 1;
+        self.loops
+    }
+
+    fn enter_parallel(&mut self) -> usize {
+        self.parallels += 1;
+        self.parallels
+    }
+
+    /// Note a step that keeps a record, for W083. A workflow that is not
+    /// durable keeps none, and neither does a call that says it is not
+    /// durable. A journaled value (`wf/now`, `wf/rand`), a state read, a log
+    /// and a `fail` are left out: served another's record, nothing is done
+    /// twice or left undone.
+    fn mark(&mut self, expr: &Spanned<Expr>, bound_as: Option<&str>, scope: &Scope) {
+        if !scope.durable {
+            return;
+        }
+        let long_wait = match &expr.node {
+            Expr::Split(_) => false,
+            Expr::Loop(looped) if looped.is_effectful() => false,
+            Expr::Call(call) => match read_step(call, expr.span) {
+                Ok(StepNode::Await(Await::Delay(delay))) => {
+                    match constant(&delay.duration_ms.node).and_then(|ms| ms.as_i64()) {
+                        Some(ms) => ms >= LONG_WAIT_MS,
+                        // Computed: it may be long.
+                        None => true,
+                    }
+                }
+                Ok(StepNode::Await(Await::WaitForSignal(_))) => true,
+                Ok(StepNode::Await(Await::WaitForInstances(_))) => true,
+                Ok(StepNode::Effect(Effect::Agent(agent))) => {
+                    if agent.durable == Some(false) {
+                        return;
+                    }
+                    self.catalog.is_some_and(|catalog| {
+                        catalog
+                            .capability(&agent.agent_id, &agent.capability_id)
+                            .is_some_and(|cap| {
+                                cap.suspends || cap.workflow_run.as_ref().is_some_and(|wf| wf.parks)
+                            })
+                    })
+                }
+                Ok(StepNode::Effect(Effect::EmbedWorkflow(_))) => false,
+                Ok(StepNode::Effect(Effect::SetState(_))) => false,
+                _ => return,
+            },
+            _ => return,
+        };
+        // Ask the compiler's own `node_ids::step_ids` whether this step has an
+        // explicit/bound name rather than re-implementing naming rules here.
+        let named = match self.compiler_steps.get(&(expr.span.start, expr.span.end)) {
+            Some(step) => step.named,
+            None => expr.node.explicit_id().or(bound_as).is_some(),
+        };
+        self.marks.push(Mark {
+            at: expr.span,
+            function: scope.ids_of,
+            loops: scope.loops.clone(),
+            parallels: scope.parallels.clone(),
+            in_on_wait: scope.in_on_wait,
+            in_on_timeout: scope.in_on_timeout,
+            unnamed: !named,
+            long_wait,
+        });
+    }
+
+    /// W083: a step without an id of its own, before a long wait of its
+    /// function, inside a wait's `:on-wait`, in a loop or `parallel` block
+    /// that holds one, and such a wait itself. A run parked at the wait finds
+    /// the step's record by the step's id; a synthetic id changes when a step
+    /// is added or removed above it.
+    fn unnamed_before_long_waits(&mut self) {
+        let functions: HashSet<usize> = self.marks.iter().map(|mark| mark.function).collect();
+        let mut found = Vec::new();
+        for function in functions {
+            let marks: Vec<&Mark> = self
+                .marks
+                .iter()
+                .filter(|mark| mark.function == function)
+                .collect();
+            let last_wait_start = marks
+                .iter()
+                .filter(|mark| mark.long_wait)
+                .map(|mark| mark.at.start)
+                .max();
+            let last_wait_end = marks
+                .iter()
+                .filter(|mark| mark.long_wait)
+                .map(|mark| mark.at.end)
+                .max();
+            let loops_that_wait: HashSet<usize> = marks
+                .iter()
+                .filter(|mark| mark.long_wait)
+                .flat_map(|mark| mark.loops.iter().copied())
+                .collect();
+            let parallels_that_wait: HashSet<usize> = marks
+                .iter()
+                .filter(|mark| mark.long_wait)
+                .flat_map(|mark| mark.parallels.iter().copied())
+                .collect();
+            for mark in marks.iter().filter(|mark| mark.unnamed) {
+                let before_wait = last_wait_start.is_some_and(|start| mark.at.start < start)
+                    || (!mark.in_on_timeout
+                        && last_wait_end.is_some_and(|end| mark.at.start < end));
+                if mark.long_wait
+                    || mark.in_on_wait
+                    || before_wait
+                    || mark.loops.iter().any(|l| loops_that_wait.contains(l))
+                    || mark
+                        .parallels
+                        .iter()
+                        .any(|p| parallels_that_wait.contains(p))
+                {
+                    found.push(
+                        Diagnostic::warning(
+                            "W083",
+                            if mark.long_wait {
+                                "unnamed long wait: a run parked here is found by this step's id, which changes when a step is added or removed above it"
+                            } else {
+                                "unnamed step before a long wait: a run parked at the wait finds this step's record by its id, which changes when a step is added or removed above it"
+                            },
+                            mark.at,
+                        )
+                        .with_hint("give it a `:id` (or bind it with `let`)"),
+                    );
+                }
+            }
+        }
+        found.sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));
+        self.found.extend(found);
     }
 
     fn step(&mut self, step: &StepNode<Expr>, at: Span, scope: &Scope) {
@@ -638,12 +833,35 @@ mod tests {
         check_lisp_workflow_against(&workflow, catalog)
     }
 
-    /// The codes found in a workflow with `config` as its header, in order.
+    /// The codes found in a workflow with `config` as its header, in order,
+    /// but W083, which the tests at the end judge on their own: most of these
+    /// write unnamed waits.
     fn codes_in(config: &str, body: &str) -> Vec<String> {
         check(config, body, Some(&catalog()))
             .into_iter()
             .map(|found| found.code)
+            .filter(|code| code != "W083")
             .collect()
+    }
+
+    /// Where W083 is found, as the text it is found on.
+    fn unnamed_in(config: &str, body: &str) -> Vec<String> {
+        let source = format!("{REQUIRES}\n(def config {config})\n(defn run [data]\n  {body})");
+        check(config, body, Some(&catalog()))
+            .into_iter()
+            .filter(|found| found.code == "W083")
+            .map(|found| {
+                let text = &source[found.span.start..found.span.end];
+                text.split_whitespace()
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned()
+            })
+            .collect()
+    }
+
+    fn unnamed(body: &str) -> Vec<String> {
+        unnamed_in(r#"{:name "x"}"#, body)
     }
 
     /// The codes found in a durable workflow.
@@ -914,5 +1132,151 @@ mod tests {
             )
             .is_empty()
         );
+    }
+    const SIGNAL: &str = r#"(wf/wait-for-signal {} {:id "approve"})"#;
+
+    #[test]
+    fn an_unnamed_step_before_a_long_wait_is_warned() {
+        let body = format!(
+            r#"(do (http/http-request {{:url "a"}}) {SIGNAL} (http/http-request {{:url "b"}}))"#
+        );
+        // The first call, not the one after the wait; the wait is named.
+        assert_eq!(unnamed(&body), ["(http/http-request"]);
+    }
+
+    #[test]
+    fn a_named_or_bound_step_is_not_warned() {
+        let named = format!(r#"(do (http/http-request {{:url "a"}} {{:id "fetch"}}) {SIGNAL})"#);
+        assert!(unnamed(&named).is_empty(), "{:?}", unnamed(&named));
+        let bound = format!(r#"(let [fetched (http/http-request {{:url "a"}})] {SIGNAL})"#);
+        assert!(unnamed(&bound).is_empty(), "{:?}", unnamed(&bound));
+        // `_` names nothing: the step's id is still synthetic.
+        let wildcard = format!(r#"(let [_ (http/http-request {{:url "a"}})] {SIGNAL})"#);
+        assert_eq!(unnamed(&wildcard), ["(http/http-request"]);
+    }
+
+    #[test]
+    fn an_unnamed_long_wait_is_warned_itself() {
+        assert_eq!(unnamed("(wf/wait-for-signal {})"), ["(wf/wait-for-signal"]);
+        assert_eq!(
+            unnamed("(waiter/park-until {} {:timeout-ms 5000})"),
+            ["(waiter/park-until"]
+        );
+    }
+
+    #[test]
+    fn only_a_long_delay_is_a_long_wait() {
+        let short = r#"(do (http/http-request {:url "a"}) (wf/delay 5000 {:id "pause"}))"#;
+        assert!(unnamed(short).is_empty(), "{:?}", unnamed(short));
+        let long = r#"(do (http/http-request {:url "a"}) (wf/delay 7200000 {:id "pause"}))"#;
+        assert_eq!(unnamed(long), ["(http/http-request"]);
+        let computed = r#"(do (http/http-request {:url "a"}) (wf/delay (:ms data) {:id "pause"}))"#;
+        assert_eq!(unnamed(computed), ["(http/http-request"]);
+    }
+
+    #[test]
+    fn an_unnamed_step_in_a_loop_that_waits_is_warned() {
+        let body = format!(
+            r#"(mapv (fn [item] (do {SIGNAL} (http/http-request {{:url "a"}}))) (:items data))"#
+        );
+        // The loop too: every record inside it is found under its id.
+        assert_eq!(unnamed(&body), ["(mapv", "(http/http-request"]);
+    }
+
+    #[test]
+    fn a_workflow_that_is_not_durable_is_not_warned() {
+        let body = format!(r#"(do (http/http-request {{:url "a"}}) {SIGNAL})"#);
+        assert!(unnamed_in(r#"{:name "x" :durable false}"#, &body).is_empty());
+    }
+
+    #[test]
+    fn one_map_wait_and_branch_under_let_and_on_wait_and_parallel_are_warned() {
+        // One-map `(wf/wait-for-signal {:id "approve"})` gets a synthetic step
+        // id in the compiler (options map is only parsed with >=2 args).
+        assert_eq!(
+            unnamed(r#"(wf/wait-for-signal {:id "approve"})"#),
+            ["(wf/wait-for-signal"]
+        );
+        // Steps inside `if` branches bound by `let` receive synthetic ids.
+        let branched = format!(
+            r#"(let [res (if (:flag data) (http/http-request {{:url "a"}}) (http/http-request {{:url "b"}}))] {SIGNAL})"#
+        );
+        assert_eq!(
+            unnamed(&branched),
+            ["(http/http-request", "(http/http-request"]
+        );
+        // Steps inside `:on-wait` run right before the wait parks; steps inside
+        // `:on-timeout` run after the wait times out.
+        let with_hooks = r#"(wf/wait-for-signal {} {:id "approve" :on-wait (fn [req] (http/http-request {:url "notify"})) :on-timeout (fn [] (http/http-request {:url "fallback"}))})"#;
+        assert_eq!(unnamed(with_hooks), ["(http/http-request"]);
+        // Arguments to the last long wait evaluate before the wait parks.
+        let arg_before_wait = r#"(wf/delay (:ms (http/http-request {:url "calc"})) {:id "pause"})"#;
+        assert_eq!(unnamed(arg_before_wait), ["(http/http-request"]);
+        // Concurrent sibling branch in `parallel` (futures `let`) after a waiting branch:
+        // the second call inherits `b`'s binding name, while the first is unnamed and warned.
+        let parallel_body = format!(
+            r#"(let [a (future {SIGNAL}) b (future (do (http/http-request {{:url "x"}}) (http/http-request {{:url "y"}})))] {{:a @a :b @b}})"#
+        );
+        assert_eq!(unnamed(&parallel_body), ["(http/http-request"]);
+    }
+
+    #[test]
+    fn a_published_workflow_agent_that_parks_is_a_long_wait() {
+        let mut agents: Vec<AgentInfo> = catalog().agents().to_vec();
+        agents.push(AgentInfo {
+            id: "child-wf".into(),
+            name: "Child".into(),
+            description: "Published workflow".into(),
+            has_side_effects: true,
+            supports_connections: false,
+            integration_ids: vec![],
+            capabilities: vec![CapabilityInfo {
+                id: "run".into(),
+                name: "run".into(),
+                display_name: None,
+                description: None,
+                input_type: "Value".into(),
+                inputs: vec![],
+                output: FieldTypeInfo {
+                    type_name: "Value".into(),
+                    display_name: None,
+                    description: None,
+                    format: None,
+                    nullable: false,
+                    items: None,
+                    fields: None,
+                    type_ref: None,
+                    definitions: None,
+                },
+                has_side_effects: true,
+                is_idempotent: false,
+                rate_limited: false,
+                suspends: false,
+                known_errors: vec![],
+                tags: vec![],
+                workflow_run: Some(runtara_dsl::agent_meta::WorkflowRunTarget {
+                    workflow_id: "child-wf".into(),
+                    version: 1,
+                    parks: true,
+                }),
+            }],
+        });
+        let cat = AgentCatalog::from_agents(agents);
+        let source = r#"
+(ns w
+  (:require [runtara.core :as wf]
+            [http :as http]
+            [child-wf :as child]))
+(def config {:name "x"})
+(defn run [data]
+  (do (http/http-request {:url "a"})
+      (child/run {} {:id "call-child"})))
+"#;
+        let workflow = runtara_dsl::lisp_steps::parse_workflow(source).unwrap();
+        let w083: Vec<_> = check_lisp_workflow_against(&workflow, Some(&cat))
+            .into_iter()
+            .filter(|d| d.code == "W083")
+            .collect();
+        assert_eq!(w083.len(), 1, "{w083:?}");
     }
 }

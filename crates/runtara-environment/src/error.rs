@@ -44,6 +44,10 @@ pub enum Error {
     #[error("Busy: {0}")]
     Busy(String),
 
+    /// What the operation was decided on changed before it was made.
+    #[error("Conflict: {0}")]
+    Conflict(String),
+
     /// Operation exceeded its database time limit.
     #[error("Timeout: {0}")]
     Timeout(String),

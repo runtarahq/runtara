@@ -80,6 +80,13 @@ use runtime_client::RuntimeClient;
         api::handlers::workflows::stop_instance_handler,
         api::handlers::workflows::pause_instance_handler,
         api::handlers::workflows::resume_instance_handler,
+        api::handlers::workflows::check_upgrade_handler,
+        api::handlers::workflows::apply_upgrade_handler,
+        api::handlers::workflows::start_run_upgrades_handler,
+        api::handlers::workflows::list_run_upgrades_handler,
+        api::handlers::workflows::upgradable_runs_handler,
+        api::handlers::workflows::get_run_upgrades_handler,
+        api::handlers::workflows::cancel_run_upgrades_handler,
         api::handlers::workflows::replay_instance_handler,
         api::handlers::workflows::retry_instance_handler,
         api::handlers::workflows::validate_graph_handler,
@@ -974,6 +981,31 @@ fn api_app(parts: ApiParts) -> Router {
         .route(
             "/api/runtime/workflows/instances/{instanceId}/resume",
             post(api::handlers::workflows::resume_instance_handler),
+        )
+        .route(
+            "/api/runtime/workflows/instances/{instanceId}/upgrade/check",
+            post(api::handlers::workflows::check_upgrade_handler),
+        )
+        .route(
+            "/api/runtime/workflows/instances/{instanceId}/upgrade",
+            post(api::handlers::workflows::apply_upgrade_handler),
+        )
+        .route(
+            "/api/runtime/workflows/{id}/upgrade-runs",
+            post(api::handlers::workflows::start_run_upgrades_handler)
+                .get(api::handlers::workflows::list_run_upgrades_handler),
+        )
+        .route(
+            "/api/runtime/workflows/{id}/upgradable-runs",
+            get(api::handlers::workflows::upgradable_runs_handler),
+        )
+        .route(
+            "/api/runtime/workflows/{id}/upgrade-runs/{jobId}",
+            get(api::handlers::workflows::get_run_upgrades_handler),
+        )
+        .route(
+            "/api/runtime/workflows/{id}/upgrade-runs/{jobId}/cancel",
+            post(api::handlers::workflows::cancel_run_upgrades_handler),
         )
         .route(
             "/api/runtime/workflows/instances/{instanceId}/replay",
@@ -3584,6 +3616,28 @@ async fn start_as_platform(
                 );
                 Arc::new(api::repositories::trigger_stream::TriggerStreamPublisher::new(m, config))
             });
+
+    // Each served tenant's bulk upgrades (a workflow's parked runs moved
+    // onto a newer version) poll PostgreSQL only and do not depend on Valkey.
+    if let Some(upgrade_runtime) = runtime_client.clone() {
+        let upgrade_catalog = agent_catalog.clone();
+        workers.per_tenant(
+            crate::roles::Role::Engine,
+            "run upgrade worker",
+            &shutdown_coordinator,
+            move |tenant_id, tenant_shutdown| {
+                scoped(
+                    tenant_id.clone(),
+                    crate::engine::run_upgrades::work_jobs(
+                        upgrade_runtime.clone(),
+                        upgrade_catalog.clone(),
+                        tenant_id,
+                        tenant_shutdown,
+                    ),
+                )
+            },
+        );
+    }
 
     if let Some(ref config) = valkey_config {
         println!("Valkey configuration detected, starting workers...");

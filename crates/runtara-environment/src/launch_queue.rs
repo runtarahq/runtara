@@ -329,8 +329,9 @@ pub struct EnqueueRequest {
     pub instance_id: String,
     /// Tenant that owns the instance.
     pub tenant_id: String,
-    /// Existing immutable image selected for the attempt.
-    pub image_id: String,
+    /// The image the attempt runs: one the caller chose, or the one the run
+    /// is bound to when the launch is queued.
+    pub image: LaunchImage,
     /// Optional durable workflow scope for the generation.
     pub workflow_scope: Option<WorkflowLaunchScope>,
     /// Source of the request.
@@ -350,6 +351,37 @@ pub struct EnqueueRequest {
     /// The workflow's `carryStateForward`: the run starts with its label's
     /// latest state.
     pub carry_state: bool,
+}
+
+/// The image a launch runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LaunchImage {
+    /// This image, which must be the one the run is bound to. A first start
+    /// binds the run to it.
+    Exact(String),
+    /// The image the run is bound to, read under the run's lock as the launch
+    /// is queued. A wake or a resume takes this: a binding read before the
+    /// lock may be gone by the time the launch is queued (a run moved to
+    /// another version of its workflow), and launching it would fail the run.
+    Bound,
+}
+
+impl From<String> for LaunchImage {
+    fn from(image_id: String) -> Self {
+        Self::Exact(image_id)
+    }
+}
+
+impl From<&str> for LaunchImage {
+    fn from(image_id: &str) -> Self {
+        Self::Exact(image_id.to_owned())
+    }
+}
+
+impl From<&String> for LaunchImage {
+    fn from(image_id: &String) -> Self {
+        Self::Exact(image_id.clone())
+    }
 }
 
 /// Atomic initial-instance claim plus its first durable launch generation.
@@ -437,7 +469,7 @@ impl EnqueueRequest {
         launch_id: impl Into<String>,
         instance_id: impl Into<String>,
         tenant_id: impl Into<String>,
-        image_id: impl Into<String>,
+        image: impl Into<LaunchImage>,
         kind: LaunchKind,
         queue_timeout: Duration,
     ) -> Self {
@@ -445,7 +477,7 @@ impl EnqueueRequest {
             launch_id: launch_id.into(),
             instance_id: instance_id.into(),
             tenant_id: tenant_id.into(),
-            image_id: image_id.into(),
+            image: image.into(),
             workflow_scope: None,
             kind,
             available_after: Duration::ZERO,
@@ -759,6 +791,13 @@ impl LaunchRepository {
         if request.launch.kind != LaunchKind::Start {
             return Err(LaunchQueueError::InitialLaunchRequiresStart);
         }
+        // A first start binds the run: it names the image, it has none to
+        // follow.
+        let LaunchImage::Exact(image_id) = request.launch.image.clone() else {
+            return Err(LaunchQueueError::InvalidLaunchTarget {
+                launch_id: request.launch.launch_id,
+            });
+        };
         if request.launch.label_required && run_label.is_none() {
             return Ok(InitialLaunchOutcome::LabelRequired);
         }
@@ -1006,7 +1045,7 @@ impl LaunchRepository {
             .bind(&request.launch.launch_id)
             .bind(&request.launch.instance_id)
             .bind(&request.launch.tenant_id)
-            .bind(&request.launch.image_id)
+            .bind(&image_id)
             .bind(workflow_scope.as_ref().map(|scope| &scope.workflow_id))
             .bind(
                 workflow_scope
@@ -1036,7 +1075,7 @@ impl LaunchRepository {
             "#,
         )
         .bind(&request.launch.instance_id)
-        .bind(&request.launch.image_id)
+        .bind(&image_id)
         .bind(&request.launch.tenant_id)
         .bind(env)
         .bind(request.timeout_seconds)
@@ -1142,6 +1181,28 @@ impl LaunchRepository {
                 });
             }
 
+            // The image, under the run's lock. The binding changes only under
+            // this lock (`instances` row first, then `instance_images`), so a
+            // `Bound` launch runs the image the run is bound to now, and an
+            // `Exact` one is checked against it below.
+            let image_id = match &request.image {
+                LaunchImage::Exact(image_id) => image_id.clone(),
+                LaunchImage::Bound => {
+                    let bound: Option<String> = sqlx::query_scalar(
+                        "SELECT image_id FROM instance_images WHERE instance_id = $1",
+                    )
+                    .bind(&request.instance_id)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+                    let Some(bound) = bound else {
+                        return Err(LaunchQueueError::InvalidLaunchTarget {
+                            launch_id: request.launch_id.clone(),
+                        });
+                    };
+                    bound
+                }
+            };
+
             if let Some(existing) = sqlx::query_as::<_, LaunchRow>(&active)
                 .bind(&request.instance_id)
                 .fetch_optional(&mut *tx)
@@ -1156,7 +1217,7 @@ impl LaunchRepository {
                 {
                     if tenant_id != request.tenant_id
                         || status != "suspended"
-                        || existing.image_id != request.image_id
+                        || existing.image_id != image_id
                     {
                         return Err(LaunchQueueError::InvalidLaunchTarget {
                             launch_id: request.launch_id.clone(),
@@ -1191,7 +1252,7 @@ impl LaunchRepository {
                 "#,
             )
             .bind(&request.instance_id)
-            .bind(&request.image_id)
+            .bind(&image_id)
             .bind(&request.tenant_id)
             .fetch_one(&mut *tx)
             .await?;
@@ -1248,7 +1309,7 @@ impl LaunchRepository {
                 .bind(&request.launch_id)
                 .bind(&request.instance_id)
                 .bind(&request.tenant_id)
-                .bind(&request.image_id)
+                .bind(&image_id)
                 .bind(workflow_scope.as_ref().map(|scope| &scope.workflow_id))
                 .bind(
                     workflow_scope

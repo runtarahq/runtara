@@ -28,7 +28,8 @@ use crate::instance_repository::InstanceRepository;
 use crate::launch_dispatcher::{DEFAULT_LAUNCH_QUEUE_TIMEOUT, LaunchLifecycleObservers};
 use crate::launch_queue::{
     CancelOutcome, EnqueueOutcome, EnqueueRequest, InitialLaunchOutcome, InitialLaunchRequest,
-    LaunchKind, LaunchRepository, LaunchState, SINGLE_INSTANCE_ACTIVE, SINGLE_INSTANCE_LAUNCH_ENV,
+    LaunchImage, LaunchKind, LaunchRepository, LaunchState, SINGLE_INSTANCE_ACTIVE,
+    SINGLE_INSTANCE_LAUNCH_ENV,
 };
 use crate::runner::{Runner, RunnerHandle, StartGate, StartGateOutcome};
 use runtara_artifact_store::ArtifactStore;
@@ -175,6 +176,21 @@ impl EnvironmentHandlerState {
     /// The registry that owns the `images` table.
     pub fn images(&self) -> ImageRegistry {
         ImageRegistry::new(self.pool.clone())
+    }
+
+    /// Checks and moves of parked runs onto other versions of their
+    /// workflows.
+    pub fn run_upgrades(&self) -> crate::run_upgrade::RunUpgrades {
+        crate::run_upgrade::RunUpgrades::new(
+            self.pool.clone(),
+            Arc::clone(&self.runner),
+            Arc::clone(&self.artifacts),
+        )
+    }
+
+    /// Bulk upgrades: a workflow's parked runs moved in the background.
+    pub fn run_upgrade_jobs(&self) -> crate::run_upgrade_jobs::RunUpgradeJobs {
+        crate::run_upgrade_jobs::RunUpgradeJobs::new(self.pool.clone(), self.run_upgrades())
     }
 
     /// The repository that owns the durable launch queue.
@@ -1280,13 +1296,15 @@ pub async fn handle_resume_instance(
         });
     }
 
-    // Read only the durable image binding. Artifact and timeout preflight is
-    // owned by the dispatcher, after this request has a recoverable queue row.
-    let image_id = match InstanceRepository::new(state.pool.clone())
+    // Only that the run has an image binding. The image itself is read by
+    // `enqueue`, under the run's lock (`LaunchImage::Bound`). Artifact and
+    // timeout preflight is owned by the dispatcher, after this request has a
+    // recoverable queue row.
+    match InstanceRepository::new(state.pool.clone())
         .image_binding(&request.instance_id)
         .await?
     {
-        Some(binding) => binding.image_id,
+        Some(_) => {}
         None => {
             return Ok(ResumeInstanceResponse {
                 success: false,
@@ -1312,7 +1330,7 @@ pub async fn handle_resume_instance(
         uuid::Uuid::new_v4().to_string(),
         request.instance_id.clone(),
         tenant_id,
-        image_id,
+        LaunchImage::Bound,
         LaunchKind::Resume,
         DEFAULT_LAUNCH_QUEUE_TIMEOUT,
     );
@@ -1412,11 +1430,12 @@ pub async fn handle_retry_instance(
         return Ok(RetryInstanceOutcome::NotFailed { status });
     }
 
-    let image_id = match InstanceRepository::new(state.pool.clone())
+    // The image itself is read by `enqueue`, under the run's lock.
+    match InstanceRepository::new(state.pool.clone())
         .image_binding(&request.instance_id)
         .await?
     {
-        Some(binding) => binding.image_id,
+        Some(_) => {}
         None => {
             return Ok(RetryInstanceOutcome::Conflict(
                 "Instance has no associated image".to_string(),
@@ -1467,7 +1486,7 @@ pub async fn handle_retry_instance(
         uuid::Uuid::new_v4().to_string(),
         request.instance_id.clone(),
         request.tenant_id,
-        image_id,
+        LaunchImage::Bound,
         LaunchKind::Resume,
         DEFAULT_LAUNCH_QUEUE_TIMEOUT,
     );

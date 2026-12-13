@@ -722,7 +722,7 @@ jobs:
           cargo build -p runtara-run
           cargo test -p runtara-environment --features composed-workflow-integration-tests --test dry_run_test
 
-      - name: Run the runner and WaitForInstances integration tests
+      - name: Run the runner, WaitForInstances and run upgrade integration tests
         env:
           TEST_ENVIRONMENT_DATABASE_URL: postgres://postgres@localhost:5432/composed_runner_test
           RUNTARA_AGENT_COMPONENTS_DIR: ${{ github.workspace }}/target/wasm32-wasip2/release
@@ -730,7 +730,7 @@ jobs:
         # environment template and runs on a runner of its own (`runtara-test-runner`).
         run: |
           cargo build -p runtara-run
-          cargo test -p runtara-environment --features composed-workflow-integration-tests --test runner_test --test wait_for_instances_runner_test
+          cargo test -p runtara-environment --features composed-workflow-integration-tests --test runner_test --test wait_for_instances_runner_test --test run_upgrade_e2e_test
 
   notify-result:
     # Posts success or failure once all build/test jobs finish.

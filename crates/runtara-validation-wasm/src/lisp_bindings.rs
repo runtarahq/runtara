@@ -493,6 +493,7 @@ pub fn extract_lisp_workflow_metadata_json(source: &str) -> String {
             "durable": settings.durable,
             "keepLatestPerLabel": settings.keep_latest_per_label,
             "carryStateForward": settings.carry_state_forward,
+            "onUpgrade": settings.on_upgrade.map(|mode| mode.as_str()),
         }
     }))
 }
@@ -639,6 +640,16 @@ mod tests {
         assert_eq!(meta["metadata"]["name"], "Fetch Customer");
         assert_eq!(meta["metadata"]["requiredAgents"], json!(["http"]));
         assert_eq!(meta["metadata"]["inputKeys"], json!(["url"]));
+        assert_eq!(meta["metadata"]["onUpgrade"], Value::Null);
+
+        let with_on_upgrade = r#"(ns demo.upgrade
+  (:require [runtara.core :as wf]))
+(def config {:name "Upgradable" :on-upgrade :skip})
+(defn run [data] {:ok true})"#;
+        let meta_upgrade: Value =
+            serde_json::from_str(&extract_lisp_workflow_metadata_json(with_on_upgrade)).unwrap();
+        assert_eq!(meta_upgrade["success"], true, "{meta_upgrade}");
+        assert_eq!(meta_upgrade["metadata"]["onUpgrade"], "skip");
 
         // 6. A forbidden form returns structured L010 DiagnosticView with SourceSpanView & hint
         let bad: Value = serde_json::from_str(&validate_lisp_workflow_json_with_catalog(

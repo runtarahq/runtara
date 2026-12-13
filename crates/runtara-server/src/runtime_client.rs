@@ -614,6 +614,18 @@ impl RuntimeClient {
             .await
     }
 
+    /// Checks and moves of parked runs onto other versions of their
+    /// workflows (`runtara_environment::run_upgrade`).
+    pub fn run_upgrades(&self) -> runtara_environment::run_upgrade::RunUpgrades {
+        self.client.run_upgrades()
+    }
+
+    /// Bulk upgrades of workflows' parked runs
+    /// (`runtara_environment::run_upgrade_jobs`).
+    pub fn run_upgrade_jobs(&self) -> runtara_environment::run_upgrade_jobs::RunUpgradeJobs {
+        self.client.run_upgrade_jobs()
+    }
+
     /// Create a client over the embedded environment's shared handler state.
     pub fn new(state: Arc<EnvironmentHandlerState>, config: RuntimeClientConfig) -> Self {
         Self {

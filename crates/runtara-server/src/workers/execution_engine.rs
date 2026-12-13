@@ -126,6 +126,8 @@ pub enum ExecutionError {
     NotFailed(String),
     /// Requested step number is out of range (for `retry`).
     InvalidStep(String),
+    /// State changed concurrently or another operation conflicts with this one.
+    Conflict(String),
 }
 
 impl std::fmt::Display for ExecutionError {
@@ -178,6 +180,7 @@ impl std::fmt::Display for ExecutionError {
                 write!(f, "Instance is not failed (current status: {status})")
             }
             ExecutionError::InvalidStep(msg) => write!(f, "{msg}"),
+            ExecutionError::Conflict(msg) => write!(f, "{msg}"),
         }
     }
 }
@@ -211,6 +214,7 @@ impl ExecutionError {
             ExecutionError::Refused(refusal) => refusal.status(),
             ExecutionError::NotFailed(_) => StatusCode::CONFLICT,
             ExecutionError::InvalidStep(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            ExecutionError::Conflict(_) => StatusCode::CONFLICT,
         }
     }
 
@@ -236,6 +240,7 @@ impl ExecutionError {
             ExecutionError::Refused(refusal) => refusal.code(),
             ExecutionError::NotFailed(_) => "not_failed",
             ExecutionError::InvalidStep(_) => "invalid_step",
+            ExecutionError::Conflict(_) => "conflict",
         }
     }
 }
@@ -1780,6 +1785,14 @@ impl ExecutionEngine {
         self.enrich_state(&mut instance, tenant_id, instance_id)
             .await;
         self.enrich_detail_metadata(&mut instance, tenant_id).await;
+        // A run moved onto another version says so: it is not running the
+        // version it started on.
+        match client.run_upgrades().history(tenant_id, instance_id).await {
+            Ok(upgrades) => instance.upgrades = upgrades,
+            Err(error) => {
+                warn!(instance_id = %instance_id, %error, "a run's upgrades could not be read")
+            }
+        }
         Ok(instance)
     }
 
@@ -2347,6 +2360,12 @@ impl ExecutionEngine {
         )
         .await
         .map_err(|error| ExecutionError::RuntimeError(error.to_string()))?;
+        match client.run_upgrades().history(tenant_id, instance_id).await {
+            Ok(upgrades) => result.instance.upgrades = upgrades,
+            Err(error) => {
+                warn!(instance_id = %instance_id, %error, "a run's upgrades could not be read")
+            }
+        }
 
         Ok(result)
     }

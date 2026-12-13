@@ -78,6 +78,7 @@ pub fn read_answer(status: u16, body: &[u8]) -> Result<Result<Vec<u8>, ErrorInfo
             .map_err(|error| error.to_string()),
         Ok(Answer::Error(error)) => Ok(Err(error)),
         Ok(Answer::Real(_)) => Err("the dry run asked for a real call of a mocked agent".into()),
+        Ok(Answer::UnderWay(_)) => Err("the dry run said a mocked call is under way".into()),
         Err(error) => Err(format!("the dry-run answer is malformed: {error}")),
     }
 }
@@ -94,11 +95,26 @@ pub enum Answer {
     /// Call the agent for real (`{"real": true}`): it has no side effects
     /// and no mock, and the dry run runs it.
     Real(bool),
+    /// The call is under way (`{"underWay": true}`): the run was making it
+    /// when it parked, and it has not ended. The run suspends on it, as it
+    /// would until the call ends, and its other calls go on. An upgrade
+    /// check's replay answers so; a dry run never does.
+    UnderWay(bool),
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_call_under_way_is_its_own_answer() {
+        let answer: Answer = serde_json::from_str(r#"{"underWay":true}"#).unwrap();
+        assert_eq!(answer, Answer::UnderWay(true));
+        assert_eq!(
+            serde_json::to_string(&answer).unwrap(),
+            r#"{"underWay":true}"#
+        );
+    }
 
     #[test]
     fn a_real_call_is_its_own_answer() {

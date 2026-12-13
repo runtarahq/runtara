@@ -291,6 +291,12 @@ pub fn metadata_summary_json(workflow: &LispWorkflow) -> Value {
     if let Some(carry) = settings.carry_state_forward {
         out.insert("carryStateForward".to_string(), Value::Bool(carry));
     }
+    if let Some(on_upgrade) = settings.on_upgrade {
+        out.insert(
+            "onUpgrade".to_string(),
+            Value::String(on_upgrade.as_str().to_string()),
+        );
+    }
     Value::Object(out)
 }
 
@@ -513,6 +519,7 @@ mod tests {
         let meta = metadata_summary_json(&workflow(
             r#"{:name "Order" :description "Handles one" :durable false :execution-timeout-ms 1500
                 :max-lifetime "2h" :label-concurrency :queue :label-required true
+                :on-upgrade :skip
                 :inputs {:id {:type :string :required true}}
                 :state {:stage {:type :string}}
                 :variables {:rate {:type :integer :value 2}}}"#,
@@ -528,6 +535,7 @@ mod tests {
         assert_eq!(meta["maxLifetimeSeconds"], 7200);
         assert_eq!(meta["durable"], false);
         assert_eq!(meta["labelRequired"], true);
+        assert_eq!(meta["onUpgrade"], "skip");
         assert_eq!(meta["steps"], json!({}));
         assert!(meta.get("keepLatestPerLabel").is_none());
     }

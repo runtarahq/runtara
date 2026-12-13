@@ -338,6 +338,10 @@ impl ImageCleanupWorker {
               AND NOT EXISTS (
                 SELECT 1 FROM instance_launches il WHERE il.image_id = i.image_id
               )
+              AND NOT EXISTS (
+                SELECT 1 FROM upgrade_jobs uj
+                WHERE uj.to_image_id = i.image_id AND uj.state IN ('pending', 'running')
+              )
             ORDER BY i.updated_at ASC
             LIMIT $2
             "#,

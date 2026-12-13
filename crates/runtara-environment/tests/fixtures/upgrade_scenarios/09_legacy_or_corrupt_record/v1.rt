@@ -1,0 +1,10 @@
+(ns upgrade.corrupt-record
+  (:require [runtara.core :as wf]
+            [testkit :as tk]))
+
+(def config {:name "Corrupt or legacy record v1"})
+
+(defn run [data]
+  (let [charge (tk/return-input {:value {:chargeId (str "ch-" (:amount data))}} {:id "charge-deposit"})
+        _      (wf/delay PAUSE_MS {:id "wait-settle"})]
+    {:charge (:chargeId charge)}))

@@ -1,0 +1,15 @@
+(ns upgrade.pure-branch-match
+  (:require [runtara.core :as wf]
+            [testkit :as tk]))
+
+(def config {:name "Pure branch matching arm v2"})
+
+(defn run [data]
+  ;; New pure guard before the wait: for normal amounts, replay takes v1's arm.
+  (let [fraud? (> (:amount data) 10000)
+        charge (if fraud?
+                 (tk/return-input {:value {:chargeId "held"}} {:id "flag-fraud"})
+                 (tk/return-input {:value {:chargeId (str "ch-" (:amount data))}} {:id "charge-deposit"}))
+        _      (wf/delay PAUSE_MS {:id "wait-ship"})
+        ship   (tk/return-input {:value {:trackingId (str "trk-" (:chargeId charge))}} {:id "create-shipment"})]
+    {:fraud fraud? :charge (:chargeId charge) :shipment (:trackingId ship)}))

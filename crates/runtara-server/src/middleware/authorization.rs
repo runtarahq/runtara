@@ -319,6 +319,18 @@ pub fn permission_for(method: &Method, path: &str) -> Option<Permission> {
         ("POST", "/api/runtime/workflows/instances/{instanceId}/stop") => WorkflowExecute,
         ("POST", "/api/runtime/workflows/instances/{instanceId}/pause") => WorkflowExecute,
         ("POST", "/api/runtime/workflows/instances/{instanceId}/resume") => WorkflowExecute,
+        // Checking a run's upgrade reads the run and changes nothing; moving
+        // it acts on it, as a resume does.
+        ("POST", "/api/runtime/workflows/instances/{instanceId}/upgrade/check") => {
+            InvocationHistoryRead
+        }
+        ("POST", "/api/runtime/workflows/instances/{instanceId}/upgrade") => WorkflowExecute,
+        // A bulk upgrade moves a workflow's runs; reading one reads runs.
+        ("POST", "/api/runtime/workflows/{id}/upgrade-runs") => WorkflowExecute,
+        ("GET", "/api/runtime/workflows/{id}/upgrade-runs") => InvocationHistoryRead,
+        ("GET", "/api/runtime/workflows/{id}/upgradable-runs") => InvocationHistoryRead,
+        ("GET", "/api/runtime/workflows/{id}/upgrade-runs/{jobId}") => InvocationHistoryRead,
+        ("POST", "/api/runtime/workflows/{id}/upgrade-runs/{jobId}/cancel") => WorkflowExecute,
         ("POST", "/api/runtime/workflows/instances/{instanceId}/replay") => WorkflowExecute,
         ("POST", "/api/runtime/workflows/instances/{instanceId}/retry") => WorkflowExecute,
         (
@@ -1743,6 +1755,15 @@ mod tests {
             (
                 Method::POST,
                 "/api/runtime/operations/requests/submit-batch",
+            ),
+            (
+                Method::POST,
+                "/api/runtime/workflows/instances/{instanceId}/upgrade",
+            ),
+            (Method::POST, "/api/runtime/workflows/{id}/upgrade-runs"),
+            (
+                Method::POST,
+                "/api/runtime/workflows/{id}/upgrade-runs/{jobId}/cancel",
             ),
             // API-key routes are deliberately NOT in this list: they are personal credentials
             // gated by ownership in the handler (filter on `issuing_user_id`), not by role.

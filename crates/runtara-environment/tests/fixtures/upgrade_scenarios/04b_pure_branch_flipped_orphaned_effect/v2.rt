@@ -1,0 +1,14 @@
+(ns upgrade.pure-branch-flip
+  (:require [runtara.core :as wf]
+            [testkit :as tk]))
+
+(def config {:name "Pure branch flip v2"})
+
+(defn run [data]
+  (let [vip? (>= (:total data) 500)
+        _    (if vip?
+               (tk/return-input {:value {:tagged (:customer data)}} {:id "add-vip-tag"})
+               nil)
+        _    (wf/delay PAUSE_MS {:id "wait-ship"})
+        ship (tk/return-input {:value {:trackingId (str "trk-" (:customer data))}} {:id "create-shipment"})]
+    {:vip vip? :shipment (:trackingId ship)}))
