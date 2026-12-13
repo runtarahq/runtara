@@ -2035,6 +2035,12 @@ mod module {
         if answer["real"] == true {
             return None;
         }
+        // The call the run was making when it parked, still under way (an
+        // upgrade check's answer): the run suspends on it, as it would until
+        // the call ends, and its other calls go on.
+        if answer["underWay"] == true {
+            return Some(Err(Stop::NotYet(vec![wake_on_resume()])));
+        }
         unknown(
             "the dry-run answer is not one this run knows",
             answer.to_string(),

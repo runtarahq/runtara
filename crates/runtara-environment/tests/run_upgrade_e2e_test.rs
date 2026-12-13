@@ -764,7 +764,8 @@ impl runtara_component_host::control_host::ControlHost for Children {
         let id = match known {
             Some(id) => id,
             None => {
-                let id = format!("{caller}-child");
+                let n = self.started.lock().unwrap().len() + 1;
+                let id = format!("{caller}-child-{n}");
                 let link = runtara_core::persistence::ParentLink {
                     parent_instance_id: caller.clone(),
                     parent_close_policy: "cancel".into(),
@@ -1019,12 +1020,13 @@ async fn a_run_parked_on_its_child_run_is_moved_and_takes_the_childs_output() {
         Some("waiting_instances"),
         "{parked:?}"
     );
-    let child = format!("{run}-child");
+    let child = format!("{run}-child-1");
     assert_eq!(children.started.lock().unwrap().len(), 1);
 
     let check = h.check(&run, &v2, BTreeMap::new()).await;
     assert_eq!(check.verdict, Verdict::Pass, "{check:#?}");
-    assert_eq!(check.baseline.as_ref().unwrap().ended, "inFlight");
+    // The replay is told the call is under way, and parks on it.
+    assert_eq!(check.baseline.as_ref().unwrap().ended, "parked");
     assert_eq!(check.target.as_ref().unwrap().wakes, ["call:rest"]);
     // The check started no child.
     assert_eq!(children.started.lock().unwrap().len(), 1);
@@ -1050,4 +1052,160 @@ async fn a_run_parked_on_its_child_run_is_moved_and_takes_the_childs_output() {
         json!({"hash": sha256("abc"), "slept": 1000, "version": 2})
     );
     assert_eq!(children.started.lock().unwrap().len(), 1, "one child, ever");
+}
+
+/// A version that writes state before the pause when `writes` is set.
+fn stating(version: i32, writes: bool) -> String {
+    let write = if writes {
+        r#"noted (wf/set-state {:stage "noted"})"#
+    } else {
+        ""
+    };
+    format!(
+        r#"(ns up.order
+  (:require [runtara.core :as wf]
+            [crypto :as crypto]))
+
+(def config {{:name "order" :state {{:stage {{:type :string}}}}}})
+
+(defn run [data]
+  (let [digest (crypto/hash {{:data (:text data) :algorithm "sha256"}})
+        {write}
+        _ (wf/delay {PAUSE_MS} {{:id "pause"}})]
+    {{:hash (:hash digest) :version {version}}}))"#
+    )
+}
+
+/// A new write of state before the pause needs a decision: the run's state
+/// is what its key and later steps read. Run on wake, it writes the state
+/// on the new version.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_state_write_needs_a_decision() {
+    let h = harness().await;
+    let v1 = h.image(1, &stating(1, false)).await;
+    let v2 = h.image(2, &stating(2, true)).await;
+    let run = h.start(&v1, json!({"text": "abc"})).await;
+
+    let check = h.check(&run, &v2, BTreeMap::new()).await;
+    assert_eq!(check.verdict, Verdict::Decision, "{check:#?}");
+    let needed = &check.decisions[0];
+    assert_eq!(needed.capability, "runtara.core/set-state", "{needed:?}");
+    assert_eq!(needed.key, "noted", "{needed:?}");
+    assert_eq!(needed.input, json!({"stage": "noted"}), "{needed:?}");
+    assert!(!needed.choices.contains(&"skip".to_owned()), "{needed:?}");
+
+    let run_it = BTreeMap::from([(needed.key.clone(), UpgradeDecision::Run)]);
+    let decided = h.check(&run, &v2, run_it.clone()).await;
+    assert_eq!(decided.verdict, Verdict::Warn, "{decided:#?}");
+    assert!(h.apply(&run, &v2, &decided, run_it).await.woken);
+
+    h.launch(&run, &v2.digest, LaunchKind::Wake).await;
+    let state: Option<String> =
+        sqlx::query_scalar("SELECT state ->> 'stage' FROM instance_state WHERE instance_id = $1")
+            .bind(&run)
+            .fetch_optional(&h.pool)
+            .await
+            .unwrap()
+            .flatten();
+    assert_eq!(state.as_deref(), Some("noted"));
+    h.wake(&run, &v2.digest).await;
+    let finished = h.status(&run).await;
+    assert_eq!(finished.status, InstanceStatus::Completed, "{finished:?}");
+}
+
+/// A version that calls the published workflow twice, in parallel bodies.
+fn calling_two_children(version: i32) -> String {
+    format!(
+        r#"(ns up.order
+  (:require [runtara.core :as wf]
+            [crypto :as crypto]
+            [nap :as nap]))
+
+(defn run [data]
+  (let [digest (crypto/hash {{:data (:text data) :algorithm "sha256"}})
+        a (future (nap/run {{:ms 1000}} {{:id "rest-a" :max-retries 0}}))
+        b (future (nap/run {{:ms 2000}} {{:id "rest-b" :max-retries 0}}))]
+    {{:hash (:hash digest) :a (:slept @a) :b (:slept @b) :version {version}}}))"#
+    )
+}
+
+/// A run parked on two child runs of parallel bodies: both replays reach
+/// both calls under way (none is cut short by the other), and the target
+/// passes. Moved, it takes both children's outputs on the new version.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_run_parked_on_parallel_child_runs_is_compared_at_each() {
+    let children: Arc<std::sync::Mutex<Option<Arc<Children>>>> = Arc::default();
+    let made = children.clone();
+    let h = harness_with(move |persistence| {
+        let control = Arc::new(Children {
+            persistence: persistence.clone(),
+            started: Default::default(),
+        });
+        *made.lock().unwrap() = Some(control.clone());
+        HostServices {
+            control_host: Some(control),
+            instance_waits: Some(Arc::new(StoreWaits { persistence })),
+            ..Default::default()
+        }
+    })
+    .await;
+    let children = children.lock().unwrap().clone().unwrap();
+    h.publish(
+        "nap",
+        "wf-nap",
+        NAP,
+        json!({"ms": {"type": "integer", "required": true}}),
+    );
+    let v1 = h.image(1, &calling_two_children(1)).await;
+    let v2 = h.image(2, &calling_two_children(2)).await;
+    let run = h.start(&v1, json!({"text": "abc"})).await;
+    let parked = h.status(&run).await;
+    assert_eq!(parked.status, InstanceStatus::Suspended, "{parked:?}");
+    assert_eq!(children.started.lock().unwrap().len(), 2);
+
+    let check = h.check(&run, &v2, BTreeMap::new()).await;
+    assert_eq!(check.verdict, Verdict::Pass, "{check:#?}");
+    let calls: Vec<&String> = check
+        .baseline
+        .as_ref()
+        .unwrap()
+        .wakes
+        .iter()
+        .filter(|wake| wake.starts_with("call:"))
+        .collect();
+    assert_eq!(calls, ["call:rest-a", "call:rest-b"], "{check:#?}");
+    assert_eq!(
+        children.started.lock().unwrap().len(),
+        2,
+        "the check starts none"
+    );
+    h.apply(&run, &v2, &check, BTreeMap::new()).await;
+
+    let started: Vec<String> = children.started.lock().unwrap().values().cloned().collect();
+    for (child, slept) in started.iter().zip([1000, 2000]) {
+        let output = serde_json::to_vec(&json!({"slept": slept})).unwrap();
+        h.persistence
+            .complete_instance(
+                runtara_core::persistence::CompleteInstanceParams::new(
+                    child,
+                    InstanceStatus::Completed,
+                )
+                .with_output(&output),
+            )
+            .await
+            .expect("the child completes");
+    }
+    h.launch(&run, &v2.digest, LaunchKind::Wake).await;
+    let finished = h.status(&run).await;
+    assert_eq!(finished.status, InstanceStatus::Completed, "{finished:?}");
+    let output: Value = serde_json::from_slice(finished.output.as_deref().unwrap()).unwrap();
+    assert_eq!(output["version"], 2, "{output}");
+    let mut slept = [output["a"].as_i64().unwrap(), output["b"].as_i64().unwrap()];
+    slept.sort();
+    assert_eq!(slept, [1000, 2000], "{output}");
+    assert_eq!(
+        children.started.lock().unwrap().len(),
+        2,
+        "two children, ever"
+    );
 }

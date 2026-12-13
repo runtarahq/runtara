@@ -54,6 +54,16 @@ struct Scripted {
 }
 
 async fn play(host: &dyn RuntimeHost, script: &[Op]) -> ShadowEnd {
+    // A call answered as under way suspends the guest on it, and its later
+    // calls (another parallel body's) go on: the guest parks once it has
+    // nothing left to do, on a resume too.
+    let mut under_way = false;
+    let parked = |mut wakes: Vec<Wake>, under_way: bool| {
+        if under_way {
+            wakes.push(Wake::OnResume);
+        }
+        ShadowEnd::Parked(wakes)
+    };
     for op in script {
         match op {
             Op::Step(step, agent, capability) => {
@@ -100,20 +110,25 @@ async fn play(host: &dyn RuntimeHost, script: &[Op]) -> ShadowEnd {
                             message: error.message,
                         };
                     }
+                    Ok(Answer::UnderWay(_)) => under_way = true,
                 }
             }
             Op::Signal(signal) => {
                 if host.poll_input((*signal).into()).await.unwrap() == RuntimeInputState::Open {
-                    return ShadowEnd::Parked(vec![Wake::OnSignal(
-                        runtara_workflow_api::SignalWait {
+                    return parked(
+                        vec![Wake::OnSignal(runtara_workflow_api::SignalWait {
                             checkpoint_id: (*signal).into(),
                             deadline_ms: None,
-                        },
-                    )]);
+                        })],
+                        under_way,
+                    );
                 }
             }
-            Op::ParkAt(at) => return ShadowEnd::Parked(vec![Wake::At(*at)]),
+            Op::ParkAt(at) => return parked(vec![Wake::At(*at)], under_way),
         }
+    }
+    if under_way {
+        return parked(Vec::new(), true);
     }
     ShadowEnd::Completed(b"{}".to_vec())
 }
@@ -599,6 +614,68 @@ async fn the_call_the_run_was_making_is_where_it_is() {
         .unwrap();
     assert_eq!(check.verdict, Verdict::Pass, "{:?}", check.reasons);
     assert_eq!(check.target.unwrap().wakes, ["call:charge"]);
+}
+
+/// Parked on two calls of parallel bodies: both are found, and a target
+/// that makes only one of them parks elsewhere.
+#[tokio::test]
+async fn every_call_the_run_was_making_in_parallel_is_compared() {
+    let context = TestContext::new().await.expect("context");
+    let both = vec![
+        Op::Step("fetch", "shop", "get"),
+        Op::Step("charge", "mail", "send"),
+        Op::Step("ship", "shop", "get"),
+    ];
+    let fixture = fixture(
+        &context,
+        both.clone(),
+        both,
+        json!([]),
+        &[("fetch", record("Agent:shop/get"))],
+    )
+    .await;
+    let check = fixture
+        .upgrades
+        .check(fixture.check(BTreeMap::new()))
+        .await
+        .unwrap();
+    assert_eq!(check.verdict, Verdict::Pass, "{:?}", check.reasons);
+    assert_eq!(
+        check.baseline.as_ref().unwrap().wakes,
+        ["call:charge", "call:ship"]
+    );
+
+    let one = fixture_with_target(
+        &context,
+        vec![
+            Op::Step("fetch", "shop", "get"),
+            Op::Step("charge", "mail", "send"),
+            Op::Step("ship", "shop", "get"),
+        ],
+        vec![
+            Op::Step("fetch", "shop", "get"),
+            Op::Step("charge", "mail", "send"),
+        ],
+    )
+    .await;
+    let check = one
+        .upgrades
+        .check(one.check(BTreeMap::new()))
+        .await
+        .unwrap();
+    assert_eq!(check.verdict, Verdict::Warn, "{:?}", check.reasons);
+    assert_eq!(check.target.unwrap().wakes, ["call:charge"]);
+}
+
+async fn fixture_with_target(context: &TestContext, v1: Vec<Op>, v2: Vec<Op>) -> Fixture {
+    fixture(
+        context,
+        v1,
+        v2,
+        json!([]),
+        &[("fetch", record("Agent:shop/get"))],
+    )
+    .await
 }
 
 #[tokio::test]
@@ -1110,4 +1187,49 @@ async fn a_run_that_always_fails_to_replay_stays_and_the_job_ends() {
     }
     assert_eq!(passes, MAX_RUN_ATTEMPTS as usize);
     assert_eq!(fixture.bound().await, fixture.v1);
+}
+
+/// A timer's wake the scheduler claimed and has not launched yet: the claim
+/// moved the run's wake to its lease, so it reads as parked, and it is about
+/// to wake. A move is refused until the claim lapses.
+#[tokio::test]
+async fn a_run_whose_wake_was_claimed_is_refused() {
+    use runtara_core::persistence::Persistence;
+    let context = TestContext::new().await.expect("context");
+    let fixture = fixture(
+        &context,
+        base_script(),
+        base_script(),
+        json!([]),
+        &[("fetch", record("Agent:shop/get"))],
+    )
+    .await;
+    sqlx::query(
+        "UPDATE instances SET sleep_until = NOW() - INTERVAL '1 second' WHERE instance_id = $1",
+    )
+    .bind(&fixture.instance_id)
+    .execute(&fixture.pool)
+    .await
+    .unwrap();
+    let store = runtara_store_postgres::PostgresPersistence::new(fixture.pool.clone());
+    let claimed = store
+        .claim_sleeping_instances_due_of(
+            100,
+            chrono::Utc::now() + chrono::Duration::seconds(30),
+            Some(std::slice::from_ref(&fixture.tenant_id)),
+        )
+        .await
+        .unwrap();
+    assert!(
+        claimed
+            .iter()
+            .any(|record| record.instance_id == fixture.instance_id)
+    );
+    let check = fixture
+        .upgrades
+        .check(fixture.check(BTreeMap::new()))
+        .await
+        .unwrap();
+    assert_eq!(check.verdict, Verdict::Refused, "{:?}", check.reasons);
+    assert!(check.reasons[0].contains("claimed"), "{:?}", check.reasons);
 }

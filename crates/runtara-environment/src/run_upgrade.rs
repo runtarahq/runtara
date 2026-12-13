@@ -374,6 +374,9 @@ pub struct RunSnapshot {
     termination_reason: Option<String>,
     wake_reason: Option<String>,
     sleep_until: Option<DateTime<Utc>>,
+    /// Until when the wake scheduler's claim of the run's wake holds: the
+    /// run is about to be launched until then.
+    wake_claimed_until: Option<DateTime<Utc>>,
     input: Vec<u8>,
     image: CheckedImage,
     checkpoints: BTreeMap<String, Vec<u8>>,
@@ -409,6 +412,11 @@ impl RunSnapshot {
         put(self.wake_reason.as_deref().unwrap_or("").as_bytes());
         put(self
             .sleep_until
+            .map(|at| at.timestamp_millis().to_string())
+            .unwrap_or_default()
+            .as_bytes());
+        put(self
+            .wake_claimed_until
             .map(|at| at.timestamp_millis().to_string())
             .unwrap_or_default()
             .as_bytes());
@@ -463,6 +471,11 @@ impl RunSnapshot {
         }
         if self.waits.iter().any(|wait| wait.state == "resolved") {
             return Some("a wait of the run has ended, and it is about to wake".into());
+        }
+        // A timer's wake the scheduler claimed and has not launched yet: the
+        // claim moved `sleep_until` to its lease, so it reads as parked.
+        if self.wake_claimed_until.is_some_and(|until| until > now) {
+            return Some("the run's wake was claimed: it is about to wake".into());
         }
         if let Some(due) = self.earliest_due()
             && due.timestamp_millis() - now.timestamp_millis() < WAKE_MARGIN_MS
@@ -697,11 +710,16 @@ fn position(end: &ShadowEnd, report: &ShadowReport) -> Position {
         steps: report.steps.clone(),
         ..Position::default()
     };
+    // The calls under way the replay suspended on, each a wake of its own:
+    // the run is woken when one ends.
+    let calls_under_way = || {
+        report
+            .in_flight
+            .keys()
+            .map(|key| format!("call:{key}"))
+            .collect::<Vec<_>>()
+    };
     match (&report.stop, end) {
-        (Some(ShadowStop::InFlight { key, .. }), _) => {
-            position.ended = "inFlight".into();
-            position.wakes = vec![format!("call:{key}")];
-        }
         (Some(ShadowStop::NewStep { .. } | ShadowStop::RunOnWake { .. }), _) => {
             position.ended = "stopped".into();
         }
@@ -728,10 +746,24 @@ fn position(end: &ShadowEnd, report: &ShadowReport) -> Position {
         }
         (None, ShadowEnd::Parked(wakes)) => {
             position.ended = "parked".into();
-            let mut names: Vec<String> = wakes.iter().map(wake_name).collect();
+            let under_way = calls_under_way();
+            // A call answered as under way suspends on a resume, which only
+            // stands for it.
+            let mut names: Vec<String> = wakes
+                .iter()
+                .map(wake_name)
+                .filter(|wake| report.in_flight.is_empty() || wake != "resume")
+                .chain(under_way)
+                .collect();
             names.sort();
             names.dedup();
             position.wakes = names;
+        }
+        // An artifact whose runtime does not know a call under way ends at
+        // the first one it is told of: it is where the run is.
+        (None, ShadowEnd::Failed { .. }) if !report.in_flight.is_empty() => {
+            position.ended = "inFlight".into();
+            position.wakes = calls_under_way();
         }
         (None, ShadowEnd::Completed(_)) => position.ended = "completed".into(),
         (None, ShadowEnd::Failed { code, message }) => {
@@ -1044,7 +1076,7 @@ impl RunUpgrades {
         let sql = format!(
             "SELECT i.tenant_id, i.status::text AS status, \
                     i.termination_reason::text AS termination_reason, i.wake_reason, \
-                    i.sleep_until, i.input, ii.image_id \
+                    i.sleep_until, i.wake_claimed_until, i.input, ii.image_id \
              FROM instances i JOIN instance_images ii ON ii.instance_id = i.instance_id \
              WHERE i.instance_id = $1 AND i.tenant_id = $2{}",
             if lock { " FOR UPDATE OF i, ii" } else { "" }
@@ -1162,6 +1194,7 @@ impl RunUpgrades {
             termination_reason: row.get("termination_reason"),
             wake_reason: row.get("wake_reason"),
             sleep_until: row.get("sleep_until"),
+            wake_claimed_until: row.get("wake_claimed_until"),
             input: row.get::<Option<Vec<u8>>, _>("input").unwrap_or_default(),
             image,
             checkpoints,
@@ -1432,12 +1465,10 @@ impl RunUpgrades {
                 base_setup.clone(),
             )
             .await?;
-        let in_flight: BTreeMap<String, String> = match &baseline.1.stop {
-            Some(ShadowStop::InFlight { key, capability }) => {
-                BTreeMap::from([(key.clone(), capability.clone())])
-            }
-            _ => BTreeMap::new(),
-        };
+        // Every call the run was making when it parked, those of parallel
+        // bodies too: the target makes each under the same key and
+        // capability.
+        let in_flight = baseline.1.in_flight.clone();
         let mut checkpoints = snapshot.checkpoints.clone();
         checkpoints.extend(decided.added.clone());
         let target_setup = ShadowSetup {
@@ -1874,12 +1905,37 @@ mod tests {
     }
 
     #[test]
+    fn every_call_under_way_is_compared() {
+        use runtara_workflow_api::Wake;
+        let both = ShadowReport {
+            in_flight: BTreeMap::from([
+                ("rest".to_owned(), "nap/run".to_owned()),
+                ("notify".to_owned(), "mail/send".to_owned()),
+            ]),
+            ..ShadowReport::default()
+        };
+        // Parallel bodies: two calls under way and a delay.
+        let parked = ShadowEnd::Parked(vec![Wake::OnResume, Wake::At(9_000)]);
+        let position_of = position(&parked, &both);
+        assert_eq!(position_of.ended, "parked");
+        assert_eq!(position_of.wakes, ["at:9000", "call:notify", "call:rest"]);
+        let (verdict, reasons, _, _) = judge((&parked, &both), (&parked, &both), &[], &[], false);
+        assert_eq!(verdict, Verdict::Pass, "{reasons:?}");
+        // The target is under way at one of them only: it parks elsewhere.
+        let one = ShadowReport {
+            in_flight: BTreeMap::from([("rest".to_owned(), "nap/run".to_owned())]),
+            ..ShadowReport::default()
+        };
+        let (verdict, _, _, wakes_changed) =
+            judge((&parked, &both), (&parked, &one), &[], &[], false);
+        assert_eq!(verdict, Verdict::Warn);
+        assert!(wakes_changed);
+    }
+
+    #[test]
     fn in_flight_capability_mismatch_fails_the_check() {
         let base_report = ShadowReport {
-            stop: Some(ShadowStop::InFlight {
-                key: "rest".into(),
-                capability: "nap/run".into(),
-            }),
+            in_flight: BTreeMap::from([("rest".to_owned(), "nap/run".to_owned())]),
             ..ShadowReport::default()
         };
         let target_report = ShadowReport {
@@ -1942,6 +1998,7 @@ mod tests {
             termination_reason: Some("waiting_signal".into()),
             wake_reason: None,
             sleep_until: None,
+            wake_claimed_until: None,
             input: Vec::new(),
             image: CheckedImage {
                 image_id: "im".into(),
@@ -1971,6 +2028,20 @@ mod tests {
         };
         assert_eq!(snapshot.earliest_due(), None);
         assert_eq!(snapshot.refusal(now), None);
+
+        // A wake the scheduler claimed and has not launched refuses a move
+        // while its claim holds, and not after.
+        let claimed = RunSnapshot {
+            wake_claimed_until: Some(now + chrono::Duration::seconds(30)),
+            ..snapshot.clone()
+        };
+        assert!(claimed.refusal(now).unwrap().contains("claimed"));
+        assert_ne!(claimed.fingerprint(), snapshot.fingerprint());
+        let lapsed = RunSnapshot {
+            wake_claimed_until: Some(now - chrono::Duration::seconds(1)),
+            ..snapshot
+        };
+        assert_eq!(lapsed.refusal(now), None);
     }
 
     #[test]

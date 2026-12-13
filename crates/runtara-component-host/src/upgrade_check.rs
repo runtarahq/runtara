@@ -42,6 +42,9 @@ use crate::runtime_host::{
     RuntimeCheckpointResult, RuntimeHost, RuntimeInputState, RuntimeSignalInfo,
 };
 
+/// The capability a write of state is named by in a check's decisions.
+pub const STATE_WRITE: &str = "runtara.core/set-state";
+
 /// How a wait for a signal of the run stood when the check began.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "state")]
@@ -126,9 +129,6 @@ pub struct ShadowSetup {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum ShadowStop {
-    /// The call the run was making when it parked: a call under way, a
-    /// child run. The replay reached where the run is.
-    InFlight { key: String, capability: String },
     /// The target reached the same key as an in-flight call, but with a
     /// different capability.
     InFlightMismatch {
@@ -179,6 +179,11 @@ pub struct ShadowReport {
     pub waits: BTreeSet<String>,
     /// The agent calls with no record it reached, in order.
     pub calls: Vec<ShadowCall>,
+    /// The calls the run was making when it parked that the replay reached
+    /// (a call under way, a child run), by record key, with the capability
+    /// each calls: each was answered as under way, and the replay suspended
+    /// on it. Every one is found, those of parallel bodies too.
+    pub in_flight: BTreeMap<String, String>,
     /// Why it ended at a call, if it did.
     pub stop: Option<ShadowStop>,
     /// What its launch tried that a check does not allow.
@@ -293,6 +298,37 @@ impl ShadowHost {
         Ok(())
     }
 
+    /// The stop a record written as `key` makes when it is a write of state
+    /// (`<frames>_s`) in the target's replay: a step that writes state with
+    /// no record of the run's, named by its step's key. The run's own
+    /// version writes none: every write it made is recorded.
+    fn new_state_write(&self, key: &str, patch: &[u8]) -> Option<ShadowStop> {
+        self.setup.in_flight.as_ref()?;
+        let parsed = runtara_durable_keys::parse(key).ok()?;
+        if parsed.record()?.kind() != runtara_durable_keys::Kind::State {
+            return None;
+        }
+        let frames = parsed.frames().to_vec();
+        let step_id = frames.last()?.step_id().to_owned();
+        let group = runtara_durable_keys::Key::new(frames, None)
+            .ok()?
+            .to_string();
+        let capability = STATE_WRITE.to_owned();
+        Some(if self.setup.plans.contains_key(&group) {
+            ShadowStop::RunOnWake {
+                key: group,
+                capability,
+            }
+        } else {
+            ShadowStop::NewStep {
+                key: group,
+                step_id,
+                capability,
+                input: serde_json::from_slice(patch).unwrap_or(Value::Null),
+            }
+        })
+    }
+
     fn stop(shadow: &mut Shadow, stop: ShadowStop) -> String {
         let message = format!("the upgrade check stops here: {stop:?}");
         if shadow.report.stop.is_none() {
@@ -379,6 +415,24 @@ impl ShadowHost {
             }
             return Ok(Answer::Real(true));
         }
+        // The call the run was making when it parked: under way. The run's
+        // own version makes no call it has no record of but those; the
+        // target makes them under the same key and capability.
+        let under_way = !self.setup.plans.contains_key(&key)
+            && match &self.setup.in_flight {
+                None => true,
+                Some(in_flight) => in_flight.get(&key) == Some(&known),
+            };
+        if under_way {
+            call.answered = "underWay".into();
+            if shadow.report.calls.len() < MAX_TRACKED_ENTRIES {
+                shadow.report.calls.push(call);
+            }
+            if shadow.report.in_flight.len() < MAX_TRACKED_ENTRIES {
+                shadow.report.in_flight.insert(key, known);
+            }
+            return Ok(Answer::UnderWay(true));
+        }
         call.answered = "stopped".into();
         if shadow.report.calls.len() < MAX_TRACKED_ENTRIES {
             shadow.report.calls.push(call);
@@ -386,27 +440,22 @@ impl ShadowHost {
         let stop = if self.setup.plans.contains_key(&key) {
             ShadowStop::RunOnWake { key, capability }
         } else {
-            match &self.setup.in_flight {
-                None => ShadowStop::InFlight {
+            match self
+                .setup
+                .in_flight
+                .as_ref()
+                .and_then(|in_flight| in_flight.get(&key))
+            {
+                Some(was) => ShadowStop::InFlightMismatch {
                     key,
-                    capability: known,
+                    was: was.clone(),
+                    now: known,
                 },
-                Some(in_flight) => match in_flight.get(&key) {
-                    Some(was) if was == &known => ShadowStop::InFlight {
-                        key,
-                        capability: known,
-                    },
-                    Some(was) => ShadowStop::InFlightMismatch {
-                        key,
-                        was: was.clone(),
-                        now: known,
-                    },
-                    None => ShadowStop::NewStep {
-                        key,
-                        step_id,
-                        capability,
-                        input: strip_platform_fields(request.input),
-                    },
+                None => ShadowStop::NewStep {
+                    key,
+                    step_id,
+                    capability,
+                    input: strip_platform_fields(request.input),
                 },
             }
         };
@@ -546,6 +595,12 @@ impl RuntimeHost for ShadowHost {
         let mut shadow = self.lock();
         let found = self.find(&mut shadow, &checkpoint_id)?;
         if found.is_none() {
+            // A state write the run never made: the target writes state the
+            // run's key and its later steps read, which is not done on
+            // replay without a decision.
+            if let Some(stop) = self.new_state_write(&checkpoint_id, &state) {
+                return Err(Self::stop(&mut shadow, stop));
+            }
             Self::write_ephemeral(&mut shadow, checkpoint_id, state)?;
         }
         Ok(RuntimeCheckpointResult {
@@ -798,31 +853,92 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_call_the_run_was_making_is_in_flight() {
-        // The run's own version: every call with no record is one under way.
+    async fn a_state_write_the_run_never_made_needs_a_decision() {
+        // The run's own version writes no state it has no record of.
         let baseline = ShadowHost::new(setup(None));
         assert!(
             baseline
-                .dry_run_answer(call("charge", "mail", "send"))
+                .checkpoint("note_s".into(), br#"{"stage":"new"}"#.to_vec())
+                .await
+                .is_ok()
+        );
+        assert!(baseline.report().stop.is_none());
+        // The target does: a decision, named by the step.
+        let target = ShadowHost::new(setup(Some(&[])));
+        assert!(
+            target
+                .checkpoint("each~2.note_s".into(), br#"{"stage":"new"}"#.to_vec())
                 .await
                 .is_err()
         );
-        assert!(matches!(
-            baseline.report().stop,
-            Some(ShadowStop::InFlight { .. })
-        ));
+        match target.report().stop {
+            Some(ShadowStop::NewStep {
+                key,
+                step_id,
+                capability,
+                input,
+            }) => {
+                assert_eq!(key, "each~2.note");
+                assert_eq!(step_id, "note");
+                assert_eq!(capability, STATE_WRITE);
+                assert_eq!(input, json!({"stage": "new"}));
+            }
+            other => panic!("a new step, not {other:?}"),
+        }
+        // A write the run made is served, and other records are written.
+        let mut seeded = setup(Some(&[]));
+        seeded.checkpoints.insert("note_s".into(), b"{}".to_vec());
+        let served = ShadowHost::new(seeded);
+        assert!(
+            served
+                .checkpoint("note_s".into(), b"{}".to_vec())
+                .await
+                .unwrap()
+                .found
+        );
+        assert!(
+            served
+                .checkpoint("pause_l".into(), b"5".to_vec())
+                .await
+                .is_ok()
+        );
+        assert!(served.report().stop.is_none());
+    }
+
+    #[tokio::test]
+    async fn the_call_the_run_was_making_is_in_flight() {
+        // The run's own version: every call with no record is one under way,
+        // and is answered so; the replay goes on to its other calls (those
+        // of parallel bodies too) and stops at none.
+        let baseline = ShadowHost::new(setup(None));
+        for step in ["charge", "notify"] {
+            assert_eq!(
+                baseline
+                    .dry_run_answer(call(step, "mail", "send"))
+                    .await
+                    .unwrap(),
+                Answer::UnderWay(true)
+            );
+        }
+        let report = baseline.report();
+        assert!(report.stop.is_none());
+        assert_eq!(
+            report.in_flight,
+            BTreeMap::from([
+                ("charge".to_owned(), "mail/send".to_owned()),
+                ("notify".to_owned(), "mail/send".to_owned()),
+            ])
+        );
         // The target version: the same call is the same one.
         let target = ShadowHost::new(setup(Some(&[("charge", "mail/send")])));
-        assert!(
+        assert_eq!(
             target
                 .dry_run_answer(call("charge", "mail", "send"))
                 .await
-                .is_err()
+                .unwrap(),
+            Answer::UnderWay(true)
         );
-        assert!(matches!(
-            target.report().stop,
-            Some(ShadowStop::InFlight { .. })
-        ));
+        assert!(target.report().stop.is_none());
         // The target version: a different capability at the same key is a mismatch.
         let changed = ShadowHost::new(setup(Some(&[("charge", "mail/send")])));
         assert!(

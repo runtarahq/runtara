@@ -572,7 +572,7 @@ impl DryRunHost {
                 Some(json!({ "error": serde_json::to_value(error).unwrap_or(Value::Null) })),
                 Vec::new(),
             ),
-            Answer::Real(_) => (None, Vec::new()),
+            Answer::Real(_) | Answer::UnderWay(_) => (None, Vec::new()),
         };
         state.trace.push(DryRunTraceEntry {
             key,

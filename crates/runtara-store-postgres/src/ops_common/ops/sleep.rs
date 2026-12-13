@@ -195,7 +195,7 @@ macro_rules! impl_sleep_ops {
                 let p2 = <$Dialect>::placeholder(2);
                 let p3 = <$Dialect>::placeholder(3);
                 let sql = format!(
-                    "UPDATE instances SET sleep_until = {p2} \
+                    "UPDATE instances SET sleep_until = {p2}, wake_claimed_until = {p2} \
                      WHERE instance_id IN ( \
                          SELECT instance_id FROM instances \
                          WHERE sleep_until IS NOT NULL \
