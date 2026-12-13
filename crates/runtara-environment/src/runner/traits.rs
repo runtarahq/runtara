@@ -463,6 +463,43 @@ pub enum TestedElsewhere {
     },
 }
 
+/// One replay of an upgrade check, placed as a guest
+/// ([`Runner::shadow_elsewhere`]): an artifact run once against a copy of a
+/// parked run's records, with [`ShadowHost`] as its runtime.
+pub struct ShadowRun {
+    /// Whose run it is.
+    pub tenant_id: String,
+    /// The artifact replayed, in the artifact store.
+    pub artifact: runtara_artifact_store::Digest,
+    /// The run's input, as a launch of it is given.
+    pub input: Vec<u8>,
+    /// The guest's memory.
+    pub memory_bytes: u64,
+    /// How long it may take, from when it is placed.
+    pub timeout: Duration,
+    /// Its runtime: the copy of the run's records and what to do at a call.
+    pub host: std::sync::Arc<ShadowHost>,
+}
+
+/// How a replay of an upgrade check ended.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ShadowEnd {
+    /// It parked, to be woken by any of these.
+    Parked(Vec<runtara_workflow_api::Wake>),
+    /// It returned an output: the run would complete on its next launch.
+    Completed(Vec<u8>),
+    /// It failed (a refused call ends it this way too: its host says why).
+    Failed {
+        /// The error's code.
+        code: String,
+        /// What it says.
+        message: String,
+    },
+}
+
+/// An upgrade check's replay runtime.
+pub use runtara_component_host::upgrade_check::ShadowHost;
+
 /// What one invocation of a dry run ended with, for [`DryRunRounds`].
 #[derive(Debug)]
 pub enum DryRunRound {
@@ -747,6 +784,16 @@ pub trait Runner: Send + Sync {
         &self,
         _test: TestElsewhere,
     ) -> Option<std::result::Result<TestedElsewhere, String>> {
+        None
+    }
+
+    /// Replays an artifact once for an upgrade check, where this runner runs
+    /// workflows, in a launch that is served only the run's own calls. `None`
+    /// from a runner that runs its guests in this process.
+    async fn shadow_elsewhere(
+        &self,
+        _run: ShadowRun,
+    ) -> Option<std::result::Result<ShadowEnd, String>> {
         None
     }
 

@@ -1310,6 +1310,72 @@ async fn place_dry_run(
     }
 }
 
+/// Places one replay of an upgrade check with `provider`: a test launch
+/// whose runtime is the check's [`crate::runner::ShadowHost`], placed once.
+/// Its launch is served only the run's own calls (the host says it is a
+/// check), and it ends where the replay parks, completes or fails.
+async fn place_shadow(
+    provider: Arc<dyn Provider>,
+    launches: Arc<ApiLaunches>,
+    channel: &RunChannel,
+    workflows: &Arc<LaunchWorkflows>,
+    spec: Value,
+    run: crate::runner::ShadowRun,
+) -> std::result::Result<crate::runner::ShadowEnd, String> {
+    use crate::runner::ShadowEnd;
+    let binding = Binding {
+        tenant_id: run.tenant_id.clone(),
+        instance_id: String::new(),
+        launch_id: format!("check-{}", uuid::Uuid::new_v4().simple()),
+        root_lease_epoch: 0,
+    };
+    let runtime: Arc<dyn RuntimeHost> = run.host.clone();
+    launches.begin_test(
+        binding.clone(),
+        run.input,
+        runtara_component_host::api_launches::StandaloneControl::Denied,
+        Arc::downgrade(&runtime),
+    )?;
+    let placed = place_guest(
+        provider,
+        launches,
+        channel,
+        workflows,
+        spec,
+        binding,
+        run.artifact,
+        &run.tenant_id,
+        run.timeout,
+        "the upgrade check",
+    )
+    .await;
+    drop(runtime);
+    Ok(match placed {
+        Ok(placed) => match placed.posted {
+            Some(runtara_workflow_api::PostedOutcome::Completed(output)) => {
+                ShadowEnd::Completed(output)
+            }
+            Some(runtara_workflow_api::PostedOutcome::Failed(error)) => ShadowEnd::Failed {
+                code: error.code,
+                message: error.message,
+            },
+            Some(runtara_workflow_api::PostedOutcome::Suspended(suspension)) => {
+                ShadowEnd::Parked(suspension.wakes)
+            }
+            None => ShadowEnd::Failed {
+                code: "TRAPPED".into(),
+                message: "the upgrade check posted no outcome".into(),
+            },
+        },
+        // A guest that trapped (a refused call) posts nothing: the check's
+        // host says why.
+        Err(error) => ShadowEnd::Failed {
+            code: "TRAPPED".into(),
+            message: error,
+        },
+    })
+}
+
 #[async_trait]
 impl Runner for ProviderRunner {
     fn runner_type(&self) -> &'static str {
@@ -1330,6 +1396,25 @@ impl Runner for ProviderRunner {
                 workflows,
                 spec,
                 test,
+            )
+            .await,
+        )
+    }
+
+    async fn shadow_elsewhere(
+        &self,
+        run: crate::runner::ShadowRun,
+    ) -> Option<std::result::Result<crate::runner::ShadowEnd, String>> {
+        let spec = self.provider.guest_spec(run.memory_bytes, run.timeout)?;
+        let (channel, workflows) = (self.run_channel.as_ref()?, self.workflows.as_ref()?);
+        Some(
+            place_shadow(
+                self.provider.clone(),
+                self.launches.clone(),
+                channel,
+                workflows,
+                spec,
+                run,
             )
             .await,
         )

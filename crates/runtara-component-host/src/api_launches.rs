@@ -658,20 +658,41 @@ impl ApiLaunches {
         // A compile launch is served its run, its input, its outcome and its
         // artifacts, and nothing else: a compiler a tenant's workflow
         // compromised reaches none of the tenant's connections, databases or
-        // runs (M7.15).
+        // runs (M7.15). An upgrade check's replay is served the run's own
+        // calls and nothing that reaches outside it; what else it tries is
+        // recorded with the check.
         .layer(axum::middleware::from_fn(
             move |request: axum::extract::Request, next: axum::middleware::Next| {
                 let launches = Arc::clone(&launches);
                 async move {
-                    let compiling = request
+                    let slot = request
                         .extensions()
                         .get::<Binding>()
-                        .and_then(|binding| launches.slot(binding))
-                        .is_some_and(|slot| slot.compile.is_some());
+                        .and_then(|binding| launches.slot(binding));
+                    let compiling = slot.as_ref().is_some_and(|slot| slot.compile.is_some());
                     if compiling && !compile_path(request.uri().path()) {
                         return runtara_workflow_api::server::error_response(&ApiError::new(
                             ErrorCode::Denied,
                             "a compile launch is served only its run, input, outcome and artifacts",
+                        ));
+                    }
+                    if let Some(check) = slot
+                        .as_ref()
+                        .and_then(|slot| slot.runtime.upgrade())
+                        .filter(|runtime| runtime.is_shadow())
+                        && !crate::upgrade_check::served_to_a_check(
+                            request.method(),
+                            request.uri().path(),
+                        )
+                    {
+                        check.shadow_violation(format!(
+                            "{} {}",
+                            request.method(),
+                            request.uri().path()
+                        ));
+                        return runtara_workflow_api::server::error_response(&ApiError::new(
+                            ErrorCode::Denied,
+                            "an upgrade check is served only the run's own calls",
                         ));
                     }
                     next.run(request).await

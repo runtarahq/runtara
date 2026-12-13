@@ -418,6 +418,20 @@ pub trait RuntimeHost: Send + Sync {
         let _ = ms;
         false
     }
+
+    /// Whether the launch is an upgrade check's replay
+    /// ([`crate::upgrade_check::ShadowHost`]): its workflow API serves it the
+    /// run's own calls and nothing that reaches outside
+    /// ([`crate::upgrade_check::served_to_a_check`]).
+    fn is_shadow(&self) -> bool {
+        false
+    }
+
+    /// Note a call an upgrade check's launch made that a check does not
+    /// allow. Only a check's host keeps it.
+    fn shadow_violation(&self, what: String) {
+        let _ = what;
+    }
 }
 
 /// Milliseconds since the UNIX epoch (the default `now-ms` implementation).
