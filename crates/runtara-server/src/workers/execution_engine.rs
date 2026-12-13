@@ -1780,6 +1780,14 @@ impl ExecutionEngine {
         self.enrich_state(&mut instance, tenant_id, instance_id)
             .await;
         self.enrich_detail_metadata(&mut instance, tenant_id).await;
+        // A run moved onto another version says so: it is not running the
+        // version it started on.
+        match client.run_upgrades().history(tenant_id, instance_id).await {
+            Ok(upgrades) => instance.upgrades = upgrades,
+            Err(error) => {
+                warn!(instance_id = %instance_id, %error, "a run's upgrades could not be read")
+            }
+        }
         Ok(instance)
     }
 

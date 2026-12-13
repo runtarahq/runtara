@@ -209,6 +209,23 @@ pub struct UpgradeApplied {
     pub woken: bool,
 }
 
+/// One move of a run onto another version, as `instance_rebinds` keeps it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunUpgradeRecord {
+    /// The image it left (`<workflow>:<version>…`).
+    pub from_image_name: String,
+    /// The image it moved onto.
+    pub to_image_name: String,
+    /// Who asked for it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asked_by: Option<String>,
+    /// What was decided for each step, by record key.
+    pub decisions: Value,
+    /// When it moved.
+    pub at: DateTime<Utc>,
+}
+
 /// One step of an image's module, as its record keeps it
 /// (`workflow.lispModule.steps`).
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -936,6 +953,33 @@ impl RunUpgrades {
         .bind(tenant_id)
         .fetch_optional(&self.pool)
         .await?)
+    }
+
+    /// Every move of `instance_id` onto another version, oldest first.
+    pub async fn history(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+    ) -> Result<Vec<RunUpgradeRecord>> {
+        Ok(sqlx::query(
+            "SELECT from_image_name, to_image_name, asked_by, decisions::text AS decisions, \
+                    created_at \
+             FROM instance_rebinds WHERE instance_id = $1 AND tenant_id = $2 ORDER BY id",
+        )
+        .bind(instance_id)
+        .bind(tenant_id)
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .map(|row| RunUpgradeRecord {
+            from_image_name: row.get("from_image_name"),
+            to_image_name: row.get("to_image_name"),
+            asked_by: row.get("asked_by"),
+            decisions: serde_json::from_str(&row.get::<String, _>("decisions"))
+                .unwrap_or(Value::Null),
+            at: row.get("created_at"),
+        })
+        .collect())
     }
 
     /// The run as it stands now.

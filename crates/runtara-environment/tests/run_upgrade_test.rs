@@ -404,6 +404,15 @@ async fn a_change_after_the_wait_passes_and_moves() {
     .await
     .unwrap();
     assert_eq!(events, 1);
+    let history = fixture
+        .upgrades
+        .history(&fixture.tenant_id, &fixture.instance_id)
+        .await
+        .unwrap();
+    assert_eq!(history.len(), 1);
+    assert!(history[0].from_image_name.ends_with(":1"));
+    assert!(history[0].to_image_name.ends_with(":2"));
+    assert_eq!(history[0].asked_by.as_deref(), Some("tester"));
 }
 
 #[tokio::test]

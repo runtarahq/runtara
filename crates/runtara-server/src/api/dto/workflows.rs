@@ -423,6 +423,12 @@ pub struct WorkflowInstanceDto {
     )]
     #[schema(value_type = Option<Object>)]
     pub waiting_for: Option<runtara_environment::launch_queue::LabelWait>,
+    /// Each time the run was moved onto another version of its workflow
+    /// while it was parked (an upgrade), oldest first. Absent for a run
+    /// never moved: it runs the version it started on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schema(value_type = Vec<Object>)]
+    pub upgrades: Vec<runtara_environment::run_upgrade::RunUpgradeRecord>,
     /// Reason for termination (set for all terminal states including successful completion)
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "terminationType")]
