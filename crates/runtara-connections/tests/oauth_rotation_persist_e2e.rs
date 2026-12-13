@@ -9,34 +9,20 @@ use runtara_connections::repository::connections::{ConnectionRepository, refresh
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use sqlx::Row;
-use testcontainers::ContainerAsync;
-use testcontainers::runners::AsyncRunner;
-use testcontainers_modules::postgres::Postgres;
+
+mod pg_support;
+use pg_support::TestPostgresDb;
 
 struct PgFixture {
     pool: PgPool,
-    _container: ContainerAsync<Postgres>,
+    _db: TestPostgresDb,
 }
 
 impl PgFixture {
     async fn start() -> Self {
-        let container = Postgres::default()
-            .start()
-            .await
-            .expect("required Docker Postgres container must start");
-        let host = container.get_host().await.expect("required Postgres host");
-        let port = container
-            .get_host_port_ipv4(5432)
-            .await
-            .expect("required Postgres port");
-        let url = format!("postgres://postgres:postgres@{host}:{port}/postgres");
-        let pool = PgPool::connect(&url)
-            .await
-            .expect("required Postgres connection");
         // Minimal schema: only the columns the OAuth token writes touch, and
         // the type the parameters written are checked against.
-        sqlx::query(
-            r#"
+        let db = TestPostgresDb::with_sql(&[r#"
             CREATE TABLE connection_data_entity (
                 id VARCHAR(255) PRIMARY KEY,
                 tenant_id VARCHAR(255) NOT NULL,
@@ -47,15 +33,10 @@ impl PgFixture {
                 status VARCHAR(64) DEFAULT NULL,
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             )
-            "#,
-        )
-        .execute(&pool)
-        .await
-        .expect("create required connection table");
-        Self {
-            pool,
-            _container: container,
-        }
+            "#])
+        .await;
+        let pool = db.pool.clone();
+        Self { pool, _db: db }
     }
 }
 

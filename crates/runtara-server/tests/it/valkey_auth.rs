@@ -114,7 +114,8 @@ async fn live_bus_psubscribe_noperm_fails_immediately_and_api_acl_delivers_event
     .connection_url();
     let api_manager = fresh_manager(&api_url).await;
     let bus_api = LiveEventBus::new(Some(api_manager));
-    let mut open = bus_api.open_stream("t-acl", "owner-1", "c-acl", None).await;
+    let tenant = unique("t-acl");
+    let mut open = bus_api.open_stream(&tenant, "owner-1", "c-acl", None).await;
     let shutdown = ShutdownSignal::new();
     bus_api.spawn_valkey_subscriber(api_url, Vec::new(), shutdown.clone());
 
@@ -124,10 +125,10 @@ async fn live_bus_psubscribe_noperm_fails_immediately_and_api_acl_delivers_event
     let mut delivered = false;
     for _ in 0..30 {
         bus_engine
-            .publish("t-acl", LiveBusEventPayload::Resync)
+            .publish(&tenant, LiveBusEventPayload::Resync)
             .await;
         if let Ok(Ok(msg)) = tokio::time::timeout(Duration::from_millis(150), open.rx.recv()).await
-            && msg.tenant_id == "t-acl"
+            && msg.tenant_id == tenant
         {
             delivered = true;
             break;
@@ -140,12 +141,18 @@ async fn live_bus_psubscribe_noperm_fails_immediately_and_api_acl_delivers_event
 
     shutdown.trigger();
     bus_api
-        .disconnect_stream_async("t-acl", "owner-1", "c-acl", open.gen_id)
+        .disconnect_stream_async(&tenant, "owner-1", "c-acl", open.gen_id)
         .await;
-    let _: () = admin_conn.del("t-acl:live:cursor").await.unwrap_or(());
-    let _: () = admin_conn.del("t-acl:live:replay").await.unwrap_or(());
     let _: () = admin_conn
-        .del("t-acl:live:client:owner-1:c-acl")
+        .del(format!("{tenant}:live:cursor"))
+        .await
+        .unwrap_or(());
+    let _: () = admin_conn
+        .del(format!("{tenant}:live:replay"))
+        .await
+        .unwrap_or(());
+    let _: () = admin_conn
+        .del(format!("{tenant}:live:client:owner-1:c-acl"))
         .await
         .unwrap_or(());
     let _: () = redis::cmd("ACL")

@@ -20,18 +20,9 @@ macro_rules! skip_if_no_db {
     };
 }
 
-/// Get a database pool for testing
-async fn get_test_pool() -> PgPool {
-    let database_url = std::env::var("TEST_ENVIRONMENT_DATABASE_URL")
-        .or_else(|_| std::env::var("RUNTARA_ENVIRONMENT_DATABASE_URL"))
-        .expect("db-integration-tests requires an environment database URL");
-    let pool = PgPool::connect(&database_url)
-        .await
-        .expect("required environment test database must accept connections");
-    runtara_environment::migrations::run(&pool)
-        .await
-        .expect("required combined core/environment migrations must succeed");
-    pool
+/// Get an isolated database cloned from the environment template.
+async fn get_test_db() -> runtara_store_postgres::test_db::TestDatabase {
+    common::isolated_env_db().await
 }
 
 /// Create a test ContainerInfo
@@ -116,7 +107,8 @@ fn test_container_info_serialization() {
 #[tokio::test]
 async fn test_register_and_get() {
     skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let registry = ContainerRegistry::new(pool.clone());
     let instance_id = Uuid::new_v4().to_string();
@@ -142,7 +134,8 @@ async fn test_register_and_get() {
 #[tokio::test]
 async fn test_register_upsert() {
     skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let registry = ContainerRegistry::new(pool.clone());
     let instance_id = Uuid::new_v4().to_string();
@@ -168,7 +161,8 @@ async fn test_register_upsert() {
 #[tokio::test]
 async fn test_list_all_registered() {
     skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let registry = ContainerRegistry::new(pool.clone());
 
@@ -204,7 +198,8 @@ async fn test_list_all_registered() {
 #[tokio::test]
 async fn test_get_nonexistent() {
     skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let registry = ContainerRegistry::new(pool.clone());
     let result = registry
@@ -221,7 +216,8 @@ async fn test_get_nonexistent() {
 #[tokio::test]
 async fn test_cleanup_single_container() {
     skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let registry = ContainerRegistry::new(pool.clone());
     let instance_id = Uuid::new_v4().to_string();
@@ -256,7 +252,8 @@ async fn test_cleanup_single_container() {
 #[tokio::test]
 async fn cleanup_is_fenced_by_launch_id_not_container_handle() {
     skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
     let registry = ContainerRegistry::new(pool.clone());
     let instance_id = Uuid::new_v4().to_string();
 
@@ -299,7 +296,8 @@ async fn cleanup_is_fenced_by_launch_id_not_container_handle() {
 #[tokio::test]
 async fn cleanup_handle_preserves_every_replacement_identity() {
     skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
     let registry = ContainerRegistry::new(pool.clone());
     for (new_launch, new_handle) in [(false, true), (true, false), (true, true)] {
         let id = Uuid::new_v4().to_string();
@@ -359,7 +357,8 @@ async fn row_count(pool: &PgPool, table: &str, instance_id: &str) -> i64 {
 #[tokio::test]
 async fn test_operations_on_nonexistent_container() {
     skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let registry = ContainerRegistry::new(pool.clone());
     let instance_id = "nonexistent-instance";
@@ -371,7 +370,8 @@ async fn test_operations_on_nonexistent_container() {
 #[tokio::test]
 async fn test_container_with_no_optional_fields() {
     skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let registry = ContainerRegistry::new(pool.clone());
     let instance_id = Uuid::new_v4().to_string();

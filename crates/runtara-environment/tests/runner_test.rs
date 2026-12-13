@@ -14,6 +14,8 @@
 //! instance id is minted fresh: the database is shared with the rest of the
 //! suite.
 
+mod common;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -64,26 +66,17 @@ struct Harness {
     probe: Digest,
     dir: tempfile::TempDir,
     _runner: TestRunner,
+    _db: runtara_store_postgres::test_db::TestDatabase,
 }
 
 async fn harness() -> Harness {
     harness_with(HostServices::default()).await
 }
 
-/// A runner whose runs reach `services`, over the real database.
+/// A runner whose runs reach `services`, over an isolated database.
 async fn harness_with(services: HostServices) -> Harness {
-    let database_url = std::env::var("TEST_ENVIRONMENT_DATABASE_URL")
-        .or_else(|_| std::env::var("RUNTARA_ENVIRONMENT_DATABASE_URL"))
-        .expect(
-            "db-integration-tests requires TEST_ENVIRONMENT_DATABASE_URL \
-             or RUNTARA_ENVIRONMENT_DATABASE_URL",
-        );
-    let pool = sqlx::PgPool::connect(&database_url)
-        .await
-        .expect("required environment test database must accept connections");
-    runtara_environment::migrations::run(&pool)
-        .await
-        .expect("required combined core/environment migrations must succeed");
+    let db = common::isolated_env_db().await;
+    let pool = db.pool.clone();
     let persistence: Arc<dyn Persistence> = Arc::new(PostgresPersistence::new(pool.clone()));
     let test =
         TestRunner::start_with(Settings::default(), services, Some(persistence.clone())).await;
@@ -95,6 +88,7 @@ async fn harness_with(services: HostServices) -> Harness {
         probe,
         dir: tempfile::tempdir().expect("tempdir"),
         _runner: test,
+        _db: db,
     }
 }
 
@@ -1380,10 +1374,13 @@ mod workflow_api_connections {
     /// was cut, not handed what came as if it were whole.
     #[tokio::test(flavor = "multi_thread")]
     async fn workflow_api_tells_the_run_when_a_streamed_answer_is_cut() {
-        // Stopped for 1 s is stopped, in this test binary.
-        unsafe { std::env::set_var("RUNTARA_STREAM_STALL_SECS", "1") };
+        // Stopped for 1 s is stopped, configured per-runner without mutating process env.
         let h = harness_with(HostServices {
             outbound_http: Some(Arc::new(Streaming)),
+            stream_limits: Some(runtara_component_host::outbound_http::StreamLimits {
+                stall: Duration::from_secs(1),
+                ..Default::default()
+            }),
             ..Default::default()
         })
         .await;

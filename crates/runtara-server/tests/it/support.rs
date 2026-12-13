@@ -3,18 +3,10 @@
 //! What the modules of this test binary share.
 
 /// Initialize the process-wide server configuration, once for the whole
-/// binary: `config::init` panics when called a second time, so every module
-/// that needs it goes through here.
+/// binary without mutating process env vars.
 pub fn init_config() {
-    static CONFIG: std::sync::Once = std::sync::Once::new();
-    CONFIG.call_once(|| {
-        for (key, value) in [("TENANT_ID", "test-tenant"), ("VALKEY_HOST", "127.0.0.1")] {
-            if std::env::var(key).is_err() {
-                unsafe { std::env::set_var(key, value) };
-            }
-        }
-        runtara_server::config::init(
-            runtara_server::config::Config::from_env().expect("test configuration must load"),
-        );
-    });
+    runtara_server::config::init_with_overrides(&[
+        ("TENANT_ID", "test-tenant"),
+        ("VALKEY_HOST", "127.0.0.1"),
+    ]);
 }

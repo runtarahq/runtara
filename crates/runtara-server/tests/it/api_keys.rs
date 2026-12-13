@@ -13,25 +13,19 @@ use runtara_server::auth::{AuthContext, AuthMethod};
 use runtara_server::authz::Role;
 use runtara_server::middleware::tenant_auth::{CallerId, OrgId, Source};
 use runtara_server::product_events::{EventSource, ProductEventSink};
-use sqlx::PgPool;
 use uuid::Uuid;
-
-static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 
 use crate::support::init_config;
 
-async fn setup_pool() -> PgPool {
+async fn setup_db() -> runtara_store_postgres::test_db::TestDatabase {
     init_config();
-    let url = std::env::var("TEST_RUNTARA_SERVER_DATABASE_URL")
-        .expect("db-integration-tests requires TEST_RUNTARA_SERVER_DATABASE_URL");
-    let pool = PgPool::connect(&url).await.expect("connect");
-    MIGRATOR.run(&pool).await.expect("migrate");
-    pool
+    runtara_server::test_db::server_db().await
 }
 
 #[tokio::test]
 async fn a_key_lists_its_real_prefix_and_its_name_is_its_own() {
-    let pool = setup_pool().await;
+    let db = setup_db().await;
+    let pool = db.pool.clone();
     let tenant = format!("keys-{}", Uuid::new_v4().simple());
     let (tx, _rx) = tokio::sync::mpsc::channel(16);
     let events = ProductEventSink::new(tx);

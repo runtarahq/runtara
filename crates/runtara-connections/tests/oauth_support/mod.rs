@@ -15,13 +15,11 @@ use runtara_connections::{
 };
 use serde_json::json;
 use sqlx::{PgPool, Row};
-use testcontainers::ContainerAsync;
-use testcontainers::runners::AsyncRunner;
-use testcontainers_modules::postgres::Postgres;
 use tower::ServiceExt;
 use wiremock::matchers::{body_string_contains, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+use crate::pg_support::TestPostgresDb;
 use crate::valkey_support::ValkeyFixture;
 
 pub const BASE: &str = "https://platform.example.com";
@@ -31,27 +29,36 @@ pub const TYPE: &str = "http_oauth2_authorization_code";
 
 pub struct Fixture {
     pub pool: PgPool,
-    pub valkey: redis::aio::ConnectionManager,
+    pub valkey: Option<redis::aio::ConnectionManager>,
     /// seal, as every deployment has it, reaching loopback.
     pub sealed: Arc<runtara_connections::sealed::SealedCredentials>,
-    _pg: ContainerAsync<Postgres>,
-    _valkey: ValkeyFixture,
+    _pg: TestPostgresDb,
 }
 
 impl Fixture {
     pub async fn start() -> Self {
-        let pg = Postgres::default()
-            .start()
-            .await
-            .expect("required Docker Postgres container must start");
-        let host = pg.get_host().await.expect("Postgres host");
-        let port = pg.get_host_port_ipv4(5432).await.expect("Postgres port");
-        let pool = PgPool::connect(&format!(
-            "postgres://postgres:postgres@{host}:{port}/postgres"
-        ))
-        .await
-        .expect("Postgres connection");
-        for statement in [
+        let db = Self::create_db().await;
+        let valkey = ValkeyFixture::start().await;
+        Self {
+            pool: db.pool.clone(),
+            valkey: Some(valkey.manager),
+            sealed: runtara_connections::sealed::SealedCredentials::for_tests(),
+            _pg: db,
+        }
+    }
+
+    pub async fn start_without_valkey() -> Self {
+        let db = Self::create_db().await;
+        Self {
+            pool: db.pool.clone(),
+            valkey: None,
+            sealed: runtara_connections::sealed::SealedCredentials::for_tests(),
+            _pg: db,
+        }
+    }
+
+    async fn create_db() -> TestPostgresDb {
+        TestPostgresDb::with_sql(&[
             r#"CREATE TABLE connection_data_entity (
                 id VARCHAR(255) PRIMARY KEY,
                 tenant_id VARCHAR(255) NOT NULL,
@@ -88,21 +95,8 @@ impl Fixture {
                 code_verifier TEXT,
                 expires_at TIMESTAMPTZ NOT NULL DEFAULT (NOW() + INTERVAL '10 minutes')
             )"#,
-        ] {
-            sqlx::query(statement)
-                .execute(&pool)
-                .await
-                .expect("create table");
-        }
-
-        let valkey = ValkeyFixture::start().await;
-        Self {
-            pool,
-            valkey: valkey.manager.clone(),
-            sealed: runtara_connections::sealed::SealedCredentials::for_tests(),
-            _pg: pg,
-            _valkey: valkey,
-        }
+        ])
+        .await
     }
 
     /// A connection as a save stores it: with its secrets sealed.
@@ -178,8 +172,11 @@ impl Fixture {
     }
 
     pub fn service(&self) -> OAuthService {
-        OAuthService::new(self.pool.clone(), BASE.to_string(), self.sealed.clone())
-            .with_flows(self.valkey.clone())
+        let svc = OAuthService::new(self.pool.clone(), BASE.to_string(), self.sealed.clone());
+        match &self.valkey {
+            Some(valkey) => svc.with_flows(valkey.clone()),
+            None => svc,
+        }
     }
 
     pub fn config(&self, tenants: Arc<dyn TenantHost>) -> ConnectionsConfig {
@@ -187,7 +184,7 @@ impl Fixture {
         ConnectionsConfig {
             sealed: self.sealed.clone(),
             db_pool: self.pool.clone(),
-            redis_manager: Some(self.valkey.clone()),
+            redis_manager: self.valkey.clone(),
             public_base_url: BASE.to_string(),
             oauth_complete_url: Some(
                 url::Url::parse("https://app.example.com/ui/oauth-complete.html").unwrap(),
@@ -205,14 +202,9 @@ impl Fixture {
     }
 }
 
-/// Allow the loopback wiremock endpoints through both dev allow-lists, read
-/// once per process: every test sets the same values first.
+/// Allow loopback wiremock endpoints without mutating process env.
 pub fn allow_loopback_endpoints() {
-    // SAFETY: every test in this binary sets the same values.
-    unsafe {
-        std::env::set_var("RUNTARA_PROXY_ALLOWED_HOSTS", "127.0.0.1,localhost");
-        std::env::set_var("RUNTARA_CONNECTION_ALLOW_HTTP_HOSTS", "127.0.0.1,localhost");
-    }
+    runtara_connections::net::allow_loopback_for_tests();
 }
 
 /// A provider whose token endpoint answers `code` with `access_token`.

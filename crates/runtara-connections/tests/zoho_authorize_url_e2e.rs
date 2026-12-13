@@ -6,35 +6,20 @@
 
 use runtara_connections::service::oauth::{OAuthService, StartBinding};
 use sqlx::PgPool;
-use testcontainers::ContainerAsync;
-use testcontainers::runners::AsyncRunner;
-use testcontainers_modules::postgres::Postgres;
 
+mod pg_support;
 mod valkey_support;
+use pg_support::TestPostgresDb;
 
 struct PgFixture {
     pool: PgPool,
-    _container: ContainerAsync<Postgres>,
+    _db: TestPostgresDb,
 }
 
 impl PgFixture {
     async fn start() -> Self {
-        let container = Postgres::default()
-            .start()
-            .await
-            .expect("required Docker Postgres container must start");
-        let host = container.get_host().await.expect("required Postgres host");
-        let port = container
-            .get_host_port_ipv4(5432)
-            .await
-            .expect("required Postgres port");
-        let url = format!("postgres://postgres:postgres@{host}:{port}/postgres");
-        let pool = PgPool::connect(&url)
-            .await
-            .expect("required Postgres connection");
         // Minimal schema for starting a flow: the columns get_with_parameters reads.
-        sqlx::query(
-            r#"
+        let db = TestPostgresDb::with_sql(&[r#"
             CREATE TABLE connection_data_entity (
                 id VARCHAR(255) PRIMARY KEY,
                 tenant_id VARCHAR(255) NOT NULL,
@@ -44,15 +29,10 @@ impl PgFixture {
                 credential_format TEXT NOT NULL DEFAULT 'cipher',
                 rate_limit_config JSONB
             )
-            "#,
-        )
-        .execute(&pool)
-        .await
-        .expect("create required connection table");
-        Self {
-            pool,
-            _container: container,
-        }
+            "#])
+        .await;
+        let pool = db.pool.clone();
+        Self { pool, _db: db }
     }
 }
 

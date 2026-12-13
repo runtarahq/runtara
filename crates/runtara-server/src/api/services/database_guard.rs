@@ -300,8 +300,10 @@ exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/certs/server.crt 
             )
             .unwrap(),
         );
+        let tenant = format!("acme-{}", uuid::Uuid::new_v4().simple());
         let seal = |password: &'static str, connection: &'static str| {
             let sealed = sealed.clone();
+            let tenant = tenant.clone();
             async move {
                 let entered = serde_json::json!({
                     "database_url": format!(
@@ -309,7 +311,7 @@ exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/certs/server.crt 
                     ),
                 });
                 let stored = sealed
-                    .seal_parameters("acme", connection, "postgres", &entered, None)
+                    .seal_parameters(&tenant, connection, "postgres", &entered, None)
                     .await
                     .unwrap()
                     .expect("a verified Postgres connection is sealed");
@@ -319,14 +321,14 @@ exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/certs/server.crt 
         };
 
         let stored = seal("synthetic-database-password", "c-db").await;
-        let url = admit_sealed(sealed.clone(), "acme", "c-db", &stored)
+        let url = admit_sealed(sealed.clone(), &tenant, "c-db", &stored)
             .await
             .unwrap();
         assert!(!url.contains("synthetic-database-password"), "{url}");
         assert!(url.contains("sslmode=disable"), "{url}");
         // The same connection keeps its relay.
         assert_eq!(
-            admit_sealed(sealed.clone(), "acme", "c-db", &stored)
+            admit_sealed(sealed.clone(), &tenant, "c-db", &stored)
                 .await
                 .unwrap(),
             url
@@ -385,11 +387,11 @@ exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/certs/server.crt 
                 ),
             });
             let stored = trusting_nothing
-                .seal_parameters("acme", "c-require", "postgres", &entered, None)
+                .seal_parameters(&tenant, "c-require", "postgres", &entered, None)
                 .await
                 .unwrap()
                 .expect("a URL that asks for unverified TLS is sealed for it");
-            let unverified_url = admit_sealed(trusting_nothing, "acme", "c-require", &stored)
+            let unverified_url = admit_sealed(trusting_nothing, &tenant, "c-require", &stored)
                 .await
                 .unwrap();
             let mut unverified = sqlx::postgres::PgConnection::connect(&unverified_url)
@@ -406,7 +408,7 @@ exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/certs/server.crt 
         // A wrong password is the server's to refuse, and reaches the pool as
         // a failed connection.
         let wrong = seal("not-the-password", "c-wrong").await;
-        let wrong_url = admit_sealed(sealed.clone(), "acme", "c-wrong", &wrong)
+        let wrong_url = admit_sealed(sealed.clone(), &tenant, "c-wrong", &wrong)
             .await
             .unwrap();
         assert_ne!(wrong_url, url);
@@ -480,6 +482,7 @@ exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/certs/server.crt 
             )
             .unwrap(),
         );
+        let tenant = format!("acme-{}", uuid::Uuid::new_v4().simple());
         {
             let (mode, connection) = ("disable", "c-plain");
             let entered = serde_json::json!({
@@ -488,7 +491,7 @@ exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/certs/server.crt 
                 ),
             });
             let stored = sealed
-                .seal_parameters("acme", connection, "postgres", &entered, None)
+                .seal_parameters(&tenant, connection, "postgres", &entered, None)
                 .await
                 .unwrap()
                 .expect("the connection is sealed for the protection its URL asks for");
@@ -497,7 +500,7 @@ exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/certs/server.crt 
                     .to_string()
                     .contains("synthetic-database-password")
             );
-            let url = admit_sealed(sealed.clone(), "acme", connection, &stored)
+            let url = admit_sealed(sealed.clone(), &tenant, connection, &stored)
                 .await
                 .unwrap();
             assert!(!url.contains("synthetic-database-password"), "{url}");
@@ -531,11 +534,11 @@ exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/certs/server.crt 
             ),
         });
         let stored = sealed
-            .seal_parameters("acme", "c-require", "postgres", &required, None)
+            .seal_parameters(&tenant, "c-require", "postgres", &required, None)
             .await
             .unwrap()
             .unwrap();
-        let url = admit_sealed(sealed.clone(), "acme", "c-require", &stored)
+        let url = admit_sealed(sealed.clone(), &tenant, "c-require", &stored)
             .await
             .unwrap();
         assert!(sqlx::postgres::PgConnection::connect(&url).await.is_err());

@@ -107,6 +107,7 @@ testcontainers-modules = { version = "0.15", features = ["postgres"] }
 # persistence so they need no database; that backend is gated behind this
 # feature.
 runtara-core = { path = "../runtara-core", features = ["test-support"] }
+runtara-store-postgres = { path = "../runtara-store-postgres", features = ["test-support"] }
 # Tests launch components from where they wrote them.
 runtara-artifact-store = { path = "../runtara-artifact-store", features = ["test-support"] }
 # Runs on a runner: the provider runner over a real runtara-executor and

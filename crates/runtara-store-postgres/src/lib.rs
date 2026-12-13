@@ -27,6 +27,10 @@ pub mod encoding;
 pub mod fence;
 pub mod tenant_scope;
 
+/// Isolated per-test PostgreSQL databases cloned from pre-migrated templates.
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_db;
+
 mod backend;
 mod checkpoints;
 mod continuations;

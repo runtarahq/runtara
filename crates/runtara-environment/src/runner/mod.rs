@@ -32,6 +32,8 @@ pub struct HostServices {
     pub database: Option<std::sync::Arc<dyn runtara_component_host::DatabaseHost>>,
     /// Credential-aware outbound HTTP.
     pub outbound_http: Option<std::sync::Arc<dyn runtara_component_host::OutboundHttpHost>>,
+    /// Streamed outbound HTTP timeout override (defaults to `StreamLimits::from_env()`).
+    pub stream_limits: Option<runtara_component_host::outbound_http::StreamLimits>,
     /// The control service behind every run's `/v1/instances` calls.
     pub control_host: Option<std::sync::Arc<dyn runtara_component_host::control_host::ControlHost>>,
     /// Durable instance waits of every run.

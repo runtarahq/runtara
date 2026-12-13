@@ -89,6 +89,7 @@ impl EmbeddedRuntara {
                 connections: Some(connections),
                 database: Some(database),
                 outbound_http: Some(outbound_http),
+                stream_limits: None,
             },
             artifacts: config.artifacts.clone(),
         };

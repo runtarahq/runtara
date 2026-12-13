@@ -14,9 +14,9 @@ use runtara_connections::sealed::{
     Allowances, KeysHandedOver, SealedCredentials, forget_keys_seal_holds, keys_handed_over,
 };
 use sqlx::PgPool;
-use testcontainers::ContainerAsync;
-use testcontainers::runners::AsyncRunner;
-use testcontainers_modules::postgres::Postgres;
+
+mod pg_support;
+use pg_support::TestPostgresDb;
 
 const TENANT: &str = "acme";
 const SECRET: &str = "s3cr3t-CANARY-token";
@@ -196,20 +196,9 @@ async fn a_seal_that_does_not_answer_is_found_when_it_is_asked() {
     assert!(sealed.reach().await.is_err());
 }
 
-async fn key_table() -> (PgPool, ContainerAsync<Postgres>) {
-    let container = Postgres::default()
-        .start()
-        .await
-        .expect("required Docker Postgres container must start");
-    let url = format!(
-        "postgres://postgres:postgres@{}:{}/postgres",
-        container.get_host().await.unwrap(),
-        container.get_host_port_ipv4(5432).await.unwrap()
-    );
-    let pool = PgPool::connect(&url).await.unwrap();
+async fn key_table() -> (PgPool, TestPostgresDb) {
     // As the server's migration makes it.
-    sqlx::query(
-        "CREATE TABLE seal_wrapped_key (
+    let db = TestPostgresDb::with_sql(&["CREATE TABLE seal_wrapped_key (
             keyset TEXT NOT NULL,
             kid TEXT NOT NULL,
             tenant_id TEXT NOT NULL,
@@ -219,12 +208,10 @@ async fn key_table() -> (PgPool, ContainerAsync<Postgres>) {
             wrapped TEXT NOT NULL,
             stored_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
             PRIMARY KEY (keyset, kid)
-        )",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    (pool, container)
+        )"])
+    .await;
+    let pool = db.pool.clone();
+    (pool, db)
 }
 
 fn files_under(dir: &Path) -> Vec<PathBuf> {

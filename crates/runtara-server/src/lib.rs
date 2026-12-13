@@ -47,6 +47,8 @@ pub mod tenant_quota;
 pub mod tenant_status;
 pub mod tenants;
 pub mod tenants_command;
+#[cfg(feature = "db-integration-tests")]
+pub mod test_db;
 #[cfg(test)]
 pub(crate) mod test_env;
 pub mod types;

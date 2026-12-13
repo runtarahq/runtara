@@ -13,35 +13,14 @@ use runtara_server::api::repositories::workflows::{
     CompilationStatus, CompilationSuccessRecord, RegisteredImageRecord, WorkflowRepository,
     compiler_build_id, workflow_definition_checksum,
 };
+use runtara_store_postgres::test_db::TestDatabase;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::path::Path;
 use uuid::Uuid;
 
-macro_rules! skip_if_no_db {
-    () => {
-        assert!(
-            std::env::var("TEST_RUNTARA_SERVER_DATABASE_URL").is_ok()
-                || std::env::var("RUNTARA_SERVER_DATABASE_URL").is_ok(),
-            "db-integration-tests requires TEST_RUNTARA_SERVER_DATABASE_URL or RUNTARA_SERVER_DATABASE_URL"
-        );
-    };
-}
-
-static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
-
-async fn get_test_pool() -> PgPool {
-    let url = std::env::var("TEST_RUNTARA_SERVER_DATABASE_URL")
-        .or_else(|_| std::env::var("RUNTARA_SERVER_DATABASE_URL"))
-        .expect("db-integration-tests requires a server database URL");
-    let pool = PgPool::connect(&url)
-        .await
-        .expect("required server test database must accept connections");
-    MIGRATOR
-        .run(&pool)
-        .await
-        .expect("required server migrations must succeed");
-    pool
+async fn get_test_db() -> TestDatabase {
+    runtara_server::test_db::server_db().await
 }
 
 /// The definition `create_initial_version` seeds for a workflow with no steps.
@@ -172,8 +151,8 @@ async fn compilation_row_count(pool: &PgPool, tenant: &str, workflow_id: &str) -
 
 #[tokio::test]
 async fn a_ready_compilation_is_ready() {
-    skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let db = get_test_db().await;
+    let pool = db.pool.clone();
     let definition = stepless_definition();
     let repo = WorkflowRepository::new(pool.clone());
     let (tenant, workflow_id) = seed_workflow(&pool, &definition).await;
@@ -199,8 +178,8 @@ async fn a_ready_compilation_is_ready() {
 
 #[tokio::test]
 async fn ready_artifact_with_stale_compiler_provenance_recompiles() {
-    skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let db = get_test_db().await;
+    let pool = db.pool.clone();
     let definition = stepless_definition();
     let (tenant, workflow_id) = seed_workflow(&pool, &definition).await;
     let repo = WorkflowRepository::new(pool.clone());
@@ -245,8 +224,8 @@ async fn ready_artifact_with_stale_compiler_provenance_recompiles() {
 
 #[tokio::test]
 async fn failure_with_stale_compiler_provenance_is_retryable_and_cleared() {
-    skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let db = get_test_db().await;
+    let pool = db.pool.clone();
     let definition = stepless_definition();
     let (tenant, workflow_id) = seed_workflow(&pool, &definition).await;
     let checksum = workflow_definition_checksum(&definition);
@@ -293,8 +272,8 @@ async fn failure_with_stale_compiler_provenance_is_retryable_and_cleared() {
 /// so a row recorded against one stands for an upgrade.
 #[tokio::test]
 async fn ready_artifact_from_another_component_release_recompiles() {
-    skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let db = get_test_db().await;
+    let pool = db.pool.clone();
     let definition = stepless_definition();
     let (tenant, workflow_id) = seed_workflow(&pool, &definition).await;
     let repo = WorkflowRepository::new(pool.clone());
@@ -371,8 +350,8 @@ async fn ready_artifact_from_another_component_release_recompiles() {
 /// cleared: the new release's components may compile it.
 #[tokio::test]
 async fn failure_from_another_component_release_is_retryable_and_cleared() {
-    skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let db = get_test_db().await;
+    let pool = db.pool.clone();
     let definition = stepless_definition();
     let (tenant, workflow_id) = seed_workflow(&pool, &definition).await;
     let checksum = workflow_definition_checksum(&definition);
@@ -413,8 +392,8 @@ async fn failure_from_another_component_release_is_retryable_and_cleared() {
 /// was replayed as terminal and the new compiler was never invoked.
 #[tokio::test]
 async fn failure_from_another_compiler_build_is_retryable_and_cleared() {
-    skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let db = get_test_db().await;
+    let pool = db.pool.clone();
     let definition = stepless_definition();
     let (tenant, workflow_id) = seed_workflow(&pool, &definition).await;
     let checksum = workflow_definition_checksum(&definition);
@@ -454,8 +433,8 @@ async fn failure_from_another_compiler_build_is_retryable_and_cleared() {
 /// Unknown provenance is never terminal — they retry once under this build.
 #[tokio::test]
 async fn failure_without_a_recorded_build_is_retryable_and_cleared() {
-    skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let db = get_test_db().await;
+    let pool = db.pool.clone();
     let definition = stepless_definition();
     let (tenant, workflow_id) = seed_workflow(&pool, &definition).await;
     let checksum = workflow_definition_checksum(&definition);
@@ -488,8 +467,8 @@ async fn failure_without_a_recorded_build_is_retryable_and_cleared() {
 /// lookups and the version list's `compiled` flag.
 #[tokio::test]
 async fn recording_a_rebuilt_artifact_clears_the_previous_image_until_registration() {
-    skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let db = get_test_db().await;
+    let pool = db.pool.clone();
     let definition = stepless_definition();
     let (tenant, workflow_id) = seed_workflow(&pool, &definition).await;
     let repo = WorkflowRepository::new(pool.clone());
@@ -531,8 +510,8 @@ async fn recording_a_rebuilt_artifact_clears_the_previous_image_until_registrati
 
 #[tokio::test]
 async fn superseded_completion_cannot_replace_a_newer_ready_artifact() {
-    skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let db = get_test_db().await;
+    let pool = db.pool.clone();
     let old_definition = stepless_definition();
     let current_definition = json!({
         "name": "Retitled",
@@ -630,8 +609,8 @@ async fn superseded_completion_cannot_replace_a_newer_ready_artifact() {
 
 #[tokio::test]
 async fn stale_failure_cannot_replace_a_current_failure() {
-    skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let db = get_test_db().await;
+    let pool = db.pool.clone();
     let old_definition = stepless_definition();
     let current_definition = json!({
         "name": "Retitled",
@@ -702,8 +681,8 @@ async fn stale_failure_cannot_replace_a_current_failure() {
 
 #[tokio::test]
 async fn failed_registration_replaces_an_unregistered_current_success() {
-    skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let db = get_test_db().await;
+    let pool = db.pool.clone();
     let definition = stepless_definition();
     let (tenant, workflow_id) = seed_workflow(&pool, &definition).await;
     let repo = WorkflowRepository::new(pool.clone());
@@ -757,8 +736,8 @@ async fn failed_registration_replaces_an_unregistered_current_success() {
 
 #[tokio::test]
 async fn failure_replaces_registered_artifact_with_stale_provenance() {
-    skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let db = get_test_db().await;
+    let pool = db.pool.clone();
     let old_definition = stepless_definition();
     let current_definition = json!({
         "name": "Retitled",
@@ -823,8 +802,8 @@ async fn failure_replaces_registered_artifact_with_stale_provenance() {
 
 #[tokio::test]
 async fn failure_for_the_current_definition_is_terminal_and_kept() {
-    skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let db = get_test_db().await;
+    let pool = db.pool.clone();
     let definition = stepless_definition();
     let (tenant, workflow_id) = seed_workflow(&pool, &definition).await;
     let checksum = workflow_definition_checksum(&definition);
@@ -870,8 +849,8 @@ async fn failure_for_the_current_definition_is_terminal_and_kept() {
 
 #[tokio::test]
 async fn failure_stays_terminal_across_repeated_checks() {
-    skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let db = get_test_db().await;
+    let pool = db.pool.clone();
     let definition = stepless_definition();
     let (tenant, workflow_id) = seed_workflow(&pool, &definition).await;
     let checksum = workflow_definition_checksum(&definition);
@@ -893,8 +872,8 @@ async fn failure_stays_terminal_across_repeated_checks() {
 
 #[tokio::test]
 async fn failure_from_an_older_definition_is_retryable_and_cleared() {
-    skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let db = get_test_db().await;
+    let pool = db.pool.clone();
     let (tenant, workflow_id) = seed_workflow(&pool, &stepless_definition()).await;
 
     // A failure recorded against some earlier revision of the definition.
@@ -928,8 +907,8 @@ async fn failure_from_an_older_definition_is_retryable_and_cleared() {
 
 #[tokio::test]
 async fn failure_without_a_checksum_is_retryable() {
-    skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let db = get_test_db().await;
+    let pool = db.pool.clone();
     let (tenant, workflow_id) = seed_workflow(&pool, &stepless_definition()).await;
 
     // Rows written before failures carried a checksum. They cannot be proven to
@@ -957,8 +936,8 @@ async fn failure_without_a_checksum_is_retryable() {
 
 #[tokio::test]
 async fn a_workflow_awaiting_its_first_compilation_is_still_retryable() {
-    skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let db = get_test_db().await;
+    let pool = db.pool.clone();
     let (tenant, workflow_id) = seed_workflow(&pool, &stepless_definition()).await;
 
     // No compilation row at all - the ordinary "not compiled yet" case, which

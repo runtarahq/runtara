@@ -113,6 +113,16 @@ pub fn validate_lisp_workflow_json(
     sidecar_json: Option<String>,
     options_json: Option<String>,
 ) -> String {
+    let catalog = cached_catalog();
+    validate_lisp_workflow_json_with_catalog(source, sidecar_json, options_json, &catalog)
+}
+
+pub(crate) fn validate_lisp_workflow_json_with_catalog(
+    source: &str,
+    sidecar_json: Option<String>,
+    options_json: Option<String>,
+    catalog: &AgentCatalog,
+) -> String {
     let sidecar = match parse_optional_sidecar(sidecar_json.as_deref()) {
         Ok(s) => s,
         Err(err) => {
@@ -159,8 +169,7 @@ pub fn validate_lisp_workflow_json(
         }
     };
 
-    let catalog = cached_catalog();
-    let mut diagnostics = validate_workflow(&wf, Some(&catalog));
+    let mut diagnostics = validate_workflow(&wf, Some(catalog));
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
     for d in &diagnostics {
@@ -289,6 +298,17 @@ pub fn apply_lisp_ui_edit_json(
     sidecar_json: Option<String>,
     options_json: Option<String>,
 ) -> String {
+    let catalog = cached_catalog();
+    apply_lisp_ui_edit_json_with_catalog(source, edit_json, sidecar_json, options_json, &catalog)
+}
+
+pub(crate) fn apply_lisp_ui_edit_json_with_catalog(
+    source: &str,
+    edit_json: &str,
+    sidecar_json: Option<String>,
+    options_json: Option<String>,
+    catalog: &AgentCatalog,
+) -> String {
     let edit = match serde_json::from_str::<UiEdit>(edit_json) {
         Ok(e) => e,
         Err(e) => {
@@ -339,8 +359,7 @@ pub fn apply_lisp_ui_edit_json(
     let pruned_sidecar_json = pruned_sidecar
         .as_ref()
         .and_then(|sc| serde_json::to_string(sc).ok());
-    let catalog = cached_catalog();
-    let mut diagnostics = validate_workflow(&wf, Some(&catalog));
+    let mut diagnostics = validate_workflow(&wf, Some(catalog));
     let flow_graph =
         project_flow_graph_with_options(&wf, Some(&updated), pruned_sidecar.as_ref(), &options);
     attach_diagnostic_node_ids(&mut diagnostics, &flow_graph.nodes);
@@ -502,7 +521,6 @@ fn parse_optional_options(options_json: Option<&str>) -> Result<FlowProjectionOp
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::init_agent_catalog;
     use serde_json::Value;
 
     const LISP_TEST_CATALOG: &str = r#"[
@@ -544,9 +562,7 @@ mod tests {
 
     #[test]
     fn wasm_lisp_validate_format_project_edit_eval_and_lower_round_trip() {
-        let _guard = crate::tests::CATALOG_TEST_LOCK.lock().unwrap();
-        let init: Value = serde_json::from_str(&init_agent_catalog(LISP_TEST_CATALOG)).unwrap();
-        assert_eq!(init["success"], true);
+        let catalog = AgentCatalog::from_json(LISP_TEST_CATALOG).unwrap();
 
         let sidecar_json = json!({
             "schemaVersion": 1,
@@ -559,10 +575,11 @@ mod tests {
         .to_string();
 
         // 1. Validate + project with sidecar
-        let val: Value = serde_json::from_str(&validate_lisp_workflow_json(
+        let val: Value = serde_json::from_str(&validate_lisp_workflow_json_with_catalog(
             SAMPLE_LISP,
             Some(sidecar_json.clone()),
             None,
+            &catalog,
         ))
         .unwrap();
         assert_eq!(val["success"], true);
@@ -597,11 +614,12 @@ mod tests {
             "timeoutMs": 5000
         })
         .to_string();
-        let edited: Value = serde_json::from_str(&apply_lisp_ui_edit_json(
+        let edited: Value = serde_json::from_str(&apply_lisp_ui_edit_json_with_catalog(
             SAMPLE_LISP,
             &edit_json,
             Some(sidecar_json.clone()),
             None,
+            &catalog,
         ))
         .unwrap();
         assert_eq!(edited["success"], true, "{edited}");
@@ -623,10 +641,11 @@ mod tests {
         assert_eq!(meta["metadata"]["inputKeys"], json!(["url"]));
 
         // 6. A forbidden form returns structured L010 DiagnosticView with SourceSpanView & hint
-        let bad: Value = serde_json::from_str(&validate_lisp_workflow_json(
+        let bad: Value = serde_json::from_str(&validate_lisp_workflow_json_with_catalog(
             r#"(ns demo.bad) (defn run [data] (atom (:x data)))"#,
             None,
             None,
+            &catalog,
         ))
         .unwrap();
         assert_eq!(bad["success"], true);
@@ -646,8 +665,7 @@ mod tests {
 
     #[test]
     fn wasm_lisp_diagnostics_options_offset_and_repl_context() {
-        let _guard = crate::tests::CATALOG_TEST_LOCK.lock().unwrap();
-        let _ = init_agent_catalog(LISP_TEST_CATALOG);
+        let catalog = AgentCatalog::from_json(LISP_TEST_CATALOG).unwrap();
 
         // 1. A step Runtara cannot read is a diagnostic linked to its nodeId, with a
         //    SourceSpanView
@@ -662,8 +680,13 @@ mod tests {
 (defn run [data]
   (let [_ (wf/set-state {:stage "x"} {:id "bad-state" :retries 3})]
     {:ok true}))"#;
-        let val_bad: Value =
-            serde_json::from_str(&validate_lisp_workflow_json(bad_state_src, None, None)).unwrap();
+        let val_bad: Value = serde_json::from_str(&validate_lisp_workflow_json_with_catalog(
+            bad_state_src,
+            None,
+            None,
+            &catalog,
+        ))
+        .unwrap();
         assert_eq!(val_bad["success"], true);
         assert_eq!(val_bad["valid"], false);
         let diags = val_bad["diagnostics"].as_array().unwrap();
@@ -836,11 +859,12 @@ mod tests {
             "nodeId": "tag"
         })
         .to_string();
-        let after_del: Value = serde_json::from_str(&apply_lisp_ui_edit_json(
+        let after_del: Value = serde_json::from_str(&apply_lisp_ui_edit_json_with_catalog(
             smoke_src,
             &delete_edit,
             Some(sidecar),
             None,
+            &catalog,
         ))
         .unwrap();
         assert_eq!(after_del["success"], true, "{after_del}");
@@ -852,8 +876,7 @@ mod tests {
 
     #[test]
     fn wasm_upsert_helper_rename_in_a_wait_and_sidecar_without_position() {
-        let _guard = crate::tests::CATALOG_TEST_LOCK.lock().unwrap();
-        let _ = init_agent_catalog(LISP_TEST_CATALOG);
+        let catalog = AgentCatalog::from_json(LISP_TEST_CATALOG).unwrap();
 
         let src = r#"(ns p.hlp
   (:require [runtara.core :as wf]))
@@ -893,11 +916,12 @@ mod tests {
             "bodySource": "(str \"Hello \" x)"
         })
         .to_string();
-        let edited: Value = serde_json::from_str(&apply_lisp_ui_edit_json(
+        let edited: Value = serde_json::from_str(&apply_lisp_ui_edit_json_with_catalog(
             src,
             &edit_json,
             Some(sidecar_no_pos.to_string()),
             None,
+            &catalog,
         ))
         .unwrap();
         assert_eq!(edited["success"], true, "{edited}");

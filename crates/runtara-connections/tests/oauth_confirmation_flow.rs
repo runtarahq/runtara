@@ -26,8 +26,13 @@ use wiremock::matchers::{body_string_contains, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 mod oauth_support;
+mod pg_support;
 mod valkey_support;
 use oauth_support::*;
+
+fn unique_conn(prefix: &str) -> String {
+    format!("{prefix}-{}", uuid::Uuid::new_v4().simple())
+}
 
 async fn post(api: &Router, uri: &str) -> (StatusCode, Value) {
     post_json(api, uri, None).await
@@ -148,10 +153,11 @@ async fn expire(fixture: &Fixture, id: &str) {
 async fn a_link_flow_waits_unusable_until_a_member_confirms() {
     allow_loopback_endpoints();
     let fixture = Fixture::start().await;
-    let provider = revocable(&fixture, "c1", 0).await;
-    link_and_return(&fixture, "c1").await;
+    let conn_id = unique_conn("confirm");
+    let provider = revocable(&fixture, &conn_id, 0).await;
+    link_and_return(&fixture, &conn_id).await;
 
-    let (stored, status) = fixture.stored("c1").await;
+    let (stored, status) = fixture.stored(&conn_id).await;
     assert_eq!(status, "PENDING_CONFIRMATION");
     for live in ["access_token", "refresh_token", "authorized_at"] {
         assert!(stored.get(live).is_none(), "{live} is held apart: {stored}");
@@ -171,7 +177,7 @@ async fn a_link_flow_waits_unusable_until_a_member_confirms() {
     let mut headers = HashMap::new();
     let resolved = runtara_connections::auth::provider_auth::resolve_connection_auth(
         "acme",
-        "c1",
+        &conn_id,
         "http_oauth2_authorization_code",
         &stored,
         &mut headers,
@@ -186,7 +192,11 @@ async fn a_link_flow_waits_unusable_until_a_member_confirms() {
     );
 
     // The console shows who started it and until when, without a secret.
-    let pending = get(&api_for(&fixture, "acme"), "/connections/c1/oauth/pending").await;
+    let pending = get(
+        &api_for(&fixture, "acme"),
+        &format!("/connections/{conn_id}/oauth/pending"),
+    )
+    .await;
     assert_eq!(pending["pending"]["startedBy"], "api_key:user-1");
     let until =
         chrono::DateTime::parse_from_rfc3339(pending["pending"]["pendingUntil"].as_str().unwrap())
@@ -201,18 +211,18 @@ async fn a_link_flow_waits_unusable_until_a_member_confirms() {
     for channel in [CallerChannel::ApiKey, CallerChannel::Mcp] {
         for decision in ["confirm", "reject"] {
             assert_eq!(
-                decide(&fixture, channel, "c1", decision).await,
+                decide(&fixture, channel, &conn_id, decision).await,
                 StatusCode::FORBIDDEN,
                 "{channel:?} {decision}"
             );
         }
     }
-    assert_eq!(fixture.stored("c1").await.1, "PENDING_CONFIRMATION");
+    assert_eq!(fixture.stored(&conn_id).await.1, "PENDING_CONFIRMATION");
 
     // A decision names the authorization it is for.
     let (status, _) = post_json(
         &api_for(&fixture, "acme"),
-        "/connections/c1/oauth/confirm",
+        &format!("/connections/{conn_id}/oauth/confirm"),
         Some(json!({ "pendingId": "not-this-one" })),
     )
     .await;
@@ -220,13 +230,13 @@ async fn a_link_flow_waits_unusable_until_a_member_confirms() {
 
     // Any member who may edit connections may.
     assert_eq!(
-        decide(&fixture, CallerChannel::Member, "c1", "confirm").await,
+        decide(&fixture, CallerChannel::Member, &conn_id, "confirm").await,
         StatusCode::OK
     );
-    let (stored, status) = fixture.stored("c1").await;
+    let (stored, status) = fixture.stored(&conn_id).await;
     assert_eq!(status, "ACTIVE");
     assert_eq!(
-        fixture.access_token("acme", "c1", &provider).await,
+        fixture.access_token("acme", &conn_id, &provider).await,
         "at-pending"
     );
     assert!(runtara_connections::sealed::is_sealed(
@@ -236,7 +246,7 @@ async fn a_link_flow_waits_unusable_until_a_member_confirms() {
 
     // Nothing is left to confirm.
     assert_eq!(
-        decide(&fixture, CallerChannel::Member, "c1", "confirm").await,
+        decide(&fixture, CallerChannel::Member, &conn_id, "confirm").await,
         StatusCode::CONFLICT
     );
 }
@@ -245,14 +255,15 @@ async fn a_link_flow_waits_unusable_until_a_member_confirms() {
 async fn rejecting_drops_and_revokes_the_tokens() {
     allow_loopback_endpoints();
     let fixture = Fixture::start().await;
-    let provider = revocable(&fixture, "c1", 1).await;
-    link_and_return(&fixture, "c1").await;
+    let conn_id = unique_conn("reject");
+    let provider = revocable(&fixture, &conn_id, 1).await;
+    link_and_return(&fixture, &conn_id).await;
 
     assert_eq!(
-        decide(&fixture, CallerChannel::Member, "c1", "reject").await,
+        decide(&fixture, CallerChannel::Member, &conn_id, "reject").await,
         StatusCode::OK
     );
-    let (stored, status) = fixture.stored("c1").await;
+    let (stored, status) = fixture.stored(&conn_id).await;
     assert_ne!(status, "PENDING_CONFIRMATION");
     assert_ne!(status, "ACTIVE");
     assert!(stored.get("pending_oauth").is_none());
@@ -264,15 +275,16 @@ async fn rejecting_drops_and_revokes_the_tokens() {
 async fn confirming_after_fifteen_minutes_is_refused_and_drops_the_tokens() {
     allow_loopback_endpoints();
     let fixture = Fixture::start().await;
-    let provider = revocable(&fixture, "c1", 1).await;
-    link_and_return(&fixture, "c1").await;
-    expire(&fixture, "c1").await;
+    let conn_id = unique_conn("expired");
+    let provider = revocable(&fixture, &conn_id, 1).await;
+    link_and_return(&fixture, &conn_id).await;
+    expire(&fixture, &conn_id).await;
 
     assert_eq!(
-        decide(&fixture, CallerChannel::Member, "c1", "confirm").await,
+        decide(&fixture, CallerChannel::Member, &conn_id, "confirm").await,
         StatusCode::GONE
     );
-    let (stored, status) = fixture.stored("c1").await;
+    let (stored, status) = fixture.stored(&conn_id).await;
     assert_ne!(status, "ACTIVE");
     assert!(stored.get("pending_oauth").is_none());
     assert!(stored.get("access_token").is_none());
@@ -283,11 +295,13 @@ async fn confirming_after_fifteen_minutes_is_refused_and_drops_the_tokens() {
 async fn the_sweep_drops_only_expired_authorizations() {
     allow_loopback_endpoints();
     let fixture = Fixture::start().await;
-    let expired = revocable(&fixture, "late", 1).await;
-    let fresh = revocable(&fixture, "fresh", 0).await;
-    link_and_return(&fixture, "late").await;
-    link_and_return(&fixture, "fresh").await;
-    expire(&fixture, "late").await;
+    let late = unique_conn("late");
+    let fresh_id = unique_conn("fresh");
+    let expired = revocable(&fixture, &late, 1).await;
+    let fresh = revocable(&fixture, &fresh_id, 0).await;
+    link_and_return(&fixture, &late).await;
+    link_and_return(&fixture, &fresh_id).await;
+    expire(&fixture, &late).await;
 
     // Only the tenants a process serves are swept.
     assert_eq!(
@@ -298,7 +312,7 @@ async fn the_sweep_drops_only_expired_authorizations() {
             .unwrap(),
         0
     );
-    assert_eq!(fixture.stored("late").await.1, "PENDING_CONFIRMATION");
+    assert_eq!(fixture.stored(&late).await.1, "PENDING_CONFIRMATION");
     assert_eq!(
         fixture
             .service()
@@ -307,8 +321,8 @@ async fn the_sweep_drops_only_expired_authorizations() {
             .unwrap(),
         1
     );
-    assert_ne!(fixture.stored("late").await.1, "PENDING_CONFIRMATION");
-    assert_eq!(fixture.stored("fresh").await.1, "PENDING_CONFIRMATION");
+    assert_ne!(fixture.stored(&late).await.1, "PENDING_CONFIRMATION");
+    assert_eq!(fixture.stored(&fresh_id).await.1, "PENDING_CONFIRMATION");
     expired.verify().await;
     fresh.verify().await;
 }
@@ -317,30 +331,35 @@ async fn the_sweep_drops_only_expired_authorizations() {
 async fn a_reconnection_keeps_the_old_tokens_until_confirmed() {
     allow_loopback_endpoints();
     let fixture = Fixture::start().await;
+    let conn_id = unique_conn("reconn");
     let provider = MockServer::start().await;
     provider_issuing(&provider, "code-1", "at-new").await;
     let mut params = params(&provider, Some("tenantless"));
     params["access_token"] = json!("at-old");
-    fixture.insert("c1", "acme", params).await;
-    sqlx::query("UPDATE connection_data_entity SET status = 'ACTIVE' WHERE id = 'c1'")
+    fixture.insert(&conn_id, "acme", params).await;
+    sqlx::query("UPDATE connection_data_entity SET status = 'ACTIVE' WHERE id = $1")
+        .bind(&conn_id)
         .execute(&fixture.pool)
         .await
         .unwrap();
-    link_and_return(&fixture, "c1").await;
+    link_and_return(&fixture, &conn_id).await;
 
     assert_eq!(
-        fixture.access_token("acme", "c1", &provider).await,
+        fixture.access_token("acme", &conn_id, &provider).await,
         "at-old"
     );
     let service = fixture.service();
     let pending = service
-        .pending_confirmation("acme", "c1")
+        .pending_confirmation("acme", &conn_id)
         .await
         .unwrap()
         .unwrap();
-    service.confirm("acme", "c1", &pending.id).await.unwrap();
+    service
+        .confirm("acme", &conn_id, &pending.id)
+        .await
+        .unwrap();
     assert_eq!(
-        fixture.access_token("acme", "c1", &provider).await,
+        fixture.access_token("acme", &conn_id, &provider).await,
         "at-new"
     );
 
@@ -348,7 +367,7 @@ async fn a_reconnection_keeps_the_old_tokens_until_confirmed() {
     provider_issuing(&provider, "code-2", "at-newer").await;
     let flow = service
         .start(
-            "c1",
+            &conn_id,
             "acme",
             StartBinding::Confirm {
                 started_by: "mcp:user-1".into(),
@@ -361,15 +380,15 @@ async fn a_reconnection_keeps_the_old_tokens_until_confirmed() {
         .await
         .unwrap();
     let pending = service
-        .pending_confirmation("acme", "c1")
+        .pending_confirmation("acme", &conn_id)
         .await
         .unwrap()
         .unwrap();
-    service.reject("acme", "c1", &pending.id).await.unwrap();
-    let (_, status) = fixture.stored("c1").await;
+    service.reject("acme", &conn_id, &pending.id).await.unwrap();
+    let (_, status) = fixture.stored(&conn_id).await;
     assert_eq!(status, "ACTIVE");
     assert_eq!(
-        fixture.access_token("acme", "c1", &provider).await,
+        fixture.access_token("acme", &conn_id, &provider).await,
         "at-new"
     );
 }
@@ -378,17 +397,18 @@ async fn a_reconnection_keeps_the_old_tokens_until_confirmed() {
 async fn a_flows_binding_is_fixed_when_it_starts() {
     allow_loopback_endpoints();
     let fixture = Fixture::start().await;
+    let conn_id = unique_conn("binding");
     let provider = MockServer::start().await;
     provider_issuing(&provider, "code-1", "at-1").await;
     fixture
-        .insert("c1", "acme", params(&provider, Some("tenantless")))
+        .insert(&conn_id, "acme", params(&provider, Some("tenantless")))
         .await;
     let service = fixture.service();
 
     // A browser flow stays one: without its cookie it is refused, not left
     // pending for someone to confirm.
     let flow = service
-        .start("c1", "acme", StartBinding::Browser)
+        .start(&conn_id, "acme", StartBinding::Browser)
         .await
         .unwrap();
     assert!(matches!(
@@ -400,7 +420,7 @@ async fn a_flows_binding_is_fixed_when_it_starts() {
     // A link flow stays one: a cookie does not make it active.
     let flow = service
         .start(
-            "c1",
+            &conn_id,
             "acme",
             StartBinding::Confirm {
                 started_by: "api_key:user-1".into(),
@@ -420,10 +440,11 @@ async fn a_flows_binding_is_fixed_when_it_starts() {
 async fn without_browser_binding_console_flows_wait_for_confirmation() {
     allow_loopback_endpoints();
     let fixture = Fixture::start().await;
+    let conn_id = unique_conn("nobind");
     let provider = MockServer::start().await;
     provider_issuing(&provider, "code-1", "at-1").await;
     fixture
-        .insert("c1", "acme", params(&provider, Some("tenantless")))
+        .insert(&conn_id, "acme", params(&provider, Some("tenantless")))
         .await;
     let mut config = fixture.config(Arc::new(EveryTenant));
     config.oauth = OAuthOptions {
@@ -440,7 +461,7 @@ async fn without_browser_binding_console_flows_wait_for_confirmation() {
     ));
     let response = api
         .oneshot(
-            Request::get("/connections/c1/oauth/authorize")
+            Request::get(format!("/connections/{conn_id}/oauth/authorize"))
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -461,7 +482,7 @@ async fn without_browser_binding_console_flows_wait_for_confirmation() {
     assert!(completed.pending_confirmation);
     let pending = fixture
         .service()
-        .pending_confirmation("acme", "c1")
+        .pending_confirmation("acme", &conn_id)
         .await
         .unwrap()
         .unwrap();
@@ -472,19 +493,21 @@ async fn without_browser_binding_console_flows_wait_for_confirmation() {
 async fn a_later_flow_is_never_confirmed_unseen() {
     allow_loopback_endpoints();
     let fixture = Fixture::start().await;
+    let conn_id = unique_conn("later");
     let provider = MockServer::start().await;
     provider_issuing(&provider, "code-1", "at-first").await;
     provider_issuing(&provider, "code-2", "at-second").await;
     fixture
-        .insert("c1", "acme", params(&provider, Some("tenantless")))
+        .insert(&conn_id, "acme", params(&provider, Some("tenantless")))
         .await;
     let service = fixture.service();
     let link = |code: &'static str| {
         let service = &service;
+        let conn_id = &conn_id;
         async move {
             let flow = service
                 .start(
-                    "c1",
+                    conn_id,
                     "acme",
                     StartBinding::Confirm {
                         started_by: "api_key:user-1".into(),
@@ -500,25 +523,35 @@ async fn a_later_flow_is_never_confirmed_unseen() {
     };
     link("code-1").await;
     let reviewed = service
-        .pending_confirmation("acme", "c1")
+        .pending_confirmation("acme", &conn_id)
         .await
         .unwrap()
         .unwrap();
     // Someone completes another flow before the member decides.
     link("code-2").await;
     assert!(matches!(
-        service.confirm("acme", "c1", &reviewed.id).await,
+        service.confirm("acme", &conn_id, &reviewed.id).await,
         Err(OAuthError::PendingChanged)
     ));
-    assert!(fixture.stored("c1").await.0.get("access_token").is_none());
+    assert!(
+        fixture
+            .stored(&conn_id)
+            .await
+            .0
+            .get("access_token")
+            .is_none()
+    );
     let current = service
-        .pending_confirmation("acme", "c1")
+        .pending_confirmation("acme", &conn_id)
         .await
         .unwrap()
         .unwrap();
-    service.confirm("acme", "c1", &current.id).await.unwrap();
+    service
+        .confirm("acme", &conn_id, &current.id)
+        .await
+        .unwrap();
     assert_eq!(
-        fixture.access_token("acme", "c1", &provider).await,
+        fixture.access_token("acme", &conn_id, &provider).await,
         "at-second"
     );
 }
@@ -527,12 +560,17 @@ async fn a_later_flow_is_never_confirmed_unseen() {
 async fn a_change_of_client_drops_the_authorization_waiting() {
     allow_loopback_endpoints();
     let fixture = Fixture::start().await;
-    let _provider = revocable(&fixture, "c1", 0).await;
-    link_and_return(&fixture, "c1").await;
+    let conn_id = unique_conn("client-change");
+    let _provider = revocable(&fixture, &conn_id, 0).await;
+    link_and_return(&fixture, &conn_id).await;
     let api = api_for(&fixture, "acme");
     let response = api
         .clone()
-        .oneshot(Request::get("/connections/c1").body(Body::empty()).unwrap())
+        .oneshot(
+            Request::get(format!("/connections/{conn_id}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
     let body = axum::body::to_bytes(response.into_body(), usize::MAX)
@@ -545,7 +583,7 @@ async fn a_change_of_client_drops_the_authorization_waiting() {
         .to_string();
     let response = api
         .oneshot(
-            Request::put("/connections/c1")
+            Request::put(format!("/connections/{conn_id}"))
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
                     json!({
@@ -559,7 +597,7 @@ async fn a_change_of_client_drops_the_authorization_waiting() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    let (stored, status) = fixture.stored("c1").await;
+    let (stored, status) = fixture.stored(&conn_id).await;
     assert_eq!(status, "REQUIRES_RECONNECTION");
     assert!(stored.get("pending_oauth").is_none(), "{stored}");
 }

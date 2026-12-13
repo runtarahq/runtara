@@ -635,7 +635,8 @@ mod db_tests {
 
     #[tokio::test]
     async fn the_capped_read_and_the_explicit_pause_predicate_agree_with_the_rows() {
-        let pool = crate::test_support::pool().await;
+        let _db = crate::test_support::db().await;
+        let pool = _db.pool.clone();
         let persistence = PostgresPersistence::new(pool.clone());
         let repository = InstanceRepository::new(pool.clone());
         let tenant = format!("control-{}", uuid::Uuid::new_v4());
@@ -811,7 +812,8 @@ mod parent_tests {
 
     #[tokio::test]
     async fn children_carry_their_parent_and_merge_with_admitted_ones() {
-        let pool = crate::test_support::pool().await;
+        let _db = crate::test_support::db().await;
+        let pool = _db.pool.clone();
         let repo = LaunchRepository::new(pool.clone());
         let instances = InstanceRepository::new(pool.clone());
         let tenant = format!("parent-{}", uuid::Uuid::new_v4());

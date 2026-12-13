@@ -432,7 +432,23 @@ pub fn staging_dir(tenant_id: &str) -> PathBuf {
     data_dir().join("workflow-agents").join(tenant_id)
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    static TEST_DATA_DIR: PathBuf;
+}
+
+/// Run `work` with `workflow_agents`'s `DATA_DIR` scoped to `dir` on this
+/// Tokio task, avoiding process-wide `std::env::set_var` races in tests.
+#[cfg(test)]
+pub(crate) async fn with_test_data_dir<F: std::future::Future>(dir: PathBuf, work: F) -> F::Output {
+    TEST_DATA_DIR.scope(dir, work).await
+}
+
 fn data_dir() -> PathBuf {
+    #[cfg(test)]
+    if let Ok(dir) = TEST_DATA_DIR.try_with(Clone::clone) {
+        return dir;
+    }
     let raw = PathBuf::from(std::env::var("DATA_DIR").unwrap_or_else(|_| ".data".to_string()));
     if raw.is_absolute() {
         raw
@@ -708,70 +724,70 @@ mod tests {
     async fn the_tenant_overlay_serves_what_the_catalog_merge_admits() {
         // No other test uses this tenant.
         const TENANT: &str = "overlay-lookup-tenant";
-        let _env = crate::test_env::ENV_MUTEX.lock().await;
         let data_dir = tempfile::tempdir().unwrap();
-        let mut env = crate::test_env::EnvGuard::new();
-        env.set("DATA_DIR", data_dir.path().to_str().unwrap());
-        let wasm = data_dir.path().join("agent.wasm");
-        std::fs::write(&wasm, b"").unwrap();
-        // `stage` leaves slug reservation to the publish path, so a stale
-        // publication can still carry a built-in's id.
-        for id in ["s3-storage", "tenant-safe"] {
-            stage(TENANT, id, &wasm, &info(id)).await.unwrap();
-        }
-        let base = Arc::new(AgentCatalog::from_agents(vec![info("s3-storage")]));
+        with_test_data_dir(data_dir.path().to_path_buf(), async {
+            let wasm = data_dir.path().join("agent.wasm");
+            std::fs::write(&wasm, b"").unwrap();
+            // `stage` leaves slug reservation to the publish path, so a stale
+            // publication can still carry a built-in's id.
+            for id in ["s3-storage", "tenant-safe"] {
+                stage(TENANT, id, &wasm, &info(id)).await.unwrap();
+            }
+            let base = Arc::new(AgentCatalog::from_agents(vec![info("s3-storage")]));
 
-        let overlay = tenant_overlay(&base, TENANT);
-        let ids: Vec<_> = overlay.iter().map(|a| a.id.as_str()).collect();
-        assert_eq!(ids, ["tenant-safe"], "a built-in id always wins");
-        let merged = catalog_with_workflow_agents(&base, TENANT);
-        let ids: Vec<_> = merged.agents().iter().map(|a| a.id.as_str()).collect();
-        assert_eq!(ids, ["s3-storage", "tenant-safe"]);
+            let overlay = tenant_overlay(&base, TENANT);
+            let ids: Vec<_> = overlay.iter().map(|a| a.id.as_str()).collect();
+            assert_eq!(ids, ["tenant-safe"], "a built-in id always wins");
+            let merged = catalog_with_workflow_agents(&base, TENANT);
+            let ids: Vec<_> = merged.agents().iter().map(|a| a.id.as_str()).collect();
+            assert_eq!(ids, ["s3-storage", "tenant-safe"]);
+        })
+        .await;
     }
 
     #[tokio::test]
     async fn agents_staged_by_another_lowering_or_with_cancellable_waits_are_stale() {
         // No other test uses this tenant.
         const TENANT: &str = "stale-lowering-tenant";
-        let _env = crate::test_env::ENV_MUTEX.lock().await;
         let data_dir = tempfile::tempdir().unwrap();
-        let mut env = crate::test_env::EnvGuard::new();
-        env.set("DATA_DIR", data_dir.path().to_str().unwrap());
-        let lowering = crate::config::workflow_lowering_tag();
-        let wasm = data_dir.path().join("agent.wasm");
-        std::fs::write(&wasm, b"\0asm[async-lift]").unwrap();
-        let waits = data_dir.path().join("waits.wasm");
-        std::fs::write(&waits, b"\0asm[cancellable][waitable-set-wait]").unwrap();
+        with_test_data_dir(data_dir.path().to_path_buf(), async {
+            let lowering = crate::config::workflow_lowering_tag();
+            let wasm = data_dir.path().join("agent.wasm");
+            std::fs::write(&wasm, b"\0asm[async-lift]").unwrap();
+            let waits = data_dir.path().join("waits.wasm");
+            std::fs::write(&waits, b"\0asm[cancellable][waitable-set-wait]").unwrap();
 
-        stage(TENANT, "fresh", &wasm, &info("fresh")).await.unwrap();
-        let published = runtara_dsl::agent_meta::with_workflow_run(
-            info("relowered"),
-            runtara_dsl::agent_meta::WorkflowRunTarget {
-                workflow_id: "wf-1".into(),
-                version: 3,
-                parks: false,
-            },
-        );
-        stage(TENANT, "relowered", &wasm, &published).await.unwrap();
-        let dir = staging_dir(TENANT);
-        std::fs::write(dir.join("runtara_agent_relowered.lowering"), "older").unwrap();
-        stage(TENANT, "unrecorded", &wasm, &info("unrecorded"))
-            .await
-            .unwrap();
-        std::fs::remove_file(dir.join("runtara_agent_unrecorded.lowering")).unwrap();
-        stage(TENANT, "waits", &waits, &info("waits"))
-            .await
-            .unwrap();
+            stage(TENANT, "fresh", &wasm, &info("fresh")).await.unwrap();
+            let published = runtara_dsl::agent_meta::with_workflow_run(
+                info("relowered"),
+                runtara_dsl::agent_meta::WorkflowRunTarget {
+                    workflow_id: "wf-1".into(),
+                    version: 3,
+                    parks: false,
+                },
+            );
+            stage(TENANT, "relowered", &wasm, &published).await.unwrap();
+            let dir = staging_dir(TENANT);
+            std::fs::write(dir.join("runtara_agent_relowered.lowering"), "older").unwrap();
+            stage(TENANT, "unrecorded", &wasm, &info("unrecorded"))
+                .await
+                .unwrap();
+            std::fs::remove_file(dir.join("runtara_agent_unrecorded.lowering")).unwrap();
+            stage(TENANT, "waits", &waits, &info("waits"))
+                .await
+                .unwrap();
 
-        let mut stale = stale_agents(TENANT, &lowering);
-        stale.sort_by(|a, b| a.slug.cmp(&b.slug));
-        let slugs: Vec<_> = stale.iter().map(|agent| agent.slug.as_str()).collect();
-        assert_eq!(slugs, ["relowered", "unrecorded", "waits"]);
-        assert_eq!(stale[0].published, Some(("wf-1".to_string(), 3)));
-        assert_eq!(stale[1].published, None);
+            let mut stale = stale_agents(TENANT, &lowering);
+            stale.sort_by(|a, b| a.slug.cmp(&b.slug));
+            let slugs: Vec<_> = stale.iter().map(|agent| agent.slug.as_str()).collect();
+            assert_eq!(slugs, ["relowered", "unrecorded", "waits"]);
+            assert_eq!(stale[0].published, Some(("wf-1".to_string(), 3)));
+            assert_eq!(stale[1].published, None);
 
-        unstage(TENANT, "relowered").await.unwrap();
-        assert!(!dir.join("runtara_agent_relowered.lowering").exists());
+            unstage(TENANT, "relowered").await.unwrap();
+            assert!(!dir.join("runtara_agent_relowered.lowering").exists());
+        })
+        .await;
     }
 
     /// Another engine publishes or removes an agent in the shared store: a
@@ -780,47 +796,47 @@ mod tests {
     #[tokio::test]
     async fn a_resync_follows_what_another_engine_published_or_removed() {
         const TENANT: &str = "resync-tenant";
-        let _env = crate::test_env::ENV_MUTEX.lock().await;
         let data_dir = tempfile::tempdir().unwrap();
-        let mut env = crate::test_env::EnvGuard::new();
-        env.set("DATA_DIR", data_dir.path().to_str().unwrap());
-        let wasm = data_dir.path().join("agent.wasm");
-        std::fs::write(&wasm, b"\0asm here").unwrap();
-        stage(TENANT, "here", &wasm, &info("here")).await.unwrap();
+        with_test_data_dir(data_dir.path().to_path_buf(), async {
+            let wasm = data_dir.path().join("agent.wasm");
+            std::fs::write(&wasm, b"\0asm here").unwrap();
+            stage(TENANT, "here", &wasm, &info("here")).await.unwrap();
 
-        // Another engine publishes `there`: its record, none of its files.
-        let meta = serde_json::to_vec(&info("there")).unwrap();
-        put_record(TENANT, "there", b"\0asm there", &meta, "lowering-x")
-            .await
-            .unwrap();
-        assert_eq!(resync_tenant(TENANT).await.unwrap(), 2);
-        let dir = staging_dir(TENANT);
-        assert_eq!(
-            std::fs::read(dir.join("runtara_agent_there.wasm")).unwrap(),
-            b"\0asm there"
-        );
-
-        // It removes `here`: its record goes, and so do the files staged here.
-        store()
-            .delete_manifest(&record_key(TENANT, "here").unwrap())
-            .await
-            .unwrap();
-        assert_eq!(resync_tenant(TENANT).await.unwrap(), 1);
-        for suffix in ["wasm", "meta.json", "lowering"] {
-            assert!(!dir.join(format!("runtara_agent_here.{suffix}")).exists());
-        }
-        assert!(
-            store()
-                .get_manifest(&record_key(TENANT, "here").unwrap())
+            // Another engine publishes `there`: its record, none of its files.
+            let meta = serde_json::to_vec(&info("there")).unwrap();
+            put_record(TENANT, "there", b"\0asm there", &meta, "lowering-x")
                 .await
-                .unwrap()
-                .is_none(),
-            "what was removed is not recorded again"
-        );
-        assert_eq!(
-            published_agent_ids(TENANT).into_iter().collect::<Vec<_>>(),
-            ["there"]
-        );
+                .unwrap();
+            assert_eq!(resync_tenant(TENANT).await.unwrap(), 2);
+            let dir = staging_dir(TENANT);
+            assert_eq!(
+                std::fs::read(dir.join("runtara_agent_there.wasm")).unwrap(),
+                b"\0asm there"
+            );
+
+            // It removes `here`: its record goes, and so do the files staged here.
+            store()
+                .delete_manifest(&record_key(TENANT, "here").unwrap())
+                .await
+                .unwrap();
+            assert_eq!(resync_tenant(TENANT).await.unwrap(), 1);
+            for suffix in ["wasm", "meta.json", "lowering"] {
+                assert!(!dir.join(format!("runtara_agent_here.{suffix}")).exists());
+            }
+            assert!(
+                store()
+                    .get_manifest(&record_key(TENANT, "here").unwrap())
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "what was removed is not recorded again"
+            );
+            assert_eq!(
+                published_agent_ids(TENANT).into_iter().collect::<Vec<_>>(),
+                ["there"]
+            );
+        })
+        .await;
     }
 
     /// The store is the truth: a lost staging dir is rebuilt from the records,
@@ -830,58 +846,59 @@ mod tests {
         // No other test uses these tenants.
         const TENANT: &str = "store-sync-tenant";
         const LEGACY: &str = "Legacy Tenant";
-        let _env = crate::test_env::ENV_MUTEX.lock().await;
         let data_dir = tempfile::tempdir().unwrap();
-        let mut env = crate::test_env::EnvGuard::new();
-        env.set("DATA_DIR", data_dir.path().to_str().unwrap());
-        let wasm = data_dir.path().join("agent.wasm");
-        std::fs::write(&wasm, b"\0asm published").unwrap();
-        stage(TENANT, "kept", &wasm, &info("kept")).await.unwrap();
-        let meta = std::fs::read(staging_dir(TENANT).join("runtara_agent_kept.meta.json")).unwrap();
-        stage(TENANT, "dropped", &wasm, &info("dropped"))
-            .await
+        with_test_data_dir(data_dir.path().to_path_buf(), async {
+            let wasm = data_dir.path().join("agent.wasm");
+            std::fs::write(&wasm, b"\0asm published").unwrap();
+            stage(TENANT, "kept", &wasm, &info("kept")).await.unwrap();
+            let meta =
+                std::fs::read(staging_dir(TENANT).join("runtara_agent_kept.meta.json")).unwrap();
+            stage(TENANT, "dropped", &wasm, &info("dropped"))
+                .await
+                .unwrap();
+            unstage(TENANT, "dropped").await.unwrap();
+
+            // Staged before the store: files only, no record.
+            let legacy = staging_dir(LEGACY);
+            std::fs::create_dir_all(&legacy).unwrap();
+            std::fs::write(legacy.join("runtara_agent_old.wasm"), b"\0asm old").unwrap();
+            std::fs::write(
+                legacy.join("runtara_agent_old.meta.json"),
+                serde_json::to_vec(&info("old")).unwrap(),
+            )
             .unwrap();
-        unstage(TENANT, "dropped").await.unwrap();
 
-        // Staged before the store: files only, no record.
-        let legacy = staging_dir(LEGACY);
-        std::fs::create_dir_all(&legacy).unwrap();
-        std::fs::write(legacy.join("runtara_agent_old.wasm"), b"\0asm old").unwrap();
-        std::fs::write(
-            legacy.join("runtara_agent_old.meta.json"),
-            serde_json::to_vec(&info("old")).unwrap(),
-        )
-        .unwrap();
+            std::fs::remove_dir_all(staging_dir(TENANT)).unwrap();
+            assert_eq!(sync_from_store().await.unwrap(), (1, 2));
 
-        std::fs::remove_dir_all(staging_dir(TENANT)).unwrap();
-        assert_eq!(sync_from_store().await.unwrap(), (1, 2));
-
-        let dir = staging_dir(TENANT);
-        assert_eq!(
-            std::fs::read(dir.join("runtara_agent_kept.wasm")).unwrap(),
-            b"\0asm published"
-        );
-        assert_eq!(
-            std::fs::read(dir.join("runtara_agent_kept.meta.json")).unwrap(),
-            meta
-        );
-        assert_eq!(
-            std::fs::read_to_string(dir.join("runtara_agent_kept.lowering")).unwrap(),
-            crate::config::workflow_lowering_tag()
-        );
-        assert!(
-            !dir.join("runtara_agent_dropped.wasm").exists(),
-            "unstaged stays gone"
-        );
-        assert_eq!(
-            published_agent_ids(LEGACY).into_iter().collect::<Vec<_>>(),
-            ["old"]
-        );
-        assert!(
-            !legacy.join("runtara_agent_old.lowering").exists(),
-            "an unknown lowering stays unknown, so it is restaged"
-        );
-        assert_eq!(sync_from_store().await.unwrap(), (0, 2), "recorded once");
+            let dir = staging_dir(TENANT);
+            assert_eq!(
+                std::fs::read(dir.join("runtara_agent_kept.wasm")).unwrap(),
+                b"\0asm published"
+            );
+            assert_eq!(
+                std::fs::read(dir.join("runtara_agent_kept.meta.json")).unwrap(),
+                meta
+            );
+            assert_eq!(
+                std::fs::read_to_string(dir.join("runtara_agent_kept.lowering")).unwrap(),
+                crate::config::workflow_lowering_tag()
+            );
+            assert!(
+                !dir.join("runtara_agent_dropped.wasm").exists(),
+                "unstaged stays gone"
+            );
+            assert_eq!(
+                published_agent_ids(LEGACY).into_iter().collect::<Vec<_>>(),
+                ["old"]
+            );
+            assert!(
+                !legacy.join("runtara_agent_old.lowering").exists(),
+                "an unknown lowering stays unknown, so it is restaged"
+            );
+            assert_eq!(sync_from_store().await.unwrap(), (0, 2), "recorded once");
+        })
+        .await;
     }
 
     #[tokio::test]

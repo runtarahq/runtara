@@ -10,24 +10,13 @@
 //! Requires the explicit `db-integration-tests` feature and a live Postgres.
 
 use runtara_server::api::repositories::workflows::WorkflowRepository;
+use runtara_store_postgres::test_db::TestDatabase;
 use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
-
-async fn get_test_pool() -> PgPool {
-    let url = std::env::var("TEST_RUNTARA_SERVER_DATABASE_URL")
-        .or_else(|_| std::env::var("RUNTARA_SERVER_DATABASE_URL"))
-        .expect("db-integration-tests requires a server database URL");
-    let pool = PgPool::connect(&url)
-        .await
-        .expect("required server test database must accept connections");
-    MIGRATOR
-        .run(&pool)
-        .await
-        .expect("required server migrations must succeed");
-    pool
+async fn get_test_db() -> TestDatabase {
+    runtara_server::test_db::server_db().await
 }
 
 /// A workflow with `versions` versions, each compiled as `statuses` says
@@ -106,7 +95,8 @@ async fn current(pool: &PgPool, tenant: &str, workflow_id: &str) -> (Option<i32>
 
 #[tokio::test]
 async fn a_version_that_failed_to_compile_is_not_current() {
-    let pool = get_test_pool().await;
+    let db = get_test_db().await;
+    let pool = db.pool.clone();
     let (tenant, workflow) = seed(
         &pool,
         &[
@@ -122,7 +112,8 @@ async fn a_version_that_failed_to_compile_is_not_current() {
 
 #[tokio::test]
 async fn a_version_not_compiled_yet_is_current() {
-    let pool = get_test_pool().await;
+    let db = get_test_db().await;
+    let pool = db.pool.clone();
     // Compiled on demand, as before: save then run runs what was saved.
     let (tenant, workflow) = seed(&pool, &[Some("success"), Some("failed"), None]).await;
     assert_eq!(current(&pool, &tenant, &workflow).await, (Some(3), Some(3)));
@@ -132,7 +123,8 @@ async fn a_version_not_compiled_yet_is_current() {
 
 #[tokio::test]
 async fn a_chosen_version_stays_current() {
-    let pool = get_test_pool().await;
+    let db = get_test_db().await;
+    let pool = db.pool.clone();
     let (tenant, workflow) = seed(&pool, &[Some("success"), Some("success"), None]).await;
     sqlx::query(
         "UPDATE workflows SET current_version = 1 WHERE tenant_id = $1 AND workflow_id = $2",
@@ -149,7 +141,8 @@ async fn a_chosen_version_stays_current() {
 
 #[tokio::test]
 async fn a_version_with_no_lisp_source_is_not_fallen_back_to() {
-    let pool = get_test_pool().await;
+    let db = get_test_db().await;
+    let pool = db.pool.clone();
     // The empty version a workflow is created with, then a save that fails
     // to compile: the save is what runs, and says why it cannot.
     let (tenant, workflow) = seed_with(&pool, &[None, Some("failed")], &[1]).await;
@@ -161,14 +154,16 @@ async fn a_version_with_no_lisp_source_is_not_fallen_back_to() {
 
 #[tokio::test]
 async fn when_every_version_failed_the_latest_is_current() {
-    let pool = get_test_pool().await;
+    let db = get_test_db().await;
+    let pool = db.pool.clone();
     let (tenant, workflow) = seed(&pool, &[Some("failed"), Some("failed")]).await;
     assert_eq!(current(&pool, &tenant, &workflow).await, (Some(2), Some(2)));
 }
 
 #[tokio::test]
 async fn the_version_list_marks_the_same_version_active() {
-    let pool = get_test_pool().await;
+    let db = get_test_db().await;
+    let pool = db.pool.clone();
     let (tenant, workflow) = seed(&pool, &[Some("success"), Some("failed")]).await;
     let versions = WorkflowRepository::new(pool.clone())
         .list_versions(&tenant, &workflow)

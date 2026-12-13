@@ -8,24 +8,16 @@
 //! because control reads resolve the child's workflow through it. Neither may
 //! fill the cleanup batch and starve deletable images behind them.
 
+mod common;
+
 use std::path::Path;
 
 use runtara_environment::image_cleanup_worker::{ImageCleanupWorker, ImageCleanupWorkerConfig};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-/// The worker sweeps the whole table, so the tests in this file take turns.
-static SWEEP_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-async fn pool() -> PgPool {
-    let url = std::env::var("TEST_ENVIRONMENT_DATABASE_URL")
-        .or_else(|_| std::env::var("RUNTARA_ENVIRONMENT_DATABASE_URL"))
-        .expect("db-integration-tests requires TEST_ENVIRONMENT_DATABASE_URL");
-    let pool = PgPool::connect(&url).await.expect("test database");
-    runtara_environment::migrations::run(&pool)
-        .await
-        .expect("migrations");
-    pool
+async fn test_db() -> runtara_store_postgres::test_db::TestDatabase {
+    common::isolated_env_db().await
 }
 
 /// An image last updated `minutes` after 2000-01-01, far past any max age,
@@ -137,8 +129,8 @@ async fn cleanup(pool: &PgPool, tenant: &str) {
 
 #[tokio::test]
 async fn parked_parents_and_pinned_children_keep_their_packages_until_released() {
-    let _sweep = SWEEP_LOCK.lock().await;
-    let pool = pool().await;
+    let _db = test_db().await;
+    let pool = _db.pool.clone();
     let data = tempfile::tempdir().unwrap();
     let tenant = format!("image-parked-{}", Uuid::new_v4());
     let parent = format!("{tenant}-parent");
@@ -222,8 +214,8 @@ async fn parked_parents_and_pinned_children_keep_their_packages_until_released()
 
 #[tokio::test]
 async fn protected_images_cannot_fill_the_batch() {
-    let _sweep = SWEEP_LOCK.lock().await;
-    let pool = pool().await;
+    let _db = test_db().await;
+    let pool = _db.pool.clone();
     let data = tempfile::tempdir().unwrap();
     let tenant = format!("image-batch-{}", Uuid::new_v4());
     const BATCH: i64 = 3;
@@ -278,8 +270,8 @@ async fn protected_images_cannot_fill_the_batch() {
 async fn unreferenced_artifacts_are_collected_and_an_images_kept() {
     use runtara_environment::artifacts::{ArtifactStore, FilesystemArtifactStore};
     use runtara_environment::image_registry::{ImageBuilder, ImageRegistry};
-    let _sweep = SWEEP_LOCK.lock().await;
-    let pool = pool().await;
+    let _db = test_db().await;
+    let pool = _db.pool.clone();
     let dir = tempfile::tempdir().unwrap();
     let store = FilesystemArtifactStore::new(dir.path().join("store"));
     let registry = ImageRegistry::new(pool.clone());

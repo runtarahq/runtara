@@ -272,141 +272,141 @@ mod tests {
         const PUBLISHER: &str = "lookup-publisher";
         const OTHER: &str = "lookup-other-tenant";
 
-        let _env = crate::test_env::ENV_MUTEX.lock().await;
         crate::config::init_for_test();
         let data_dir = tempfile::tempdir().unwrap();
-        let mut env = crate::test_env::EnvGuard::new();
-        env.set("DATA_DIR", data_dir.path().to_str().unwrap());
-        let wasm = data_dir.path().join("published-child.wasm");
-        std::fs::write(&wasm, b"").unwrap();
-        crate::workflow_agents::stage(
-            PUBLISHER,
-            "published-child",
-            &wasm,
-            &workflow_agent_info(
+        crate::workflow_agents::with_test_data_dir(data_dir.path().to_path_buf(), async {
+            let wasm = data_dir.path().join("published-child.wasm");
+            std::fs::write(&wasm, b"").unwrap();
+            crate::workflow_agents::stage(
+                PUBLISHER,
                 "published-child",
-                "Published child",
-                "",
-                &Default::default(),
-                &Default::default(),
-            ),
-        )
-        .await
-        .unwrap();
-
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .connect_lazy("postgres://localhost/runtara_mcp_agent_lookup_test")
+                &wasm,
+                &workflow_agent_info(
+                    "published-child",
+                    "Published child",
+                    "",
+                    &Default::default(),
+                    &Default::default(),
+                ),
+            )
+            .await
             .unwrap();
-        let server = |tenant: &str| {
-            SmoMcpServer::new(
-                pool.clone(),
-                crate::engine::without_runtime(),
-                tenant.into(),
-                crate::api::handlers::operators::agent_lookup_routes(),
-            )
-        };
-        let json = |result: CallToolResult| -> serde_json::Value {
-            serde_json::from_str(&result.content[0].as_text().expect("text content").text)
-                .expect("tool result is JSON")
-        };
-        let agent_ids = |listing: serde_json::Value| -> Vec<String> {
-            listing["agents"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|a| a["id"].as_str().unwrap().to_string())
-                .collect()
-        };
-        let get = |tenant: &str| {
-            let server = server(tenant);
-            async move {
-                let agent_id = "published-child".into();
-                get_agent(&server, GetAgentParams { agent_id }).await
-            }
-        };
 
-        let list = |tenant: &str| {
-            let server = server(tenant);
-            async move { list_agents(&server, ListAgentsParams::default()).await }
-        };
-        let listing = json(list(PUBLISHER).await.unwrap());
-        assert_eq!(agent_ids(listing.clone()), ["published-child"]);
-        assert_eq!(listing["agents"][0]["published"], true, "{listing:#}");
-        assert_eq!(listing["agents"][0]["capabilityCount"], 1, "{listing:#}");
-        assert_eq!(listing["nextCursor"], serde_json::Value::Null);
-        let found = json(
-            search_capabilities(
-                &server(PUBLISHER),
-                SearchCapabilitiesParams {
-                    q: "published".into(),
-                    limit: None,
-                    cursor: None,
-                    per_agent: None,
-                    agent_id: None,
-                },
-            )
-            .await
-            .unwrap(),
-        );
-        assert_eq!(found["groups"][0]["agent"]["id"], "published-child");
-        assert_eq!(found["groups"][0]["capabilities"][0]["id"], "run");
-        assert!(
-            found["groups"][0]["capabilities"][0]
-                .get("inputs")
-                .is_none(),
-            "a search answers no schema: {found:#}"
-        );
-        let more = json(
-            search_capabilities(
-                &server(PUBLISHER),
-                SearchCapabilitiesParams {
-                    q: "run".into(),
-                    limit: None,
-                    cursor: None,
-                    per_agent: None,
-                    agent_id: Some("published-child".into()),
-                },
-            )
-            .await
-            .unwrap(),
-        );
-        assert_eq!(more["capabilities"][0]["id"], "run", "{more:#}");
-        let agent = json(get(PUBLISHER).await.expect("the publisher sees it"));
-        assert_eq!(
-            (&agent["id"], &agent["capabilities"][0]["id"]),
-            (
-                &serde_json::json!("published-child"),
-                &serde_json::json!("run")
-            ),
-            "{agent:#}"
-        );
-        let capability = json(
-            get_capability(
-                &server(PUBLISHER),
-                GetCapabilityParams {
-                    agent_id: "published-child".into(),
-                    capability_id: "run".into(),
-                },
-            )
-            .await
-            .expect("the publisher gets its capability"),
-        );
-        assert_eq!(capability["id"], "run", "{capability:#}");
+            let pool = sqlx::postgres::PgPoolOptions::new()
+                .connect_lazy("postgres://localhost/runtara_mcp_agent_lookup_test")
+                .unwrap();
+            let server = |tenant: &str| {
+                SmoMcpServer::new(
+                    pool.clone(),
+                    crate::engine::without_runtime(),
+                    tenant.into(),
+                    crate::api::handlers::operators::agent_lookup_routes(),
+                )
+            };
+            let json = |result: CallToolResult| -> serde_json::Value {
+                serde_json::from_str(&result.content[0].as_text().expect("text content").text)
+                    .expect("tool result is JSON")
+            };
+            let agent_ids = |listing: serde_json::Value| -> Vec<String> {
+                listing["agents"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|a| a["id"].as_str().unwrap().to_string())
+                    .collect()
+            };
+            let get = |tenant: &str| {
+                let server = server(tenant);
+                async move {
+                    let agent_id = "published-child".into();
+                    get_agent(&server, GetAgentParams { agent_id }).await
+                }
+            };
 
-        let listing = json(list(OTHER).await.unwrap());
-        assert!(agent_ids(listing).is_empty());
-        let not_found = |err: rmcp::ErrorData| err.message.contains("404");
-        assert!(
-            get(OTHER).await.map(json).map_err(not_found).unwrap_err(),
-            "another tenant does not find it"
-        );
-        assert!(
-            api_get(&server(OTHER), "/api/runtime/agents/published-child")
+            let list = |tenant: &str| {
+                let server = server(tenant);
+                async move { list_agents(&server, ListAgentsParams::default()).await }
+            };
+            let listing = json(list(PUBLISHER).await.unwrap());
+            assert_eq!(agent_ids(listing.clone()), ["published-child"]);
+            assert_eq!(listing["agents"][0]["published"], true, "{listing:#}");
+            assert_eq!(listing["agents"][0]["capabilityCount"], 1, "{listing:#}");
+            assert_eq!(listing["nextCursor"], serde_json::Value::Null);
+            let found = json(
+                search_capabilities(
+                    &server(PUBLISHER),
+                    SearchCapabilitiesParams {
+                        q: "published".into(),
+                        limit: None,
+                        cursor: None,
+                        per_agent: None,
+                        agent_id: None,
+                    },
+                )
                 .await
-                .map_err(not_found)
-                .unwrap_err(),
-            "and neither does the REST lookup"
-        );
+                .unwrap(),
+            );
+            assert_eq!(found["groups"][0]["agent"]["id"], "published-child");
+            assert_eq!(found["groups"][0]["capabilities"][0]["id"], "run");
+            assert!(
+                found["groups"][0]["capabilities"][0]
+                    .get("inputs")
+                    .is_none(),
+                "a search answers no schema: {found:#}"
+            );
+            let more = json(
+                search_capabilities(
+                    &server(PUBLISHER),
+                    SearchCapabilitiesParams {
+                        q: "run".into(),
+                        limit: None,
+                        cursor: None,
+                        per_agent: None,
+                        agent_id: Some("published-child".into()),
+                    },
+                )
+                .await
+                .unwrap(),
+            );
+            assert_eq!(more["capabilities"][0]["id"], "run", "{more:#}");
+            let agent = json(get(PUBLISHER).await.expect("the publisher sees it"));
+            assert_eq!(
+                (&agent["id"], &agent["capabilities"][0]["id"]),
+                (
+                    &serde_json::json!("published-child"),
+                    &serde_json::json!("run")
+                ),
+                "{agent:#}"
+            );
+            let capability = json(
+                get_capability(
+                    &server(PUBLISHER),
+                    GetCapabilityParams {
+                        agent_id: "published-child".into(),
+                        capability_id: "run".into(),
+                    },
+                )
+                .await
+                .expect("the publisher gets its capability"),
+            );
+            assert_eq!(capability["id"], "run", "{capability:#}");
+
+            let listing = json(list(OTHER).await.unwrap());
+            assert!(agent_ids(listing).is_empty());
+            let not_found = |err: rmcp::ErrorData| err.message.contains("404");
+            assert!(
+                get(OTHER).await.map(json).map_err(not_found).unwrap_err(),
+                "another tenant does not find it"
+            );
+            assert!(
+                api_get(&server(OTHER), "/api/runtime/agents/published-child")
+                    .await
+                    .map_err(not_found)
+                    .unwrap_err(),
+                "and neither does the REST lookup"
+            );
+        })
+        .await;
     }
 
     #[test]

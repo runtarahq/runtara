@@ -4,6 +4,8 @@
 //! gets its first answer even from a new router over the same database, as
 //! after the serving process restarts.
 
+mod common;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -17,12 +19,14 @@ use runtara_workflow_api::server::{
 use runtara_workflow_api::{ApiError, Binding, Caps, RunInfo, headers};
 use tower::ServiceExt;
 
-async fn store() -> (PostgresReceiptStore, sqlx::PgPool) {
-    let url = std::env::var("TEST_ENVIRONMENT_DATABASE_URL")
-        .expect("db-integration-tests requires TEST_ENVIRONMENT_DATABASE_URL");
-    let pool = sqlx::PgPool::connect(&url).await.unwrap();
-    runtara_environment::migrations::run(&pool).await.unwrap();
-    (PostgresReceiptStore::new(pool.clone()), pool)
+async fn store() -> (
+    PostgresReceiptStore,
+    sqlx::PgPool,
+    runtara_store_postgres::test_db::TestDatabase,
+) {
+    let db = common::isolated_env_db().await;
+    let pool = db.pool.clone();
+    (PostgresReceiptStore::new(pool.clone()), pool, db)
 }
 
 fn fresh_launch() -> String {
@@ -41,7 +45,7 @@ fn receipt(byte: u8, body: &[u8]) -> Receipt {
 
 #[tokio::test]
 async fn receipts_keep_the_first_answer_until_the_launch_is_forgotten() {
-    let (store, _) = store().await;
+    let (store, _, _db) = store().await;
     let launch = fresh_launch();
     assert_eq!(store.get(&launch, "k1").await.unwrap(), None);
     store
@@ -65,7 +69,7 @@ async fn receipts_keep_the_first_answer_until_the_launch_is_forgotten() {
 
 #[tokio::test]
 async fn old_receipts_are_cleaned_up() {
-    let (store, pool) = store().await;
+    let (store, pool, _db) = store().await;
     let launch = fresh_launch();
     store.put(&launch, "k1", receipt(1, b"x")).await.unwrap();
     sqlx::query(
@@ -110,7 +114,7 @@ impl WorkflowApiBackend for Outcomes {
 
 #[tokio::test]
 async fn a_retry_after_a_restart_gets_the_stored_answer() {
-    let (store, _) = store().await;
+    let (store, _, _db) = store().await;
     let store = Arc::new(store);
     let binding = Binding {
         tenant_id: "tenant-a".into(),
@@ -161,7 +165,7 @@ async fn a_retry_after_a_restart_gets_the_stored_answer() {
 
 #[tokio::test]
 async fn an_omitted_body_is_stored_as_omitted() {
-    let (store, _) = store().await;
+    let (store, _, _db) = store().await;
     let launch = fresh_launch();
     let mut omitted = receipt(3, b"");
     omitted.body_omitted = true;
@@ -173,8 +177,13 @@ async fn an_omitted_body_is_stored_as_omitted() {
 /// key in turn: the second waits until the first lets go.
 #[tokio::test]
 async fn a_key_is_held_across_processes() {
-    let (first, _) = store().await;
-    let (second, _) = store().await;
+    let (first, _, db) = store().await;
+    let second_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&db.url)
+        .await
+        .unwrap();
+    let second = PostgresReceiptStore::new(second_pool);
     let launch = fresh_launch();
     let held = first.hold(&launch, "k").await.unwrap();
     let other_key = second.hold(&launch, "other").await.unwrap();

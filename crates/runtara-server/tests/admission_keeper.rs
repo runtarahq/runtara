@@ -16,16 +16,9 @@ use runtara_server::peers::singleton;
 use runtara_server::shutdown::ShutdownSignal;
 use runtara_server::valkey::ValkeyConfig;
 use runtara_server::workers::admission_counter;
-use sqlx::PgPool;
 
-static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
-
-async fn server_pool() -> PgPool {
-    let url = std::env::var("TEST_RUNTARA_SERVER_DATABASE_URL")
-        .expect("TEST_RUNTARA_SERVER_DATABASE_URL");
-    let pool = PgPool::connect(&url).await.expect("connect");
-    MIGRATOR.run(&pool).await.expect("migrate");
-    pool
+async fn server_db() -> runtara_store_postgres::test_db::TestDatabase {
+    runtara_server::test_db::server_db().await
 }
 
 async fn manager() -> redis::aio::ConnectionManager {
@@ -49,7 +42,8 @@ async fn counter(manager: &redis::aio::ConnectionManager, tenant: &str) -> Optio
 async fn an_engine_beside_a_keeper_leaves_the_counter_and_reseeds_it_when_it_takes_over() {
     // SAFETY: set before anything reads it, in a test binary of its own.
     unsafe { std::env::set_var("RUNTARA_ADMISSION_RECONCILE_MS", "1000") };
-    let pool = server_pool().await;
+    let _db = server_db().await;
+    let pool = _db.pool.clone();
     let manager = manager().await;
     let kept_elsewhere = format!("t-kept-{}", uuid::Uuid::new_v4().simple());
     let unkept = format!("t-unkept-{}", uuid::Uuid::new_v4().simple());

@@ -13,15 +13,10 @@ use runtara_server::peers::members::{self, Me};
 use runtara_server::peers::singleton::{self, Singleton};
 use runtara_server::shutdown::ShutdownSignal;
 use runtara_server::valkey::ValkeyConfig;
-use sqlx::PgPool;
+use runtara_store_postgres::test_db::TestDatabase;
 
-async fn runtime_pool() -> PgPool {
-    let url = std::env::var("TEST_RUNTARA_DATABASE_URL").expect("TEST_RUNTARA_DATABASE_URL");
-    let pool = PgPool::connect(&url).await.expect("connect");
-    runtara_environment::migrations::run(&pool)
-        .await
-        .expect("migrate");
-    pool
+async fn runtime_db() -> TestDatabase {
+    runtara_server::test_db::runtime_db().await
 }
 
 async fn manager() -> redis::aio::ConnectionManager {
@@ -44,7 +39,8 @@ fn engine(release: &str) -> Me {
 
 #[tokio::test]
 async fn engines_see_each_other_and_forget_one_that_left_or_died() {
-    let pool = runtime_pool().await;
+    let db = runtime_db().await;
+    let pool = db.pool.clone();
     let (a, b) = (engine("r1"), engine("r1"));
     members::join(&pool, &a).await.unwrap();
     members::join(&pool, &b).await.unwrap();
@@ -88,7 +84,8 @@ async fn engines_see_each_other_and_forget_one_that_left_or_died() {
 
 #[tokio::test]
 async fn an_engine_renews_its_row_and_removes_it_when_it_stops() {
-    let pool = runtime_pool().await;
+    let db = runtime_db().await;
+    let pool = db.pool.clone();
     let me = engine("r1");
     let id = me.id.clone();
     let shutdown = ShutdownSignal::new();
@@ -199,7 +196,8 @@ async fn a_singleton_job_runs_on_one_engine_and_moves_when_that_one_stops() {
 #[tokio::test]
 async fn a_wait_in_process_on_one_engine_is_seen_by_every_other() {
     use runtara_environment::in_process_waits;
-    let pool = runtime_pool().await;
+    let db = runtime_db().await;
+    let pool = db.pool.clone();
     let (here, there) = (engine("r1"), engine("r1"));
     members::join(&pool, &here).await.unwrap();
     members::join(&pool, &there).await.unwrap();

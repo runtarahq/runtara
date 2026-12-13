@@ -126,6 +126,9 @@ pub struct ApiLaunches {
     instance_waits: std::sync::OnceLock<Arc<dyn InstanceWaitHost>>,
     /// The connection services the runner gives the old ABI as well.
     pub(crate) outbound_http: std::sync::OnceLock<Arc<dyn OutboundHttpHost>>,
+    /// Per-runner override for streamed outbound HTTP timeouts (falls back to
+    /// [`crate::outbound_http::StreamLimits::from_env`] when unset).
+    stream_limits: std::sync::OnceLock<crate::outbound_http::StreamLimits>,
     pub(crate) database: std::sync::OnceLock<Arc<dyn DatabaseHost>>,
     pub(crate) connection_resolver: std::sync::OnceLock<Arc<dyn ConnectionResolverHost>>,
     /// The control service the runner gives the old ABI as well.
@@ -148,6 +151,7 @@ impl Default for ApiLaunches {
             run_state: std::sync::OnceLock::new(),
             instance_waits: std::sync::OnceLock::new(),
             outbound_http: std::sync::OnceLock::new(),
+            stream_limits: std::sync::OnceLock::new(),
             limiter: std::sync::OnceLock::new(),
             database: std::sync::OnceLock::new(),
             connection_resolver: std::sync::OnceLock::new(),
@@ -496,6 +500,17 @@ impl ApiLaunches {
         self.outbound_http
             .set(service)
             .map_err(|_| "outbound HTTP already configured for the workflow API".to_string())
+    }
+
+    /// Override streamed outbound HTTP timeouts for runs served by these
+    /// launches (defaults to [`crate::outbound_http::StreamLimits::from_env`]).
+    pub fn set_stream_limits(
+        &self,
+        limits: crate::outbound_http::StreamLimits,
+    ) -> Result<(), String> {
+        self.stream_limits
+            .set(limits)
+            .map_err(|_| "stream limits already configured for the workflow API".to_string())
     }
 
     /// Serve SQL with `database`, the one the old ABI uses.
@@ -2063,7 +2078,12 @@ impl WorkflowApiBackend for Backend {
         };
         // Judged by whether bytes keep coming, not by the request's bound
         // on a whole answer.
-        let limits = crate::outbound_http::StreamLimits::from_env();
+        let limits = self
+            .0
+            .stream_limits
+            .get()
+            .copied()
+            .unwrap_or_else(crate::outbound_http::StreamLimits::from_env);
         Ok(
             match crate::outbound_http::send_streamed(&host, request, None, limits).await {
                 Ok(response) => Ok(runtara_workflow_api::server::StreamedReply {

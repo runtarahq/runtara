@@ -2,53 +2,43 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Image registry tests for runtara-environment.
 
-use sqlx::PgPool;
-use uuid::Uuid;
-
-/// Skip test if database URL is not set
-macro_rules! skip_if_no_db {
-    () => {
-        assert!(
-            std::env::var("TEST_ENVIRONMENT_DATABASE_URL").is_ok()
-                || std::env::var("RUNTARA_ENVIRONMENT_DATABASE_URL").is_ok(),
-            "db-integration-tests requires TEST_ENVIRONMENT_DATABASE_URL or RUNTARA_ENVIRONMENT_DATABASE_URL"
-        );
-    };
-}
-
-async fn get_pool() -> Option<PgPool> {
-    let database_url = std::env::var("TEST_ENVIRONMENT_DATABASE_URL")
-        .or_else(|_| std::env::var("RUNTARA_ENVIRONMENT_DATABASE_URL"))
-        .expect("db-integration-tests requires an environment database URL");
-    let pool = PgPool::connect(&database_url)
-        .await
-        .expect("required environment test database must accept connections");
-    runtara_environment::migrations::run(&pool)
-        .await
-        .expect("required combined core/environment migrations must succeed");
-    Some(pool)
-}
+mod common;
 
 use runtara_environment::artifacts::{ArtifactStore, Digest, FilesystemArtifactStore};
 use runtara_environment::image_registry::{ImageBuilder, ImageRegistry};
+use uuid::Uuid;
 
-/// The artifact store this binary's images keep their bytes in.
-fn store() -> &'static FilesystemArtifactStore {
-    static STORE: std::sync::OnceLock<(tempfile::TempDir, FilesystemArtifactStore)> =
-        std::sync::OnceLock::new();
-    &STORE
-        .get_or_init(|| {
-            let dir = tempfile::tempdir().expect("artifact store dir");
-            let store = FilesystemArtifactStore::new(dir.path());
-            (dir, store)
-        })
-        .1
+struct ImageTestFixture {
+    db: runtara_store_postgres::test_db::TestDatabase,
+    _dir: tempfile::TempDir,
+    store: FilesystemArtifactStore,
+}
+
+impl ImageTestFixture {
+    async fn new() -> Self {
+        let db = common::isolated_env_db().await;
+        let dir = tempfile::tempdir().expect("artifact store dir");
+        let store = FilesystemArtifactStore::new(dir.path());
+        Self {
+            db,
+            _dir: dir,
+            store,
+        }
+    }
+
+    fn pool(&self) -> &sqlx::PgPool {
+        &self.db.pool
+    }
+
+    fn artifact_store(&self) -> &FilesystemArtifactStore {
+        &self.store
+    }
 }
 
 #[tokio::test]
 async fn test_register_and_get_image() {
-    skip_if_no_db!();
-    let pool = get_pool().await.expect("Failed to connect to database");
+    let fixture = ImageTestFixture::new().await;
+    let pool = fixture.pool().clone();
     let registry = ImageRegistry::new(pool.clone());
 
     let tenant_id = "test-tenant";
@@ -62,7 +52,7 @@ async fn test_register_and_get_image() {
 
     // Register
     registry
-        .register(&image, b"/tmp/test-binary", store())
+        .register(&image, b"/tmp/test-binary", fixture.artifact_store())
         .await
         .expect("Failed to register image");
 
@@ -78,15 +68,15 @@ async fn test_register_and_get_image() {
 
     // Cleanup
     registry
-        .delete(&image_id, store())
+        .delete(&image_id, fixture.artifact_store())
         .await
         .expect("Failed to delete image");
 }
 
 #[tokio::test]
 async fn test_get_by_name() {
-    skip_if_no_db!();
-    let pool = get_pool().await.expect("Failed to connect to database");
+    let fixture = ImageTestFixture::new().await;
+    let pool = fixture.pool().clone();
     let registry = ImageRegistry::new(pool.clone());
 
     let tenant_id = "test-tenant";
@@ -97,7 +87,7 @@ async fn test_get_by_name() {
 
     // Register
     registry
-        .register(&image, b"/tmp/test-binary", store())
+        .register(&image, b"/tmp/test-binary", fixture.artifact_store())
         .await
         .expect("Failed to register image");
 
@@ -112,15 +102,15 @@ async fn test_get_by_name() {
 
     // Cleanup
     registry
-        .delete(&image_id, store())
+        .delete(&image_id, fixture.artifact_store())
         .await
         .expect("Failed to delete image");
 }
 
 #[tokio::test]
 async fn test_list_images() {
-    skip_if_no_db!();
-    let pool = get_pool().await.expect("Failed to connect to database");
+    let fixture = ImageTestFixture::new().await;
+    let pool = fixture.pool().clone();
     let registry = ImageRegistry::new(pool.clone());
 
     let tenant_id = format!("test-tenant-list-{}", Uuid::new_v4());
@@ -132,7 +122,7 @@ async fn test_list_images() {
         let image = ImageBuilder::new(&tenant_id, &name).build();
         let id = image.image_id.clone();
         registry
-            .register(&image, b"/tmp/test-binary", store())
+            .register(&image, b"/tmp/test-binary", fixture.artifact_store())
             .await
             .expect("Failed to register image");
         image_ids.push(id);
@@ -162,7 +152,7 @@ async fn test_list_images() {
     // Cleanup
     for id in image_ids {
         registry
-            .delete(&id, store())
+            .delete(&id, fixture.artifact_store())
             .await
             .expect("Failed to delete image");
     }
@@ -170,8 +160,8 @@ async fn test_list_images() {
 
 #[tokio::test]
 async fn test_duplicate_name_updates() {
-    skip_if_no_db!();
-    let pool = get_pool().await.expect("Failed to connect to database");
+    let fixture = ImageTestFixture::new().await;
+    let pool = fixture.pool().clone();
     let registry = ImageRegistry::new(pool.clone());
 
     let tenant_id = "test-tenant";
@@ -184,13 +174,13 @@ async fn test_duplicate_name_updates() {
 
     // Register first
     registry
-        .register(&image1, b"/tmp/test-binary-1", store())
+        .register(&image1, b"/tmp/test-binary-1", fixture.artifact_store())
         .await
         .expect("Failed to register first image");
 
     // Register second with same name - should update (ON CONFLICT DO UPDATE)
     registry
-        .register(&image2, b"/tmp/test-binary-2", store())
+        .register(&image2, b"/tmp/test-binary-2", fixture.artifact_store())
         .await
         .expect("Failed to register second image");
 
@@ -209,15 +199,15 @@ async fn test_duplicate_name_updates() {
     );
 
     registry
-        .delete(&image_id1, store())
+        .delete(&image_id1, fixture.artifact_store())
         .await
         .expect("Failed to delete image");
 }
 
 #[tokio::test]
 async fn test_claim_name_returns_one_canonical_id() {
-    skip_if_no_db!();
-    let pool = get_pool().await.expect("Failed to connect to database");
+    let fixture = ImageTestFixture::new().await;
+    let pool = fixture.pool().clone();
     let registry = ImageRegistry::new(pool.clone());
 
     let tenant_id = "test-tenant";
@@ -240,22 +230,22 @@ async fn test_claim_name_returns_one_canonical_id() {
     assert_eq!(second.image_id, first.image_id);
 
     registry
-        .delete(&first.image_id, store())
+        .delete(&first.image_id, fixture.artifact_store())
         .await
         .expect("Failed to delete claimed image");
 }
 
 #[tokio::test]
 async fn test_delete_nonexistent() {
-    skip_if_no_db!();
-    let pool = get_pool().await.expect("Failed to connect to database");
+    let fixture = ImageTestFixture::new().await;
+    let pool = fixture.pool().clone();
     let registry = ImageRegistry::new(pool.clone());
 
     let nonexistent_id = Uuid::new_v4().to_string();
 
     // Delete should return false for nonexistent
     let deleted = registry
-        .delete(&nonexistent_id, store())
+        .delete(&nonexistent_id, fixture.artifact_store())
         .await
         .expect("Delete should not error");
     assert!(!deleted);
@@ -263,8 +253,8 @@ async fn test_delete_nonexistent() {
 
 #[tokio::test]
 async fn test_get_nonexistent() {
-    skip_if_no_db!();
-    let pool = get_pool().await.expect("Failed to connect to database");
+    let fixture = ImageTestFixture::new().await;
+    let pool = fixture.pool().clone();
     let registry = ImageRegistry::new(pool.clone());
 
     let nonexistent_id = Uuid::new_v4().to_string();
@@ -278,8 +268,8 @@ async fn test_get_nonexistent() {
 
 #[tokio::test]
 async fn test_image_with_metadata() {
-    skip_if_no_db!();
-    let pool = get_pool().await.expect("Failed to connect to database");
+    let fixture = ImageTestFixture::new().await;
+    let pool = fixture.pool().clone();
     let registry = ImageRegistry::new(pool.clone());
 
     let tenant_id = "test-tenant";
@@ -297,7 +287,7 @@ async fn test_image_with_metadata() {
     let image_id = image.image_id.clone();
 
     registry
-        .register(&image, b"/tmp/test-binary", store())
+        .register(&image, b"/tmp/test-binary", fixture.artifact_store())
         .await
         .expect("Failed to register image");
 
@@ -310,7 +300,7 @@ async fn test_image_with_metadata() {
 
     // Cleanup
     registry
-        .delete(&image_id, store())
+        .delete(&image_id, fixture.artifact_store())
         .await
         .expect("Failed to delete image");
 }
@@ -319,8 +309,8 @@ async fn test_image_with_metadata() {
 /// image that names it.
 #[tokio::test]
 async fn an_artifact_is_released_with_the_last_image_naming_it() {
-    skip_if_no_db!();
-    let pool = get_pool().await.expect("Failed to connect to database");
+    let fixture = ImageTestFixture::new().await;
+    let pool = fixture.pool().clone();
     let registry = ImageRegistry::new(pool.clone());
     let bytes = format!("shared-{}", Uuid::new_v4()).into_bytes();
     let digest = Digest::of(&bytes);
@@ -332,21 +322,36 @@ async fn an_artifact_is_released_with_the_last_image_naming_it() {
         )
         .build();
         let registered = registry
-            .register(&image, &bytes, store())
+            .register(&image, &bytes, fixture.artifact_store())
             .await
             .expect("register");
         assert_eq!(registered, digest);
         ids.push(image.image_id);
     }
 
-    assert!(registry.delete(&ids[0], store()).await.unwrap());
     assert!(
-        store().exists(&digest).await.unwrap(),
+        registry
+            .delete(&ids[0], fixture.artifact_store())
+            .await
+            .unwrap()
+    );
+    assert!(
+        fixture.artifact_store().exists(&digest).await.unwrap(),
         "another image still names it"
     );
-    assert!(registry.artifact_present(&ids[1], store()).await.unwrap());
-    assert!(registry.delete(&ids[1], store()).await.unwrap());
-    assert!(!store().exists(&digest).await.unwrap());
+    assert!(
+        registry
+            .artifact_present(&ids[1], fixture.artifact_store())
+            .await
+            .unwrap()
+    );
+    assert!(
+        registry
+            .delete(&ids[1], fixture.artifact_store())
+            .await
+            .unwrap()
+    );
+    assert!(!fixture.artifact_store().exists(&digest).await.unwrap());
 }
 
 /// An image registered before the artifact store had its bytes at a path;
@@ -354,8 +359,8 @@ async fn an_artifact_is_released_with_the_last_image_naming_it() {
 /// and leaves a file whose bytes no longer match that digest where it is.
 #[tokio::test]
 async fn legacy_image_artifacts_move_into_the_store() {
-    skip_if_no_db!();
-    let pool = get_pool().await.expect("Failed to connect to database");
+    let fixture = ImageTestFixture::new().await;
+    let pool = fixture.pool().clone();
     let registry = ImageRegistry::new(pool.clone());
     let dir = tempfile::tempdir().unwrap();
     let insert = |id: String, path: std::path::PathBuf, digest: Digest| {
@@ -396,12 +401,20 @@ async fn legacy_image_artifacts_move_into_the_store() {
     )
     .await;
 
-    registry.import_legacy_artifacts(store()).await.unwrap();
+    registry
+        .import_legacy_artifacts(fixture.artifact_store())
+        .await
+        .unwrap();
 
     let image = registry.get(&legacy).await.unwrap().unwrap();
     assert_eq!(image.artifact_digest().unwrap(), Digest::of(&bytes));
     assert_eq!(
-        store().get(&Digest::of(&bytes)).await.unwrap().unwrap(),
+        fixture
+            .artifact_store()
+            .get(&Digest::of(&bytes))
+            .await
+            .unwrap()
+            .unwrap(),
         bytes
     );
     assert!(!legacy_path.exists(), "the old file is removed");
@@ -414,9 +427,20 @@ async fn legacy_image_artifacts_move_into_the_store() {
             .unwrap();
     assert_eq!(path, None);
 
-    assert!(!registry.artifact_present(&changed, store()).await.unwrap());
+    assert!(
+        !registry
+            .artifact_present(&changed, fixture.artifact_store())
+            .await
+            .unwrap()
+    );
     assert!(changed_path.exists(), "a mismatched file is left in place");
 
-    registry.delete(&legacy, store()).await.unwrap();
-    registry.delete(&changed, store()).await.unwrap();
+    registry
+        .delete(&legacy, fixture.artifact_store())
+        .await
+        .unwrap();
+    registry
+        .delete(&changed, fixture.artifact_store())
+        .await
+        .unwrap();
 }

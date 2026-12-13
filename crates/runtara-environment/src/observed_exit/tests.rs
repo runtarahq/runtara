@@ -11,12 +11,25 @@ struct Fixture {
     container: ContainerInfo,
     request: String,
     fault: String,
+    _db: runtara_store_postgres::test_db::TestDatabase,
 }
 
 impl Fixture {
     async fn new() -> Self {
-        let (persistence, instance) = crate::test_support::running_instance("exit-input").await;
-        let pool = crate::test_support::pool().await;
+        let db = crate::test_support::db().await;
+        let pool = db.pool.clone();
+        let persistence: Arc<dyn Persistence> = Arc::new(
+            runtara_store_postgres::PostgresPersistence::new(pool.clone()),
+        );
+        let instance = crate::test_support::unique_id("exit-input");
+        persistence
+            .register_instance(&instance, "exit-input-tenant")
+            .await
+            .expect("register instance");
+        persistence
+            .update_instance_status(&instance, InstanceStatus::Running, None)
+            .await
+            .expect("mark running");
         let tenant = persistence
             .get_instance_meta(&instance)
             .await
@@ -72,6 +85,7 @@ impl Fixture {
             container,
             request,
             fault,
+            _db: db,
         }
     }
 
@@ -294,7 +308,8 @@ async fn an_old_monitor_cannot_close_or_delete_a_replacement_during_retry() {
 async fn a_burst_of_lost_runs_settles_without_starving_the_pool() {
     use runtara_store_postgres::PostgresPersistence;
     const RUNS: usize = 24;
-    let pool = crate::test_support::pool().await;
+    let _db = crate::test_support::db().await;
+    let pool = _db.pool.clone();
     let persistence: Arc<dyn Persistence> = Arc::new(PostgresPersistence::new(pool.clone()));
     let mut handles = Vec::new();
     for _ in 0..RUNS {

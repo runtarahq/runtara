@@ -93,5 +93,4 @@ VALKEY_TLS_CA_CERT="$tls_dir/ca.crt" \
 VALKEY_TLS_WRONG_CA="$tls_dir/wrong.crt" \
 cargo test -p runtara-server \
     --features "${VALKEY_TLS_TEST_FEATURES:-valkey-tls-integration-tests}" \
-    --test it valkey_tls:: \
-    -- --test-threads=1
+    --test it valkey_tls::

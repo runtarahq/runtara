@@ -5,17 +5,12 @@
 //! Requires `db-integration-tests` and `TEST_RUNTARA_SERVER_DATABASE_URL`.
 
 use runtara_server::api::repositories::workflows::WorkflowRepository;
-use sqlx::PgPool;
 use uuid::Uuid;
-
-static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 
 #[tokio::test]
 async fn a_workflows_space_and_tags_change_each_on_their_own() {
-    let url = std::env::var("TEST_RUNTARA_SERVER_DATABASE_URL")
-        .expect("db-integration-tests requires TEST_RUNTARA_SERVER_DATABASE_URL");
-    let pool = PgPool::connect(&url).await.expect("connect");
-    MIGRATOR.run(&pool).await.expect("migrate");
+    let db = runtara_server::test_db::server_db().await;
+    let pool = db.pool.clone();
     let tenant = format!("t-{}", Uuid::new_v4().simple());
     let id = Uuid::new_v4().to_string();
     sqlx::query(

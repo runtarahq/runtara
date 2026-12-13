@@ -38,18 +38,9 @@ macro_rules! skip_if_no_db {
     };
 }
 
-/// Get a database pool for testing
-async fn get_test_pool() -> PgPool {
-    let database_url = std::env::var("TEST_ENVIRONMENT_DATABASE_URL")
-        .or_else(|_| std::env::var("RUNTARA_ENVIRONMENT_DATABASE_URL"))
-        .expect("db-integration-tests requires an environment database URL");
-    let pool = PgPool::connect(&database_url)
-        .await
-        .expect("required environment test database must accept connections");
-    runtara_environment::migrations::run(&pool)
-        .await
-        .expect("required combined core/environment migrations must succeed");
-    pool
+/// Get an isolated database cloned from the environment template.
+async fn get_test_db() -> runtara_store_postgres::test_db::TestDatabase {
+    common::isolated_env_db().await
 }
 
 /// Create test handler state
@@ -213,7 +204,8 @@ async fn update_test_instance_status(
 #[tokio::test]
 async fn test_handler_state_creation() {
     skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let temp_dir = tempfile::TempDir::new().unwrap();
     let state = create_test_state(pool, temp_dir.path().to_path_buf());
@@ -230,7 +222,8 @@ async fn image_registration_requires_the_binary_checksum() {
     use runtara_environment::handlers::{StoreImageError, StoreImageParams, handle_store_image};
     use sha2::{Digest, Sha256};
     skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
     let temp_dir = tempfile::TempDir::new().unwrap();
     let artifacts = temp_dir.path().join("artifacts");
     let state = create_test_state(pool.clone(), temp_dir.path().to_path_buf()).with_artifacts(
@@ -278,7 +271,8 @@ async fn image_registration_requires_the_binary_checksum() {
 #[tokio::test]
 async fn test_handler_state_uptime() {
     skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let temp_dir = tempfile::TempDir::new().unwrap();
     let state = create_test_state(pool, temp_dir.path().to_path_buf());
@@ -297,7 +291,8 @@ async fn test_handler_state_uptime() {
 #[tokio::test]
 async fn test_start_instance_success() {
     skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let temp_dir = tempfile::TempDir::new().unwrap();
     let state = create_test_state(pool.clone(), temp_dir.path().to_path_buf());
@@ -357,7 +352,8 @@ async fn test_start_instance_success() {
 #[tokio::test]
 async fn test_start_instance_with_custom_id() {
     skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let temp_dir = tempfile::TempDir::new().unwrap();
     let state = create_test_state(pool.clone(), temp_dir.path().to_path_buf());
@@ -403,7 +399,8 @@ async fn test_start_instance_with_custom_id() {
 #[tokio::test]
 async fn test_start_instance_replay_is_deduplicated_without_second_launch() {
     skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let temp_dir = tempfile::TempDir::new().unwrap();
     let runner = Arc::new(MockRunner::never_completing());
@@ -482,7 +479,8 @@ async fn test_start_instance_replay_is_deduplicated_without_second_launch() {
 #[tokio::test]
 async fn test_start_instance_hands_runner_the_stored_input() {
     skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let temp_dir = tempfile::TempDir::new().unwrap();
     let runner = Arc::new(MockRunner::never_completing());
@@ -574,7 +572,8 @@ async fn test_start_instance_hands_runner_the_stored_input() {
 #[tokio::test]
 async fn test_resume_instance_does_not_prepersist_placeholder_input() {
     skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let temp_dir = tempfile::TempDir::new().unwrap();
     let runner = Arc::new(MockRunner::never_completing());
@@ -658,7 +657,8 @@ async fn test_resume_instance_does_not_prepersist_placeholder_input() {
 #[tokio::test]
 async fn test_start_instance_replay_is_deduplicated_after_artifact_disappears() {
     skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let temp_dir = tempfile::TempDir::new().unwrap();
     let runner = Arc::new(MockRunner::never_completing());
@@ -737,7 +737,8 @@ async fn test_start_instance_replay_is_deduplicated_after_artifact_disappears() 
 #[tokio::test]
 async fn test_start_instance_missing_artifact_does_not_reserve_instance_id() {
     skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let temp_dir = tempfile::TempDir::new().unwrap();
     let state = create_test_state(pool.clone(), temp_dir.path().to_path_buf());
@@ -802,7 +803,8 @@ async fn test_start_instance_missing_artifact_does_not_reserve_instance_id() {
 #[tokio::test]
 async fn test_start_instance_association_failure_does_not_leave_unbound_pending_instance() {
     skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let temp_dir = tempfile::TempDir::new().unwrap();
     let runner = Arc::new(MockRunner::never_completing());
@@ -929,7 +931,8 @@ async fn test_start_instance_association_failure_does_not_leave_unbound_pending_
 #[tokio::test]
 async fn test_start_instance_rejects_same_id_for_different_image() {
     skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let temp_dir = tempfile::TempDir::new().unwrap();
     let state = create_test_state(pool.clone(), temp_dir.path().to_path_buf());
@@ -985,7 +988,8 @@ async fn test_start_instance_rejects_same_id_for_different_image() {
 #[tokio::test]
 async fn test_start_instance_empty_image_id() {
     skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let temp_dir = tempfile::TempDir::new().unwrap();
     let state = create_test_state(pool, temp_dir.path().to_path_buf());
@@ -1014,7 +1018,8 @@ async fn test_start_instance_empty_image_id() {
 #[tokio::test]
 async fn test_start_instance_image_not_found() {
     skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let temp_dir = tempfile::TempDir::new().unwrap();
     let state = create_test_state(pool, temp_dir.path().to_path_buf());
@@ -1091,7 +1096,8 @@ async fn a_database_failure_is_not_reported_as_a_missing_image() {
 #[tokio::test]
 async fn test_stop_instance_not_found() {
     skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let temp_dir = tempfile::TempDir::new().unwrap();
     let state = create_test_state(pool, temp_dir.path().to_path_buf());
@@ -1225,7 +1231,8 @@ impl Runner for RetiresDuringAbort {
 
 #[tokio::test]
 async fn test_stop_instance_resolves_completion_and_parking_during_grace_arming() {
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
     let dir = tempfile::tempdir().unwrap();
     for status in [
         CoreInstanceStatus::Completed,
@@ -1263,7 +1270,8 @@ async fn test_stop_instance_resolves_completion_and_parking_during_grace_arming(
 
 #[tokio::test]
 async fn test_stop_instance_cancels_queued_launch_without_starting_a_guest() {
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
     let dir = tempfile::tempdir().unwrap();
     let runner = Arc::new(MockRunner::never_completing());
     let persistence = Arc::new(PostgresPersistence::new(pool.clone()));
@@ -1328,7 +1336,8 @@ async fn test_stop_instance_cancels_queued_launch_without_starting_a_guest() {
 
 #[tokio::test]
 async fn test_stop_instance_signals_without_publishing_terminal_or_releasing_handle() {
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
     let dir = tempfile::tempdir().unwrap();
     let (state, runner, handle) = running_stop_fixture(&pool, dir.path().into()).await;
     let response = tokio::time::timeout(
@@ -1399,7 +1408,8 @@ async fn test_stop_instance_signals_without_publishing_terminal_or_releasing_han
 
 #[tokio::test]
 async fn test_stop_instance_zero_grace_aborts_without_faking_guest_acknowledgement() {
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
     let dir = tempfile::tempdir().unwrap();
     let (state, runner, handle) = running_stop_fixture(&pool, dir.path().into()).await;
     let response = handle_stop_instance(&state, stop_request(&handle, 0))
@@ -1444,7 +1454,8 @@ async fn test_stop_instance_zero_grace_aborts_without_faking_guest_acknowledgeme
 
 #[tokio::test]
 async fn test_stop_instance_stale_or_missing_handle_does_not_claim_grace_enforcement() {
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
     let dir = tempfile::tempdir().unwrap();
     for registered in [true, false] {
         let (state, runner, handle) = running_stop_fixture(&pool, dir.path().into()).await;
@@ -1497,7 +1508,8 @@ async fn test_stop_instance_stale_or_missing_handle_does_not_claim_grace_enforce
 
 #[tokio::test]
 async fn test_stop_instance_preserves_terminal_outcomes() {
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
     let dir = tempfile::tempdir().unwrap();
     for status in [
         CoreInstanceStatus::Completed,
@@ -1550,7 +1562,8 @@ async fn test_stop_instance_preserves_terminal_outcomes() {
 
 #[tokio::test]
 async fn test_stop_instance_overflow_is_rejected_before_signalling() {
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
     let dir = tempfile::tempdir().unwrap();
     let (state, runner, handle) = running_stop_fixture(&pool, dir.path().into()).await;
     let response = handle_stop_instance(&state, stop_request(&handle, u64::MAX))
@@ -1573,7 +1586,8 @@ async fn test_stop_instance_overflow_is_rejected_before_signalling() {
 
 #[tokio::test]
 async fn test_stop_instance_cancels_parked_execution_without_runner_handle() {
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
     let dir = tempfile::tempdir().unwrap();
     let state = create_test_state(pool.clone(), dir.path().into());
     let id = Uuid::new_v4().to_string();
@@ -1639,7 +1653,8 @@ async fn registered(
 #[tokio::test]
 async fn pausing_a_waiting_run_pauses_it_immediately() {
     skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
     let temp_dir = tempfile::TempDir::new().unwrap();
     let (persistence, waiting) = registered(&pool, CoreInstanceStatus::Suspended).await;
     sqlx::query("UPDATE instances SET termination_reason = 'waiting_signal', sleep_until = NOW() + INTERVAL '1 hour', wake_reason = 'timer' WHERE instance_id = $1")
@@ -1713,7 +1728,8 @@ async fn pausing_a_waiting_run_pauses_it_immediately() {
 #[tokio::test]
 async fn a_paused_only_resume_refuses_a_waiting_run() {
     skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
     let temp_dir = tempfile::TempDir::new().unwrap();
     let state = create_test_state(pool.clone(), temp_dir.path().to_path_buf());
     let image_id = Uuid::new_v4().to_string();
@@ -1780,7 +1796,8 @@ async fn a_paused_only_resume_refuses_a_waiting_run() {
 #[tokio::test]
 async fn test_resume_instance_not_found() {
     skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let temp_dir = tempfile::TempDir::new().unwrap();
     let state = create_test_state(pool, temp_dir.path().to_path_buf());
@@ -1799,7 +1816,8 @@ async fn test_resume_instance_not_found() {
 #[tokio::test]
 async fn test_resume_instance_wrong_status() {
     skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let temp_dir = tempfile::TempDir::new().unwrap();
     let state = create_test_state(pool.clone(), temp_dir.path().to_path_buf());
@@ -1847,7 +1865,8 @@ async fn test_resume_instance_wrong_status() {
 #[tokio::test]
 async fn test_resume_instance_without_checkpoint_replays_from_start() {
     skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let temp_dir = tempfile::TempDir::new().unwrap();
     let state = create_test_state(pool.clone(), temp_dir.path().to_path_buf());
@@ -1889,7 +1908,8 @@ async fn test_resume_instance_without_checkpoint_replays_from_start() {
 #[tokio::test]
 async fn test_resume_instance_success() {
     skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let temp_dir = tempfile::TempDir::new().unwrap();
     let state = create_test_state(pool.clone(), temp_dir.path().to_path_buf());
@@ -1993,7 +2013,8 @@ async fn test_resume_instance_success() {
 #[tokio::test]
 async fn test_start_instance_tenant_isolation() {
     skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let temp_dir = tempfile::TempDir::new().unwrap();
     let state = create_test_state(pool.clone(), temp_dir.path().to_path_buf());
@@ -2050,7 +2071,8 @@ async fn test_start_instance_tenant_isolation() {
 #[tokio::test]
 async fn test_start_instance_same_tenant_allowed() {
     skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let temp_dir = tempfile::TempDir::new().unwrap();
     let state = create_test_state(pool.clone(), temp_dir.path().to_path_buf());
@@ -2105,7 +2127,8 @@ async fn test_start_instance_same_tenant_allowed() {
 #[tokio::test]
 async fn test_start_instance_stores_env() {
     skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let temp_dir = tempfile::TempDir::new().unwrap();
     let state = create_test_state(pool.clone(), temp_dir.path().to_path_buf());
@@ -2169,7 +2192,8 @@ async fn test_start_instance_stores_env() {
 #[tokio::test]
 async fn test_start_instance_empty_env() {
     skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let temp_dir = tempfile::TempDir::new().unwrap();
     let state = create_test_state(pool.clone(), temp_dir.path().to_path_buf());
@@ -2249,7 +2273,8 @@ async fn register_monitor_handle(pool: &PgPool, handle: &RunnerHandle) {
 #[tokio::test]
 async fn test_spawn_container_monitor_timeout_enforcement() {
     skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let instance_id = Uuid::new_v4().to_string();
     let tenant_id = "test-tenant-timeout";
@@ -2362,7 +2387,8 @@ async fn test_spawn_container_monitor_timeout_enforcement() {
 #[tokio::test]
 async fn test_spawn_container_monitor_no_timeout_on_quick_completion() {
     skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let instance_id = Uuid::new_v4().to_string();
     let tenant_id = "test-tenant-no-timeout";
@@ -2460,7 +2486,8 @@ async fn test_spawn_container_monitor_no_timeout_on_quick_completion() {
 #[tokio::test]
 async fn test_spawn_container_monitor_timeout_race_condition() {
     skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
 
     let instance_id = Uuid::new_v4().to_string();
     let tenant_id = "test-tenant-race";
@@ -2560,7 +2587,8 @@ async fn test_spawn_container_monitor_timeout_race_condition() {
 #[tokio::test]
 async fn claiming_the_registry_row_is_the_monitors_ownership_check() {
     skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
     let tenant_id = "monitor-ownership-tenant";
     let instance_id = format!("monitor-ownership-{}", Uuid::new_v4());
     let registry = ContainerRegistry::new(pool.clone());
@@ -2624,7 +2652,8 @@ async fn claiming_the_registry_row_is_the_monitors_ownership_check() {
 #[tokio::test]
 async fn registering_an_image_invalidates_the_cached_read() {
     skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
     let registry = runtara_environment::image_registry::ImageRegistry::new(pool.clone());
     let dir = tempfile::tempdir().unwrap();
     let artifacts = runtara_environment::artifacts::FilesystemArtifactStore::new(dir.path());
@@ -2827,7 +2856,8 @@ impl Runner for ParksBeforeReturningRunner {
 #[tokio::test]
 async fn test_launch_does_not_resurrect_a_run_that_already_parked() {
     skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
     let temp_dir = tempfile::tempdir().unwrap();
 
     let persistence = Arc::new(PostgresPersistence::new(pool.clone()));
@@ -2890,7 +2920,8 @@ async fn test_launch_does_not_resurrect_a_run_that_already_parked() {
 #[tokio::test]
 async fn scope_ancestry_uses_custom_event_subtypes() {
     skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
     let temp_dir = tempfile::tempdir().unwrap();
     let state = create_test_state(pool, temp_dir.path().to_path_buf());
     let id = Uuid::new_v4().to_string();
@@ -2940,7 +2971,8 @@ async fn scope_ancestry_uses_custom_event_subtypes() {
 async fn cancel_signal_terminalizes_a_parked_instance_without_a_guest() {
     use runtara_core::domain::InstanceStatus;
     use runtara_environment::handlers::{SendSignalOutcome, handle_send_signal};
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
     let temp = tempfile::TempDir::new().unwrap();
     let state = create_test_state(pool, temp.path().to_owned());
     let id = Uuid::new_v4().to_string();
@@ -2990,7 +3022,8 @@ async fn cancel_signal_terminalizes_a_parked_instance_without_a_guest() {
 #[tokio::test]
 async fn every_stored_status_reads_back_as_itself() {
     skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
     let instances = InstanceRepository::new(pool.clone());
     let persistence = PostgresPersistence::new(pool.clone());
     let tenant_id = format!("status-tenant-{}", Uuid::new_v4());

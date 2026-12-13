@@ -6,7 +6,7 @@
 //! repository: the critical guarantees are PostgreSQL uniqueness/atomic
 //! counter behaviour after a process dies between commit and stream delivery.
 
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use runtara_environment::launch_dispatcher::LaunchLifecycleObserver;
@@ -15,29 +15,12 @@ use runtara_server::workers::execution_outbox::{
     ChildAdmission, DurableLaunchClaim, ExecutionAdmissionLifecycleObserver, ExecutionOutbox,
     ExecutionOutboxError, ExecutionOutboxPolicy, source_idempotency_key,
 };
+use runtara_store_postgres::test_db::TestDatabase;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
-
-// The relay and deadline reaper intentionally operate across all server
-// tenants. Serialize this integration target so a concurrent test cannot
-// claim or expire another test's deliberately pending source request.
-static OUTBOX_TEST_LOCK: LazyLock<tokio::sync::Mutex<()>> =
-    LazyLock::new(|| tokio::sync::Mutex::new(()));
-
-async fn test_pool() -> PgPool {
-    let url = std::env::var("TEST_RUNTARA_SERVER_DATABASE_URL")
-        .or_else(|_| std::env::var("RUNTARA_SERVER_DATABASE_URL"))
-        .expect("db-integration-tests requires TEST_RUNTARA_SERVER_DATABASE_URL or RUNTARA_SERVER_DATABASE_URL");
-    let pool = PgPool::connect(&url)
-        .await
-        .expect("server test database must accept connections");
-    MIGRATOR
-        .run(&pool)
-        .await
-        .expect("server migrations must succeed");
-    pool
+async fn test_db() -> TestDatabase {
+    runtara_server::test_db::server_db().await
 }
 
 fn policy() -> ExecutionOutboxPolicy {
@@ -103,8 +86,8 @@ async fn cleanup(pool: &PgPool, tenant_id: &str) {
 
 #[tokio::test]
 async fn committed_request_survives_a_restart_before_stream_delivery() {
-    let _guard = OUTBOX_TEST_LOCK.lock().await;
-    let pool = test_pool().await;
+    let db = test_db().await;
+    let pool = db.pool.clone();
     let tenant_id = format!("outbox-restart-{}", Uuid::new_v4());
     let key = source_idempotency_key("http-api", "request-1");
 
@@ -139,8 +122,8 @@ async fn committed_request_survives_a_restart_before_stream_delivery() {
 
 #[tokio::test]
 async fn concurrent_sources_never_exceed_the_durable_admission_bound() {
-    let _guard = OUTBOX_TEST_LOCK.lock().await;
-    let pool = test_pool().await;
+    let db = test_db().await;
+    let pool = db.pool.clone();
     let tenant_id = format!("outbox-bound-{}", Uuid::new_v4());
     let outbox = Arc::new(ExecutionOutbox::with_policy(pool.clone(), policy()));
     const CAP: u64 = 3;
@@ -200,8 +183,8 @@ async fn concurrent_sources_never_exceed_the_durable_admission_bound() {
 
 #[tokio::test]
 async fn expired_undelivered_request_releases_admission_once() {
-    let _guard = OUTBOX_TEST_LOCK.lock().await;
-    let pool = test_pool().await;
+    let db = test_db().await;
+    let pool = db.pool.clone();
     let tenant_id = format!("outbox-expiry-{}", Uuid::new_v4());
     let outbox = ExecutionOutbox::with_policy(pool.clone(), policy());
     let accepted = outbox
@@ -237,8 +220,8 @@ async fn expired_undelivered_request_releases_admission_once() {
 
 #[tokio::test]
 async fn delivered_request_expires_before_worker_handoff_and_cannot_start_later() {
-    let _guard = OUTBOX_TEST_LOCK.lock().await;
-    let pool = test_pool().await;
+    let db = test_db().await;
+    let pool = db.pool.clone();
     let tenant_id = format!("outbox-delivered-expiry-{}", Uuid::new_v4());
     let outbox = ExecutionOutbox::with_policy(pool.clone(), policy());
     let instance_id = Uuid::new_v4();
@@ -300,8 +283,8 @@ async fn delivered_request_expires_before_worker_handoff_and_cannot_start_later(
 
 #[tokio::test]
 async fn consumer_claims_the_handoff_before_the_relay_commits_its_delivery() {
-    let _guard = OUTBOX_TEST_LOCK.lock().await;
-    let pool = test_pool().await;
+    let db = test_db().await;
+    let pool = db.pool.clone();
     let tenant_id = format!("outbox-delivery-race-{}", Uuid::new_v4());
     let outbox = ExecutionOutbox::with_policy(pool.clone(), policy());
     let instance_id = Uuid::new_v4();
@@ -381,8 +364,8 @@ async fn consumer_claims_the_handoff_before_the_relay_commits_its_delivery() {
 
 #[tokio::test]
 async fn accepted_environment_handoff_retains_admission_until_lifecycle_release() {
-    let _guard = OUTBOX_TEST_LOCK.lock().await;
-    let pool = test_pool().await;
+    let db = test_db().await;
+    let pool = db.pool.clone();
     let tenant_id = format!("outbox-handoff-{}", Uuid::new_v4());
     let outbox = ExecutionOutbox::with_policy(pool.clone(), policy());
     let instance_id = Uuid::new_v4();
@@ -460,8 +443,8 @@ async fn relay_redelivers_after_stream_write_before_delivery_mark() {
     use runtara_server::valkey::ValkeyConfig;
     use runtara_server::workers::execution_outbox::ExecutionOutboxRelay;
 
-    let _guard = OUTBOX_TEST_LOCK.lock().await;
-    let pool = test_pool().await;
+    let db = test_db().await;
+    let pool = db.pool.clone();
     let tenant_id = format!("outbox-publish-crash-{}", Uuid::new_v4());
     let mut config =
         ValkeyConfig::from_env().expect("valkey-integration-tests requires VALKEY_HOST");
@@ -542,8 +525,8 @@ async fn relay_writes_request_id_into_json_and_recovers_an_expired_worker_handof
     use runtara_server::valkey::ValkeyConfig;
     use runtara_server::workers::execution_outbox::ExecutionOutboxRelay;
 
-    let _guard = OUTBOX_TEST_LOCK.lock().await;
-    let pool = test_pool().await;
+    let db = test_db().await;
+    let pool = db.pool.clone();
     let tenant_id = format!("outbox-relay-{}", Uuid::new_v4());
     let mut config =
         ValkeyConfig::from_env().expect("valkey-integration-tests requires VALKEY_HOST");
@@ -638,8 +621,8 @@ async fn relay_writes_request_id_into_json_and_recovers_an_expired_worker_handof
 
 #[tokio::test]
 async fn start_label_is_durable_non_unique_and_conflicting_replays_are_rejected() {
-    let _guard = OUTBOX_TEST_LOCK.lock().await;
-    let pool = test_pool().await;
+    let db = test_db().await;
+    let pool = db.pool.clone();
     let tenant = format!("label-outbox-{}", Uuid::new_v4());
     let outbox = ExecutionOutbox::with_policy(pool.clone(), policy());
     let mut request = event(&tenant, Uuid::new_v4());
@@ -740,8 +723,8 @@ fn child<'a>(parent: &'a str, fingerprint: &'a str, share: u64) -> ChildAdmissio
 
 #[tokio::test]
 async fn a_start_replays_its_child_and_conflicts_on_other_arguments() {
-    let _guard = OUTBOX_TEST_LOCK.lock().await;
-    let pool = test_pool().await;
+    let db = test_db().await;
+    let pool = db.pool.clone();
     let tenant_id = format!("child-replay-{}", Uuid::new_v4());
     let outbox = ExecutionOutbox::with_policy(pool.clone(), policy());
     let key = "control:parent-1:op-1";
@@ -813,8 +796,8 @@ async fn a_start_replays_its_child_and_conflicts_on_other_arguments() {
 
 #[tokio::test]
 async fn a_run_label_names_one_child_per_parent_even_under_a_race() {
-    let _guard = OUTBOX_TEST_LOCK.lock().await;
-    let pool = test_pool().await;
+    let db = test_db().await;
+    let pool = db.pool.clone();
     let tenant_id = format!("child-label-{}", Uuid::new_v4());
     let outbox = ExecutionOutbox::with_policy(pool.clone(), policy());
 
@@ -903,8 +886,8 @@ async fn a_run_label_names_one_child_per_parent_even_under_a_race() {
 
 #[tokio::test]
 async fn control_children_hold_at_most_their_share_and_outside_triggers_keep_headroom() {
-    let _guard = OUTBOX_TEST_LOCK.lock().await;
-    let pool = test_pool().await;
+    let db = test_db().await;
+    let pool = db.pool.clone();
     for limit in [1u32, 2, 5, 10] {
         let tenant_id = format!("child-share-{limit}-{}", Uuid::new_v4());
         let outbox = ExecutionOutbox::with_policy(pool.clone(), policy());
@@ -996,8 +979,8 @@ async fn control_children_hold_at_most_their_share_and_outside_triggers_keep_hea
 
 #[tokio::test]
 async fn a_child_not_compiled_yet_is_requeued_until_its_deadline() {
-    let _guard = OUTBOX_TEST_LOCK.lock().await;
-    let pool = test_pool().await;
+    let db = test_db().await;
+    let pool = db.pool.clone();
     let tenant_id = format!("child-compile-{}", Uuid::new_v4());
     let outbox = ExecutionOutbox::with_policy(pool.clone(), policy());
     let event = child_event(&tenant_id, "parent", None);
@@ -1125,8 +1108,8 @@ async fn admit(
 #[tokio::test]
 async fn cancel_works_in_every_admission_state() {
     use runtara_server::workers::execution_outbox::AdmissionCancel;
-    let _guard = OUTBOX_TEST_LOCK.lock().await;
-    let pool = test_pool().await;
+    let db = test_db().await;
+    let pool = db.pool.clone();
     let tenant_id = format!("child-cancel-{}", Uuid::new_v4());
     let outbox = ExecutionOutbox::with_policy(pool.clone(), policy());
 
@@ -1259,8 +1242,8 @@ async fn cancel_works_in_every_admission_state() {
 /// with its terminal reason. Each outcome is published once.
 #[tokio::test]
 async fn cancel_intents_and_outcomes_follow_launching_races() {
-    let _guard = OUTBOX_TEST_LOCK.lock().await;
-    let pool = test_pool().await;
+    let db = test_db().await;
+    let pool = db.pool.clone();
     let tenant_id = format!("child-races-{}", Uuid::new_v4());
     let outbox = ExecutionOutbox::with_policy(pool.clone(), policy());
     let ours = |rows: Vec<runtara_server::workers::execution_outbox::ControlChildPending>| {
@@ -1462,8 +1445,8 @@ async fn relay_is_woken_by_an_enqueue_in_its_process_without_waiting_for_its_pol
     use redis::AsyncCommands;
     use runtara_server::workers::execution_outbox::ExecutionOutboxRelay;
 
-    let _guard = OUTBOX_TEST_LOCK.lock().await;
-    let pool = test_pool().await;
+    let db = test_db().await;
+    let pool = db.pool.clone();
     let tenant_id = format!("outbox-wake-{}", Uuid::new_v4());
     let (publisher, manager, stream_key) = relay_stream(&tenant_id).await;
     // A poll far longer than the test's bound: only the wake can deliver.
@@ -1509,8 +1492,8 @@ async fn relay_still_finds_a_request_another_process_committed_by_its_backstop_p
     use redis::AsyncCommands;
     use runtara_server::workers::execution_outbox::ExecutionOutboxRelay;
 
-    let _guard = OUTBOX_TEST_LOCK.lock().await;
-    let pool = test_pool().await;
+    let db = test_db().await;
+    let pool = db.pool.clone();
     let tenant_id = format!("outbox-backstop-{}", Uuid::new_v4());
     let (publisher, manager, stream_key) = relay_stream(&tenant_id).await;
     let backstop = ExecutionOutboxPolicy {

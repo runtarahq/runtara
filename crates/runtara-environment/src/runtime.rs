@@ -1373,7 +1373,8 @@ mod tests {
     #[cfg(feature = "db-integration-tests")]
     #[tokio::test]
     async fn startup_recovery_fails_only_old_pending_starts_without_a_runner() {
-        let pool = crate::test_support::pool().await;
+        let _db = crate::test_support::db().await;
+        let pool = _db.pool.clone();
         let mut tx = pool.begin().await.expect("begin test transaction");
 
         let tenant_id = crate::test_support::unique_id("pending-start-recovery-tenant");

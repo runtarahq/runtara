@@ -3039,7 +3039,8 @@ mod tests {
     #[tokio::test]
     async fn the_initial_claim_records_shared_child_steps() {
         use runtara_core::persistence::checkpoint_scope::SharedChildSteps;
-        let pool = crate::test_support::pool().await;
+        let _db = crate::test_support::db().await;
+        let pool = _db.pool.clone();
         let repo = LaunchRepository {
             pool: pool.clone(),
             metrics: None,
@@ -3093,7 +3094,8 @@ mod tests {
         use opentelemetry::metrics::MeterProvider;
         use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData};
         use opentelemetry_sdk::metrics::{InMemoryMetricExporter, SdkMeterProvider};
-        let pool = crate::test_support::pool().await;
+        let _db = crate::test_support::db().await;
+        let pool = _db.pool.clone();
         let exporter = InMemoryMetricExporter::default();
         let provider = SdkMeterProvider::builder()
             .with_periodic_exporter(exporter.clone())
@@ -3269,7 +3271,8 @@ mod tests {
     async fn the_check_constraint_lists_exactly_the_states_rust_knows() {
         use super::LaunchState;
 
-        let pool = crate::test_support::pool().await;
+        let _db = crate::test_support::db().await;
+        let pool = _db.pool.clone();
         let definition: String = sqlx::query_scalar(
             "SELECT pg_get_constraintdef(oid) FROM pg_constraint \
              WHERE conrelid = 'instance_launches'::regclass \

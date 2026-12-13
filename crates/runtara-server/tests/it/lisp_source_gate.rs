@@ -8,29 +8,18 @@ use std::sync::Arc;
 
 use runtara_server::api::repositories::workflows::{SourceBase, WorkflowRepository};
 use runtara_server::api::services::workflows::{ServiceError, WorkflowService};
+use runtara_store_postgres::test_db::TestDatabase;
 use sqlx::PgPool;
 use uuid::Uuid;
-
-static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 
 const VALID: &str = "(ns demo.gate\n  (:require [runtara.core :as wf]))\n\n(defn run [data]\n  (let [pause (wf/delay 10)]\n    {:ok true}))\n";
 const INVALID: &str = "(ns demo.gate\n  (:require [runtara.core :as wf]))\n\n(defn run [data]\n  (let [pause (wf/delay 10)]\n    {:ok unknownVar}))\n";
 
 use crate::support::init_config;
 
-async fn pool() -> PgPool {
+async fn db() -> TestDatabase {
     init_config();
-    let url = std::env::var("TEST_RUNTARA_SERVER_DATABASE_URL")
-        .or_else(|_| std::env::var("RUNTARA_SERVER_DATABASE_URL"))
-        .expect("db-integration-tests requires a server database URL");
-    let pool = PgPool::connect(&url)
-        .await
-        .expect("required server test database must accept connections");
-    MIGRATOR
-        .run(&pool)
-        .await
-        .expect("required server migrations must succeed");
-    pool
+    runtara_server::test_db::server_db().await
 }
 
 async fn workflow(pool: &PgPool) -> (String, String, WorkflowService, Arc<WorkflowRepository>) {
@@ -67,7 +56,8 @@ async fn workflow(pool: &PgPool) -> (String, String, WorkflowService, Arc<Workfl
 
 #[tokio::test]
 async fn the_in_place_patch_refuses_what_a_new_version_would() {
-    let pool = pool().await;
+    let db = db().await;
+    let pool = db.pool.clone();
     let (tenant, id, service, _) = workflow(&pool).await;
     let (version, _) = service
         .update_lisp_workflow(&tenant, &id, VALID.into(), None, None, None)
@@ -103,7 +93,8 @@ async fn the_in_place_patch_refuses_what_a_new_version_would() {
 
 #[tokio::test]
 async fn a_parse_error_carries_its_position() {
-    let pool = pool().await;
+    let db = db().await;
+    let pool = db.pool.clone();
     let (tenant, id, service, _) = workflow(&pool).await;
     let refused = service
         .update_lisp_workflow(
@@ -125,7 +116,8 @@ async fn a_parse_error_carries_its_position() {
 
 #[tokio::test]
 async fn a_stale_base_is_a_conflict_with_the_current_source() {
-    let pool = pool().await;
+    let db = db().await;
+    let pool = db.pool.clone();
     let (tenant, id, service, _) = workflow(&pool).await;
     let saved = service
         .save_lisp_source(&tenant, &id, VALID, None, None, false)
@@ -172,7 +164,8 @@ async fn a_stale_base_is_a_conflict_with_the_current_source() {
 
 #[tokio::test]
 async fn edits_follow_the_version_rule() {
-    let pool = pool().await;
+    let db = db().await;
+    let pool = db.pool.clone();
     let (tenant, id, service, repository) = workflow(&pool).await;
     let v1 = service
         .save_lisp_source(&tenant, &id, VALID, None, None, false)
@@ -265,7 +258,8 @@ async fn edits_follow_the_version_rule() {
 
 #[tokio::test]
 async fn create_saves_its_source_as_the_first_version_or_creates_nothing() {
-    let pool = pool().await;
+    let db = db().await;
+    let pool = db.pool.clone();
     let (tenant, _, service, _) = workflow(&pool).await;
     let created = service
         .create_workflow(

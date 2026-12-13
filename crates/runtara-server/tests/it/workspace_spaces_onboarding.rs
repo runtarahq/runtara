@@ -21,21 +21,12 @@ use runtara_server::engine::Engine;
 use runtara_server::runtime_client::RuntimeClient;
 use runtara_server::workers::execution_engine::ExecutionEngine;
 use runtara_store_postgres::tenant_scope::scoped;
+use runtara_store_postgres::test_db::TestDatabase;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
-
-fn server_db_url() -> String {
-    std::env::var("TEST_RUNTARA_SERVER_DATABASE_URL")
-        .or_else(|_| std::env::var("RUNTARA_SERVER_DATABASE_URL"))
-        .expect("db-integration-tests requires TEST_RUNTARA_SERVER_DATABASE_URL")
-}
-
-async fn setup_pool() -> PgPool {
-    let pool = PgPool::connect(&server_db_url()).await.expect("connect");
-    MIGRATOR.run(&pool).await.expect("migrate");
-    pool
+async fn setup_db() -> TestDatabase {
+    runtara_server::test_db::server_db().await
 }
 
 fn owner_auth(tenant: &str) -> AuthContext {
@@ -48,7 +39,8 @@ fn owner_auth(tenant: &str) -> AuthContext {
 
 #[tokio::test]
 async fn concurrent_auto_provisioning_and_workspace_sync() {
-    let pool = setup_pool().await;
+    let db = setup_db().await;
+    let pool = db.pool.clone();
     let tenant = format!("m2-ws-{}", Uuid::new_v4().simple());
     let auth = owner_auth(&tenant);
 
@@ -99,7 +91,8 @@ async fn concurrent_auto_provisioning_and_workspace_sync() {
 
 #[tokio::test]
 async fn spaces_organisation_people_and_grouping_flow() {
-    let pool = setup_pool().await;
+    let db = setup_db().await;
+    let pool = db.pool.clone();
     let tenant = format!("m2-org-{}", Uuid::new_v4().simple());
     let auth = owner_auth(&tenant);
 
@@ -245,7 +238,8 @@ async fn spaces_organisation_people_and_grouping_flow() {
 
 #[tokio::test]
 async fn viewer_member_onboarding_rbac() {
-    let pool = setup_pool().await;
+    let db = setup_db().await;
+    let pool = db.pool.clone();
     let tenant = format!("m2-rbac-{}", Uuid::new_v4().simple());
     let repo = SpaceRepository::new(pool.clone());
     let onboarding_svc = OnboardingService::new(repo.clone());
@@ -366,7 +360,8 @@ async fn placement(pool: &PgPool, table: &str, id_column: &str, id: &str) -> (St
 
 #[tokio::test]
 async fn spaces_are_renamed_moved_and_removed_with_what_they_hold() {
-    let pool = setup_pool().await;
+    let db = setup_db().await;
+    let pool = db.pool.clone();
     let tenant = format!("m2-rm-{}", Uuid::new_v4().simple());
     let auth = owner_auth(&tenant);
     let svc = SpaceService::new(SpaceRepository::new(pool.clone()));

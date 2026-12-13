@@ -19,35 +19,19 @@ use runtara_connections::service::connections::ConnectionService;
 use runtara_connections::types::CreateConnectionRequest;
 use serde_json::json;
 use sqlx::PgPool;
-use testcontainers::ContainerAsync;
-use testcontainers::runners::AsyncRunner;
-use testcontainers_modules::postgres::Postgres;
+
+mod pg_support;
+use pg_support::TestPostgresDb;
 
 struct PgFixture {
     pool: PgPool,
-    _container: ContainerAsync<Postgres>,
+    _db: TestPostgresDb,
 }
 
 impl PgFixture {
     async fn start() -> Self {
-        let container = Postgres::default()
-            .start()
-            .await
-            .expect("required Docker Postgres container must start");
-        let host = container
-            .get_host()
-            .await
-            .expect("required Docker Postgres host must resolve");
-        let port = container
-            .get_host_port_ipv4(5432)
-            .await
-            .expect("required Docker Postgres port must resolve");
-        let url = format!("postgres://postgres:postgres@{host}:{port}/postgres");
-        let pool = PgPool::connect(&url)
-            .await
-            .expect("required Docker Postgres must accept connections");
         // Full column set that ConnectionRepository::create writes.
-        sqlx::query(
+        let db = TestPostgresDb::with_sql(&[
             r#"
             CREATE TABLE connection_data_entity (
                 id VARCHAR(255) PRIMARY KEY,
@@ -68,11 +52,6 @@ impl PgFixture {
                 tags JSONB NOT NULL DEFAULT '[]'::jsonb
             )
             "#,
-        )
-        .execute(&pool)
-        .await
-        .expect("create required connection table");
-        sqlx::query(
             r#"
             CREATE TABLE connection_defaults (
                 tenant_id VARCHAR(255) NOT NULL,
@@ -81,14 +60,10 @@ impl PgFixture {
                 PRIMARY KEY (tenant_id, default_for)
             )
             "#,
-        )
-        .execute(&pool)
-        .await
-        .expect("create required defaults table");
-        Self {
-            pool,
-            _container: container,
-        }
+        ])
+        .await;
+        let pool = db.pool.clone();
+        Self { pool, _db: db }
     }
 }
 

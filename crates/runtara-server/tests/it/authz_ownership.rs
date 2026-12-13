@@ -13,33 +13,12 @@
 use runtara_server::api::repositories::workflows::WorkflowRepository;
 use runtara_server::authz::{Permission, Role};
 use runtara_server::middleware::authorization::require_ownership;
+use runtara_store_postgres::test_db::TestDatabase;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-macro_rules! skip_if_no_db {
-    () => {
-        assert!(
-            std::env::var("TEST_RUNTARA_SERVER_DATABASE_URL").is_ok()
-                || std::env::var("RUNTARA_SERVER_DATABASE_URL").is_ok(),
-            "db-integration-tests requires TEST_RUNTARA_SERVER_DATABASE_URL or RUNTARA_SERVER_DATABASE_URL"
-        );
-    };
-}
-
-static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
-
-async fn get_test_pool() -> PgPool {
-    let url = std::env::var("TEST_RUNTARA_SERVER_DATABASE_URL")
-        .or_else(|_| std::env::var("RUNTARA_SERVER_DATABASE_URL"))
-        .expect("db-integration-tests requires a server database URL");
-    let pool = PgPool::connect(&url)
-        .await
-        .expect("required server test database must accept connections");
-    MIGRATOR
-        .run(&pool)
-        .await
-        .expect("required server migrations must succeed");
-    pool
+async fn get_test_db() -> TestDatabase {
+    runtara_server::test_db::server_db().await
 }
 
 /// Seed a `workflows` row owned by `created_by` and return `(tenant_id, workflow_id)`.
@@ -70,8 +49,8 @@ async fn cleanup(pool: &PgPool, tenant: &str) {
 
 #[tokio::test]
 async fn member_may_update_any_workflow_but_only_delete_own() {
-    skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let db = get_test_db().await;
+    let pool = db.pool.clone();
     let repo = WorkflowRepository::new(pool.clone());
     let tenant = format!("t-{}", Uuid::new_v4());
 
@@ -128,8 +107,8 @@ async fn member_may_update_any_workflow_but_only_delete_own() {
 
 #[tokio::test]
 async fn owner_and_admin_bypass_ownership_on_any_workflow() {
-    skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let db = get_test_db().await;
+    let pool = db.pool.clone();
     let repo = WorkflowRepository::new(pool.clone());
     let tenant = format!("t-{}", Uuid::new_v4());
 
@@ -159,8 +138,8 @@ async fn owner_and_admin_bypass_ownership_on_any_workflow() {
 
 #[tokio::test]
 async fn unowned_legacy_workflow_is_member_denied_but_admin_allowed() {
-    skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let db = get_test_db().await;
+    let pool = db.pool.clone();
     let repo = WorkflowRepository::new(pool.clone());
     let tenant = format!("t-{}", Uuid::new_v4());
 
@@ -203,8 +182,8 @@ async fn unowned_legacy_workflow_is_member_denied_but_admin_allowed() {
 
 #[tokio::test]
 async fn owner_query_returns_none_for_missing_workflow() {
-    skip_if_no_db!();
-    let pool = get_test_pool().await;
+    let db = get_test_db().await;
+    let pool = db.pool.clone();
     let repo = WorkflowRepository::new(pool.clone());
     let tenant = format!("t-{}", Uuid::new_v4());
 
