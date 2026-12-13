@@ -2175,6 +2175,16 @@ where
 /// it, and queues the run it asks for. It holds no runtime database and no
 /// key, is given the way to neither, and asks seal only whether a signature
 /// is good. See docs/splitting-the-engine.md.
+/// Registers the connection types of the release in `dir` (a components
+/// directory): those its agents declare, and those it declares whole. For a
+/// command that needs them and starts no server (`oauth-apps put`).
+pub(crate) fn register_connection_types_from_dir(dir: &std::path::Path) -> Result<usize, String> {
+    let described = runtara_component_host::agent_metadata::metadata_from_dir(dir)
+        .map_err(|error| format!("the descriptions in {}: {error:#}", dir.display()))?;
+    runtara_connections::derived::register(described.declared_connection_types)?;
+    register_declared_types(described.connection_types)
+}
+
 /// Registers the connection types a release declares whole
 /// ([`runtara_connections::declared`]).
 fn register_declared_types(
@@ -5049,6 +5059,22 @@ mod release_components_tests {
             }
         }
         assert!(unknown.is_empty(), "{unknown:?}");
+        // A platform OAuth app for a declared type is checked as one for a
+        // compiled type was (`oauth-apps put`).
+        if runtara_connections::declared::find("hubspot_private_app").is_some() {
+            runtara_connections::oauth_apps::check_app(
+                &runtara_connections::oauth_apps::NewOAuthApp {
+                    id: "hubspot".into(),
+                    integration_id: "hubspot_private_app".into(),
+                    display_name: "HubSpot".into(),
+                    client_id: "client".into(),
+                    scopes: "oauth".into(),
+                    required_scopes: String::new(),
+                    parameters: serde_json::json!({}),
+                },
+            )
+            .expect("a platform app for a declared type");
+        }
         // The generic http agent accepts every declared type.
         let http = catalog
             .agents()

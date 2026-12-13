@@ -189,8 +189,28 @@ pub async fn run(pool: PgPool, args: AppsArgs) -> Result<(), String> {
             }
         }
         AppsArgs::Put(app) => {
+            // A vendor's connection type is the release's, declared: known
+            // once the release's components are read.
+            let components = std::env::var_os("RUNTARA_AGENT_COMPONENTS_DIR")
+                .filter(|dir| !dir.is_empty())
+                .map(std::path::PathBuf::from);
+            if let Some(dir) = &components {
+                crate::server::register_connection_types_from_dir(dir)?;
+            }
             // Checked before the secret is asked for.
-            oauth_apps::check_app(&app)?;
+            oauth_apps::check_app(&app).map_err(|error| {
+                if components.is_none()
+                    && runtara_connections::registry::find_connection_type(&app.integration_id)
+                        .is_none()
+                {
+                    format!(
+                        "{error} (a vendor's connection type is the release's: set \
+                         RUNTARA_AGENT_COMPONENTS_DIR to its components directory)"
+                    )
+                } else {
+                    error
+                }
+            })?;
             let secret = read_secret()?;
             let sealed =
                 runtara_connections::sealed::ready_from_env(pool.clone(), crate::seal_allowances())
