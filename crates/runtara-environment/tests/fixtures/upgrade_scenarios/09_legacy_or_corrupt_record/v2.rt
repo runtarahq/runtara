@@ -1,0 +1,13 @@
+(ns upgrade.corrupt-record
+  (:require [runtara.core :as wf]
+            [testkit :as tk]))
+
+(def config {:name "Corrupt or legacy record v2"})
+
+(defn run [data]
+  ;; Even inside a try, a legacy or corrupt record is not read as absent.
+  (let [charge (try
+                 (fn [] (tk/return-input {:value {:chargeId (str "ch-" (:amount data))}} {:id "charge-deposit"}))
+                 (fn [e] {:chargeId "swallowed-error"}))
+        _      (wf/delay PAUSE_MS {:id "wait-settle"})]
+    {:charge (:chargeId charge)}))

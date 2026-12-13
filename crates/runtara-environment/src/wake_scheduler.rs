@@ -27,7 +27,7 @@ use crate::handlers::{DrainController, EnvironmentHandlerState, StopInstanceRequ
 use crate::instance_repository::InstanceRepository;
 use crate::launch_dispatcher::{DEFAULT_LAUNCH_QUEUE_TIMEOUT, LaunchLifecycleObservers};
 use crate::launch_queue::{
-    EnqueueOutcome, EnqueueRequest, LaunchKind, LaunchQueueError, LaunchRepository,
+    EnqueueOutcome, EnqueueRequest, LaunchImage, LaunchKind, LaunchQueueError, LaunchRepository,
 };
 
 /// Whether a tenant's parked runs may wake now. A host that suspends tenants
@@ -783,7 +783,11 @@ impl WakeScheduler {
             return Ok(());
         }
 
-        let image_id = match InstanceRepository::new(self.pool.clone())
+        // The binding is read here for what a move to another version of the
+        // workflow keeps: its lifetime, and that there is one. The image the
+        // wake runs is read by `enqueue`, under the run's lock
+        // (`LaunchImage::Bound`): one read here may be stale by then.
+        match InstanceRepository::new(self.pool.clone())
             .image_binding(&instance.instance_id)
             .await?
         {
@@ -797,7 +801,7 @@ impl WakeScheduler {
                     .await?;
                 return Ok(());
             }
-            Some(binding) => binding.image_id,
+            Some(_) => {}
             None => {
                 let message = "Instance has no associated image";
                 warn!(instance_id = %instance.instance_id, "Failing wake without image association");
@@ -835,7 +839,7 @@ impl WakeScheduler {
             uuid::Uuid::new_v4().to_string(),
             instance.instance_id.clone(),
             instance.tenant_id.clone(),
-            image_id,
+            LaunchImage::Bound,
             LaunchKind::Wake,
             DEFAULT_LAUNCH_QUEUE_TIMEOUT,
         );

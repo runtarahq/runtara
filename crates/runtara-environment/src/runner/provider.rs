@@ -784,6 +784,8 @@ const PREWARM_SERVED_FOR: Duration = Duration::from_secs(120);
 
 /// How long past its lifetime a compiler is waited for before it is given up.
 const COMPILE_GRACE: Duration = Duration::from_secs(30);
+/// How long past its lifetime an upgrade check replay is waited for.
+const SHADOW_GRACE: Duration = Duration::from_secs(5);
 /// How long a guest that is not a run waits for somewhere to be placed
 /// before it fails: a server that just started has no executor until the
 /// first one says it is here, moments later. It is placed nowhere else
@@ -794,6 +796,70 @@ const PLACE_PATIENCE: Duration = Duration::from_secs(10);
 struct Placed {
     posted: Option<runtara_workflow_api::PostedOutcome>,
     made: Option<Vec<u8>>,
+}
+
+/// How placing or running a non-run guest failed.
+enum PlaceGuestError {
+    /// The guest process exited without posting an outcome (e.g. trapped on a
+    /// refused shadow call).
+    Exited(String),
+    /// Placement, runner/executor transport, or timeout failed.
+    Infrastructure(String),
+}
+
+impl PlaceGuestError {
+    fn into_message(self) -> String {
+        match self {
+            Self::Exited(msg) | Self::Infrastructure(msg) => msg,
+        }
+    }
+}
+
+/// Ensures that dropping a [`place_guest`] future (e.g. on client disconnect
+/// or upstream timeout) always tears down the launch slot / bearer credential
+/// and stops any placed guest process on the provider.
+struct GuestGuard {
+    provider: Arc<dyn Provider>,
+    launches: Arc<ApiLaunches>,
+    launch: String,
+    run: Option<String>,
+    finished: bool,
+}
+
+impl GuestGuard {
+    fn finish(mut self) -> (Option<Vec<u8>>, Option<runtara_workflow_api::PostedOutcome>) {
+        self.finished = true;
+        let made = self.launches.made(&self.launch);
+        let posted = self.launches.finish(&self.launch);
+        // If the guest posted its outcome before exiting, ask the provider to
+        // stop it so a spinning guest cannot hold an executor slot until its
+        // lifetime expires.
+        if let Some(run) = self.run.take()
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            let provider = Arc::clone(&self.provider);
+            handle.spawn(async move {
+                provider.stop(&run).await;
+            });
+        }
+        (made, posted)
+    }
+}
+
+impl Drop for GuestGuard {
+    fn drop(&mut self) {
+        if !self.finished {
+            let _ = self.launches.finish(&self.launch);
+            if let Some(run) = self.run.take()
+                && let Ok(handle) = tokio::runtime::Handle::try_current()
+            {
+                let provider = Arc::clone(&self.provider);
+                handle.spawn(async move {
+                    provider.stop(&run).await;
+                });
+            }
+        }
+    }
 }
 
 /// Places a guest that is not a run with `provider` and waits for what it
@@ -810,12 +876,23 @@ async fn place_guest(
     artifact: runtara_artifact_store::Digest,
     kept_under: &str,
     timeout: Duration,
+    grace: Duration,
     what: &str,
-) -> std::result::Result<Placed, String> {
+) -> std::result::Result<Placed, PlaceGuestError> {
     let launch = binding.launch_id.clone();
-    // Whatever happens from here, the launch is no longer served afterwards.
+    let mut guard = GuestGuard {
+        provider: Arc::clone(&provider),
+        launches: Arc::clone(&launches),
+        launch: launch.clone(),
+        run: None,
+        finished: false,
+    };
+    // Whatever happens from here (including cancellation/drop), the launch is
+    // no longer served afterwards and any placed guest is stopped.
     let ended = async {
-        channel.attach(&mut spec, &launches, &binding)?;
+        channel
+            .attach(&mut spec, &launches, &binding)
+            .map_err(PlaceGuestError::Infrastructure)?;
         // Its runner may fetch this artifact, and no other, from before it
         // is placed until it is over.
         let _served = workflows.serve(&launch, artifact.clone());
@@ -828,9 +905,15 @@ async fn place_guest(
         let run = provider
             .place_kept(spec, artifact.as_str(), &binding, kept_under)
             .await
-            .map_err(|error| format!("{} did not take {what}: {error}", provider.name()))?;
+            .map_err(|error| {
+                PlaceGuestError::Infrastructure(format!(
+                    "{} did not take {what}: {error}",
+                    provider.name()
+                ))
+            })?;
+        guard.run = Some(run.clone());
         launches.open_start(&launch);
-        let deadline = tokio::time::Instant::now() + timeout + COMPILE_GRACE;
+        let deadline = tokio::time::Instant::now() + timeout + grace;
         loop {
             if launches.posted(&launch) {
                 return Ok(());
@@ -843,23 +926,30 @@ async fn place_guest(
                 return Ok(());
             }
             if let Some(end) = end {
+                guard.run = None;
                 return Err(match end {
                     ProviderEnd::Exited(code) => {
-                        format!("{what} ended with {code} and no outcome")
+                        PlaceGuestError::Exited(format!("{what} ended with {code} and no outcome"))
                     }
-                    ProviderEnd::Failed(why) => format!("{what} was not run: {why}"),
-                    ProviderEnd::Lost(why) => format!("{what} was lost: {why}"),
+                    ProviderEnd::Failed(why) => {
+                        PlaceGuestError::Infrastructure(format!("{what} was not run: {why}"))
+                    }
+                    ProviderEnd::Lost(why) => {
+                        PlaceGuestError::Infrastructure(format!("{what} was lost: {why}"))
+                    }
                 });
             }
             if tokio::time::Instant::now() >= deadline {
                 provider.stop(&run).await;
-                return Err(format!("{what} ran past its time"));
+                guard.run = None;
+                return Err(PlaceGuestError::Infrastructure(format!(
+                    "{what} ran past its time"
+                )));
             }
         }
     }
     .await;
-    let made = launches.made(&launch);
-    let posted = launches.finish(&launch);
+    let (made, posted) = guard.finish();
     ended?;
     Ok(Placed { posted, made })
 }
@@ -893,9 +983,11 @@ async fn place_compile(
         compile.compiler,
         COMPILER_TENANT,
         compile.timeout,
+        COMPILE_GRACE,
         "the compile",
     )
-    .await?;
+    .await
+    .map_err(PlaceGuestError::into_message)?;
     match placed.posted {
         Some(runtara_workflow_api::PostedOutcome::Completed(outcome)) => Ok(CompiledElsewhere {
             outcome,
@@ -1181,9 +1273,11 @@ async fn place_test(
         test.artifact,
         &test.tenant_id,
         test.timeout,
+        COMPILE_GRACE,
         "the test",
     )
-    .await?;
+    .await
+    .map_err(PlaceGuestError::into_message)?;
     match placed.posted {
         Some(runtara_workflow_api::PostedOutcome::Completed(output)) => {
             Ok(TestedElsewhere::Completed {
@@ -1256,9 +1350,11 @@ async fn place_dry_run(
             artifact.clone(),
             &tenant_id,
             timeout,
+            COMPILE_GRACE,
             "the dry run",
         )
-        .await;
+        .await
+        .map_err(PlaceGuestError::into_message);
         let round = match placed {
             Ok(placed) => match placed.posted {
                 Some(runtara_workflow_api::PostedOutcome::Completed(output)) => {
@@ -1310,6 +1406,76 @@ async fn place_dry_run(
     }
 }
 
+/// Places one replay of an upgrade check with `provider`: a test launch
+/// whose runtime is the check's [`crate::runner::ShadowHost`], placed once.
+/// Its launch is served only the run's own calls (the host says it is a
+/// check), and it ends where the replay parks, completes or fails.
+async fn place_shadow(
+    provider: Arc<dyn Provider>,
+    launches: Arc<ApiLaunches>,
+    channel: &RunChannel,
+    workflows: &Arc<LaunchWorkflows>,
+    spec: Value,
+    run: crate::runner::ShadowRun,
+) -> std::result::Result<crate::runner::ShadowEnd, String> {
+    use crate::runner::ShadowEnd;
+    let binding = Binding {
+        tenant_id: run.tenant_id.clone(),
+        instance_id: String::new(),
+        launch_id: format!("check-{}", uuid::Uuid::new_v4().simple()),
+        root_lease_epoch: 0,
+    };
+    let runtime: Arc<dyn RuntimeHost> = run.host.clone();
+    launches.begin_test(
+        binding.clone(),
+        run.input,
+        runtara_component_host::api_launches::StandaloneControl::Denied,
+        Arc::downgrade(&runtime),
+    )?;
+    let placed = place_guest(
+        provider,
+        launches,
+        channel,
+        workflows,
+        spec,
+        binding,
+        run.artifact,
+        &run.tenant_id,
+        run.timeout,
+        SHADOW_GRACE,
+        "the upgrade check",
+    )
+    .await;
+    drop(runtime);
+    match placed {
+        Ok(placed) => Ok(match placed.posted {
+            Some(runtara_workflow_api::PostedOutcome::Completed(output)) => {
+                ShadowEnd::Completed(output)
+            }
+            Some(runtara_workflow_api::PostedOutcome::Failed(error)) => ShadowEnd::Failed {
+                code: error.code,
+                message: error.message,
+            },
+            Some(runtara_workflow_api::PostedOutcome::Suspended(suspension)) => {
+                ShadowEnd::Parked(suspension.wakes)
+            }
+            None => ShadowEnd::Failed {
+                code: "TRAPPED".into(),
+                message: "the upgrade check posted no outcome".into(),
+            },
+        }),
+        // A guest that trapped (a refused call) posts nothing: the check's
+        // host says why.
+        Err(PlaceGuestError::Exited(error)) => Ok(ShadowEnd::Failed {
+            code: "TRAPPED".into(),
+            message: error,
+        }),
+        // Runner/executor failure or timeout is an infrastructure error, not
+        // a verdict that the workflow is incompatible.
+        Err(PlaceGuestError::Infrastructure(error)) => Err(error),
+    }
+}
+
 #[async_trait]
 impl Runner for ProviderRunner {
     fn runner_type(&self) -> &'static str {
@@ -1330,6 +1496,25 @@ impl Runner for ProviderRunner {
                 workflows,
                 spec,
                 test,
+            )
+            .await,
+        )
+    }
+
+    async fn shadow_elsewhere(
+        &self,
+        run: crate::runner::ShadowRun,
+    ) -> Option<std::result::Result<crate::runner::ShadowEnd, String>> {
+        let spec = self.provider.guest_spec(run.memory_bytes, run.timeout)?;
+        let (channel, workflows) = (self.run_channel.as_ref()?, self.workflows.as_ref()?);
+        Some(
+            place_shadow(
+                self.provider.clone(),
+                self.launches.clone(),
+                channel,
+                workflows,
+                spec,
+                run,
             )
             .await,
         )
@@ -1684,5 +1869,71 @@ mod tests {
             workflows.get("launch-1", mine.as_str()).await.unwrap(),
             None
         );
+    }
+
+    #[tokio::test]
+    async fn dropping_guest_guard_finishes_launch_and_stops_run() {
+        struct StubProvider {
+            stopped: tokio::sync::Mutex<Vec<String>>,
+        }
+        #[async_trait]
+        impl Provider for StubProvider {
+            fn name(&self) -> &'static str {
+                "stub"
+            }
+            fn spec(&self, _: &LaunchOptions, _: u64) -> Value {
+                Value::Null
+            }
+            async fn stage(&self, _: &str, _: &[u8]) -> std::result::Result<String, String> {
+                Ok("artifact".into())
+            }
+            async fn place(
+                &self,
+                _: Value,
+                _: &str,
+                _: &Binding,
+            ) -> std::result::Result<String, String> {
+                Ok("run-id-1".into())
+            }
+            async fn stop(&self, run: &str) {
+                self.stopped.lock().await.push(run.to_owned());
+            }
+            async fn ended(&self, _: &str, _: Duration) -> Option<ProviderEnd> {
+                None
+            }
+        }
+
+        let provider = Arc::new(StubProvider {
+            stopped: tokio::sync::Mutex::new(Vec::new()),
+        });
+        let launches = Arc::new(ApiLaunches::default());
+        let binding = Binding {
+            tenant_id: "tenant-a".into(),
+            instance_id: String::new(),
+            launch_id: "check-cancel-1".into(),
+            root_lease_epoch: 0,
+        };
+        launches
+            .begin_standalone(
+                binding.clone(),
+                runtara_component_host::api_launches::StandaloneControl::Denied,
+            )
+            .unwrap();
+        assert_eq!(launches.serving(), 1);
+        {
+            let _guard = GuestGuard {
+                provider: provider.clone(),
+                launches: Arc::clone(&launches),
+                launch: binding.launch_id.clone(),
+                run: Some("run-id-1".into()),
+                finished: false,
+            };
+        }
+        // Launch slot is released synchronously on Drop.
+        assert_eq!(launches.serving(), 0);
+        // Spawned stop task stops the placed guest run.
+        tokio::task::yield_now().await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(*provider.stopped.lock().await, vec!["run-id-1".to_owned()]);
     }
 }

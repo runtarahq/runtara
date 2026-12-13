@@ -1,0 +1,350 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Upgrading a sleeping run</title>
+<style>
+:root{
+  color-scheme:light;
+  --bg:#f7f7f8;--surface:#fff;--ink:#1b1b1f;--ink2:#4a4b52;--dim:#8a8b93;--hair:#e7e7ea;--hair2:#efeff1;
+  --accent:#5e6ad2;--done:#5e6ad2;--progress:#f2c94c;--sleep:#4ea7fc;--ask:#f2994a;--bad:#eb5757;--data:#d6409f;
+  --font:"Inter",ui-sans-serif,-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,sans-serif;
+}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink)}
+body{font:13px/1.45 var(--font);-webkit-font-smoothing:antialiased;letter-spacing:-.003em;overflow-x:clip}
+main{height:100%;max-width:1360px;margin:0 auto;padding:14px 20px;display:grid;grid-template-rows:auto auto minmax(0,1fr);gap:12px}
+button{font:inherit;color:inherit}
+button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+/* top: title + cases */
+header{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+h1{font-size:14px;font-weight:600;margin:0;white-space:nowrap;display:flex;align-items:center;gap:8px}
+h1 svg{width:16px;height:16px;color:var(--accent)}
+.sep{width:1px;height:16px;background:var(--hair)}
+#cases{display:flex;flex-wrap:wrap;gap:2px}
+.tab{height:28px;padding:0 10px;border:0;border-radius:6px;background:transparent;color:var(--ink2);cursor:pointer;
+  display:inline-flex;align-items:center;gap:7px;font-weight:500;transition:background .15s,color .15s}
+.tab:hover{background:#ececef}
+.tab[aria-pressed=true]{background:var(--surface);color:var(--ink);box-shadow:0 0 0 1px var(--hair),0 1px 2px rgba(16,16,24,.06)}
+.tab i{width:7px;height:7px;border-radius:50%;background:var(--c)}
+
+/* control strip */
+.strip{background:var(--surface);border:1px solid var(--hair);border-radius:10px;padding:8px 12px;display:grid;
+  grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:6px 14px;box-shadow:0 1px 2px rgba(16,16,24,.04)}
+#play{width:28px;height:28px;border-radius:7px;border:1px solid var(--hair);background:var(--surface);cursor:pointer;display:grid;place-items:center;color:var(--ink)}
+#play:hover{background:#f4f4f6}
+#play svg{width:11px;height:11px}
+#t{-webkit-appearance:none;appearance:none;width:100%;height:20px;background:transparent;margin:0;cursor:pointer;display:block}
+#t::-webkit-slider-runnable-track{height:3px;border-radius:2px;background:linear-gradient(to right,var(--accent) var(--p,0%),var(--hair) var(--p,0%))}
+#t::-moz-range-track{height:3px;border-radius:2px;background:var(--hair)}
+#t::-moz-range-progress{height:3px;border-radius:2px;background:var(--accent)}
+#t::-webkit-slider-thumb{-webkit-appearance:none;width:13px;height:13px;border-radius:50%;background:#fff;border:1px solid #c9cad3;box-shadow:0 1px 3px rgba(16,16,24,.18);margin-top:-5px}
+#t::-moz-range-thumb{width:11px;height:11px;border-radius:50%;background:#fff;border:1px solid #c9cad3;box-shadow:0 1px 3px rgba(16,16,24,.18)}
+#step{font-variant-numeric:tabular-nums;color:var(--dim);font-size:12px;white-space:nowrap}
+.line{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px;border-top:1px solid var(--hair2);padding-top:8px;min-height:38px}
+#status{display:flex;align-items:center;gap:8px;color:var(--ink2)}
+#status b{color:var(--ink);font-weight:600}
+#status svg{width:14px;height:14px;flex:none}
+.pill{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 8px;border-radius:6px;font-weight:600;font-size:12px;
+  color:var(--c);background:color-mix(in srgb,var(--c) 11%,#fff);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--c) 25%,#fff)}
+#choices{display:flex;background:#f1f1f3;border-radius:8px;padding:2px;gap:2px}
+#choices:empty{display:none}
+.choice{height:26px;padding:0 10px;border:0;border-radius:6px;background:transparent;color:var(--ink2);cursor:pointer;font-weight:500;font-size:12.5px;transition:background .15s,color .15s}
+.choice:hover:not(:disabled){color:var(--ink)}
+.choice[aria-pressed=true]{background:var(--surface);color:var(--ink);box-shadow:0 0 0 1px var(--hair),0 1px 2px rgba(16,16,24,.08)}
+.choice:disabled{color:#b8b9c0;cursor:not-allowed;text-decoration:line-through}
+
+/* graphs */
+.board{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;min-height:0}
+.panel{background:var(--surface);border:1px solid var(--hair);border-radius:10px;display:grid;grid-template-rows:auto minmax(0,1fr);min-height:0;box-shadow:0 1px 2px rgba(16,16,24,.04)}
+.panel h2{margin:0;padding:9px 14px;font-size:12.5px;font-weight:500;color:var(--ink2);border-bottom:1px solid var(--hair2);display:flex;justify-content:space-between}
+.panel h2 span{color:var(--dim)}
+.legend{display:flex;gap:12px;color:var(--dim);font-size:11.5px;font-weight:400}
+.legend span{display:inline-flex;align-items:center;gap:5px}
+.legend svg{width:12px;height:12px}
+svg.g{width:100%;height:100%;display:block;padding:10px 6px 6px;font-family:var(--font);overflow:visible}
+
+.node .box{fill:#fff;stroke:var(--hair);stroke-width:1;transition:stroke .3s,opacity .3s}
+.node .lbl{font-size:12.5px;font-weight:500;fill:var(--ink);transition:fill .3s}
+.node .sub{font-size:11px;fill:var(--dim)}
+.node .kd{fill:none;stroke:var(--dim);stroke-width:1.3;stroke-linecap:round;stroke-linejoin:round}
+.node .kd .f{fill:var(--dim);stroke:none}
+.node .badge rect{fill:#f1f1f3}
+.node .badge text{font-size:10px;font-weight:500;fill:var(--ink2)}
+.node .si{transform-box:fill-box;transform-origin:center}
+.node .si.pop{animation:pop .28s cubic-bezier(.3,1.4,.6,1)}
+@keyframes pop{from{transform:scale(.4);opacity:0}to{transform:scale(1);opacity:1}}
+.st-later .lbl{fill:#a3a4ab}.st-later .kd{stroke:#c4c5cb}.st-later .kd .f{fill:#c4c5cb}.st-later .box{stroke:var(--hair2)}
+.st-skipped .lbl{fill:#a3a4ab;text-decoration:line-through}
+.st-mismatch .box{stroke:color-mix(in srgb,var(--bad) 45%,#fff)}
+.st-decide .box,.st-run .box{stroke:color-mix(in srgb,var(--ask) 45%,#fff)}
+
+.edge-base{fill:none;stroke:#dcdce0;stroke-width:1}
+.edge-base.alt{stroke-dasharray:3 3}
+.edge-prog{fill:none;stroke:var(--accent);stroke-width:1.5;stroke-linecap:round}
+.edge-lbl{font-size:10.5px;fill:var(--dim)}
+.edge-data{fill:none;stroke:var(--data);stroke-width:1.2;stroke-dasharray:2 3;opacity:.8}
+.data-lbl{font-size:10.5px;fill:var(--data);font-weight:500}
+.ring{fill:none;stroke:var(--accent);stroke-width:1.5;transition:transform .45s cubic-bezier(.4,0,.2,1),opacity .25s}
+.halo{fill:var(--accent);opacity:.08;transition:transform .45s cubic-bezier(.4,0,.2,1),opacity .25s}
+
+.instant *{transition:none!important;animation:none!important}
+@media (max-width:760px){html,body{height:auto}main{height:auto}.board{grid-template-columns:minmax(0,1fr)}svg.g{height:auto}.legend{display:none}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 1.5a6.5 6.5 0 1 0 6.5 6.5"/><path d="M14.5 1.5v4h-4"/></svg>Upgrading a sleeping run</h1>
+    <span class="sep"></span>
+    <div id="cases" role="group" aria-label="Cases"></div>
+  </header>
+
+  <div class="strip">
+    <button id="play" aria-label="Play"></button>
+    <input id="t" type="range" min="0" max="1" step="any" value="0" aria-label="Timeline">
+    <span id="step"></span>
+    <div class="line"><div id="status" aria-live="polite"></div><div id="choices" role="group" aria-label="Decision"></div></div>
+  </div>
+
+  <div class="board">
+    <section class="panel"><h2>v2 run <span>asleep</span></h2><svg class="g" id="g2" role="img" aria-label="The v2 run" preserveAspectRatio="xMidYMin meet"></svg></section>
+    <section class="panel"><h2>v3 shadow replay <span class="legend" id="legend"></span></h2><svg class="g" id="g3" role="img" aria-label="v3 during the shadow replay" preserveAspectRatio="xMidYMin meet"></svg></section>
+  </div>
+</main>
+
+<script>
+{
+/* ---------- the model ---------- */
+const N=(id,k,c=0,m='',sub='')=>({id,k,c,m,sub});
+const baseNodes=()=>[N('price','pure'),N('send-welcome','effect'),N('vip?','branch'),N('add-vip-tag','effect',1),
+  N('charge-deposit','effect'),N('wait-renewal','wait',0,'','90 days'),N('send-reminder','effect'),N('charge-renewal','effect')];
+const baseEdges=()=>[['price','send-welcome'],['send-welcome','vip?'],['vip?','add-vip-tag','yes'],['vip?','charge-deposit','no'],
+  ['add-vip-tag','charge-deposit'],['charge-deposit','wait-renewal'],['wait-renewal','send-reminder'],['send-reminder','charge-renewal']];
+const head=['price','send-welcome','vip?','add-vip-tag'];
+const S=(ids,st='served')=>ids.map(i=>[i,st]);
+const swap=(e,a,b,n)=>e.flatMap(x=>x[0]===a&&x[1]===b?n:[x]);
+const ins=(arr,after,...n)=>{arr.splice(arr.findIndex(x=>x.id===after)+1,0,...n);return arr};
+const rename=(arr,from,to)=>arr.map(x=>x.map(v=>v===from?to:v));
+
+const V2={nodes:baseNodes(),edges:baseEdges(),seq:[...S([...head,'charge-deposit'],'done'),['wait-renewal','park']]};
+
+const RUN={k:'run',label:'Run now',v:'wakes now, runs it, sleeps till 14 Mar'};
+const SKIP={k:'skip',label:'Skip',v:'it never runs for this run'};
+const STAY={k:'stay',label:'Stay on v2'};
+const beforeWait=id=>({nodes:ins(baseNodes(),'charge-deposit',N(id,'effect',0,'new')),
+  edges:swap(baseEdges(),'charge-deposit','wait-renewal',[['charge-deposit',id],[id,'wait-renewal']]),
+  seq:[...S([...head,'charge-deposit']),[id,'decide'],['wait-renewal','park']]});
+
+const CASES=[
+ {name:'Email text changed',v:'ok',
+  g:()=>{const n=baseNodes();n[1].m='edited';return{nodes:n,edges:baseEdges(),seq:[...S([...head,'charge-deposit']),['wait-renewal','park']]}}},
+ {name:'New pure step',v:'ok',
+  g:()=>({nodes:ins(baseNodes(),'price',N('discount','pure',0,'new')),
+   edges:swap(baseEdges(),'price','send-welcome',[['price','discount'],['discount','send-welcome']]),
+   seq:[['price','served'],['discount','computed'],...S(['send-welcome','vip?','add-vip-tag','charge-deposit']),['wait-renewal','park']]})},
+ {name:'New branch',v:'ok',
+  g:()=>{let e=baseEdges();
+   e=swap(e,'vip?','charge-deposit',[['vip?','fraud?','no']]);
+   e=swap(e,'add-vip-tag','charge-deposit',[['add-vip-tag','fraud?'],['fraud?','hold-order','yes'],['fraud?','charge-deposit','no'],['hold-order','charge-deposit']]);
+   return{nodes:ins(baseNodes(),'add-vip-tag',N('fraud?','branch',0,'new'),N('hold-order','effect',1,'new')),edges:e,
+    seq:[...S(head),['fraud?','computed'],['charge-deposit','served'],['wait-renewal','park']]}}},
+ {name:'Changes after the wait',v:'ok',
+  g:()=>{const n=baseNodes();n[6].m='edited';n.push(N('send-survey','effect',0,'new'));
+   return{nodes:n,edges:[...baseEdges(),['charge-renewal','send-survey']],seq:[...S([...head,'charge-deposit']),['wait-renewal','park']]}}},
+ {name:'New side effect before the wait',v:'ask',ch:[RUN,SKIP,STAY],g:()=>beforeWait('notify-sales')},
+ {name:'New step, result read later',v:'ask',ch:[RUN,{...SKIP,label:'Skip (read later)',off:'send-reminder reads its result'},STAY],
+  g:()=>{const g=beforeWait('create-ticket');g.edges.push(['create-ticket','send-reminder','reads','data']);return g}},
+ {name:'Step renamed',v:'ask',
+  ch:[{k:'map',label:"Use send-welcome's record",v:"welcome-email takes send-welcome's record; nothing is sent"},RUN,SKIP,STAY],
+  g:()=>{const n=baseNodes();n[1]=N('welcome-email','effect',0,'new');
+   return{nodes:n,edges:rename(baseEdges(),'send-welcome','welcome-email'),
+    seq:[['price','served'],['welcome-email','decide'],...S(['vip?','add-vip-tag','charge-deposit']),['wait-renewal','park']]}}},
+ {name:'Same id, other action',v:'no',v2sub:{'charge-deposit':'charge'},
+  g:()=>{const n=baseNodes();n[4]=N('charge-deposit','effect',0,'edited','charge-full');
+   return{nodes:n,edges:baseEdges(),seq:[...S(head),['charge-deposit','mismatch']]}}}];
+
+const MSG={served:'served from its record',computed:'pure, computed in the shadow',mismatch:'same id, other action → refused',
+  park:'reaches the wait',decide:'new, never ran in v2 → your call'};
+const DEC={run:['run','runs at upgrade'],skip:['skipped','skipped'],map:['served','↩ send-welcome'],stay:['decide','your call']};
+
+/* ---------- drawing ---------- */
+const NS='http://www.w3.org/2000/svg';
+const el=(tag,attrs={},parent)=>{const e=document.createElementNS(NS,tag);for(const k in attrs)e.setAttribute(k,attrs[k]);parent&&parent.appendChild(e);return e};
+const W=[224,188],LX=[6,270],H=32,DY=54,TOP=8,R=6,VW=500,GAP=DY-H;
+const COL={done:'#5e6ad2',progress:'#e2b93b',sleep:'#4ea7fc',ask:'#f2994a',bad:'#eb5757',grey:'#b4b5bc'};
+
+// status icons, Linear-like: drawn in a 14x14 box centred on 0,0
+const SI={
+ later:g=>el('circle',{r:5.5,fill:'none',stroke:COL.grey,'stroke-width':1.4,'stroke-dasharray':'2 1.6'},g),
+ done:g=>{el('circle',{r:6.5,fill:COL.done},g);el('path',{d:'M-2.8 0 -.8 2 2.9 -1.9',fill:'none',stroke:'#fff','stroke-width':1.5,'stroke-linecap':'round','stroke-linejoin':'round'},g)},
+ computed:g=>{el('circle',{r:5.5,fill:'none',stroke:COL.progress,'stroke-width':1.4},g);el('path',{d:'M0 -3.2A3.2 3.2 0 0 1 0 3.2Z',fill:COL.progress},g)},
+ park:g=>{el('circle',{r:6.5,fill:COL.sleep},g);el('path',{d:'M-1.6 -2.4v4.8M1.6 -2.4v4.8',stroke:'#fff','stroke-width':1.5,'stroke-linecap':'round'},g)},
+ decide:g=>{el('circle',{r:5.5,fill:'none',stroke:COL.ask,'stroke-width':1.4},g);el('circle',{r:1.6,fill:COL.ask},g)},
+ run:g=>{el('circle',{r:6.5,fill:COL.ask},g);el('path',{d:'M-1.6 -2.8 2.9 0 -1.6 2.8Z',fill:'#fff'},g)},
+ skipped:g=>{el('circle',{r:5.5,fill:'none',stroke:COL.grey,'stroke-width':1.4},g);el('path',{d:'M-3.6 3.6 3.6 -3.6',stroke:COL.grey,'stroke-width':1.4},g)},
+ mismatch:g=>{el('circle',{r:6.5,fill:COL.bad},g);el('path',{d:'M-2.2 -2.2 2.2 2.2M2.2 -2.2 -2.2 2.2',stroke:'#fff','stroke-width':1.5,'stroke-linecap':'round'},g)}};
+SI.served=SI.done;
+const icon=(st,size=14)=>{const s=document.createElementNS(NS,'svg');s.setAttribute('viewBox','-7 -7 14 14');s.setAttribute('width',size);s.setAttribute('height',size);SI[st](s);return s.outerHTML};
+
+const KIND={
+ effect:g=>el('path',{d:'M-3 3 3 -3M-.5 -3H3v3.5'},g),
+ pure:g=>el('circle',{r:2.2,class:'f'},g),
+ branch:g=>el('path',{d:'M0 -3.6 3.6 0 0 3.6 -3.6 0Z'},g),
+ wait:g=>el('path',{d:'M-1.6 -3.2v6.4M1.6 -3.2v6.4'},g)};
+
+function ortho(x1,y1,x2,y2){
+ if(Math.abs(x1-x2)<1)return`M${x1} ${y1}V${y2}`;
+ const my=(y1+y2)/2,d=Math.sign(x2-x1),r=Math.min(R,Math.abs(x2-x1)/2,(y2-y1)/4);
+ return`M${x1} ${y1}V${my-r}Q${x1} ${my} ${x1+d*r} ${my}H${x2-d*r}Q${x2} ${my} ${x2} ${my+r}V${y2}`;
+}
+
+function build(svg,g,subs={},rows=g.nodes.length){
+ svg.textContent='';
+ const pos={};g.nodes.forEach((n,i)=>{const x=LX[n.c],y=TOP+i*DY;pos[n.id]={x,y,w:W[n.c],cx:x+W[n.c]/2,n}});
+ svg.setAttribute('viewBox',`0 0 ${VW} ${TOP+(rows-1)*DY+H+8}`);
+ const defs=el('defs',{},svg);
+ const f=el('filter',{id:svg.id+'-sh',x:'-10%',y:'-30%',width:'120%',height:'170%'},defs);
+ el('feDropShadow',{dx:0,dy:1,stdDeviation:1,'flood-color':'#101018','flood-opacity':.06},f);
+ const mk=(id,color)=>{const m=el('marker',{id,viewBox:'0 0 8 8',refX:7,refY:4,markerUnits:'userSpaceOnUse',markerWidth:6,markerHeight:6,orient:'auto'},defs);el('path',{d:'M0 .5 7 4 0 7.5z',fill:color},m)};
+ mk(svg.id+'-a','#5e6ad2');mk(svg.id+'-b','#cfd0d6');mk(svg.id+'-d','#d6409f');
+
+ const eL=el('g',{},svg),hL=el('g',{},svg),nL=el('g',{},svg);
+ const edges={};
+ for(const [a,b,lbl,ty] of g.edges){
+  const p=pos[a],q=pos[b];
+  if(ty==='data'){
+   const x1=p.x+p.w,y1=p.y+H/2,x2=q.x+q.w+2,y2=q.y+H/2,bx=Math.max(x1,x2)+34;
+   el('path',{d:`M${x1} ${y1}C${bx} ${y1},${bx} ${y2},${x2} ${y2}`,class:'edge-data','marker-end':`url(#${svg.id}-d)`},eL);
+   el('text',{x:bx-6,y:(y1+y2)/2+4,class:'data-lbl'},eL).textContent=lbl;continue;
+  }
+  const d=ortho(p.cx,p.y+H,q.cx,q.y-1.5);
+  el('path',{d,class:'edge-base'+(lbl?' alt':''),'marker-end':`url(#${svg.id}-b)`},eL);
+  const prog=el('path',{d,class:'edge-prog'},eL);
+  const len=prog.getTotalLength();prog.style.strokeDasharray=len;prog.style.strokeDashoffset=len;
+  if(lbl){
+   // both arms are labelled at the same height, right under the branch
+   const right=q.cx>p.cx,ly=p.y+H+GAP/2;
+   el('text',right?{x:q.cx-8,y:ly-5,class:'edge-lbl','text-anchor':'end'}:{x:p.cx-7,y:ly+4,class:'edge-lbl','text-anchor':'end'},eL).textContent=lbl;
+  }
+  edges[a+'>'+b]={prog,len};
+ }
+ const halo=el('rect',{class:'halo',x:-4,y:-4,height:H+8,rx:10,width:0,opacity:0},hL);
+ const ring=el('rect',{class:'ring',x:-.5,y:-.5,height:H+1,rx:8.5,width:0,opacity:0},nL);
+ const nodes={};
+ for(const id in pos){
+  const {x,y,w,n}=pos[id];
+  const gN=el('g',{class:'node st-later',transform:`translate(${x} ${y})`},nL);
+  el('rect',{class:'box',width:w,height:H,rx:8,filter:`url(#${svg.id}-sh)`},gN);
+  const si=el('g',{class:'si'},el('g',{transform:`translate(16 ${H/2})`},gN));
+  const kd=el('g',{class:'kd',transform:`translate(32 ${H/2})`},gN);KIND[n.k](kd);
+  const lbl=el('text',{x:43,y:H/2+4.3,class:'lbl'},gN);lbl.textContent=n.id;
+  let badge=null;
+  if(n.m){const bx=43+lbl.getComputedTextLength()+6,b=el('g',{class:'badge',transform:`translate(${bx} ${H/2-8})`},gN);badge={b,end:0};
+   const t=el('text',{x:5,y:11.5},b);t.textContent=n.m;const tw=t.getComputedTextLength();el('rect',{width:tw+10,height:16,rx:4},b);b.appendChild(t);badge.end=bx+tw+10}
+  const sub=el('text',{x:w-10,y:H/2+4,class:'sub','text-anchor':'end'},gN);
+  nodes[id]={gN,si,sub,badge,w,base:subs[id]??n.sub,st:null};
+ }
+ nL.appendChild(ring);
+ return{pos,edges,nodes,ring,halo,g};
+}
+
+function update(view,t,choice,ringId){
+ const {g,nodes,edges,pos,ring,halo}=view;
+ const state=new Map();
+ g.seq.forEach(([id,st],i)=>{if(t>=i+1-1e-9)state.set(id,st)});
+ for(const id in nodes){
+  const nd=nodes[id];let st=state.get(id)||'later',sub=nd.base;
+  if(st==='decide'&&choice){[st,sub]=DEC[choice]}
+  if(nd.st!==st){
+   nd.gN.setAttribute('class','node st-'+st);nd.si.textContent='';SI[st](nd.si);
+   if(nd.st!==null&&st!=='later'){nd.si.classList.remove('pop');void nd.si.getBBox();nd.si.classList.add('pop')}
+   nd.st=st;
+  }
+  if(nd.sub.textContent!==(sub||'')){
+   nd.sub.textContent=sub||'';
+   // a decision's note takes the place of the new/edited badge when both don't fit
+   if(nd.badge)nd.badge.b.style.display=sub&&nd.badge.end+8>nd.w-10-nd.sub.getComputedTextLength()?'none':'';
+  }
+ }
+ for(let i=1;i<g.seq.length;i++){
+  const e=edges[g.seq[i-1][0]+'>'+g.seq[i][0]];if(!e)continue;
+  const f=Math.max(0,Math.min(1,t-i));
+  e.prog.style.strokeDashoffset=e.len*(1-f);
+  e.prog.setAttribute('marker-end',f>.97?`url(#${e.prog.ownerSVGElement.id}-a)`:'');
+ }
+ if(ringId&&pos[ringId]){const p=pos[ringId];
+  for(const r of [ring,halo]){r.setAttribute('width',p.w+(r===halo?8:1));r.style.transform=`translate(${p.x}px,${p.y}px)`;r.style.opacity=r===halo?.08:1}}
+ else{ring.style.opacity=0;halo.style.opacity=0}
+}
+
+/* ---------- controls ---------- */
+const $=id=>document.getElementById(id);
+const cases=$('cases'),slider=$('t'),status=$('status'),play=$('play'),choices=$('choices'),stepEl=$('step');
+const DOT={ok:COL.done,ask:COL.ask,no:COL.bad};
+const PLAY='<svg viewBox="0 0 12 12"><path d="M3 1.8v8.4L10 6z" fill="currentColor"/></svg>';
+const PAUSE='<svg viewBox="0 0 12 12"><path d="M3 2h2v8H3zM7 2h2v8H7z" fill="currentColor"/></svg>';
+cases.innerHTML=CASES.map((c,i)=>`<button class="tab" id="case-${i}" aria-pressed="false" style="--c:${DOT[c.v]}"><i></i>${c.name}</button>`).join('');
+$('legend').innerHTML=[['done','from record'],['computed','computed'],['decide','your call'],['mismatch','refused'],['park','asleep']]
+ .map(([s,l])=>`<span>${icon(s,12)}${l}</span>`).join('');
+
+let ci=0,cho=0,G,v2,v3,raf=null,last=0,shown=null;
+const choiceOf=()=>{const c=CASES[ci];return c.ch?c.ch[cho].k:null};
+const TXT={served:'served from its record',computed:'pure — computed in the shadow',mismatch:'same id, other action — refused',
+ park:'reaches the wait',decide:'new step — your call',run:'new step — runs at upgrade',skipped:'new step — skipped',map:"uses send-welcome's record"};
+
+function render(){
+ const t=+slider.value,c=CASES[ci],n=G.seq.length,choice=choiceOf();
+ slider.style.setProperty('--p',(t/(n+1)*100)+'%');
+ const k=Math.floor(t+1e-9),cur=k>=1&&k<=n?G.seq[k-1][0]:null;
+ update(v3,t,choice,cur);
+ const key=k+'|'+choice;if(key===shown)return;shown=key;
+ stepEl.textContent=k===0?'start':k<=n?`${k} / ${n}`:'result';
+ if(k===0){status.innerHTML=`${icon('park')}<span>v2 is asleep at <b>wait-renewal</b></span>`;return}
+ if(k<=n){let [id,st]=G.seq[k-1];let txt=TXT[st];
+  if(st==='decide'&&choice&&choice!=='stay'){st=DEC[choice][0];txt=choice==='map'?TXT.map:TXT[st]}
+  status.innerHTML=`${icon(st)}<span><b>${id}</b>&ensp;${txt}</span>`;return}
+ const ch=c.ch&&c.ch[cho],stay=c.v==='no'||(ch&&ch.k==='stay');
+ status.innerHTML=stay
+  ?`<span class="pill" style="--c:${c.v==='no'?COL.bad:'#6b6c75'}">Stays on v2</span><span>${c.v==='no'?'the record would be read as a different action':'kept on v2 by choice'}</span>`
+  :`<span class="pill" style="--c:${COL.done}">Moved to v3</span><span>${ch?ch.v:'wakes on 14 Mar as v3'}</span>`;
+}
+function drawChoices(){
+ const c=CASES[ci];
+ choices.innerHTML=c.ch?c.ch.map((h,i)=>`<button class="choice" id="choice-${i}" aria-pressed="${i===cho}" ${h.off?`disabled title="${h.off}"`:''}>${h.label.replace(' (read later)','')}</button>`).join(''):'';
+}
+function pick(i){
+ stop();ci=i;cho=0;G=CASES[i].g();
+ [...cases.children].forEach((b,j)=>b.setAttribute('aria-pressed',j===i));
+ const rows=Math.max(V2.nodes.length,G.nodes.length);
+ for(const id of ['g2','g3'])$(id).classList.add('instant');
+ v2=build($('g2'),V2,CASES[i].v2sub,rows);v3=build($('g3'),G,{},rows);
+ update(v2,V2.seq.length,null,null);
+ requestAnimationFrame(()=>requestAnimationFrame(()=>{for(const id of ['g2','g3'])$(id).classList.remove('instant')}));
+ slider.max=G.seq.length+1;slider.value=0;shown=null;
+ drawChoices();render();
+}
+function stop(){if(raf)cancelAnimationFrame(raf);raf=null;play.innerHTML=PLAY;play.setAttribute('aria-label','Play')}
+function tick(now){
+ const dt=(now-last)/1000;last=now;
+ const t=+slider.value+dt*1.1;
+ if(t>=+slider.max){slider.value=slider.max;render();stop();return}
+ slider.value=t;render();raf=requestAnimationFrame(tick);
+}
+play.addEventListener('click',()=>{
+ if(raf){stop();return}
+ if(+slider.value>=+slider.max)slider.value=0;
+ play.innerHTML=PAUSE;play.setAttribute('aria-label','Pause');last=performance.now();raf=requestAnimationFrame(tick);
+});
+slider.addEventListener('input',()=>{stop();render()});
+cases.addEventListener('click',e=>{const b=e.target.closest('.tab');if(b)pick([...cases.children].indexOf(b))});
+choices.addEventListener('click',e=>{const b=e.target.closest('.choice');if(!b||b.disabled)return;cho=[...choices.children].indexOf(b);shown=null;drawChoices();render()});
+document.addEventListener('keydown',e=>{if(e.key!==' '||e.target===slider||e.target.closest?.('button'))return;e.preventDefault();play.click()});
+pick(0);
+}
+</script>
+</body>
+</html>

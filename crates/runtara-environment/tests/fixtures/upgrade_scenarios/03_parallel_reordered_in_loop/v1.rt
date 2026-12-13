@@ -1,0 +1,14 @@
+(ns upgrade.parallel-loop
+  (:require [runtara.core :as wf]
+            [testkit :as tk]))
+
+(def config {:name "Parallel inside loop v1"})
+
+(defn run [data]
+  (let [rows (mapv (fn [id]
+                     (let [a (future (tk/return-input {:value {:total id}}))
+                           b (future (tk/return-input {:value {:messageId (str "msg:Order " id)}}))]
+                       {:order (:total @a) :msg (:messageId @b)}))
+                   (:ids data))
+        _    (wf/delay PAUSE_MS {:id "wait-batch"})]
+    {:version 1 :rows rows}))

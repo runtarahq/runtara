@@ -1,0 +1,10 @@
+(ns upgrade.in-progress-step
+  (:require [runtara.core :as wf]
+            [testkit :as tk]))
+
+(def config {:name "In-progress step v1"})
+
+(defn run [data]
+  ;; A step under way when the run parks: a call of an agent that suspends.
+  (let [order (tk/park {:value {:total (:total data)} :wake_at (:wake data)} {:id "order"})]
+    {:version 1 :total (:total (:value order))}))

@@ -15,6 +15,8 @@ path = "src/lib.rs"
 
 [features]
 db-integration-tests = []
+# OpenAPI schemas of the types the server answers with (run upgrades).
+utoipa = ["dep:utoipa", "runtara-dsl/utoipa"]
 composed-workflow-integration-tests = ["db-integration-tests", "runtara-workflows/direct-wasm-integration-tests"]
 
 # Needs the real database: it pre-seeds what the SDK would have reported so
@@ -36,6 +38,7 @@ name = "dry_run_test"
 required-features = ["composed-workflow-integration-tests"]
 
 [dependencies]
+utoipa = { version = "5.3", optional = true, features = ["chrono", "uuid"] }
 runtara-durable-keys = { workspace = true }
 sha2 = { workspace = true }
 runtara-dsl = { path = "../runtara-dsl" }
@@ -48,6 +51,9 @@ sqlx = { version = "0.8", features = ["runtime-tokio", "tls-rustls-ring-webpki",
 
 # Core persistence layer (for shared database access)
 runtara-core = { path = "../runtara-core", version = "0.0.0" }
+# The durable record format (`run_upgrade`): a decided record is written as
+# the plug writes one.
+runtara-plug-durable = { workspace = true }
 runtara-artifact-store = { path = "../runtara-artifact-store" }
 runtara-store-postgres = { path = "../runtara-store-postgres" }
 
@@ -158,6 +164,23 @@ required-features = ["db-integration-tests"]
 name = "record_removal_test"
 path = "tests/record_removal_test.rs"
 required-features = ["db-integration-tests"]
+
+[[test]]
+name = "run_rebind_test"
+path = "tests/run_rebind_test.rs"
+required-features = ["db-integration-tests"]
+
+[[test]]
+name = "run_upgrade_test"
+path = "tests/run_upgrade_test.rs"
+required-features = ["db-integration-tests"]
+
+# Compiles workflows against the built components and runs them on a runner
+# over the real database: needs `runtara-run` built.
+[[test]]
+name = "run_upgrade_e2e_test"
+path = "tests/run_upgrade_e2e_test.rs"
+required-features = ["composed-workflow-integration-tests"]
 
 [[test]]
 name = "handlers_test"

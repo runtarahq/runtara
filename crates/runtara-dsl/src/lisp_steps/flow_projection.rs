@@ -517,6 +517,10 @@ pub struct WorkflowConfigSummary {
     pub label_concurrency: Option<LabelConcurrency>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label_required: Option<bool>,
+    /// `:on-upgrade`: what a run does when it is moved onto a newer version
+    /// and a step needs a decision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_upgrade: Option<crate::OnUpgrade>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_timeout_ms: Option<u64>,
     /// `:max-lifetime`, as written.
@@ -2315,6 +2319,7 @@ fn build_workflow_config_summary(wf: &LispWorkflow) -> WorkflowConfigSummary {
         keep_latest_per_label: settings.keep_latest_per_label,
         label_concurrency: settings.label_concurrency,
         label_required: settings.label_required,
+        on_upgrade: settings.on_upgrade,
         execution_timeout_ms: settings.execution_timeout_ms,
         max_lifetime: settings.max_lifetime.clone(),
         rate_limit_budget_ms: settings.rate_limit_budget_ms,

@@ -146,6 +146,12 @@ const RUNTIME_TABLES: &[Table] = &[
     // and none of them runs.
     by("workflow_approvals", "tenant_id = $1"),
     by("workflow_current_versions", "tenant_id = $1"),
+    // Run upgrades: rebind audit history, verified check approvals, and bulk
+    // upgrade jobs.
+    serial("instance_rebinds", "tenant_id = $1"),
+    by("instance_upgrade_checks", "tenant_id = $1"),
+    by("upgrade_jobs", "tenant_id = $1"),
+    by("upgrade_job_runs", "tenant_id = $1"),
 ];
 
 const SERVER_TABLES: &[Table] = &[

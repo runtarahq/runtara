@@ -1,0 +1,16 @@
+(ns upgrade.post-wait
+  (:require [runtara.core :as wf]
+            [testkit :as tk]))
+
+(def config {:name "Order follow-up v2"})
+
+(defn run [data]
+  (let [order   (tk/return-input {:value {:id (:id data) :email "buyer@example.test" :total (:total data)}} {:id "get-order"})
+        welcome (tk/return-input {:value {:messageId (str "msg:" "Welcome")}} {:id "send-welcome"})
+        _       (wf/delay PAUSE_MS {:id "wait-followup"})
+        remind  (tk/return-input {:value {:messageId (str "msg:" "Reminder v2 (improved)")}} {:id "send-reminder"})
+        logged  (tk/return-input {:value {:entryId (str "crm:" (:messageId remind))}} {:id "record-followup"})]
+    {:version 2
+     :welcome (:messageId welcome)
+     :reminder (:messageId remind)
+     :crm (:entryId logged)}))

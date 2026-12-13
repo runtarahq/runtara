@@ -235,7 +235,40 @@ impl DbCleanupWorker {
         self.cleanup_removed_records(&mut stats).await?;
         self.prune_pinned_children(cutoff, &mut stats).await?;
         self.cleanup_old_debug_events().await?;
+        self.cleanup_upgrade_records(cutoff).await?;
         Ok(stats)
+    }
+
+    /// Prune finished bulk upgrade jobs older than retention (cascading to
+    /// `upgrade_job_runs`) and expired check approvals.
+    async fn cleanup_upgrade_records(&self, cutoff: chrono::DateTime<Utc>) -> Result<()> {
+        let deleted_jobs = sqlx::query(
+            "DELETE FROM upgrade_jobs WHERE id IN ( \
+                 SELECT id FROM upgrade_jobs \
+                 WHERE state IN ('done', 'cancelled') AND finished_at < $1 \
+                 ORDER BY finished_at ASC LIMIT $2 \
+             )",
+        )
+        .bind(cutoff)
+        .bind(self.config.batch_size)
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+        let check_cutoff =
+            Utc::now() - chrono::Duration::seconds(crate::run_upgrade::CHECK_APPROVAL_TTL_SECS * 2);
+        let deleted_checks =
+            sqlx::query("DELETE FROM instance_upgrade_checks WHERE created_at < $1")
+                .bind(check_cutoff)
+                .execute(&self.pool)
+                .await?
+                .rows_affected();
+        if deleted_jobs > 0 || deleted_checks > 0 {
+            debug!(
+                deleted_jobs,
+                deleted_checks, "Cleaned up expired run upgrade records"
+            );
+        }
+        Ok(())
     }
 
     /// Instances that finished before this are past retention.

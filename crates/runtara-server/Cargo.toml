@@ -89,7 +89,7 @@ runtara-lisp = { workspace = true }
 runtara-lisp-analysis = { workspace = true }
 runtara-core = { path = "../runtara-core" }
 runtara-store-postgres = { path = "../runtara-store-postgres" }
-runtara-environment = { path = "../runtara-environment" }
+runtara-environment = { path = "../runtara-environment", features = ["utoipa"] }
 # Workflows on runners (runtara-executor), in sandboxed processes of their own.
 runtara-runner-executor = { path = "../runtara-runner-executor" }
 runtara-executor = { path = "../runtara-executor" }

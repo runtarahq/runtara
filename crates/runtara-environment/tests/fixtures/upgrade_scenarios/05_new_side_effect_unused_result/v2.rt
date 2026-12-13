@@ -1,0 +1,13 @@
+(ns upgrade.new-effect-unused
+  (:require [runtara.core :as wf]
+            [testkit :as tk]))
+
+(def config {:name "New unused side effect v2"})
+
+(defn run [data]
+  (let [charge (tk/return-input {:value {:chargeId (str "ch-" (:amount data))}} {:id "charge-deposit"})
+        ;; New side effect before the wait whose result is discarded.
+        _      (tk/return-input {:value {:notified (:chargeId charge)}} {:id "notify-sales"})
+        _      (wf/delay PAUSE_MS {:id "wait-ship"})
+        ship   (tk/return-input {:value {:trackingId (str "trk-" (:chargeId charge))}} {:id "create-shipment"})]
+    {:charge (:chargeId charge) :shipment (:trackingId ship)}))

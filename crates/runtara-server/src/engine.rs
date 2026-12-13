@@ -22,6 +22,7 @@
 pub mod approvals;
 pub mod listener;
 pub mod remote;
+pub mod run_upgrades;
 mod wire;
 
 use std::future::Future;
@@ -171,6 +172,64 @@ pub trait Engine: Send + Sync {
         instance_id: &str,
         from_step: i32,
     ) -> Result<WorkflowInstanceDto, ExecutionError>;
+
+    /// Checks whether a parked run may move onto another version of its
+    /// workflow ([`run_upgrades`]). Changes nothing.
+    async fn check_upgrade(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+        request: run_upgrades::UpgradeCheckRequest,
+    ) -> Result<runtara_environment::run_upgrade::UpgradeCheck, ExecutionError>;
+
+    /// Moves a parked run onto another version of its workflow, as its
+    /// check allowed ([`run_upgrades`]).
+    async fn apply_upgrade(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+        request: run_upgrades::UpgradeApplyRequest,
+    ) -> Result<runtara_environment::run_upgrade::UpgradeApplied, ExecutionError>;
+
+    /// Asks for a workflow's parked runs to move onto a newer version in
+    /// the background (a bulk upgrade).
+    async fn start_run_upgrades(
+        &self,
+        tenant_id: &str,
+        workflow_id: &str,
+        request: run_upgrades::UpgradeRunsRequest,
+    ) -> Result<runtara_environment::run_upgrade_jobs::UpgradeJob, ExecutionError>;
+
+    /// A workflow's bulk upgrades, the latest first.
+    async fn list_run_upgrades(
+        &self,
+        tenant_id: &str,
+        workflow_id: &str,
+    ) -> Result<Vec<runtara_environment::run_upgrade_jobs::UpgradeJob>, ExecutionError>;
+
+    /// A workflow's parked runs not on a version: those an upgrade could move.
+    async fn upgradable_runs(
+        &self,
+        tenant_id: &str,
+        workflow_id: &str,
+        query: run_upgrades::UpgradableRunsQuery,
+    ) -> Result<run_upgrades::UpgradableRunsPage, ExecutionError>;
+
+    /// A bulk upgrade of a workflow, with the runs it worked on.
+    async fn get_run_upgrades(
+        &self,
+        tenant_id: &str,
+        workflow_id: &str,
+        job_id: uuid::Uuid,
+    ) -> Result<runtara_environment::run_upgrade_jobs::UpgradeJobView, ExecutionError>;
+
+    /// Stops a bulk upgrade of a workflow.
+    async fn cancel_run_upgrades(
+        &self,
+        tenant_id: &str,
+        workflow_id: &str,
+        job_id: uuid::Uuid,
+    ) -> Result<runtara_environment::run_upgrade_jobs::UpgradeJobView, ExecutionError>;
 
     // ---- Runs, as the API shows them --------------------------------------
 
@@ -1034,6 +1093,96 @@ impl Engine for LocalEngine {
         instance_id: &str,
     ) -> Result<ResumeOutcome, ExecutionError> {
         self.executions.resume(tenant_id, instance_id).await
+    }
+
+    async fn check_upgrade(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+        request: run_upgrades::UpgradeCheckRequest,
+    ) -> Result<runtara_environment::run_upgrade::UpgradeCheck, ExecutionError> {
+        let runtime = self
+            .runtime()
+            .map_err(|error| ExecutionError::NotConnected(error.to_string()))?;
+        run_upgrades::check(
+            runtime,
+            self.agent_catalog.as_deref(),
+            tenant_id,
+            instance_id,
+            request,
+        )
+        .await
+    }
+
+    async fn apply_upgrade(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+        request: run_upgrades::UpgradeApplyRequest,
+    ) -> Result<runtara_environment::run_upgrade::UpgradeApplied, ExecutionError> {
+        let runtime = self
+            .runtime()
+            .map_err(|error| ExecutionError::NotConnected(error.to_string()))?;
+        run_upgrades::apply(runtime, tenant_id, instance_id, request).await
+    }
+
+    async fn start_run_upgrades(
+        &self,
+        tenant_id: &str,
+        workflow_id: &str,
+        request: run_upgrades::UpgradeRunsRequest,
+    ) -> Result<runtara_environment::run_upgrade_jobs::UpgradeJob, ExecutionError> {
+        let runtime = self
+            .runtime()
+            .map_err(|error| ExecutionError::NotConnected(error.to_string()))?;
+        run_upgrades::start_job(runtime, &self.pool, tenant_id, workflow_id, request).await
+    }
+
+    async fn list_run_upgrades(
+        &self,
+        tenant_id: &str,
+        workflow_id: &str,
+    ) -> Result<Vec<runtara_environment::run_upgrade_jobs::UpgradeJob>, ExecutionError> {
+        let runtime = self
+            .runtime()
+            .map_err(|error| ExecutionError::NotConnected(error.to_string()))?;
+        run_upgrades::list_jobs(runtime, tenant_id, workflow_id).await
+    }
+
+    async fn upgradable_runs(
+        &self,
+        tenant_id: &str,
+        workflow_id: &str,
+        query: run_upgrades::UpgradableRunsQuery,
+    ) -> Result<run_upgrades::UpgradableRunsPage, ExecutionError> {
+        let runtime = self
+            .runtime()
+            .map_err(|error| ExecutionError::NotConnected(error.to_string()))?;
+        run_upgrades::upgradable_runs(runtime, tenant_id, workflow_id, query).await
+    }
+
+    async fn get_run_upgrades(
+        &self,
+        tenant_id: &str,
+        workflow_id: &str,
+        job_id: uuid::Uuid,
+    ) -> Result<runtara_environment::run_upgrade_jobs::UpgradeJobView, ExecutionError> {
+        let runtime = self
+            .runtime()
+            .map_err(|error| ExecutionError::NotConnected(error.to_string()))?;
+        run_upgrades::get_job(runtime, tenant_id, workflow_id, job_id).await
+    }
+
+    async fn cancel_run_upgrades(
+        &self,
+        tenant_id: &str,
+        workflow_id: &str,
+        job_id: uuid::Uuid,
+    ) -> Result<runtara_environment::run_upgrade_jobs::UpgradeJobView, ExecutionError> {
+        let runtime = self
+            .runtime()
+            .map_err(|error| ExecutionError::NotConnected(error.to_string()))?;
+        run_upgrades::cancel_job(runtime, tenant_id, workflow_id, job_id).await
     }
 
     async fn retry_instance(

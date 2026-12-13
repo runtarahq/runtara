@@ -1,0 +1,13 @@
+(ns upgrade.capability-changed
+  (:require [runtara.core :as wf]
+            [testkit :as tk]))
+
+(def config {:name "Capability changed v2"})
+
+(defn run [data]
+  ;; The same :id "charge-deposit" now calls another capability, inside a try.
+  (let [charge (try
+                 (fn [] (tk/return-input-string {:value (str "ch-" (:amount data))} {:id "charge-deposit"}))
+                 (fn [e] {:chargeId "swallowed-error"}))
+        _      (wf/delay PAUSE_MS {:id "wait-settle"})]
+    {:charge (:chargeId charge)}))

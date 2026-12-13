@@ -1,0 +1,15 @@
+(ns upgrade.new-effect-used
+  (:require [runtara.core :as wf]
+            [testkit :as tk]))
+
+(def config {:name "New used side effect v2"})
+
+(defn run [data]
+  (let [charge (tk/return-input {:value {:chargeId (str "ch-" (:amount data))}} {:id "charge-deposit"})
+        ;; New side effect whose result IS read later: skip is not allowed.
+        ticket (tk/return-input {:value {:ticketId (str "tkt-" (:chargeId charge))}} {:id "create-ticket"})
+        _      (wf/delay PAUSE_MS {:id "wait-followup"})
+        sent   (tk/return-input {:value {:messageId (str "msg:" (str "Ticket " (:ticketId ticket) " for " (:chargeId charge)))}} {:id "send-reminder"})]
+    {:charge (:chargeId charge)
+     :ticket (:ticketId ticket)
+     :reminder (:messageId sent)}))

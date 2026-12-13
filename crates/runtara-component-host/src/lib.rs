@@ -35,6 +35,7 @@ pub mod lisp_module;
 pub mod operation_scope_host;
 pub mod presign_host;
 pub mod runtime_host;
+pub mod upgrade_check;
 pub use presign_host::{PresignError, PresignErrorKind, PresignHost};
 pub mod workflow_manifest;
 
