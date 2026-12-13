@@ -1130,6 +1130,7 @@ fn ui_edits_workflow_config_schemas_variables_and_helpers() {
             keep_latest_per_label: Some(Some(true)),
             label_concurrency: Some(Some(crate::LabelConcurrency::Queue)),
             label_required: Some(Some(true)),
+            on_upgrade: Some(Some(crate::OnUpgrade::Skip)),
             execution_timeout_ms: Some(Some(120_000)),
             rate_limit_budget_ms: Some(5_000),
             data_param: Some("{:keys [n] :or {n 1}}".into()),
@@ -1147,6 +1148,7 @@ fn ui_edits_workflow_config_schemas_variables_and_helpers() {
     assert_eq!(settings1.keep_latest_per_label, Some(true));
     assert_eq!(settings1.label_concurrency, Some(LabelConcurrency::Queue));
     assert_eq!(settings1.label_required, Some(true));
+    assert_eq!(settings1.on_upgrade, Some(crate::OnUpgrade::Skip));
     assert_eq!(settings1.execution_timeout_ms, Some(120_000));
     assert_eq!(settings1.rate_limit_budget_ms, 5_000);
 
@@ -1442,6 +1444,7 @@ fn node_layout_default_position_and_case_keyword_and_blank_name_validation() {
             keep_latest_per_label: None,
             label_concurrency: None,
             label_required: None,
+            on_upgrade: None,
             execution_timeout_ms: None,
             rate_limit_budget_ms: None,
             data_param: None,

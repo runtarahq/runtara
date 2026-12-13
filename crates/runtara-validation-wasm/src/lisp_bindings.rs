@@ -474,6 +474,7 @@ pub fn extract_lisp_workflow_metadata_json(source: &str) -> String {
             "durable": settings.durable,
             "keepLatestPerLabel": settings.keep_latest_per_label,
             "carryStateForward": settings.carry_state_forward,
+            "onUpgrade": settings.on_upgrade.map(|mode| mode.as_str()),
         }
     }))
 }

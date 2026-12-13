@@ -49,6 +49,44 @@ impl LabelConcurrency {
     }
 }
 
+/// What a run of an older version does when the workflow's runs are moved
+/// onto a newer one and a step the newer version adds needs a decision
+/// (`:on-upgrade`): a step with side effects the run never made.
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
+#[serde(rename_all = "lowercase")]
+pub enum OnUpgrade {
+    /// Record the step as skipped where nothing reads its value and it
+    /// writes no state; any other run stays on its version.
+    Skip,
+    /// Run the step when the run is moved, which wakes it at once.
+    Run,
+    /// The workflow's runs are not moved: each stays on its version.
+    Pin,
+}
+
+impl OnUpgrade {
+    /// The setting's spelling, as the definition writes it.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Skip => "skip",
+            Self::Run => "run",
+            Self::Pin => "pin",
+        }
+    }
+
+    /// The setting spelled `text`, if it is one.
+    pub fn parse(text: &str) -> Option<Self> {
+        Some(match text {
+            "skip" => Self::Skip,
+            "run" => Self::Run,
+            "pin" => Self::Pin,
+            _ => return None,
+        })
+    }
+}
+
 /// Error category for retry behavior.
 ///
 /// Orthogonal to `ErrorSeverity`:

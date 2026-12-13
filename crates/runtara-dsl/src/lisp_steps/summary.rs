@@ -291,6 +291,12 @@ pub fn metadata_summary_json(workflow: &LispWorkflow) -> Value {
     if let Some(carry) = settings.carry_state_forward {
         out.insert("carryStateForward".to_string(), Value::Bool(carry));
     }
+    if let Some(on_upgrade) = settings.on_upgrade {
+        out.insert(
+            "onUpgrade".to_string(),
+            Value::String(on_upgrade.as_str().to_string()),
+        );
+    }
     Value::Object(out)
 }
 
