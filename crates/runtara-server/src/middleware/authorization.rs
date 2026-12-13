@@ -319,6 +319,12 @@ pub fn permission_for(method: &Method, path: &str) -> Option<Permission> {
         ("POST", "/api/runtime/workflows/instances/{instanceId}/stop") => WorkflowExecute,
         ("POST", "/api/runtime/workflows/instances/{instanceId}/pause") => WorkflowExecute,
         ("POST", "/api/runtime/workflows/instances/{instanceId}/resume") => WorkflowExecute,
+        // Checking a run's upgrade reads the run and changes nothing; moving
+        // it acts on it, as a resume does.
+        ("POST", "/api/runtime/workflows/instances/{instanceId}/upgrade/check") => {
+            InvocationHistoryRead
+        }
+        ("POST", "/api/runtime/workflows/instances/{instanceId}/upgrade") => WorkflowExecute,
         ("POST", "/api/runtime/workflows/instances/{instanceId}/replay") => WorkflowExecute,
         ("POST", "/api/runtime/workflows/instances/{instanceId}/retry") => WorkflowExecute,
         (

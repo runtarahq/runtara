@@ -2616,6 +2616,82 @@ pub async fn resume_instance_handler(
     }
 }
 
+/// Check whether a parked run can move onto another version of its workflow
+///
+/// Replays the run's own version and the target version (the one named, or
+/// the workflow's current one) against a copy of the run's records, with the
+/// clock pinned before its next wake, and compares where each parks.
+/// Nothing of the run changes. `data.verdict` is `pass`, `warn`, `decision`
+/// (a step needs `run`, `skip` or `map`: check again with `decisions`),
+/// `fail` or `refused`; `data.fingerprint` is what a move must be given.
+#[utoipa::path(
+    post,
+    path = "/api/runtime/workflows/instances/{instance_id}/upgrade/check",
+    params(
+        ("instance_id" = String, Path, description = "Instance UUID to check")
+    ),
+    request_body = crate::engine::run_upgrades::UpgradeCheckRequest,
+    responses(
+        (status = 200, description = "What the check found", body = ApiResponse<Object>),
+        (status = 400, description = "Invalid request", body = ErrorResponse),
+        (status = 404, description = "Instance not found", body = ErrorResponse),
+        (status = 500, description = "Internal server error", body = ErrorResponse)
+    ),
+    tag = "workflow-controller"
+)]
+#[instrument(skip(engine, request), fields(instance_id = %instance_id))]
+pub async fn check_upgrade_handler(
+    crate::middleware::tenant_auth::OrgId(tenant_id): crate::middleware::tenant_auth::OrgId,
+    State(engine): State<Arc<dyn Engine>>,
+    Path(instance_id): Path<String>,
+    Json(request): Json<crate::engine::run_upgrades::UpgradeCheckRequest>,
+) -> (StatusCode, Json<Value>) {
+    match engine
+        .check_upgrade(&tenant_id, &instance_id, request)
+        .await
+    {
+        Ok(check) => (StatusCode::OK, Json(json!(ApiResponse::success(check)))),
+        Err(e) => execution_error_response_with(&e, json!({ "instanceId": instance_id })),
+    }
+}
+
+/// Move a parked run onto another version of its workflow
+///
+/// Moves the run as its check allowed, given the check's `fingerprint` and
+/// the same `decisions`: it is refused if the run changed since (check it
+/// again). The run carries on from its records on its next wake, or at once
+/// where a step is to `run`.
+#[utoipa::path(
+    post,
+    path = "/api/runtime/workflows/instances/{instance_id}/upgrade",
+    params(
+        ("instance_id" = String, Path, description = "Instance UUID to move")
+    ),
+    request_body = crate::engine::run_upgrades::UpgradeApplyRequest,
+    responses(
+        (status = 200, description = "The run was moved", body = ApiResponse<Object>),
+        (status = 400, description = "Refused: the run changed, or is not movable", body = ErrorResponse),
+        (status = 404, description = "Instance not found", body = ErrorResponse),
+        (status = 500, description = "Internal server error", body = ErrorResponse)
+    ),
+    tag = "workflow-controller"
+)]
+#[instrument(skip(engine, request), fields(instance_id = %instance_id))]
+pub async fn apply_upgrade_handler(
+    crate::middleware::tenant_auth::OrgId(tenant_id): crate::middleware::tenant_auth::OrgId,
+    State(engine): State<Arc<dyn Engine>>,
+    Path(instance_id): Path<String>,
+    Json(request): Json<crate::engine::run_upgrades::UpgradeApplyRequest>,
+) -> (StatusCode, Json<Value>) {
+    match engine
+        .apply_upgrade(&tenant_id, &instance_id, request)
+        .await
+    {
+        Ok(applied) => (StatusCode::OK, Json(json!(ApiResponse::success(applied)))),
+        Err(e) => execution_error_response_with(&e, json!({ "instanceId": instance_id })),
+    }
+}
+
 /// Retry a failed workflow instance from a specific 1-based step number.
 #[utoipa::path(
     post,

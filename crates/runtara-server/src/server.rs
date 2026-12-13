@@ -80,6 +80,8 @@ use runtime_client::RuntimeClient;
         api::handlers::workflows::stop_instance_handler,
         api::handlers::workflows::pause_instance_handler,
         api::handlers::workflows::resume_instance_handler,
+        api::handlers::workflows::check_upgrade_handler,
+        api::handlers::workflows::apply_upgrade_handler,
         api::handlers::workflows::replay_instance_handler,
         api::handlers::workflows::retry_instance_handler,
         api::handlers::workflows::validate_graph_handler,
@@ -974,6 +976,14 @@ fn api_app(parts: ApiParts) -> Router {
         .route(
             "/api/runtime/workflows/instances/{instanceId}/resume",
             post(api::handlers::workflows::resume_instance_handler),
+        )
+        .route(
+            "/api/runtime/workflows/instances/{instanceId}/upgrade/check",
+            post(api::handlers::workflows::check_upgrade_handler),
+        )
+        .route(
+            "/api/runtime/workflows/instances/{instanceId}/upgrade",
+            post(api::handlers::workflows::apply_upgrade_handler),
         )
         .route(
             "/api/runtime/workflows/instances/{instanceId}/replay",

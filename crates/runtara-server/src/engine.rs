@@ -22,6 +22,7 @@
 pub mod approvals;
 pub mod listener;
 pub mod remote;
+pub mod run_upgrades;
 mod wire;
 
 use std::future::Future;
@@ -171,6 +172,24 @@ pub trait Engine: Send + Sync {
         instance_id: &str,
         from_step: i32,
     ) -> Result<WorkflowInstanceDto, ExecutionError>;
+
+    /// Checks whether a parked run may move onto another version of its
+    /// workflow ([`run_upgrades`]). Changes nothing.
+    async fn check_upgrade(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+        request: run_upgrades::UpgradeCheckRequest,
+    ) -> Result<runtara_environment::run_upgrade::UpgradeCheck, ExecutionError>;
+
+    /// Moves a parked run onto another version of its workflow, as its
+    /// check allowed ([`run_upgrades`]).
+    async fn apply_upgrade(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+        request: run_upgrades::UpgradeApplyRequest,
+    ) -> Result<runtara_environment::run_upgrade::UpgradeApplied, ExecutionError>;
 
     // ---- Runs, as the API shows them --------------------------------------
 
@@ -1034,6 +1053,37 @@ impl Engine for LocalEngine {
         instance_id: &str,
     ) -> Result<ResumeOutcome, ExecutionError> {
         self.executions.resume(tenant_id, instance_id).await
+    }
+
+    async fn check_upgrade(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+        request: run_upgrades::UpgradeCheckRequest,
+    ) -> Result<runtara_environment::run_upgrade::UpgradeCheck, ExecutionError> {
+        let runtime = self
+            .runtime()
+            .map_err(|error| ExecutionError::NotConnected(error.to_string()))?;
+        run_upgrades::check(
+            runtime,
+            self.agent_catalog.as_deref(),
+            tenant_id,
+            instance_id,
+            request,
+        )
+        .await
+    }
+
+    async fn apply_upgrade(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+        request: run_upgrades::UpgradeApplyRequest,
+    ) -> Result<runtara_environment::run_upgrade::UpgradeApplied, ExecutionError> {
+        let runtime = self
+            .runtime()
+            .map_err(|error| ExecutionError::NotConnected(error.to_string()))?;
+        run_upgrades::apply(runtime, tenant_id, instance_id, request).await
     }
 
     async fn retry_instance(

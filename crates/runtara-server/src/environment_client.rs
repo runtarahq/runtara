@@ -524,6 +524,12 @@ impl EnvironmentClient {
     }
 
     /// The repository that owns the `instances` row.
+    /// Checks and moves of parked runs onto other versions of their
+    /// workflows.
+    pub(crate) fn run_upgrades(&self) -> runtara_environment::run_upgrade::RunUpgrades {
+        self.state.run_upgrades()
+    }
+
     fn instances(&self) -> InstanceRepository {
         self.state.instances()
     }

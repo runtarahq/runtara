@@ -1,0 +1,681 @@
+// Copyright (C) 2026 SyncMyOrders Sp. z o.o.
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Checking and moving a parked run onto another version of its workflow
+//! (`run_upgrade`), over a real runtime database.
+//!
+//! The replays run on a runner that plays each image's guest from a script:
+//! it reads records, makes calls and parks through the check's host as a
+//! compiled workflow does, so what is checked here is everything around the
+//! guest: what the host is seeded with, what each replay is told, the
+//! verdict, and what a move writes.
+
+mod common;
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use common::TestContext;
+use runtara_component_host::runtime_host::{RuntimeHost, RuntimeInputState};
+use runtara_dsl::LabelConcurrency;
+use runtara_environment::artifacts::ArtifactStore;
+use runtara_environment::launch_queue::{
+    EnqueueRequest, InitialLaunchOutcome, InitialLaunchRequest, LaunchKind, LaunchRepository,
+};
+use runtara_environment::run_upgrade::{
+    ApplyRequest, CheckRequest, RunUpgrades, UpgradeDecision, Verdict,
+};
+use runtara_environment::runner::{
+    ContainerMetrics, LaunchOptions, MockRunner, Runner, RunnerHandle, ShadowEnd, ShadowRun,
+};
+use runtara_workflow_api::Wake;
+use runtara_workflow_api::dry_run::{Answer, AnswerRequest, AnswerStep};
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+/// One thing a scripted guest does.
+#[derive(Clone)]
+enum Op {
+    /// Look up a step's record; with no record, make its call (agent,
+    /// capability) and record what it gave.
+    Step(&'static str, &'static str, &'static str),
+    /// Wait for a signal: park while it is open.
+    Signal(&'static str),
+    /// Park until this time.
+    ParkAt(u64),
+}
+
+/// A runner whose guests are scripts, by artifact digest.
+struct Scripted {
+    mock: MockRunner,
+    scripts: HashMap<String, Vec<Op>>,
+}
+
+async fn play(host: &dyn RuntimeHost, script: &[Op]) -> ShadowEnd {
+    for op in script {
+        match op {
+            Op::Step(step, agent, capability) => {
+                match host.get_checkpoint((*step).into()).await {
+                    Err(error) => {
+                        return ShadowEnd::Failed {
+                            code: "TRAPPED".into(),
+                            message: error,
+                        };
+                    }
+                    Ok(Some(_)) => continue,
+                    Ok(None) => {}
+                }
+                let answer = host
+                    .dry_run_answer(AnswerRequest {
+                        agent_id: (*agent).into(),
+                        capability_id: (*capability).into(),
+                        input: json!({"step": step}),
+                        step: Some(AnswerStep {
+                            step_id: (*step).into(),
+                            step_type: "Agent".into(),
+                            scope_id: None,
+                            loop_indices: vec![],
+                        }),
+                    })
+                    .await;
+                match answer {
+                    Err(error) => {
+                        return ShadowEnd::Failed {
+                            code: "TRAPPED".into(),
+                            message: error,
+                        };
+                    }
+                    Ok(Answer::Real(_)) | Ok(Answer::Output(_)) => {
+                        let record = runtara_plug_durable::encode_value(
+                            &format!("Agent:{agent}/{capability}"),
+                            b"{}",
+                        );
+                        host.checkpoint((*step).into(), record).await.unwrap();
+                    }
+                    Ok(Answer::Error(error)) => {
+                        return ShadowEnd::Failed {
+                            code: error.code,
+                            message: error.message,
+                        };
+                    }
+                }
+            }
+            Op::Signal(signal) => {
+                if host.poll_input((*signal).into()).await.unwrap() == RuntimeInputState::Open {
+                    return ShadowEnd::Parked(vec![Wake::OnSignal(
+                        runtara_workflow_api::SignalWait {
+                            checkpoint_id: (*signal).into(),
+                            deadline_ms: None,
+                        },
+                    )]);
+                }
+            }
+            Op::ParkAt(at) => return ShadowEnd::Parked(vec![Wake::At(*at)]),
+        }
+    }
+    ShadowEnd::Completed(b"{}".to_vec())
+}
+
+#[async_trait]
+impl Runner for Scripted {
+    fn runner_type(&self) -> &'static str {
+        "scripted"
+    }
+    async fn shadow_elsewhere(&self, run: ShadowRun) -> Option<Result<ShadowEnd, String>> {
+        let script = self.scripts.get(run.artifact.as_str())?;
+        Some(Ok(play(run.host.as_ref(), script).await))
+    }
+    async fn try_launch_detached(
+        &self,
+        options: &LaunchOptions,
+    ) -> runtara_environment::runner::Result<RunnerHandle> {
+        self.mock.try_launch_detached(options).await
+    }
+    async fn is_running(&self, handle: &RunnerHandle) -> bool {
+        self.mock.is_running(handle).await
+    }
+    async fn stop(&self, handle: &RunnerHandle) -> runtara_environment::runner::Result<()> {
+        self.mock.stop(handle).await
+    }
+    async fn schedule_abort(
+        &self,
+        handle: &RunnerHandle,
+        deadline: tokio::time::Instant,
+    ) -> runtara_environment::runner::Result<bool> {
+        self.mock.schedule_abort(handle, deadline).await
+    }
+    async fn collect_result(
+        &self,
+        handle: &RunnerHandle,
+    ) -> (Option<Value>, Option<String>, ContainerMetrics) {
+        self.mock.collect_result(handle).await
+    }
+}
+
+const DUE: u64 = 4_000_000_000_000;
+
+struct Fixture {
+    tenant_id: String,
+    v1: String,
+    v2: String,
+    instance_id: String,
+    upgrades: RunUpgrades,
+    pool: PgPool,
+}
+
+fn steps(extra: Value) -> Value {
+    let mut steps = vec![
+        json!({"stepId": "fetch", "kind": "Agent", "effect": "shop/get"}),
+        json!({"stepId": "wait", "kind": "Delay", "effect": "runtara.core/delay"}),
+    ];
+    if let Value::Array(extra) = extra {
+        steps.extend(extra);
+    }
+    json!({"workflow": {"lispModule": {"steps": steps}}})
+}
+
+/// A run of `v1` parked until [`DUE`], with the records `records`, and a
+/// runner that plays `v1` and `v2` as given.
+async fn fixture(
+    context: &TestContext,
+    v1_script: Vec<Op>,
+    v2_script: Vec<Op>,
+    v2_steps: Value,
+    records: &[(&str, Vec<u8>)],
+) -> Fixture {
+    let tenant_id = format!("run-upgrade-{}", Uuid::new_v4());
+    let workflow = format!("workflow-{}", Uuid::new_v4().simple());
+    let v1 = context
+        .create_test_image(&tenant_id, &format!("{workflow}:1"))
+        .await
+        .to_string();
+    let v2 = context
+        .create_test_image(&tenant_id, &format!("{workflow}:2"))
+        .await
+        .to_string();
+    let store = runtara_environment::image_registry::default_artifact_store(&context.data_dir);
+    let v1_digest = store.put(b"version one").await.unwrap();
+    let v2_digest = store.put(b"version two").await.unwrap();
+    for (image, digest, metadata) in [
+        (&v1, &v1_digest, steps(json!([]))),
+        (&v2, &v2_digest, steps(v2_steps)),
+    ] {
+        sqlx::query("UPDATE images SET binary_digest = $2, metadata = $3 WHERE image_id = $1")
+            .bind(image)
+            .bind(digest.as_str())
+            .bind(metadata)
+            .execute(&context.pool)
+            .await
+            .unwrap();
+    }
+    let instance_id = Uuid::new_v4().to_string();
+    let outcome = LaunchRepository::new(context.pool.clone())
+        .claim_initial(InitialLaunchRequest {
+            run_label: None,
+            parent: None,
+            launch: EnqueueRequest::immediate(
+                Uuid::new_v4().to_string(),
+                &instance_id,
+                &tenant_id,
+                &v1,
+                LaunchKind::Start,
+                Duration::from_secs(60),
+            )
+            .with_workflow_scope(&workflow, false)
+            .with_label_policy(LabelConcurrency::Allow, false),
+            input: None,
+            lifetime_seconds: None,
+            env: None,
+            timeout_seconds: None,
+            shared_child_steps: Default::default(),
+        })
+        .await
+        .expect("claim");
+    assert!(matches!(outcome, InitialLaunchOutcome::Enqueued(_)));
+    sqlx::query("UPDATE instance_launches SET state = 'completed' WHERE instance_id = $1")
+        .bind(&instance_id)
+        .execute(&context.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE instances SET status = 'suspended'::instance_status, \
+             termination_reason = 'sleeping', wake_reason = 'timer', \
+             sleep_until = to_timestamp($2::double precision / 1000) \
+         WHERE instance_id = $1",
+    )
+    .bind(&instance_id)
+    .bind(DUE as f64)
+    .execute(&context.pool)
+    .await
+    .unwrap();
+    for (key, state) in records {
+        sqlx::query(
+            "INSERT INTO checkpoints (instance_id, checkpoint_id, state) VALUES ($1, $2, $3)",
+        )
+        .bind(&instance_id)
+        .bind(key)
+        .bind(state)
+        .execute(&context.pool)
+        .await
+        .unwrap();
+    }
+    let runner = Scripted {
+        mock: MockRunner::default(),
+        scripts: HashMap::from([
+            (v1_digest.as_str().to_owned(), v1_script),
+            (v2_digest.as_str().to_owned(), v2_script),
+        ]),
+    };
+    Fixture {
+        upgrades: RunUpgrades::new(context.pool.clone(), Arc::new(runner), Arc::new(store)),
+        pool: context.pool.clone(),
+        tenant_id,
+        v1,
+        v2,
+        instance_id,
+    }
+}
+
+fn record(effect: &str) -> Vec<u8> {
+    runtara_plug_durable::encode_value(effect, b"{\"ok\":true}")
+}
+
+fn side_effects() -> BTreeMap<String, bool> {
+    BTreeMap::from([
+        ("shop/get".into(), true),
+        ("mail/send".into(), true),
+        ("text/upper".into(), false),
+    ])
+}
+
+impl Fixture {
+    fn check(&self, decisions: BTreeMap<String, UpgradeDecision>) -> CheckRequest {
+        CheckRequest {
+            tenant_id: self.tenant_id.clone(),
+            instance_id: self.instance_id.clone(),
+            target_image_id: self.v2.clone(),
+            side_effects: side_effects(),
+            decisions,
+        }
+    }
+
+    fn apply(
+        &self,
+        fingerprint: String,
+        decisions: BTreeMap<String, UpgradeDecision>,
+    ) -> ApplyRequest {
+        ApplyRequest {
+            tenant_id: self.tenant_id.clone(),
+            instance_id: self.instance_id.clone(),
+            target_image_id: self.v2.clone(),
+            fingerprint,
+            decisions,
+            asked_by: Some("tester".into()),
+        }
+    }
+
+    async fn bound(&self) -> String {
+        sqlx::query_scalar("SELECT image_id FROM instance_images WHERE instance_id = $1")
+            .bind(&self.instance_id)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+    }
+
+    async fn record(&self, key: &str) -> Option<Vec<u8>> {
+        sqlx::query_scalar(
+            "SELECT state FROM checkpoints WHERE instance_id = $1 AND checkpoint_id = $2",
+        )
+        .bind(&self.instance_id)
+        .bind(key)
+        .fetch_optional(&self.pool)
+        .await
+        .unwrap()
+    }
+}
+
+fn base_script() -> Vec<Op> {
+    vec![Op::Step("fetch", "shop", "get"), Op::ParkAt(DUE)]
+}
+
+#[tokio::test]
+async fn a_change_after_the_wait_passes_and_moves() {
+    let context = TestContext::new().await.expect("context");
+    let fixture = fixture(
+        &context,
+        base_script(),
+        base_script(),
+        json!([]),
+        &[("fetch", record("Agent:shop/get"))],
+    )
+    .await;
+    let check = fixture
+        .upgrades
+        .check(fixture.check(BTreeMap::new()))
+        .await
+        .unwrap();
+    assert_eq!(check.verdict, Verdict::Pass, "{:?}", check.reasons);
+    assert_eq!(
+        check.baseline.as_ref().unwrap().wakes,
+        [format!("at:{DUE}")]
+    );
+    let applied = fixture
+        .upgrades
+        .apply(fixture.apply(check.fingerprint, BTreeMap::new()))
+        .await
+        .unwrap();
+    assert_eq!(applied.to_image_id, fixture.v2);
+    assert!(!applied.woken);
+    assert_eq!(fixture.bound().await, fixture.v2);
+    let (from, to, asked_by): (String, String, Option<String>) = sqlx::query_as(
+        "SELECT from_image_id, to_image_id, asked_by FROM instance_rebinds WHERE id = $1",
+    )
+    .bind(applied.rebind_id)
+    .fetch_one(&fixture.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (from, to, asked_by.as_deref()),
+        (fixture.v1.clone(), fixture.v2.clone(), Some("tester"))
+    );
+    let events: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM instance_events \
+         WHERE instance_id = $1 AND subtype = 'instance_rebound'",
+    )
+    .bind(&fixture.instance_id)
+    .fetch_one(&fixture.pool)
+    .await
+    .unwrap();
+    assert_eq!(events, 1);
+}
+
+#[tokio::test]
+async fn a_new_side_effect_needs_a_decision_and_a_skip_moves_it() {
+    let context = TestContext::new().await.expect("context");
+    let fixture = fixture(
+        &context,
+        base_script(),
+        vec![
+            Op::Step("fetch", "shop", "get"),
+            Op::Step("shout", "text", "upper"),
+            Op::Step("notify", "mail", "send"),
+            Op::ParkAt(DUE),
+        ],
+        json!([
+            {"stepId": "shout", "kind": "Agent", "effect": "text/upper"},
+            {"stepId": "notify", "kind": "Agent", "effect": "mail/send", "resultUsed": false}
+        ]),
+        &[("fetch", record("Agent:shop/get"))],
+    )
+    .await;
+    let check = fixture
+        .upgrades
+        .check(fixture.check(BTreeMap::new()))
+        .await
+        .unwrap();
+    assert_eq!(check.verdict, Verdict::Decision, "{:?}", check.reasons);
+    let needed = &check.decisions[0];
+    assert_eq!(
+        (needed.key.as_str(), needed.capability.as_str()),
+        ("notify", "mail/send")
+    );
+    assert_eq!(needed.choices, ["run", "skip", "map", "stay"]);
+    // A move is refused until the step is decided.
+    let skip = BTreeMap::from([("notify".to_owned(), UpgradeDecision::Skip)]);
+    let decided = fixture
+        .upgrades
+        .check(fixture.check(skip.clone()))
+        .await
+        .unwrap();
+    assert_eq!(decided.verdict, Verdict::Pass, "{:?}", decided.reasons);
+    fixture
+        .upgrades
+        .apply(fixture.apply(decided.fingerprint, skip))
+        .await
+        .unwrap();
+    let skipped = fixture.record("notify").await.expect("a skipped record");
+    let skipped = runtara_plug_durable::decode_record(&skipped).unwrap();
+    assert_eq!(skipped.kind, runtara_plug_durable::RecordKind::Skipped);
+    assert_eq!(skipped.meta, "Agent:mail/send");
+    // The pure step the target added was computed in the check, and is not
+    // written to the run.
+    assert!(fixture.record("shout").await.is_none());
+    assert_eq!(fixture.bound().await, fixture.v2);
+}
+
+#[tokio::test]
+async fn a_renamed_step_takes_its_old_record() {
+    let context = TestContext::new().await.expect("context");
+    let fixture = fixture(
+        &context,
+        vec![
+            Op::Step("fetch", "shop", "get"),
+            Op::Step("send-welcome", "mail", "send"),
+            Op::ParkAt(DUE),
+        ],
+        vec![
+            Op::Step("fetch", "shop", "get"),
+            Op::Step("welcome-email", "mail", "send"),
+            Op::ParkAt(DUE),
+        ],
+        json!([{"stepId": "welcome-email", "kind": "Agent", "effect": "mail/send"}]),
+        &[
+            ("fetch", record("Agent:shop/get")),
+            ("send-welcome", record("Agent:mail/send")),
+        ],
+    )
+    .await;
+    let check = fixture
+        .upgrades
+        .check(fixture.check(BTreeMap::new()))
+        .await
+        .unwrap();
+    assert_eq!(check.verdict, Verdict::Decision);
+    assert_eq!(check.decisions[0].map_from, ["send-welcome"]);
+    // Its value is read: it may not be skipped.
+    assert_eq!(check.decisions[0].choices, ["run", "map", "stay"]);
+    let map = BTreeMap::from([(
+        "welcome-email".to_owned(),
+        UpgradeDecision::Map {
+            from: "send-welcome".into(),
+        },
+    )]);
+    let decided = fixture
+        .upgrades
+        .check(fixture.check(map.clone()))
+        .await
+        .unwrap();
+    assert_eq!(decided.verdict, Verdict::Pass, "{:?}", decided.reasons);
+    fixture
+        .upgrades
+        .apply(fixture.apply(decided.fingerprint, map))
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.record("welcome-email").await,
+        Some(record("Agent:mail/send"))
+    );
+    assert!(fixture.record("send-welcome").await.is_none());
+}
+
+#[tokio::test]
+async fn a_step_run_on_wake_wakes_the_run() {
+    let context = TestContext::new().await.expect("context");
+    let fixture = fixture(
+        &context,
+        base_script(),
+        vec![
+            Op::Step("fetch", "shop", "get"),
+            Op::Step("notify", "mail", "send"),
+            Op::ParkAt(DUE),
+        ],
+        json!([{"stepId": "notify", "kind": "Agent", "effect": "mail/send"}]),
+        &[("fetch", record("Agent:shop/get"))],
+    )
+    .await;
+    let run = BTreeMap::from([("notify".to_owned(), UpgradeDecision::Run)]);
+    let check = fixture
+        .upgrades
+        .check(fixture.check(run.clone()))
+        .await
+        .unwrap();
+    assert_eq!(check.verdict, Verdict::Warn, "{:?}", check.reasons);
+    let applied = fixture
+        .upgrades
+        .apply(fixture.apply(check.fingerprint, run))
+        .await
+        .unwrap();
+    assert!(applied.woken);
+    let due: bool =
+        sqlx::query_scalar("SELECT sleep_until <= NOW() FROM instances WHERE instance_id = $1")
+            .bind(&fixture.instance_id)
+            .fetch_one(&fixture.pool)
+            .await
+            .unwrap();
+    assert!(due);
+}
+
+#[tokio::test]
+async fn the_call_the_run_was_making_is_where_it_is() {
+    let context = TestContext::new().await.expect("context");
+    // Parked in a call (a child run, a call under way): the run's own
+    // version reaches it with no record, and so does the target.
+    let script = vec![
+        Op::Step("fetch", "shop", "get"),
+        Op::Step("charge", "mail", "send"),
+    ];
+    let fixture = fixture(
+        &context,
+        script.clone(),
+        script,
+        json!([]),
+        &[("fetch", record("Agent:shop/get"))],
+    )
+    .await;
+    let check = fixture
+        .upgrades
+        .check(fixture.check(BTreeMap::new()))
+        .await
+        .unwrap();
+    assert_eq!(check.verdict, Verdict::Pass, "{:?}", check.reasons);
+    assert_eq!(check.target.unwrap().wakes, ["call:charge"]);
+}
+
+#[tokio::test]
+async fn a_wait_renamed_parks_elsewhere() {
+    let context = TestContext::new().await.expect("context");
+    let fixture = fixture(
+        &context,
+        vec![Op::Step("fetch", "shop", "get"), Op::Signal("approve_w")],
+        vec![Op::Step("fetch", "shop", "get"), Op::Signal("review_w")],
+        json!([]),
+        &[("fetch", record("Agent:shop/get"))],
+    )
+    .await;
+    sqlx::query(
+        "INSERT INTO instance_input_requests (instance_id, tenant_id, request_id, signal_id, \
+             spec, state) \
+         VALUES ($1, $2, repeat('a', 64), 'approve_w', '{}', 'open')",
+    )
+    .bind(&fixture.instance_id)
+    .bind(&fixture.tenant_id)
+    .execute(&fixture.pool)
+    .await
+    .unwrap();
+    let check = fixture
+        .upgrades
+        .check(fixture.check(BTreeMap::new()))
+        .await
+        .unwrap();
+    assert_eq!(check.verdict, Verdict::Warn, "{:?}", check.reasons);
+    assert_eq!(check.baseline.unwrap().wakes, ["signal:approve_w"]);
+    assert_eq!(check.target.unwrap().wakes, ["signal:review_w"]);
+}
+
+#[tokio::test]
+async fn a_run_that_changed_since_its_check_is_not_moved() {
+    let context = TestContext::new().await.expect("context");
+    let fixture = fixture(
+        &context,
+        base_script(),
+        base_script(),
+        json!([]),
+        &[("fetch", record("Agent:shop/get"))],
+    )
+    .await;
+    let check = fixture
+        .upgrades
+        .check(fixture.check(BTreeMap::new()))
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO checkpoints (instance_id, checkpoint_id, state) VALUES ($1, 'more', '')",
+    )
+    .bind(&fixture.instance_id)
+    .execute(&fixture.pool)
+    .await
+    .unwrap();
+    let refused = fixture
+        .upgrades
+        .apply(fixture.apply(check.fingerprint, BTreeMap::new()))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(refused, runtara_environment::Error::Conflict(_)),
+        "{refused}"
+    );
+    assert_eq!(fixture.bound().await, fixture.v1);
+}
+
+#[tokio::test]
+async fn a_run_that_is_not_parked_is_refused() {
+    let context = TestContext::new().await.expect("context");
+    let fixture = fixture(&context, base_script(), base_script(), json!([]), &[]).await;
+    sqlx::query("UPDATE instances SET status = 'running'::instance_status WHERE instance_id = $1")
+        .bind(&fixture.instance_id)
+        .execute(&fixture.pool)
+        .await
+        .unwrap();
+    let check = fixture
+        .upgrades
+        .check(fixture.check(BTreeMap::new()))
+        .await
+        .unwrap();
+    assert_eq!(check.verdict, Verdict::Refused);
+    assert!(check.reasons[0].contains("running"), "{:?}", check.reasons);
+}
+
+#[tokio::test]
+async fn a_run_about_to_wake_is_refused() {
+    let context = TestContext::new().await.expect("context");
+    let fixture = fixture(&context, base_script(), base_script(), json!([]), &[]).await;
+    sqlx::query("UPDATE instances SET sleep_until = NOW() WHERE instance_id = $1")
+        .bind(&fixture.instance_id)
+        .execute(&fixture.pool)
+        .await
+        .unwrap();
+    let check = fixture
+        .upgrades
+        .check(fixture.check(BTreeMap::new()))
+        .await
+        .unwrap();
+    assert_eq!(check.verdict, Verdict::Refused);
+    assert!(check.reasons[0].contains("about to wake"));
+}
+
+#[tokio::test]
+async fn another_workflows_image_is_refused() {
+    let context = TestContext::new().await.expect("context");
+    let fixture = fixture(&context, base_script(), base_script(), json!([]), &[]).await;
+    let other = context
+        .create_test_image(&fixture.tenant_id, "another-workflow:1")
+        .await
+        .to_string();
+    let mut request = fixture.check(BTreeMap::new());
+    request.target_image_id = other;
+    let check = fixture.upgrades.check(request).await.unwrap();
+    assert_eq!(check.verdict, Verdict::Refused);
+    assert!(check.reasons[0].contains("another workflow"));
+}

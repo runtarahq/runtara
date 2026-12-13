@@ -764,6 +764,34 @@ impl Engine for RemoteEngine {
         .await
     }
 
+    async fn check_upgrade(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+        request: super::run_upgrades::UpgradeCheckRequest,
+    ) -> Result<runtara_environment::run_upgrade::UpgradeCheck, ExecutionError> {
+        self.ask(wire::CheckUpgrade {
+            tenant_id: tenant_id.to_owned(),
+            instance_id: instance_id.to_owned(),
+            request,
+        })
+        .await
+    }
+
+    async fn apply_upgrade(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+        request: super::run_upgrades::UpgradeApplyRequest,
+    ) -> Result<runtara_environment::run_upgrade::UpgradeApplied, ExecutionError> {
+        self.ask(wire::ApplyUpgrade {
+            tenant_id: tenant_id.to_owned(),
+            instance_id: instance_id.to_owned(),
+            request,
+        })
+        .await
+    }
+
     async fn retry_instance(
         &self,
         tenant_id: &str,
@@ -2399,6 +2427,18 @@ mod tests {
                 vec![post("/api/runtime/operations/requests/submit-batch")],
             ),
             ("QueryRuns", vec![post("/api/runtime/runs/query")]),
+            (
+                "CheckUpgrade",
+                vec![post(
+                    "/api/runtime/workflows/instances/{instanceId}/upgrade/check",
+                )],
+            ),
+            (
+                "ApplyUpgrade",
+                vec![post(
+                    "/api/runtime/workflows/instances/{instanceId}/upgrade",
+                )],
+            ),
             ("RemoveRecords", vec![post("/api/runtime/runs/remove")]),
             (
                 "UnstageWorkflowAgent",

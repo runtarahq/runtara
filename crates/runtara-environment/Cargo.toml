@@ -48,6 +48,9 @@ sqlx = { version = "0.8", features = ["runtime-tokio", "tls-rustls-ring-webpki",
 
 # Core persistence layer (for shared database access)
 runtara-core = { path = "../runtara-core", version = "0.0.0" }
+# The durable record format (`run_upgrade`): a decided record is written as
+# the plug writes one.
+runtara-plug-durable = { workspace = true }
 runtara-artifact-store = { path = "../runtara-artifact-store" }
 runtara-store-postgres = { path = "../runtara-store-postgres" }
 
@@ -162,6 +165,11 @@ required-features = ["db-integration-tests"]
 [[test]]
 name = "run_rebind_test"
 path = "tests/run_rebind_test.rs"
+required-features = ["db-integration-tests"]
+
+[[test]]
+name = "run_upgrade_test"
+path = "tests/run_upgrade_test.rs"
 required-features = ["db-integration-tests"]
 
 [[test]]

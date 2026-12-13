@@ -178,6 +178,16 @@ impl EnvironmentHandlerState {
         ImageRegistry::new(self.pool.clone())
     }
 
+    /// Checks and moves of parked runs onto other versions of their
+    /// workflows.
+    pub fn run_upgrades(&self) -> crate::run_upgrade::RunUpgrades {
+        crate::run_upgrade::RunUpgrades::new(
+            self.pool.clone(),
+            Arc::clone(&self.runner),
+            Arc::clone(&self.artifacts),
+        )
+    }
+
     /// The repository that owns the durable launch queue.
     pub fn launches(&self) -> LaunchRepository {
         LaunchRepository::new(self.pool.clone())
