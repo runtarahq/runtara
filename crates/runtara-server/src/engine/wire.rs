@@ -359,6 +359,21 @@ operations! {
     |engine, op| for Some(&op.tenant_id) =>
         engine.start_run_upgrades(&op.tenant_id, &op.workflow_id, op.request).await;
 
+    ListRunUpgrades { tenant_id: String, workflow_id: String }
+        -> Result<Vec<runtara_environment::run_upgrade_jobs::UpgradeJob>, ExecutionError>,
+    needs [InvocationHistoryRead],
+    |engine, op| for Some(&op.tenant_id) =>
+        engine.list_run_upgrades(&op.tenant_id, &op.workflow_id).await;
+
+    UpgradableRuns {
+        tenant_id: String,
+        workflow_id: String,
+        query: super::run_upgrades::UpgradableRunsQuery,
+    } -> Result<super::run_upgrades::UpgradableRunsPage, ExecutionError>,
+    needs [InvocationHistoryRead],
+    |engine, op| for Some(&op.tenant_id) =>
+        engine.upgradable_runs(&op.tenant_id, &op.workflow_id, op.query).await;
+
     GetRunUpgrades { tenant_id: String, workflow_id: String, job_id: Uuid }
         -> Result<runtara_environment::run_upgrade_jobs::UpgradeJobView, ExecutionError>,
     needs [InvocationHistoryRead],

@@ -327,6 +327,8 @@ pub fn permission_for(method: &Method, path: &str) -> Option<Permission> {
         ("POST", "/api/runtime/workflows/instances/{instanceId}/upgrade") => WorkflowExecute,
         // A bulk upgrade moves a workflow's runs; reading one reads runs.
         ("POST", "/api/runtime/workflows/{id}/upgrade-runs") => WorkflowExecute,
+        ("GET", "/api/runtime/workflows/{id}/upgrade-runs") => InvocationHistoryRead,
+        ("GET", "/api/runtime/workflows/{id}/upgradable-runs") => InvocationHistoryRead,
         ("GET", "/api/runtime/workflows/{id}/upgrade-runs/{jobId}") => InvocationHistoryRead,
         ("POST", "/api/runtime/workflows/{id}/upgrade-runs/{jobId}/cancel") => WorkflowExecute,
         ("POST", "/api/runtime/workflows/instances/{instanceId}/replay") => WorkflowExecute,

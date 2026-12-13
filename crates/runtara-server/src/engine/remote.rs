@@ -806,6 +806,32 @@ impl Engine for RemoteEngine {
         .await
     }
 
+    async fn list_run_upgrades(
+        &self,
+        tenant_id: &str,
+        workflow_id: &str,
+    ) -> Result<Vec<runtara_environment::run_upgrade_jobs::UpgradeJob>, ExecutionError> {
+        self.ask(wire::ListRunUpgrades {
+            tenant_id: tenant_id.to_owned(),
+            workflow_id: workflow_id.to_owned(),
+        })
+        .await
+    }
+
+    async fn upgradable_runs(
+        &self,
+        tenant_id: &str,
+        workflow_id: &str,
+        query: super::run_upgrades::UpgradableRunsQuery,
+    ) -> Result<super::run_upgrades::UpgradableRunsPage, ExecutionError> {
+        self.ask(wire::UpgradableRuns {
+            tenant_id: tenant_id.to_owned(),
+            workflow_id: workflow_id.to_owned(),
+            query,
+        })
+        .await
+    }
+
     async fn get_run_upgrades(
         &self,
         tenant_id: &str,
@@ -2484,6 +2510,14 @@ mod tests {
             (
                 "StartRunUpgrades",
                 vec![post("/api/runtime/workflows/{id}/upgrade-runs")],
+            ),
+            (
+                "ListRunUpgrades",
+                vec![get("/api/runtime/workflows/{id}/upgrade-runs")],
+            ),
+            (
+                "UpgradableRuns",
+                vec![get("/api/runtime/workflows/{id}/upgradable-runs")],
             ),
             (
                 "GetRunUpgrades",

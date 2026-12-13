@@ -2730,6 +2730,66 @@ pub async fn start_run_upgrades_handler(
     }
 }
 
+/// A workflow's bulk upgrades, the latest first (at most 100)
+#[utoipa::path(
+    get,
+    path = "/api/runtime/workflows/{id}/upgrade-runs",
+    params(("id" = String, Path, description = "Workflow ID")),
+    responses(
+        (status = 200, description = "The workflow's bulk upgrades", body = ApiResponse<Object>),
+        (status = 500, description = "Internal server error", body = ErrorResponse)
+    ),
+    tag = "workflow-controller"
+)]
+#[instrument(skip(engine), fields(workflow_id = %workflow_id))]
+pub async fn list_run_upgrades_handler(
+    crate::middleware::tenant_auth::OrgId(tenant_id): crate::middleware::tenant_auth::OrgId,
+    State(engine): State<Arc<dyn Engine>>,
+    Path(workflow_id): Path<String>,
+) -> (StatusCode, Json<Value>) {
+    match engine.list_run_upgrades(&tenant_id, &workflow_id).await {
+        Ok(jobs) => (StatusCode::OK, Json(json!(ApiResponse::success(jobs)))),
+        Err(e) => execution_error_response_with(&e, json!({ "workflowId": workflow_id })),
+    }
+}
+
+/// A workflow's parked runs that an upgrade could move
+///
+/// The workflow's parked runs that are not on the version named (or its
+/// current one), in run id order, a page at a time (`nextAfter` names the
+/// next). Nothing is checked: check a run before moving it.
+#[utoipa::path(
+    get,
+    path = "/api/runtime/workflows/{id}/upgradable-runs",
+    params(
+        ("id" = String, Path, description = "Workflow ID"),
+        crate::engine::run_upgrades::UpgradableRunsQuery
+    ),
+    responses(
+        (status = 200, description = "A page of runs", body = ApiResponse<Object>),
+        (status = 400, description = "The version is not one that runs", body = ErrorResponse),
+        (status = 500, description = "Internal server error", body = ErrorResponse)
+    ),
+    tag = "workflow-controller"
+)]
+#[instrument(skip(engine, query), fields(workflow_id = %workflow_id))]
+pub async fn upgradable_runs_handler(
+    crate::middleware::tenant_auth::OrgId(tenant_id): crate::middleware::tenant_auth::OrgId,
+    State(engine): State<Arc<dyn Engine>>,
+    Path(workflow_id): Path<String>,
+    axum::extract::Query(query): axum::extract::Query<
+        crate::engine::run_upgrades::UpgradableRunsQuery,
+    >,
+) -> (StatusCode, Json<Value>) {
+    match engine
+        .upgradable_runs(&tenant_id, &workflow_id, query)
+        .await
+    {
+        Ok(page) => (StatusCode::OK, Json(json!(ApiResponse::success(page)))),
+        Err(e) => execution_error_response_with(&e, json!({ "workflowId": workflow_id })),
+    }
+}
+
 /// A bulk upgrade of a workflow's runs, with what it did with each
 #[utoipa::path(
     get,

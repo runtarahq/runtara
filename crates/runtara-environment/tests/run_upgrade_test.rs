@@ -892,3 +892,106 @@ async fn a_header_that_pins_its_runs_starts_no_job() {
         .unwrap_err();
     assert!(pinned.to_string().contains("pins"), "{pinned}");
 }
+
+#[tokio::test]
+async fn the_runs_an_upgrade_could_move_are_listed_a_page_at_a_time() {
+    let context = TestContext::new().await.expect("context");
+    let (fixture, runs) = three_runs(&context).await;
+    let first = fixture
+        .upgrades
+        .upgradable(&fixture.tenant_id, &fixture.workflow, &fixture.v2, None, 2)
+        .await
+        .unwrap();
+    assert_eq!(
+        first
+            .runs
+            .iter()
+            .map(|run| run.instance_id.clone())
+            .collect::<Vec<_>>(),
+        runs[..2]
+    );
+    assert_eq!(first.runs[0].version, 1);
+    assert_eq!(
+        first.runs[0].termination_reason.as_deref(),
+        Some("sleeping")
+    );
+    assert!(!first.runs[0].paused);
+    let next = fixture
+        .upgrades
+        .upgradable(
+            &fixture.tenant_id,
+            &fixture.workflow,
+            &fixture.v2,
+            first.next_after.as_deref(),
+            2,
+        )
+        .await
+        .unwrap();
+    assert_eq!(next.runs.len(), 1);
+    assert_eq!(next.next_after, None);
+    // A run on the target, or not parked, is not listed.
+    sqlx::query("UPDATE instance_images SET image_id = $2 WHERE instance_id = $1")
+        .bind(&runs[0])
+        .bind(&fixture.v2)
+        .execute(&fixture.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE instances SET status = 'running'::instance_status WHERE instance_id = $1")
+        .bind(&runs[1])
+        .execute(&fixture.pool)
+        .await
+        .unwrap();
+    let left = fixture
+        .upgrades
+        .upgradable(&fixture.tenant_id, &fixture.workflow, &fixture.v2, None, 10)
+        .await
+        .unwrap();
+    assert_eq!(left.runs.len(), 1);
+    assert_eq!(left.runs[0].instance_id, runs[2]);
+}
+
+#[tokio::test]
+async fn a_workflows_jobs_are_listed_latest_first() {
+    use runtara_dsl::OnUpgrade;
+    let context = TestContext::new().await.expect("context");
+    let (fixture, _) = three_runs(&context).await;
+    let jobs = jobs(&fixture);
+    let first = jobs
+        .start(
+            &fixture.tenant_id,
+            &fixture.workflow,
+            2,
+            &fixture.v2,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    jobs.cancel(&fixture.tenant_id, first.id).await.unwrap();
+    let second = jobs
+        .start(
+            &fixture.tenant_id,
+            &fixture.workflow,
+            2,
+            &fixture.v2,
+            Some(OnUpgrade::Skip),
+            None,
+        )
+        .await
+        .unwrap();
+    let listed = jobs
+        .list(&fixture.tenant_id, &fixture.workflow, 10)
+        .await
+        .unwrap();
+    assert_eq!(
+        listed.iter().map(|job| job.id).collect::<Vec<_>>(),
+        [second.id, first.id]
+    );
+    assert_eq!(listed[1].state, "cancelled");
+    assert!(
+        jobs.list(&fixture.tenant_id, "another-workflow", 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}

@@ -83,6 +83,8 @@ use runtime_client::RuntimeClient;
         api::handlers::workflows::check_upgrade_handler,
         api::handlers::workflows::apply_upgrade_handler,
         api::handlers::workflows::start_run_upgrades_handler,
+        api::handlers::workflows::list_run_upgrades_handler,
+        api::handlers::workflows::upgradable_runs_handler,
         api::handlers::workflows::get_run_upgrades_handler,
         api::handlers::workflows::cancel_run_upgrades_handler,
         api::handlers::workflows::replay_instance_handler,
@@ -990,7 +992,12 @@ fn api_app(parts: ApiParts) -> Router {
         )
         .route(
             "/api/runtime/workflows/{id}/upgrade-runs",
-            post(api::handlers::workflows::start_run_upgrades_handler),
+            post(api::handlers::workflows::start_run_upgrades_handler)
+                .get(api::handlers::workflows::list_run_upgrades_handler),
+        )
+        .route(
+            "/api/runtime/workflows/{id}/upgradable-runs",
+            get(api::handlers::workflows::upgradable_runs_handler),
         )
         .route(
             "/api/runtime/workflows/{id}/upgrade-runs/{jobId}",

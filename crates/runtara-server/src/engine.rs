@@ -200,6 +200,21 @@ pub trait Engine: Send + Sync {
         request: run_upgrades::UpgradeRunsRequest,
     ) -> Result<runtara_environment::run_upgrade_jobs::UpgradeJob, ExecutionError>;
 
+    /// A workflow's bulk upgrades, the latest first.
+    async fn list_run_upgrades(
+        &self,
+        tenant_id: &str,
+        workflow_id: &str,
+    ) -> Result<Vec<runtara_environment::run_upgrade_jobs::UpgradeJob>, ExecutionError>;
+
+    /// A workflow's parked runs not on a version: those an upgrade could move.
+    async fn upgradable_runs(
+        &self,
+        tenant_id: &str,
+        workflow_id: &str,
+        query: run_upgrades::UpgradableRunsQuery,
+    ) -> Result<run_upgrades::UpgradableRunsPage, ExecutionError>;
+
     /// A bulk upgrade of a workflow, with the runs it worked on.
     async fn get_run_upgrades(
         &self,
@@ -1121,6 +1136,29 @@ impl Engine for LocalEngine {
             .runtime()
             .map_err(|error| ExecutionError::NotConnected(error.to_string()))?;
         run_upgrades::start_job(runtime, &self.pool, tenant_id, workflow_id, request).await
+    }
+
+    async fn list_run_upgrades(
+        &self,
+        tenant_id: &str,
+        workflow_id: &str,
+    ) -> Result<Vec<runtara_environment::run_upgrade_jobs::UpgradeJob>, ExecutionError> {
+        let runtime = self
+            .runtime()
+            .map_err(|error| ExecutionError::NotConnected(error.to_string()))?;
+        run_upgrades::list_jobs(runtime, tenant_id, workflow_id).await
+    }
+
+    async fn upgradable_runs(
+        &self,
+        tenant_id: &str,
+        workflow_id: &str,
+        query: run_upgrades::UpgradableRunsQuery,
+    ) -> Result<run_upgrades::UpgradableRunsPage, ExecutionError> {
+        let runtime = self
+            .runtime()
+            .map_err(|error| ExecutionError::NotConnected(error.to_string()))?;
+        run_upgrades::upgradable_runs(runtime, tenant_id, workflow_id, query).await
     }
 
     async fn get_run_upgrades(

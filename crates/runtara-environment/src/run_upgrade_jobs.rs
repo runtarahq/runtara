@@ -334,6 +334,28 @@ impl RunUpgradeJobs {
         }))
     }
 
+    /// `workflow_id`'s jobs, the latest first, at most `limit` (capped at
+    /// 100).
+    pub async fn list(
+        &self,
+        tenant_id: &str,
+        workflow_id: &str,
+        limit: i64,
+    ) -> Result<Vec<UpgradeJob>> {
+        Ok(sqlx::query(&format!(
+            "SELECT {JOB_COLUMNS} FROM upgrade_jobs WHERE tenant_id = $1 AND workflow_id = $2 \
+             ORDER BY created_at DESC, id LIMIT $3"
+        ))
+        .bind(tenant_id)
+        .bind(workflow_id)
+        .bind(limit.clamp(1, 100))
+        .fetch_all(&self.pool)
+        .await?
+        .iter()
+        .map(job_of)
+        .collect())
+    }
+
     /// Stop a job: the runs it moved stay moved.
     pub async fn cancel(&self, tenant_id: &str, id: Uuid) -> Result<bool> {
         Ok(sqlx::query(

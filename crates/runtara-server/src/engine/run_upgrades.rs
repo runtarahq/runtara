@@ -287,6 +287,76 @@ pub(crate) async fn cancel_job(
     get_job(runtime, tenant_id, workflow_id, job_id).await
 }
 
+/// Which of a workflow's parked runs an upgrade could move.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::IntoParams)]
+#[serde(rename_all = "camelCase")]
+#[into_params(parameter_in = Query)]
+pub struct UpgradableRunsQuery {
+    /// The version they would move onto; the workflow's current version
+    /// where none is named.
+    #[serde(default)]
+    pub version: Option<i32>,
+    /// The `nextAfter` of the page before.
+    #[serde(default)]
+    pub after: Option<String>,
+    /// How many runs a page lists (at most 500; 100 where none is named).
+    #[serde(default)]
+    pub limit: Option<i64>,
+}
+
+/// A page of a workflow's parked runs not on the version named.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpgradableRunsPage {
+    /// The version they would move onto.
+    pub to_version: i32,
+    /// Its image.
+    pub to_image_id: String,
+    /// The runs, and where the next page starts.
+    #[serde(flatten)]
+    pub page: runtara_environment::run_upgrade::UpgradableRuns,
+}
+
+/// `workflow_id`'s parked runs not on the version asked for (or its current
+/// one), a page at a time. Nothing is checked.
+pub(crate) async fn upgradable_runs(
+    runtime: &RuntimeClient,
+    tenant_id: &str,
+    workflow_id: &str,
+    query: UpgradableRunsQuery,
+) -> Result<UpgradableRunsPage, ExecutionError> {
+    let (image, version) = approved_image(tenant_id, workflow_id, query.version).await?;
+    let page = runtime
+        .run_upgrades()
+        .upgradable(
+            tenant_id,
+            workflow_id,
+            &image,
+            query.after.as_deref(),
+            query.limit.unwrap_or(100),
+        )
+        .await
+        .map_err(environment_error)?;
+    Ok(UpgradableRunsPage {
+        to_version: version,
+        to_image_id: image,
+        page,
+    })
+}
+
+/// `workflow_id`'s bulk upgrades, the latest first (at most 100).
+pub(crate) async fn list_jobs(
+    runtime: &RuntimeClient,
+    tenant_id: &str,
+    workflow_id: &str,
+) -> Result<Vec<UpgradeJob>, ExecutionError> {
+    runtime
+        .run_upgrade_jobs()
+        .list(tenant_id, workflow_id, 100)
+        .await
+        .map_err(environment_error)
+}
+
 /// How long the worker waits when a tenant has no job to work.
 const IDLE: std::time::Duration = std::time::Duration::from_secs(5);
 

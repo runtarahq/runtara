@@ -209,6 +209,57 @@ pub struct UpgradeApplied {
     pub woken: bool,
 }
 
+/// A parked run of a workflow that is not on a given image: one an upgrade
+/// may move. Listed without being checked.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpgradableRun {
+    /// The run.
+    pub instance_id: String,
+    /// The image it is on.
+    pub image_id: String,
+    /// Its name (`<workflow>:<version>…`).
+    pub image_name: String,
+    /// The version it is on, read from the image's name; 0 if it says none.
+    pub version: i32,
+    /// Its label.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_label: Option<String>,
+    /// What it is parked on, as stored (`sleeping`, `waiting_signal`,
+    /// `waiting_instances`, …); none for a paused run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub termination_reason: Option<String>,
+    /// Whether it is explicitly paused.
+    pub paused: bool,
+    /// When it wakes by itself, if it does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sleep_until: Option<DateTime<Utc>>,
+    /// When it started.
+    pub created_at: DateTime<Utc>,
+}
+
+/// A page of [`UpgradableRun`]s, in run id order.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpgradableRuns {
+    /// The runs.
+    pub runs: Vec<UpgradableRun>,
+    /// Pass as `after` for the next page; none on the last.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_after: Option<String>,
+}
+
+/// Most runs one page of [`RunUpgrades::upgradable`] lists.
+pub const MAX_UPGRADABLE_PAGE: i64 = 500;
+
+/// The version an image's name says (`<workflow>:<version>[@…]`), or 0.
+pub fn image_version(name: &str) -> i32 {
+    name.rsplit_once(':')
+        .and_then(|(_, version)| version.split('@').next())
+        .and_then(|version| version.parse().ok())
+        .unwrap_or(0)
+}
+
 /// One move of a run onto another version, as `instance_rebinds` keeps it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -953,6 +1004,66 @@ impl RunUpgrades {
         .bind(tenant_id)
         .fetch_optional(&self.pool)
         .await?)
+    }
+
+    /// `workflow_id`'s parked runs that are not on `to_image_id`, in run id
+    /// order after `after`, at most `limit` (capped at
+    /// [`MAX_UPGRADABLE_PAGE`]). Nothing is checked: a run listed may still be
+    /// refused or need a decision.
+    pub async fn upgradable(
+        &self,
+        tenant_id: &str,
+        workflow_id: &str,
+        to_image_id: &str,
+        after: Option<&str>,
+        limit: i64,
+    ) -> Result<UpgradableRuns> {
+        let limit = limit.clamp(1, MAX_UPGRADABLE_PAGE);
+        let rows = sqlx::query(
+            "SELECT i.instance_id, ii.image_id, im.name, i.run_label, \
+                    i.termination_reason::text AS termination_reason, i.wake_reason, \
+                    i.sleep_until, i.created_at \
+             FROM instances i \
+             JOIN instance_images ii ON ii.instance_id = i.instance_id \
+             JOIN images im ON im.image_id = ii.image_id \
+             WHERE i.tenant_id = $1 AND split_part(im.name, ':', 1) = $2 \
+               AND ii.image_id <> $3 AND i.status = 'suspended' AND i.instance_id > $4 \
+             ORDER BY i.instance_id LIMIT $5",
+        )
+        .bind(tenant_id)
+        .bind(workflow_id)
+        .bind(to_image_id)
+        .bind(after.unwrap_or(""))
+        .bind(limit + 1)
+        .fetch_all(&self.pool)
+        .await?;
+        let more = rows.len() as i64 > limit;
+        let runs: Vec<UpgradableRun> = rows
+            .into_iter()
+            .take(limit as usize)
+            .map(|row| {
+                let name: String = row.get("name");
+                let termination_reason: Option<String> = row.get("termination_reason");
+                let wake_reason: Option<String> = row.get("wake_reason");
+                UpgradableRun {
+                    instance_id: row.get("instance_id"),
+                    image_id: row.get("image_id"),
+                    version: image_version(&name),
+                    image_name: name,
+                    run_label: row.get("run_label"),
+                    paused: termination_reason.is_none() && wake_reason.is_none(),
+                    termination_reason,
+                    sleep_until: row.get("sleep_until"),
+                    created_at: row.get("created_at"),
+                }
+            })
+            .collect();
+        Ok(UpgradableRuns {
+            next_after: more
+                .then(|| runs.last().map(|run| run.instance_id.clone()))
+                .flatten(),
+            runs,
+        })
     }
 
     /// Every move of `instance_id` onto another version, oldest first.
