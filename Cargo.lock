@@ -5216,7 +5216,7 @@ dependencies = [
 [[package]]
 name = "runtara-compiler"
 version = "0.0.0"
-source = "git+https://github.com/runtarahq/runtara-compiler?rev=5e155fea7e3190231375fe266bb8fb3ec42adbe3#5e155fea7e3190231375fe266bb8fb3ec42adbe3"
+source = "git+https://github.com/runtarahq/runtara-compiler?rev=4a53ba6cb028454f41aebc34dcfebb3604f60e7d#4a53ba6cb028454f41aebc34dcfebb3604f60e7d"
 dependencies = [
  "runtara-durable-keys",
  "runtara-lisp",
@@ -5382,7 +5382,7 @@ dependencies = [
 [[package]]
 name = "runtara-durable-keys"
 version = "0.0.0"
-source = "git+https://github.com/runtarahq/runtara-durable-keys?rev=877eb4878dcee2e7a3e08636e7d0c166db727d8b#877eb4878dcee2e7a3e08636e7d0c166db727d8b"
+source = "git+https://github.com/runtarahq/runtara-durable-keys?rev=9d1ab592e26b45f38a2afa2dd06ca3f5daec473e#9d1ab592e26b45f38a2afa2dd06ca3f5daec473e"
 
 [[package]]
 name = "runtara-environment"
@@ -5483,7 +5483,7 @@ dependencies = [
 [[package]]
 name = "runtara-lisp"
 version = "0.0.0"
-source = "git+https://github.com/runtarahq/runtara-compiler?rev=5e155fea7e3190231375fe266bb8fb3ec42adbe3#5e155fea7e3190231375fe266bb8fb3ec42adbe3"
+source = "git+https://github.com/runtarahq/runtara-compiler?rev=4a53ba6cb028454f41aebc34dcfebb3604f60e7d#4a53ba6cb028454f41aebc34dcfebb3604f60e7d"
 dependencies = [
  "indexmap 2.14.0",
  "jiff",
@@ -5501,7 +5501,7 @@ dependencies = [
 [[package]]
 name = "runtara-lisp-analysis"
 version = "0.0.0"
-source = "git+https://github.com/runtarahq/runtara-compiler?rev=5e155fea7e3190231375fe266bb8fb3ec42adbe3#5e155fea7e3190231375fe266bb8fb3ec42adbe3"
+source = "git+https://github.com/runtarahq/runtara-compiler?rev=4a53ba6cb028454f41aebc34dcfebb3604f60e7d#4a53ba6cb028454f41aebc34dcfebb3604f60e7d"
 dependencies = [
  "runtara-durable-keys",
  "runtara-lisp",
@@ -5527,7 +5527,7 @@ dependencies = [
 [[package]]
 name = "runtara-lisp-forms"
 version = "0.0.0"
-source = "git+https://github.com/runtarahq/runtara-compiler?rev=5e155fea7e3190231375fe266bb8fb3ec42adbe3#5e155fea7e3190231375fe266bb8fb3ec42adbe3"
+source = "git+https://github.com/runtarahq/runtara-compiler?rev=4a53ba6cb028454f41aebc34dcfebb3604f60e7d#4a53ba6cb028454f41aebc34dcfebb3604f60e7d"
 dependencies = [
  "runtara-durable-keys",
  "runtara-lisp",
@@ -5537,7 +5537,7 @@ dependencies = [
 [[package]]
 name = "runtara-lisp-rt"
 version = "0.0.0"
-source = "git+https://github.com/runtarahq/runtara-compiler?rev=5e155fea7e3190231375fe266bb8fb3ec42adbe3#5e155fea7e3190231375fe266bb8fb3ec42adbe3"
+source = "git+https://github.com/runtarahq/runtara-compiler?rev=4a53ba6cb028454f41aebc34dcfebb3604f60e7d#4a53ba6cb028454f41aebc34dcfebb3604f60e7d"
 dependencies = [
  "jiff",
  "libm",
@@ -5551,7 +5551,7 @@ dependencies = [
 [[package]]
 name = "runtara-plug-durable"
 version = "0.0.0"
-source = "git+https://github.com/runtarahq/runtara-compiler?rev=5e155fea7e3190231375fe266bb8fb3ec42adbe3#5e155fea7e3190231375fe266bb8fb3ec42adbe3"
+source = "git+https://github.com/runtarahq/runtara-compiler?rev=4a53ba6cb028454f41aebc34dcfebb3604f60e7d#4a53ba6cb028454f41aebc34dcfebb3604f60e7d"
 dependencies = [
  "runtara-durable-keys",
  "runtara-lisp-rt",
@@ -5560,7 +5560,7 @@ dependencies = [
 [[package]]
 name = "runtara-rt-plain"
 version = "0.0.0"
-source = "git+https://github.com/runtarahq/runtara-compiler?rev=5e155fea7e3190231375fe266bb8fb3ec42adbe3#5e155fea7e3190231375fe266bb8fb3ec42adbe3"
+source = "git+https://github.com/runtarahq/runtara-compiler?rev=4a53ba6cb028454f41aebc34dcfebb3604f60e7d#4a53ba6cb028454f41aebc34dcfebb3604f60e7d"
 dependencies = [
  "runtara-lisp-rt",
 ]
