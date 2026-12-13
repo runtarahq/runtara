@@ -285,11 +285,19 @@ impl ShadowHost {
     fn answer(&self, request: AnswerRequest) -> Result<Answer, String> {
         let mut shadow = self.lock();
         let capability = format!("{}/{}", request.agent_id, request.capability_id);
+        // The catalog names an agent by its canonical id; a call may spell it
+        // otherwise (case, `_` for `-`).
+        let known = format!(
+            "{}/{}",
+            runtara_dsl::agent_meta::canonical_agent_id(&request.agent_id),
+            request.capability_id
+        );
         let (key, step_id) = Self::key_of(&shadow, &request);
         let side_effects = self
             .setup
             .side_effects
             .get(&capability)
+            .or_else(|| self.setup.side_effects.get(&known))
             .copied()
             .unwrap_or(true);
         let mut call = ShadowCall {
@@ -658,6 +666,17 @@ mod tests {
             }
             other => panic!("a new step, not {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn an_agent_is_known_by_its_canonical_id() {
+        let host = ShadowHost::new(setup(Some(&[])));
+        assert_eq!(
+            host.dry_run_answer(call("shout", "Text", "upper"))
+                .await
+                .unwrap(),
+            Answer::Real(true)
+        );
     }
 
     #[tokio::test]

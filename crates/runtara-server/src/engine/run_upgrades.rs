@@ -66,7 +66,11 @@ fn side_effects(catalog: Option<&AgentCatalog>) -> BTreeMap<String, bool> {
     for agent in catalog.map(AgentCatalog::agents).unwrap_or_default() {
         for capability in &agent.capabilities {
             known.insert(
-                format!("{}/{}", agent.id, capability.id),
+                format!(
+                    "{}/{}",
+                    runtara_dsl::agent_meta::canonical_agent_id(&agent.id),
+                    capability.id
+                ),
                 capability.has_side_effects,
             );
         }
