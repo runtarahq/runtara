@@ -15,6 +15,8 @@ path = "src/lib.rs"
 
 [features]
 db-integration-tests = []
+# OpenAPI schemas of the types the server answers with (run upgrades).
+utoipa = ["dep:utoipa", "runtara-dsl/utoipa"]
 composed-workflow-integration-tests = ["db-integration-tests", "runtara-workflows/direct-wasm-integration-tests"]
 
 # Needs the real database: it pre-seeds what the SDK would have reported so
@@ -36,6 +38,7 @@ name = "dry_run_test"
 required-features = ["composed-workflow-integration-tests"]
 
 [dependencies]
+utoipa = { version = "5.3", optional = true, features = ["chrono", "uuid"] }
 runtara-durable-keys = { workspace = true }
 sha2 = { workspace = true }
 runtara-dsl = { path = "../runtara-dsl" }

@@ -41,6 +41,7 @@ const LISTED_RUNS: i64 = 200;
 
 /// A bulk upgrade.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct UpgradeJob {
     /// The job.
@@ -73,6 +74,7 @@ pub struct UpgradeJob {
 
 /// What a job did with one run.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct UpgradeJobRun {
     /// The run.
@@ -87,6 +89,7 @@ pub struct UpgradeJobRun {
 
 /// A job with the runs it worked on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct UpgradeJobView {
     /// The job.

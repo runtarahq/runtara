@@ -39,7 +39,6 @@ pub struct UpgradeCheckRequest {
     /// `{"action": "run"}`, `{"action": "skip"}` or
     /// `{"action": "map", "from": "<old key>"}`.
     #[serde(default)]
-    #[schema(value_type = Object)]
     pub decisions: BTreeMap<String, UpgradeDecision>,
 }
 
@@ -55,7 +54,6 @@ pub struct UpgradeApplyRequest {
     pub fingerprint: String,
     /// The decisions the check was given.
     #[serde(default)]
-    #[schema(value_type = Object)]
     pub decisions: BTreeMap<String, UpgradeDecision>,
 }
 
@@ -305,7 +303,7 @@ pub struct UpgradableRunsQuery {
 }
 
 /// A page of a workflow's parked runs not on the version named.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UpgradableRunsPage {
     /// The version they would move onto.

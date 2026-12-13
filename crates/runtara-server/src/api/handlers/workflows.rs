@@ -2632,7 +2632,7 @@ pub async fn resume_instance_handler(
     ),
     request_body = crate::engine::run_upgrades::UpgradeCheckRequest,
     responses(
-        (status = 200, description = "What the check found", body = ApiResponse<Object>),
+        (status = 200, description = "What the check found", body = ApiResponse<runtara_environment::run_upgrade::UpgradeCheck>),
         (status = 400, description = "Invalid request", body = ErrorResponse),
         (status = 404, description = "Instance not found", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse)
@@ -2669,7 +2669,7 @@ pub async fn check_upgrade_handler(
     ),
     request_body = crate::engine::run_upgrades::UpgradeApplyRequest,
     responses(
-        (status = 200, description = "The run was moved", body = ApiResponse<Object>),
+        (status = 200, description = "The run was moved", body = ApiResponse<runtara_environment::run_upgrade::UpgradeApplied>),
         (status = 400, description = "Refused: the run changed, or is not movable", body = ErrorResponse),
         (status = 404, description = "Instance not found", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse)
@@ -2707,7 +2707,7 @@ pub async fn apply_upgrade_handler(
     params(("id" = String, Path, description = "Workflow ID")),
     request_body = crate::engine::run_upgrades::UpgradeRunsRequest,
     responses(
-        (status = 202, description = "The bulk upgrade was started", body = ApiResponse<Object>),
+        (status = 202, description = "The bulk upgrade was started", body = ApiResponse<runtara_environment::run_upgrade_jobs::UpgradeJob>),
         (status = 400, description = "Refused", body = ErrorResponse),
         (status = 404, description = "Workflow or version not found", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse)
@@ -2736,7 +2736,7 @@ pub async fn start_run_upgrades_handler(
     path = "/api/runtime/workflows/{id}/upgrade-runs",
     params(("id" = String, Path, description = "Workflow ID")),
     responses(
-        (status = 200, description = "The workflow's bulk upgrades", body = ApiResponse<Object>),
+        (status = 200, description = "The workflow's bulk upgrades", body = ApiResponse<Vec<runtara_environment::run_upgrade_jobs::UpgradeJob>>),
         (status = 500, description = "Internal server error", body = ErrorResponse)
     ),
     tag = "workflow-controller"
@@ -2766,7 +2766,7 @@ pub async fn list_run_upgrades_handler(
         crate::engine::run_upgrades::UpgradableRunsQuery
     ),
     responses(
-        (status = 200, description = "A page of runs", body = ApiResponse<Object>),
+        (status = 200, description = "A page of runs", body = ApiResponse<crate::engine::run_upgrades::UpgradableRunsPage>),
         (status = 400, description = "The version is not one that runs", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse)
     ),
@@ -2799,7 +2799,7 @@ pub async fn upgradable_runs_handler(
         ("job_id" = uuid::Uuid, Path, description = "Bulk upgrade ID")
     ),
     responses(
-        (status = 200, description = "The bulk upgrade", body = ApiResponse<Object>),
+        (status = 200, description = "The bulk upgrade", body = ApiResponse<runtara_environment::run_upgrade_jobs::UpgradeJobView>),
         (status = 404, description = "Not found", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse)
     ),
@@ -2829,7 +2829,7 @@ pub async fn get_run_upgrades_handler(
         ("job_id" = uuid::Uuid, Path, description = "Bulk upgrade ID")
     ),
     responses(
-        (status = 200, description = "The bulk upgrade, stopped", body = ApiResponse<Object>),
+        (status = 200, description = "The bulk upgrade, stopped", body = ApiResponse<runtara_environment::run_upgrade_jobs::UpgradeJobView>),
         (status = 404, description = "Not found", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse)
     ),

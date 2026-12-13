@@ -65,6 +65,7 @@ pub const WAKE_MARGIN_MS: i64 = 2_000;
 
 /// What to do with a step the check named.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase", tag = "action")]
 pub enum UpgradeDecision {
     /// Run it when the run wakes, which it does at once.
@@ -82,6 +83,7 @@ pub enum UpgradeDecision {
 
 /// The verdict of a check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub enum Verdict {
     /// The target parks where the run is: it can be moved.
@@ -106,6 +108,7 @@ impl Verdict {
 
 /// Where one replay ended.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Position {
     /// `parked`, `inFlight`, `stopped` (at a decision, or a step run on
@@ -127,6 +130,7 @@ pub struct Position {
 
 /// A step the target reaches that needs a decision.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct NeededDecision {
     /// Its record key: what a decision names it by.
@@ -148,6 +152,7 @@ pub struct NeededDecision {
 /// A record of the run the target did not read where the run's own version
 /// did: what it recorded is left behind.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct OrphanedRecord {
     /// Its key.
@@ -159,6 +164,7 @@ pub struct OrphanedRecord {
 
 /// What a check found.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct UpgradeCheck {
     /// The run.
@@ -195,6 +201,7 @@ pub struct UpgradeCheck {
 
 /// What a move did.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct UpgradeApplied {
     /// The run.
@@ -212,6 +219,7 @@ pub struct UpgradeApplied {
 /// A parked run of a workflow that is not on a given image: one an upgrade
 /// may move. Listed without being checked.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct UpgradableRun {
     /// The run.
@@ -240,6 +248,7 @@ pub struct UpgradableRun {
 
 /// A page of [`UpgradableRun`]s, in run id order.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct UpgradableRuns {
     /// The runs.
@@ -262,6 +271,7 @@ pub fn image_version(name: &str) -> i32 {
 
 /// One move of a run onto another version, as `instance_rebinds` keeps it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RunUpgradeRecord {
     /// The image it left (`<workflow>:<version>…`).

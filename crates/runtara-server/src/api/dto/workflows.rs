@@ -427,7 +427,6 @@ pub struct WorkflowInstanceDto {
     /// while it was parked (an upgrade), oldest first. Absent for a run
     /// never moved: it runs the version it started on.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[schema(value_type = Vec<Object>)]
     pub upgrades: Vec<runtara_environment::run_upgrade::RunUpgradeRecord>,
     /// Reason for termination (set for all terminal states including successful completion)
     #[serde(skip_serializing_if = "Option::is_none")]
