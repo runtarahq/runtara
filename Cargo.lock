@@ -5816,6 +5816,7 @@ dependencies = [
  "runtara-database-contract",
  "runtara-dsl",
  "runtara-durable-keys",
+ "runtara-plug-durable",
  "runtara-store-postgres",
  "runtara-test-runner",
  "runtara-workflow-api",
