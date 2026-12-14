@@ -1213,11 +1213,15 @@ mod tests {
         let arg_before_wait = r#"(wf/delay (:ms (http/http-request {:url "calc"})) {:id "pause"})"#;
         assert_eq!(unnamed(arg_before_wait), ["(http/http-request"]);
         // Concurrent sibling branch in `parallel` (futures `let`) after a waiting branch:
-        // the second call inherits `b`'s binding name, while the first is unnamed and warned.
+        // a multi-step branch is a step of its own named `b`, and gives that name to none
+        // of its calls, so both are unnamed and warned.
         let parallel_body = format!(
             r#"(let [a (future {SIGNAL}) b (future (do (http/http-request {{:url "x"}}) (http/http-request {{:url "y"}})))] {{:a @a :b @b}})"#
         );
-        assert_eq!(unnamed(&parallel_body), ["(http/http-request"]);
+        assert_eq!(
+            unnamed(&parallel_body),
+            ["(http/http-request", "(http/http-request"]
+        );
     }
 
     #[test]
