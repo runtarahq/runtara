@@ -288,6 +288,118 @@ impl Template<'_> {
     }
 }
 
+fn check_label_literal_segment(segment: &str) -> Result<(), String> {
+    if segment.contains('}') {
+        return Err("run_label_template contains an unmatched '}'".to_owned());
+    }
+    if !segment.bytes().all(|b| (b' '..=b'~').contains(&b)) {
+        return Err("run_label_template may contain only printable ASCII characters".to_owned());
+    }
+    Ok(())
+}
+
+/// Validate a trigger's `run_label_template`.
+///
+/// A template must be non-empty, use balanced `{...}` placeholders of the form
+/// `{field:/json/pointer}` (with optional `|` fallbacks, each starting with `/`)
+/// or `{header:NAME}`, never reference `{body}`, and use only printable ASCII
+/// bytes (`b' '..=b'~'`) in static literal segments.
+pub fn validate_label_template(template: &str) -> Result<(), String> {
+    if template.is_empty() {
+        return Err("run_label_template must not be empty".to_owned());
+    }
+    if template.bytes().all(|b| b == b' ') {
+        return Err("run_label_template must contain a non-space character".to_owned());
+    }
+
+    let mut rest = template;
+    while let Some(open) = rest.find('{') {
+        check_label_literal_segment(&rest[..open])?;
+        let after_open = &rest[open + 1..];
+        let close = after_open
+            .find('}')
+            .ok_or_else(|| "run_label_template has an unclosed '{'".to_owned())?;
+        let part = &after_open[..close];
+        if part.contains('{') {
+            return Err("run_label_template cannot contain nested '{'".to_owned());
+        }
+        if part == "body" {
+            return Err("run_label_template cannot use {body}".to_owned());
+        } else if let Some(name) = part.strip_prefix("header:") {
+            if name.is_empty() || http::HeaderName::from_bytes(name.as_bytes()).is_err() {
+                return Err(format!(
+                    "run_label_template has an invalid header name in '{{{part}}}'"
+                ));
+            }
+        } else if let Some(pointers) = part.strip_prefix("field:") {
+            if pointers.is_empty() || !pointers.split('|').all(|p| p.starts_with('/')) {
+                return Err(format!(
+                    "run_label_template has an invalid field pointer in '{{{part}}}'"
+                ));
+            }
+        } else {
+            return Err(format!(
+                "run_label_template names unknown placeholder '{{{part}}}'"
+            ));
+        }
+        rest = &after_open[close + 1..];
+    }
+    check_label_literal_segment(rest)?;
+    Ok(())
+}
+
+/// Render a trigger's `run_label_template` against a sanitized webhook [`Request`].
+///
+/// Rejects invalid templates (including `{body}`), missing referenced headers
+/// or fields, and rendered outputs exceeding [`runtara_dsl::run_label::MAX_RUN_LABEL_LENGTH`].
+pub fn render_label_template(template: &str, request: &Request<'_>) -> Result<String, String> {
+    validate_label_template(template)?;
+    let max_len = runtara_dsl::run_label::MAX_RUN_LABEL_LENGTH;
+    let mut out = String::new();
+    let mut rest = template;
+    while let Some(open) = rest.find('{') {
+        let literal = &rest[..open];
+        if out.len() + literal.len() > max_len {
+            return Err(format!("rendered run label exceeds {max_len} bytes"));
+        }
+        out.push_str(literal);
+
+        let after_open = &rest[open + 1..];
+        let close = after_open
+            .find('}')
+            .ok_or_else(|| "run_label_template has an unclosed '{'".to_owned())?;
+        let part = &after_open[..close];
+        if let Some(name) = part.strip_prefix("header:") {
+            let value = request
+                .header(name)
+                .ok_or_else(|| format!("the webhook carries no {name} header"))?;
+            if out.len() + value.len() > max_len {
+                return Err(format!("rendered run label exceeds {max_len} bytes"));
+            }
+            out.push_str(value);
+        } else if let Some(pointers) = part.strip_prefix("field:") {
+            let value = pointers
+                .split('|')
+                .find_map(|pointer| request.field(pointer))
+                .ok_or_else(|| format!("the webhook's body has no {pointers}"))?;
+            if out.len() + value.len() > max_len {
+                return Err(format!("rendered run label exceeds {max_len} bytes"));
+            }
+            out.push_str(&value);
+        } else {
+            return Err(format!(
+                "run_label_template names unknown placeholder '{{{part}}}'"
+            ));
+        }
+        rest = &after_open[close + 1..];
+    }
+    if out.len() + rest.len() > max_len {
+        return Err(format!("rendered run label exceeds {max_len} bytes"));
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -459,5 +571,97 @@ mod tests {
         );
         assert!(Template("{query:a}").render(&request).is_err());
         assert!(Template("{body").render(&request).is_err());
+    }
+
+    #[test]
+    fn label_template_validation_rules() {
+        for valid in [
+            "static-label",
+            "order-{field:/id}",
+            "order-{field:/order/id|/id}",
+            "evt-{header:x-event-id}-{field:/type}",
+            " {field:/id} ",
+        ] {
+            assert!(validate_label_template(valid).is_ok(), "{valid:?}");
+        }
+
+        for invalid in [
+            "",
+            "   ",
+            "{body}",
+            "order-{body}",
+            "{field:id}",
+            "{field:/a|b}",
+            "{field:/a|}",
+            "{field:|/a}",
+            "{field:}",
+            "{header:}",
+            "{header:bad name}",
+            "{query:a}",
+            "{field:/id",
+            "order-}id",
+            "{field:/a}trailing}",
+            "{field:/a{b}}",
+            "café-{field:/id}",
+            "line1\n{field:/id}",
+            "tab\t{field:/id}",
+        ] {
+            assert!(validate_label_template(invalid).is_err(), "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn label_template_rendering() {
+        let request = Request::new(
+            [("X-Event", "orders/create")],
+            br#"{"id": 42, "nested": {"ref": "ORD-9"}}"#,
+        );
+        assert_eq!(render_label_template("static", &request).unwrap(), "static");
+        assert_eq!(
+            render_label_template("order-{field:/id}", &request).unwrap(),
+            "order-42"
+        );
+        assert_eq!(
+            render_label_template("{field:/missing|/nested/ref}", &request).unwrap(),
+            "ORD-9"
+        );
+        assert_eq!(
+            render_label_template("{header:x-event}:{field:/id}", &request).unwrap(),
+            "orders/create:42"
+        );
+
+        // Missing field / missing header / {body} / unclosed braces are errors.
+        assert!(render_label_template("{field:/missing}", &request).is_err());
+        assert!(render_label_template("{header:x-absent}", &request).is_err());
+        assert!(render_label_template("{body}", &request).is_err());
+        assert!(render_label_template("{field:/id", &request).is_err());
+
+        // Multipart form fields via `with_fields`.
+        let form = Request::new([("x-event", "form")], b"")
+            .with_fields(serde_json::json!({"order_id": "MP-7"}));
+        assert_eq!(
+            render_label_template("{header:x-event}-{field:/order_id}", &form).unwrap(),
+            "form-MP-7"
+        );
+
+        // Length bound at MAX_RUN_LABEL_LENGTH (1024 bytes).
+        let exact = "x".repeat(runtara_dsl::run_label::MAX_RUN_LABEL_LENGTH);
+        assert_eq!(
+            render_label_template(
+                "{field:/val}",
+                &Request::new([], b"").with_fields(serde_json::json!({"val": exact}))
+            )
+            .unwrap()
+            .len(),
+            runtara_dsl::run_label::MAX_RUN_LABEL_LENGTH
+        );
+        let too_long = "x".repeat(runtara_dsl::run_label::MAX_RUN_LABEL_LENGTH + 1);
+        assert!(
+            render_label_template(
+                "{field:/val}",
+                &Request::new([], b"").with_fields(serde_json::json!({"val": too_long}))
+            )
+            .is_err()
+        );
     }
 }

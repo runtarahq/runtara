@@ -983,7 +983,7 @@ impl ExecutionOutbox {
         .bind(sqlx::types::Json(payload))
         .bind(deadline_at)
         .bind(child.map(|child| child.parent_instance_id))
-        .bind(child.and(event.run_label.as_deref()))
+        .bind(event.run_label.as_deref())
         .bind(child.map(|child| child.fingerprint))
         .bind(child.map(|child| child.parent_close_policy))
         .bind(child.map(|child| child.operation))
@@ -2935,5 +2935,43 @@ mod tests {
             release_reason_for_instance(InstanceStatus::Pending, true),
             Some("runtime_waiting_for_label")
         );
+    }
+
+    #[cfg(feature = "db-integration-tests")]
+    #[tokio::test]
+    async fn non_child_execution_request_persists_run_label() {
+        let db = crate::test_db::server_db().await;
+        let outbox = ExecutionOutbox::new(db.pool.clone());
+        let tenant = format!("t-{}", Uuid::new_v4());
+        let event = TriggerEvent::http_event(
+            Uuid::new_v4().to_string(),
+            tenant.clone(),
+            "wf-1".to_string(),
+            None,
+            serde_json::json!({"data": {}, "variables": {}}),
+            "trig-1".to_string(),
+            "hook".to_string(),
+            "POST".to_string(),
+            vec![],
+            false,
+            Some("order-42".to_string()),
+        );
+        let idempotency_key = source_idempotency_key("http-event", &Uuid::new_v4().to_string());
+        let enqueued = scoped(tenant.clone(), async {
+            outbox.enqueue(&tenant, &event, &idempotency_key, 10).await
+        })
+        .await
+        .expect("enqueue non-child event with run_label");
+
+        let stored_label: Option<String> = scoped(tenant.clone(), async {
+            sqlx::query_scalar("SELECT run_label FROM execution_requests WHERE request_id = $1")
+                .bind(enqueued.request_id)
+                .fetch_one(&db.pool)
+                .await
+        })
+        .await
+        .expect("read execution_requests.run_label");
+
+        assert_eq!(stored_label.as_deref(), Some("order-42"));
     }
 }
