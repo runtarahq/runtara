@@ -1501,11 +1501,12 @@ def slice_specs(specs: list, config: dict, reads: list = ()) -> dict:
     else:
         sliced = merge_slices(slices)
         check_names(sliced, listed, model_names)
+    # Before the operations are renamed: a key may be the vendor's operationId.
+    make_optional(sliced, config.get("optional_fields") or {})
     if config.get("operation_names"):
         rename_operations(sliced, config["operation_names"], listed)
         names = operation_names(config)
         check_names(sliced, [names.get(op, op) for op in listed], model_names)
-    make_optional(sliced, config.get("optional_fields") or {})
     retype_titled(sliced, config.get("title_types") or {})
     retype_fields(sliced, config.get("field_types") or {})
     retype_inputs(sliced, config.get("input_types") or {})
@@ -1733,16 +1734,31 @@ def rename_operations(sliced: dict, names: dict, listed: list) -> None:
 def make_optional(sliced: dict, fields: dict) -> None:
     """`optional_fields`: schema name -> fields the vendor's spec requires but its
     API does not (UPS's label recovery needs one of several keys; its spec
-    requires all of them)."""
+    requires all of them). A request body written in its operation, with no
+    schema name of its own, is named by the operation's id (Medusa's
+    `PostCustomers` requires every field of a new customer)."""
     schemas = sliced["components"].get("schemas", {})
-    for schema, names in fields.items():
-        required = schemas.get(schema, {}).get("required") or []
-        stale = [name for name in names if name not in required]
-        if stale:
-            sys.exit(f"optional_fields: `{schema}` in spec.slice.json does not require {stale}")
-        schemas[schema]["required"] = [name for name in required if name not in names]
-        if not schemas[schema]["required"]:
-            del schemas[schema]["required"]
+    inline = {}
+    for item in sliced["paths"].values():
+        for method, op in item.items():
+            if method not in HTTP_METHODS:
+                continue
+            for media in (op.get("requestBody") or {}).get("content", {}).values():
+                if "$ref" not in (media.get("schema") or {"$ref": ""}):
+                    inline.setdefault(op["operationId"], []).append(media["schema"])
+    for owner, names in fields.items():
+        targets = [schemas[owner]] if owner in schemas else inline.get(owner)
+        if not targets:
+            sys.exit(f"optional_fields: `{owner}` is no schema in spec.slice.json, "
+                     "nor a listed operation with a request body of its own")
+        for target in targets:
+            required = target.get("required") or []
+            stale = [name for name in names if name not in required]
+            if stale:
+                sys.exit(f"optional_fields: `{owner}` in spec.slice.json does not require {stale}")
+            target["required"] = [name for name in required if name not in names]
+            if not target["required"]:
+                del target["required"]
 
 
 def flag(config: dict, key: str) -> bool:
