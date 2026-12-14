@@ -2981,10 +2981,8 @@ async fn start_as_platform(
     );
 
     // Derive the connection-defaults compatibility map from the runtime
-    // agent catalog. Encapsulates the `default_for → integration_ids` view
-    // that the connection service uses for validation, plus virtual
-    // platform-level buckets (e.g. `object_storage`) the catalog doesn't
-    // know about.
+    // agent catalog: the `default_for → integration_ids` view the
+    // connection service uses for validation.
     let integration_compatibility = Arc::new(
         runtara_connections::IntegrationCompatibility::from_catalog(&agent_catalog),
     );

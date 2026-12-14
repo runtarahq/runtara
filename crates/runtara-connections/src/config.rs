@@ -33,9 +33,9 @@ pub struct ConnectionsConfig {
     /// Shared HTTP client for outbound requests (OAuth token exchange, etc.).
     pub http_client: reqwest::Client,
 
-    /// Maps each `default_for` bucket (agent id, or virtual platform
-    /// bucket like `object_storage`) to the integration ids that satisfy
-    /// it. Built by the host from the runtime [`AgentCatalog`] at boot.
+    /// Maps each agent id a connection may be the default for to the
+    /// integration ids it serves. Built by the host from the runtime
+    /// [`AgentCatalog`] at boot.
     pub compatibility: Arc<IntegrationCompatibility>,
 
     /// Runtime agent catalog. Handlers translate `(agent id) →

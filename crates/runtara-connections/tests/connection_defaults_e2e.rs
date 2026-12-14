@@ -42,20 +42,9 @@ async fn create_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
             integration_id VARCHAR(255) DEFAULT NULL,
             status VARCHAR(50) NOT NULL DEFAULT 'UNKNOWN',
             rate_limit_config JSONB DEFAULT NULL,
-            is_default_file_storage BOOLEAN NOT NULL DEFAULT FALSE,
             space_id TEXT,
             tags JSONB NOT NULL DEFAULT '[]'::jsonb
         )
-        "#,
-    )
-    .execute(pool)
-    .await?;
-
-    sqlx::query(
-        r#"
-        CREATE UNIQUE INDEX idx_connections_default_file_storage
-            ON connection_data_entity (tenant_id)
-            WHERE is_default_file_storage = TRUE
         "#,
     )
     .execute(pool)
@@ -92,24 +81,14 @@ async fn create_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
-/// A declared object store beside the compiled S3 type.
-const BLOBS: &str = "defaults_blobs";
-
 fn test_compatibility() -> Arc<IntegrationCompatibility> {
-    // Covers the agents exercised by these tests, and the object stores
-    // `object_storage` holds (an agent catalog gives it from their
-    // capabilities).
+    // Covers the agents exercised by these tests.
     let mut by_default_for: HashMap<String, Vec<String>> = HashMap::new();
     by_default_for.insert("database".to_string(), vec!["postgres".to_string()]);
-    by_default_for.insert(
-        "object_storage".to_string(),
-        vec!["s3_compatible".to_string(), BLOBS.to_string()],
-    );
     Arc::new(IntegrationCompatibility::new(by_default_for))
 }
 
 fn service(pool: PgPool) -> (Arc<ConnectionRepository>, ConnectionService) {
-    runtara_connections::sealed::testing::register_blob_storage(BLOBS);
     let repo = Arc::new(ConnectionRepository::new(pool));
     let service = ConnectionService::new(
         repo.clone(),
@@ -142,10 +121,6 @@ fn create_request(
             "secret_access_key": "fixture-secret",
             "region": "us-east-1"
         }),
-        BLOBS => json!({
-            "account_name": "fixtureaccount",
-            "account_key": "Zml4dHVyZS1rZXk="
-        }),
         other => panic!("missing valid connection fixture for {other}"),
     };
     CreateConnectionRequest {
@@ -155,7 +130,6 @@ fn create_request(
         integration_id: Some(integration_id.to_string()),
         rate_limit_config: None,
         valid_until: None,
-        is_default_file_storage: None,
         default_for: default_for.map(|values| values.into_iter().map(str::to_string).collect()),
         connection_id: None,
         sealed_secrets: None,
@@ -335,60 +309,23 @@ async fn create_rejects_a_zero_rate_limit() {
 }
 
 #[tokio::test]
-async fn object_storage_default_bridges_legacy_file_storage_flag() {
-    let fixture = PgFixture::start().await;
-    let tenant_id = "tenant_file_storage_e2e";
-    let (_repo, service) = service(fixture.pool.clone());
-
-    let mut s3_request = create_request("S3 Storage", "s3_compatible", None);
-    s3_request.is_default_file_storage = Some(true);
-    let s3_id = service
-        .create_connection_entering(s3_request, tenant_id)
-        .await
-        .expect("create s3 default");
-
-    let blobs_id = service
-        .create_connection_entering(
-            create_request("Blob Storage", BLOBS, Some(vec!["object_storage"])),
-            tenant_id,
-        )
-        .await
-        .expect("create replacement object storage default");
-
-    let s3 = service
-        .get_connection(&s3_id, tenant_id)
-        .await
-        .expect("load old default");
-    let blobs = service
-        .get_connection(&blobs_id, tenant_id)
-        .await
-        .expect("load new default");
-
-    assert!(!s3.is_default_file_storage);
-    assert!(s3.default_for.is_empty());
-    assert!(blobs.is_default_file_storage);
-    assert_eq!(blobs.default_for, vec!["object_storage".to_string()]);
-}
-
-#[tokio::test]
-async fn stale_update_cannot_move_default_assignments_or_file_storage_flag() {
+async fn stale_update_cannot_move_default_assignments() {
     let fixture = PgFixture::start().await;
     let tenant_id = "tenant_stale_default_e2e";
     let (repo, service) = service(fixture.pool.clone());
 
     let first_id = service
         .create_connection_entering(
-            create_request(
-                "Default storage",
-                "s3_compatible",
-                Some(vec!["object_storage"]),
-            ),
+            create_request("Default database", "postgres", Some(vec!["database"])),
             tenant_id,
         )
         .await
         .expect("create initial default");
     let second_id = service
-        .create_connection_entering(create_request("Candidate storage", BLOBS, None), tenant_id)
+        .create_connection_entering(
+            create_request("Candidate database", "postgres", None),
+            tenant_id,
+        )
         .await
         .expect("create candidate");
     let opened_version = service
@@ -408,8 +345,7 @@ async fn stale_update_cannot_move_default_assignments_or_file_storage_flag() {
 
     let stale = serde_json::from_value(json!({
         "version": opened_version,
-        "isDefaultFileStorage": true,
-        "defaultFor": ["object_storage"]
+        "defaultFor": ["database"]
     }))
     .unwrap();
     assert!(matches!(
@@ -420,20 +356,14 @@ async fn stale_update_cannot_move_default_assignments_or_file_storage_flag() {
     ));
     assert!(
         service
-            .get_connection(&first_id, tenant_id)
-            .await
-            .unwrap()
-            .is_default_file_storage
-    );
-    assert!(
-        !service
             .get_connection(&second_id, tenant_id)
             .await
             .unwrap()
-            .is_default_file_storage
+            .default_for
+            .is_empty()
     );
     assert_eq!(
-        repo.get_default_connection_id(tenant_id, "object_storage")
+        repo.get_default_connection_id(tenant_id, "database")
             .await
             .unwrap()
             .as_deref(),
@@ -442,7 +372,7 @@ async fn stale_update_cannot_move_default_assignments_or_file_storage_flag() {
 }
 
 #[tokio::test]
-async fn failed_default_create_rolls_back_singleton_and_mapping_changes() {
+async fn failed_default_create_rolls_back_mapping_changes() {
     let fixture = PgFixture::start().await;
     let tenant_id = "tenant_failed_default_create_e2e";
     let (repo, service) = service(fixture.pool.clone());
@@ -450,19 +380,20 @@ async fn failed_default_create_rolls_back_singleton_and_mapping_changes() {
     let existing_id = service
         .create_connection_entering(
             create_request(
-                "Existing default storage",
-                "s3_compatible",
-                Some(vec!["object_storage"]),
+                "Existing default database",
+                "postgres",
+                Some(vec!["database"]),
             ),
             tenant_id,
         )
         .await
         .expect("create existing default");
 
+    // The same title is refused, after the default would have moved.
     let duplicate = create_request(
-        "Existing default storage",
-        BLOBS,
-        Some(vec!["object_storage"]),
+        "Existing default database",
+        "postgres",
+        Some(vec!["database"]),
     );
     assert!(
         service
@@ -475,10 +406,9 @@ async fn failed_default_create_rolls_back_singleton_and_mapping_changes() {
         .get_connection(&existing_id, tenant_id)
         .await
         .expect("existing default survives failed create");
-    assert!(existing.is_default_file_storage);
-    assert_eq!(existing.default_for, vec!["object_storage".to_string()]);
+    assert_eq!(existing.default_for, vec!["database".to_string()]);
     assert_eq!(
-        repo.get_default_connection_id(tenant_id, "object_storage")
+        repo.get_default_connection_id(tenant_id, "database")
             .await
             .unwrap()
             .as_deref(),

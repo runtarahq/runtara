@@ -3,7 +3,7 @@
 //! Business logic for connection management
 //! Handles validation and error mapping
 
-use crate::integration_compatibility::{IntegrationCompatibility, OBJECT_STORAGE_DEFAULT_FOR};
+use crate::integration_compatibility::IntegrationCompatibility;
 use crate::repository::connections::ConnectionRepository;
 use crate::types::*;
 use crate::util::rate_limit_defaults::get_default_rate_limit_config;
@@ -821,19 +821,13 @@ impl ConnectionService {
         .map_err(ServiceError::ValidationError)
     }
 
-    fn normalize_default_for(
-        default_for: Option<Vec<String>>,
-        is_default_file_storage: Option<bool>,
-    ) -> Vec<String> {
+    fn normalize_default_for(default_for: Option<Vec<String>>) -> Vec<String> {
         let mut values = BTreeSet::new();
         for value in default_for.unwrap_or_default() {
             let trimmed = value.trim();
             if !trimmed.is_empty() {
                 values.insert(trimmed.to_string());
             }
-        }
-        if is_default_file_storage == Some(true) {
-            values.insert(OBJECT_STORAGE_DEFAULT_FOR.to_string());
         }
         values.into_iter().collect()
     }
@@ -1270,19 +1264,9 @@ impl ConnectionService {
             );
         }
 
-        let default_for = Self::normalize_default_for(
-            request.default_for.clone(),
-            request.is_default_file_storage,
-        );
+        let default_for = Self::normalize_default_for(request.default_for.clone());
         let integration_id = request.integration_id.clone().unwrap_or_default();
         self.validate_default_for(&integration_id, &default_for)?;
-
-        if default_for
-            .iter()
-            .any(|value| value == OBJECT_STORAGE_DEFAULT_FOR)
-        {
-            request.is_default_file_storage = Some(true);
-        }
 
         // An interactive OAuth (authorization-code) connection is not usable until
         // the consent popup completes and the callback stores tokens + flips it to
@@ -1526,9 +1510,10 @@ impl ConnectionService {
             validate_rate_limit_config(cfg)?;
         }
 
-        let default_for = request.default_for.clone().map(|default_for| {
-            Self::normalize_default_for(Some(default_for), request.is_default_file_storage)
-        });
+        let default_for = request
+            .default_for
+            .clone()
+            .map(|default_for| Self::normalize_default_for(Some(default_for)));
 
         // Every public update is optimistic, including title-only updates. Load
         // the current row before any side effect so stale requests fail closed.
@@ -1568,13 +1553,6 @@ impl ConnectionService {
             .unwrap_or_default();
 
         let expected_version = request.version.clone();
-        if let Some(ref default_for) = default_for {
-            request.is_default_file_storage = Some(
-                default_for
-                    .iter()
-                    .any(|value| value == OBJECT_STORAGE_DEFAULT_FOR),
-            );
-        }
 
         let old_params = if request.connection_parameter_patch.is_some() {
             self.repository
@@ -2720,7 +2698,6 @@ mod tests {
             integration_id: Some("openai_api_key".to_string()),
             rate_limit_config: None,
             valid_until: None,
-            is_default_file_storage: None,
             default_for: None,
             connection_id: None,
             sealed_secrets: None,
@@ -2737,7 +2714,6 @@ mod tests {
             integration_id: Some("openai_api_key".to_string()),
             rate_limit_config: None,
             valid_until: None,
-            is_default_file_storage: None,
             default_for: None,
             connection_id: None,
             sealed_secrets: None,

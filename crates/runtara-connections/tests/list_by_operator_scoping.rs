@@ -44,7 +44,6 @@ async fn create_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
             integration_id VARCHAR(255) DEFAULT NULL,
             status VARCHAR(50) NOT NULL DEFAULT 'UNKNOWN',
             rate_limit_config JSONB DEFAULT NULL,
-            is_default_file_storage BOOLEAN NOT NULL DEFAULT FALSE,
             space_id TEXT,
             tags JSONB NOT NULL DEFAULT '[]'::jsonb
         )
@@ -210,7 +209,6 @@ async fn trusted_resolution_checks_tenant_and_exact_type() {
         ("other-tenant", vec!["s3_compatible".to_owned()]),
         (TENANT, vec!["http_bearer".to_owned()]),
         (TENANT, vec!["aws_credentials".to_owned()]),
-        (TENANT, vec!["object_storage".to_owned()]),
         (TENANT, vec!["*".to_owned()]),
         (TENANT, vec![]),
     ] {

@@ -35,10 +35,8 @@ browser's validator.
   secret's injection may be `azureSharedKey` (`account`, `service`, and
   `presign` for a blob's shared access signature), as a compiled type's
   could, and a store address step may keep its whole path
-  (`{"storeOrigin": {}}`). `object_storage` is the connection types of every
-  agent with the storage capabilities (`OBJECT_STORAGE_CAPABILITIES`), not
-  a list of two, and a URL is presigned for any connection whose sealed
-  key may presign one.
+  (`{"storeOrigin": {}}`). A URL is presigned for any connection whose
+  sealed key may presign one.
 - **A compile placed on an executor names its agent catalog instead of
   carrying it.** The request held the whole catalog inline (about 6.8 MB
   of JSON with the bundled agents), which every compile sent and its
@@ -162,6 +160,13 @@ browser's validator.
   `compression`, `csv`, `xlsx`, `xml`, `text`, `transform` and
   `azure-blob-storage` are built in runtara-integrations and staged from its
   archive, with their ids unchanged.
+- **A tenant's default file storage.** Nothing outside a workflow works
+  with a tenant's storage, and nothing read the `object_storage` default or
+  the connection's `isDefaultFileStorage` flag: both are gone from the API
+  (a create or update that still sends `isDefaultFileStorage` is refused, as
+  any unknown field is), and a migration drops
+  the column and the defaults that named it. A connection is still the
+  default for an agent (`defaultFor`).
 - **Azure Blob Storage in the platform.** `azure_blob_storage` is a
   connection type declared in runtara-integrations, not compiled here: the
   server no longer rewrites an Azure copy source (the agent names it

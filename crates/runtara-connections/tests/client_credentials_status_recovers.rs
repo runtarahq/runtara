@@ -70,7 +70,6 @@ impl Fixture {
                     CHECK (status IN ('UNKNOWN', 'ACTIVE', 'REQUIRES_RECONNECTION',
                         'INVALID_CREDENTIALS', 'PENDING_CONFIRMATION')),
                 refresh_token_hash TEXT DEFAULT NULL,
-                is_default_file_storage BOOLEAN NOT NULL DEFAULT FALSE,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 valid_until TIMESTAMPTZ DEFAULT NULL,
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
