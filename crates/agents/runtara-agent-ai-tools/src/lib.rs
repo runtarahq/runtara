@@ -582,15 +582,17 @@ async fn text_completion_openai_structured(
     }
 
     let resp = openai_post(connection, "/v1/chat/completions", body, 120_000).await?;
-    let content = openai_extract_content(&resp)?;
-    let structured_output: Value = serde_json::from_str(&content).map_err(|e| {
-        AgentError::permanent(
-            "OPENAI_INVALID_RESPONSE",
-            format!("Failed to parse structured output: {e}"),
-        )
-    })?;
+    parse_openai_structured_output(&resp, schema)
+}
+
+fn parse_openai_structured_output(
+    resp: &Value,
+    schema: &Value,
+) -> Result<TextCompletionOutput, AgentError> {
+    let content = openai_extract_content(resp)?;
+    let structured_output = structured_response(&content, schema)?;
     let model_used = resp["model"].as_str().unwrap_or("unknown").to_string();
-    let usage = extract_openai_usage(&resp);
+    let usage = extract_openai_usage(resp);
     let text = serde_json::to_string(&structured_output).unwrap_or_default();
 
     Ok(TextCompletionOutput {
@@ -3896,6 +3898,94 @@ mod tests {
         assert_eq!(err.code, "AI_STRUCTURED_OUTPUT_SCHEMA_MISMATCH");
         assert_eq!(err.category, "permanent");
         assert!(err.message.contains("`confidence`"), "{}", err.message);
+    }
+
+    #[test]
+    fn structured_response_accepts_nullable_required_fields() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "sentiment": {"type": "string", "enum": ["positive", "negative"]},
+                "confidence": {"type": ["number", "null"]},
+                "note": {"type": "string", "nullable": true},
+                "tag": {"anyOf": [{"type": "string"}, {"type": "null"}]}
+            },
+            "required": ["sentiment", "confidence", "note", "tag"],
+            "additionalProperties": false
+        });
+
+        let value = structured_response(
+            r#"{"sentiment": "positive", "confidence": null, "note": null, "tag": null}"#,
+            &schema,
+        )
+        .expect("nullable required fields should accept null");
+        assert!(value["confidence"].is_null());
+        assert!(value["note"].is_null());
+        assert!(value["tag"].is_null());
+
+        let err = structured_response(
+            r#"{"sentiment": "positive", "confidence": "high", "note": null, "tag": null}"#,
+            &schema,
+        )
+        .expect_err("non-matching union type should fail validation");
+        assert_eq!(err.code, "AI_STRUCTURED_OUTPUT_SCHEMA_MISMATCH");
+        assert!(
+            err.message.contains("expected number | null, got string"),
+            "{}",
+            err.message
+        );
+    }
+
+    #[test]
+    fn openai_structured_output_uses_shared_schema_validation() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "sentiment": {"type": "string", "enum": ["positive", "negative"]},
+                "confidence": {"type": ["number", "null"]}
+            },
+            "required": ["sentiment", "confidence"],
+            "additionalProperties": false
+        });
+
+        let ok_resp = json!({
+            "model": "gpt-4o-mini",
+            "choices": [{
+                "message": {"content": r#"{"sentiment": "positive", "confidence": null}"#},
+                "finish_reason": "stop"
+            }],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+        });
+        let output = parse_openai_structured_output(&ok_resp, &schema)
+            .expect("nullable required field should pass OpenAI structured output");
+        assert_eq!(output.model, "gpt-4o-mini");
+        assert_eq!(output.usage.total_tokens, 15);
+        assert_eq!(
+            output.structured_output,
+            Some(json!({"sentiment": "positive", "confidence": null}))
+        );
+
+        let bad_json_resp = json!({
+            "model": "gpt-4o-mini",
+            "choices": [{
+                "message": {"content": "not json"},
+                "finish_reason": "stop"
+            }]
+        });
+        let err = parse_openai_structured_output(&bad_json_resp, &schema)
+            .expect_err("invalid JSON should use AI_STRUCTURED_OUTPUT_INVALID");
+        assert_eq!(err.code, "AI_STRUCTURED_OUTPUT_INVALID");
+
+        let mismatch_resp = json!({
+            "model": "gpt-4o-mini",
+            "choices": [{
+                "message": {"content": r#"{"sentiment": "positive", "confidence": "nope"}"#},
+                "finish_reason": "stop"
+            }]
+        });
+        let err = parse_openai_structured_output(&mismatch_resp, &schema)
+            .expect_err("schema mismatch should use AI_STRUCTURED_OUTPUT_SCHEMA_MISMATCH");
+        assert_eq!(err.code, "AI_STRUCTURED_OUTPUT_SCHEMA_MISMATCH");
     }
 
     #[test]
