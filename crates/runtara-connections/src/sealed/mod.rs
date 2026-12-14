@@ -169,6 +169,12 @@ fn allow_the_callers_deadline(limits: &mut seal_broker::broker::Limits) {
 }
 
 impl SealedCredentials {
+    /// `url` on the stand-in for `integration_id`'s provider, if this seal
+    /// has one ([`Allowances::stood_in`]).
+    pub fn stood_in(&self, integration_id: &str, url: &str) -> String {
+        self.allowances.stood_in(integration_id, url)
+    }
+
     /// seal in this process, with tenants' keys from `keys`, wrapped by
     /// `wrapping_key` (32 bytes). Needs a Tokio runtime.
     pub fn in_process(

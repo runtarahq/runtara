@@ -31,6 +31,12 @@ browser's validator.
 
 ### Changed
 
+- **A stand-in for a type's API stands in for its provider.** In end-to-end
+  tests (`RUNTARA_STAND_IN_API_BASES`, seal's `Allowances::api_bases`), a
+  stand-in's origin also answers for the type's token and revocation
+  endpoints and for every host its hooks ask (`Allowances::stood_in`), so
+  an OAuth type, hooks included, can be authorized against a mock of its
+  provider.
 - **A guest's outbound request is the environment's, not the server's.**
   `NativeOutboundHttp`, the connection resolver and the presign service move
   from `runtara-server` to `runtara-environment` (`outbound_http`), with the

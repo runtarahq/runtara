@@ -36,7 +36,9 @@ pub struct Allowances {
     /// (`RUNTARA_PROXY_ALLOW_HTTP_HOSTS`), lower case.
     pub plain_http_hosts: Vec<String>,
     /// The API to use for a connection type whose API is otherwise fixed, by
-    /// type: a stand-in for the provider's. Empty outside tests.
+    /// type: a stand-in for the provider's. Its origin stands in for the
+    /// provider's other hosts too: the token endpoint, and what a hook asks
+    /// ([`Self::stood_in`]). Empty outside tests.
     pub api_bases: BTreeMap<String, String>,
     /// Certificate authorities seal trusts besides the public ones, each in
     /// PEM: for a database or provider whose certificate a private CA signed.
@@ -54,6 +56,29 @@ pub struct Allowances {
 }
 
 impl Allowances {
+    /// `url` on the stand-in for `integration_id`'s provider, if it has one
+    /// ([`Self::api_bases`]): the stand-in's origin with `url`'s path and
+    /// query. `url` as it is otherwise.
+    pub fn stood_in(&self, integration_id: &str, url: &str) -> String {
+        let Some(base) = self.api_bases.get(integration_id) else {
+            return url.to_owned();
+        };
+        match (url::Url::parse(url), url::Url::parse(base)) {
+            (Ok(url), Ok(base)) => {
+                let query = url
+                    .query()
+                    .map(|query| format!("?{query}"))
+                    .unwrap_or_default();
+                format!(
+                    "{}{}{query}",
+                    base.origin().ascii_serialization(),
+                    url.path()
+                )
+            }
+            _ => url.to_owned(),
+        }
+    }
+
     fn allows_private(&self, host: &str, port: Option<u16>) -> bool {
         self.private_hosts.iter().any(|entry| {
             entry == host || port.is_some_and(|port| *entry == format!("{host}:{port}"))
@@ -1025,6 +1050,20 @@ pub fn shared_client_policy(
     }
     let client = client_inject(integration_id, params)?;
     authorized_client_policy(&tokens, &client, true, allowances)
+}
+
+/// `tokens`' token and revocation endpoints on the stand-in for
+/// `integration_id`'s provider, if it has one.
+fn stand_in_endpoints(
+    tokens: &mut AuthorizedTokens,
+    integration_id: &str,
+    allowances: &Allowances,
+) {
+    tokens.token_url = allowances.stood_in(integration_id, &tokens.token_url);
+    tokens.revocation_url = tokens
+        .revocation_url
+        .as_deref()
+        .map(|url| allowances.stood_in(integration_id, url));
 }
 
 /// Whether an authorization-code connection's client secret is sealed, and
@@ -2220,6 +2259,7 @@ pub fn policies(
             }
             Usage::Token(role, tokens) => {
                 let mut tokens = tokens.clone();
+                stand_in_endpoints(&mut tokens, integration_id, allowances);
                 if let Some(api_base) = allowances.api_bases.get(integration_id) {
                     tokens.api = if let Some(declared) = crate::declared::find(integration_id) {
                         declared.oauth_api(params, Some(api_base))?
@@ -2231,6 +2271,7 @@ pub fn policies(
             }
             Usage::AuthorizedClient(tokens, client) => {
                 let mut tokens = tokens.clone();
+                stand_in_endpoints(&mut tokens, integration_id, allowances);
                 if let Some(api_base) = allowances.api_bases.get(integration_id) {
                     tokens.api = if let Some(declared) = crate::declared::find(integration_id) {
                         declared.oauth_api(params, Some(api_base))?
@@ -2242,6 +2283,7 @@ pub fn policies(
             }
             Usage::ClientSecret(grant) => {
                 let mut grant = grant.clone();
+                grant.token_url = allowances.stood_in(integration_id, &grant.token_url);
                 let declared_paths = crate::declared::find(integration_id).and_then(|declared| {
                     let cc = declared.declaration.client_credentials.as_ref()?;
                     (!cc.api_paths.is_empty()).then(|| cc.api_paths.clone())
@@ -3269,6 +3311,32 @@ mod tests {
         assert_eq!(
             super::policies("policy_blobs", &json!({}), &Allowances::default()),
             None
+        );
+    }
+
+    #[test]
+    fn a_stand_in_answers_for_every_host_of_its_provider() {
+        let allowances = Allowances {
+            api_bases: BTreeMap::from([(
+                "example_oauth".to_owned(),
+                "http://127.0.0.1:9999/api".to_owned(),
+            )]),
+            ..Default::default()
+        };
+        assert_eq!(
+            allowances.stood_in(
+                "example_oauth",
+                "https://identity.example.com/connect/token"
+            ),
+            "http://127.0.0.1:9999/connect/token"
+        );
+        assert_eq!(
+            allowances.stood_in("example_oauth", "https://api.example.com/v1/me?x=1"),
+            "http://127.0.0.1:9999/v1/me?x=1"
+        );
+        assert_eq!(
+            allowances.stood_in("other_oauth", "https://identity.example.com/connect/token"),
+            "https://identity.example.com/connect/token"
         );
     }
 
