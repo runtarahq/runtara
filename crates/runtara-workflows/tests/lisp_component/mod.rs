@@ -1710,7 +1710,7 @@ const VIEWED: &str = r#"(ns demo.views (:require [runtara.core :as wf]))
   (do
     (if (:flag data)
       (wf/log :info "a")
-      (wf/log :info "b"))
+      (wf/log :info "b" {:id "b"}))
     (let [rows ^{:name "Every row"} (mapv (fn [n]
                        (loop [k 0]
                          (if (< k n)
@@ -1719,7 +1719,7 @@ const VIEWED: &str = r#"(ns demo.views (:require [runtara.core :as wf]))
                      (:items data))
           caught (try
                    (fn [] (fail {:code "BOOM" :message "boom" :category :permanent}))
-                   (fn [err] (wf/log :error "caught")))
+                   (fn [err] (wf/log :error "caught" {:id "caught"})))
           last (wf/rand-int (:bound data) {:id "last"})]
       {:rows rows})))"#;
 
@@ -1744,12 +1744,12 @@ fn a_run_reports_its_steps_as_its_artifact_and_the_canvas_name_them() {
     assert_eq!(
         named,
         [
-            ("call-1", "Log", None),
-            ("call-2", "Log", None),
+            ("log", "Log", None),
+            ("b", "Log", None),
             ("rows", "Each", Some("Every row")),
-            ("while-3", "Loop", None),
+            ("while", "Loop", None),
             ("note", "SetState", None),
-            ("call-4", "Log", None),
+            ("caught", "Log", None),
             ("last", "Journal", None),
         ]
     );
@@ -1761,18 +1761,18 @@ fn a_run_reports_its_steps_as_its_artifact_and_the_canvas_name_them() {
             .unwrap()
     };
     assert_eq!(path("rows"), []);
-    assert_eq!(path("while-3"), [Some("rows".to_string())]);
+    assert_eq!(path("while"), [Some("rows".to_string())]);
     assert_eq!(
         path("note"),
-        [Some("rows".to_string()), Some("while-3".to_string())]
+        [Some("rows".to_string()), Some("while".to_string())]
     );
-    // Whether an ID was made from a name, or numbered after the step's kind.
+    // Whether an ID was made from a name, or from what the step does.
     let named_ids: Vec<&str> = steps
         .iter()
         .filter(|step| step.named)
         .map(|step| step.step_id.as_str())
         .collect();
-    assert_eq!(named_ids, ["rows", "note", "last"]);
+    assert_eq!(named_ids, ["b", "rows", "note", "caught", "last"]);
     assert!(steps.iter().all(|step| step.continuation_of.is_none()));
     // The canvas names the same steps, and no other.
     let ids: std::collections::BTreeSet<String> =
@@ -1795,14 +1795,14 @@ fn a_run_reports_its_steps_as_its_artifact_and_the_canvas_name_them() {
     assert_eq!(
         started,
         [
-            ("call-1", None),
+            ("log", None),
             ("rows", None),
-            ("while-3", Some("rows~0")),
-            ("note", Some("rows~0.while-3~0")),
-            ("note", Some("rows~0.while-3~1")),
-            ("while-3", Some("rows~1")),
-            ("note", Some("rows~1.while-3~0")),
-            ("call-4", None),
+            ("while", Some("rows~0")),
+            ("note", Some("rows~0.while~0")),
+            ("note", Some("rows~0.while~1")),
+            ("while", Some("rows~1")),
+            ("note", Some("rows~1.while~0")),
+            ("caught", None),
             ("last", None),
         ]
     );
@@ -1812,7 +1812,7 @@ fn a_run_reports_its_steps_as_its_artifact_and_the_canvas_name_them() {
         .filter(|(what, ..)| *what == "log")
         .map(|(_, step, _)| step.as_str())
         .collect();
-    assert_eq!(logged, ["call-1", "call-4"]);
+    assert_eq!(logged, ["log", "caught"]);
 }
 
 /// The step a run failed at ends with its error, under the id the artifact
@@ -1844,7 +1844,7 @@ fn the_step_a_run_fails_at_is_reported_failed_under_its_own_id() {
     // The branch not taken and the loop's body were not run, and say nothing.
     let ran: std::collections::BTreeSet<&str> =
         reported.iter().map(|(_, step, _)| step.as_str()).collect();
-    assert_eq!(ran, ["call-2", "call-4", "last", "rows"].into());
+    assert_eq!(ran, ["b", "caught", "last", "rows"].into());
 }
 
 #[test]
@@ -1874,11 +1874,11 @@ fn a_child_s_steps_and_a_retried_call_are_reported_under_the_ids_the_artifact_na
         [
             ("first", "workflow.pricing/run"),
             ("first-page", "Agent"),
-            ("first-call-1", "Log"),
+            ("first-log", "Log"),
             ("rest", "Each"),
             ("each-price", "workflow.pricing/run"),
             ("each-price-page", "Agent"),
-            ("each-price-call-1", "Log"),
+            ("each-price-log", "Log"),
         ]
     );
     // The canvas draws the calls of the child and the mapping form; a
@@ -1905,14 +1905,14 @@ fn a_child_s_steps_and_a_retried_call_are_reported_under_the_ids_the_artifact_na
         [
             ("first", None),
             ("first-page", None),
-            ("first-call-1", None),
+            ("first-log", None),
             ("rest", None),
             ("each-price", Some("rest~0")),
             ("each-price-page", Some("rest~0")),
-            ("each-price-call-1", Some("rest~0")),
+            ("each-price-log", Some("rest~0")),
             ("each-price", Some("rest~1")),
             ("each-price-page", Some("rest~1")),
-            ("each-price-call-1", Some("rest~1")),
+            ("each-price-log", Some("rest~1")),
         ]
     );
 }
@@ -1928,8 +1928,8 @@ fn parallel_bodies_and_pmap_replay_their_results() {
                     (fn [] (tk/calculate {:expression "1 +" :variables {}}))
                     (fn [err] {:agent (:agentId err) :capability (:capabilityId err)})))]
     {:futures [@a @b @c]
-     :each ^{:parallelism 2} (pmap (fn [x] (tk/return-input {:value (* x x)})) (:items data))
-     :none ^{:parallelism 4} (pmap (fn [x] (tk/return-input {:value x})) [])}))"#;
+     :each ^{:parallelism 2 :id "each"} (pmap (fn [x] (tk/return-input {:value (* x x)} {:id "square"})) (:items data))
+     :none ^{:parallelism 4 :id "none"} (pmap (fn [x] (tk/return-input {:value x} {:id "same"})) [])}))"#;
     let data = json!({"x": "hello", "n": 21, "items": [1, 2, 3, 4, 5]});
 
     let harness = Harness::new();
@@ -2427,7 +2427,7 @@ fn a_retry_names_a_pass_s_waits_by_the_ids_the_run_gave_them() {
 (def config {:name "deep"})
 (defn run [data]
   (mapv (fn [row]
-          (mapv (fn [n] (wf/wait-for-signal {:timeout-ms 60000 :action {:key "review"}} {:id "ask"}))
+          ^{:id "cells"} (mapv (fn [n] (wf/wait-for-signal {:timeout-ms 60000 :action {:key "review"}} {:id "ask"}))
                 row))
         (:items data)))"#,
             json!([[1, 2], [3]]),
@@ -4113,11 +4113,11 @@ fn a_control_call_that_is_not_durable_is_made_again_under_the_same_operation() {
         r#"(ns demo.sender (:require [runtara.core :as wf] [control :as control]))
 (def config {:name "sender"})
 (defn run [data]
-  (let [start (control/start {:workflowId "wf-other" :parentClosePolicy "leave_running"
+  (let [child (control/start {:workflowId "wf-other" :parentClosePolicy "leave_running"
                               :inputs {:data {} :variables {}}}
                              {:max-retries 0 :durable false})
         hold (wf/delay 8000)]
-    {:started (:instanceId start) :replayed (:replayed start)}))"#,
+    {:started (:instanceId child) :replayed (:replayed child)}))"#,
     );
     let host = Arc::new(CheckpointingRuntimeHost::new());
     suspended(harness.launch(&built, &host, json!({})));
@@ -4183,10 +4183,10 @@ fn futures_fail_only_when_dereferenced_and_durable_boundaries_preserve_values() 
   (let [_        (wf/set-state {:stage :shipped :tags #{"b" "a" "c"}} {:id "save"})
         st       (wf/get-state)
         nested   (let [_ (wf/log :info "n")] {:z #{3 1 2} :a :kw :l (map inc [1 2]) :v [:x]})
-        fut-ok   (future (let [_ (wf/log :info "f")] #{1}))
+        fut-ok   (future (let [_ (wf/log :info "f" {:id "in-future"})] #{1}))
         fut-bad  (future (fail {:category :permanent :code "FUT" :message "bad"}))
         _unread  (future (fail {:category :permanent :code "UNREAD" :message "never read"}))
-        between  (let [_ (wf/log :info "between")] :kw)
+        between  (let [_ (wf/log :info "between" {:id "between"})] :kw)
         caught   (try (fn [] @fut-bad) (fn [err] (:code err)))
         nontail  (try (fn [] (let [_ (when (:z data) (fail {:category :permanent :code "NT" :message "x"}))] 1))
                       (fn [err] (:code err)))

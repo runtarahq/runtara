@@ -679,7 +679,7 @@ fn direct_wasm_execute_lisp_loop_bodies_see_enclosing_bindings() {
                               {:t t :label label :item item}))
                           [1 2])
         loops (loop [prev nil idx 0]
-                (let [_ (wf/log :info "tick")]
+                (let [_ (wf/log :info "tick" {:id "tick"})]
                   (if (< idx 2) (recur (conj (or prev []) [t label idx]) (inc idx)) prev)))]
     {:t t :each each :loops loops}))"#;
     let compiled = lisp_compile::compile_lisp_workflow(
