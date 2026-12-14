@@ -140,7 +140,9 @@ impl Storage {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_sealed_azure_key_signs_and_presigns_against_azurite() {
+async fn a_sealed_storage_account_key_signs_and_presigns_against_azurite() {
+    // A declared type whose account key seal signs with (Shared Key).
+    runtara_connections::sealed::testing::register_blob_storage("azurite_blobs");
     let container = GenericImage::new("mcr.microsoft.com/azure-storage/azurite", "3.35.0")
         .with_exposed_port(10000.tcp())
         .with_wait_for(WaitFor::message_on_stdout(
@@ -170,21 +172,21 @@ async fn a_sealed_azure_key_signs_and_presigns_against_azurite() {
         .seal_parameters(
             TENANT,
             CONNECTION,
-            "azure_blob_storage",
+            "azurite_blobs",
             &json!({
                 "account_name": AZURE_ACCOUNT,
                 "account_key": AZURE_KEY,
-                "endpoint_override": endpoint,
+                "endpoint": format!("{endpoint}/{AZURE_ACCOUNT}"),
             }),
             None,
         )
         .await
         .unwrap()
-        .expect("azure_blob_storage is sealed");
+        .expect("azurite_blobs is sealed");
     assert!(is_sealed(&stored["account_key"]));
     let storage = Storage {
         sealed,
-        integration_id: "azure_blob_storage",
+        integration_id: "azurite_blobs",
         stored,
     };
     let base = format!("{endpoint}/{AZURE_ACCOUNT}");

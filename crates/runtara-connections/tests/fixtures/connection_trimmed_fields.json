@@ -17,15 +17,6 @@
     ]
   },
   {
-    "integrationId": "azure_blob_storage",
-    "trimmedByTheServer": [
-      "account_name"
-    ],
-    "trimmedFields": [
-      "account_key"
-    ]
-  },
-  {
     "integrationId": "bedrock_api_key",
     "trimmedByTheServer": [],
     "trimmedFields": [
@@ -149,15 +140,6 @@
     "trimmedFields": [
       "bot_token",
       "signing_secret"
-    ]
-  },
-  {
-    "integrationId": "teams_bot",
-    "trimmedByTheServer": [
-      "app_id"
-    ],
-    "trimmedFields": [
-      "app_password"
     ]
   },
   {

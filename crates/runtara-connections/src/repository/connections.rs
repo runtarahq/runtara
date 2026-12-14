@@ -231,30 +231,14 @@ impl ConnectionRepository {
         }
 
         let mut tx = self.pool.begin().await?;
-        if request.is_default_file_storage == Some(true) {
-            sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
-                .bind(tenant_id)
-                .execute(&mut *tx)
-                .await?;
-            sqlx::query(
-                r#"
-                UPDATE connection_data_entity
-                SET is_default_file_storage = FALSE, updated_at = NOW()
-                WHERE tenant_id = $1 AND is_default_file_storage = TRUE
-                "#,
-            )
-            .bind(tenant_id)
-            .execute(&mut *tx)
-            .await?;
-        }
 
         let tags_json = serde_json::to_value(request.tags.as_deref().unwrap_or(&[]))
             .unwrap_or_else(|_| serde_json::json!([]));
         sqlx::query(
             r#"
             INSERT INTO connection_data_entity
-            (id, tenant_id, title, connection_subtype, connection_parameters, integration_id, valid_until, status, rate_limit_config, is_default_file_storage, credential_format, space_id, tags)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+            (id, tenant_id, title, connection_subtype, connection_parameters, integration_id, valid_until, status, rate_limit_config, credential_format, space_id, tags)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
             "#,
         )
         .bind(connection_id)
@@ -266,7 +250,6 @@ impl ConnectionRepository {
         .bind(request.valid_until.as_ref().and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok().map(|dt| dt.with_timezone(&chrono::Utc))))
         .bind(status.as_str())
         .bind(rate_limit_json.as_ref())
-        .bind(request.is_default_file_storage.unwrap_or(false))
         .bind(credential_format(request.connection_parameters.as_ref()))
         .bind(request.space_id.as_deref())
         .bind(tags_json)
@@ -324,7 +307,6 @@ impl ConnectionRepository {
             Option<String>,
             String,
             Option<serde_json::Value>,
-            bool,
             Option<String>,
             serde_json::Value,
         );
@@ -335,7 +317,7 @@ impl ConnectionRepository {
             r#"
             SELECT id, tenant_id, created_at, valid_until, updated_at, title,
                    connection_subtype, integration_id, status, rate_limit_config,
-                   is_default_file_storage, space_id, tags
+                   space_id, tags
             FROM connection_data_entity
             WHERE tenant_id = $1
             "#,
@@ -400,7 +382,6 @@ impl ConnectionRepository {
                     integration_id,
                     status,
                     rate_limit_config,
-                    is_default_file_storage,
                     space_id,
                     tags,
                 )| {
@@ -419,7 +400,6 @@ impl ConnectionRepository {
                         status: ConnectionStatus::parse(&status),
                         rate_limit_config: parse_rate_limit_config(rate_limit_config),
                         rate_limit_stats: None,
-                        is_default_file_storage,
                         default_for: Vec::new(),
                         edit_projection: None,
                         grant_state: None,
@@ -456,7 +436,6 @@ impl ConnectionRepository {
                 Option<String>,
                 String,
                 Option<serde_json::Value>,
-                bool,
                 Option<String>,
                 serde_json::Value,
             ),
@@ -464,7 +443,7 @@ impl ConnectionRepository {
             r#"
             SELECT id, tenant_id, created_at, valid_until, updated_at, title,
                    connection_subtype, integration_id, status, rate_limit_config,
-                   is_default_file_storage, space_id, tags
+                   space_id, tags
             FROM connection_data_entity
             WHERE id = $1 AND tenant_id = $2
             "#,
@@ -486,7 +465,6 @@ impl ConnectionRepository {
                 integration_id,
                 status,
                 rate_limit_config,
-                is_default_file_storage,
                 space_id,
                 tags,
             )| {
@@ -505,7 +483,6 @@ impl ConnectionRepository {
                     status: ConnectionStatus::parse(&status),
                     rate_limit_config: parse_rate_limit_config(rate_limit_config),
                     rate_limit_stats: None,
-                    is_default_file_storage,
                     default_for: Vec::new(),
                     edit_projection: None,
                     grant_state: None,
@@ -559,10 +536,6 @@ impl ConnectionRepository {
             updates.push(format!("status = ${}", param_idx));
             param_idx += 1;
         }
-        if request.is_default_file_storage.is_some() {
-            updates.push(format!("is_default_file_storage = ${}", param_idx));
-            param_idx += 1;
-        }
         if request.space_id.is_some() {
             updates.push(format!("space_id = ${}", param_idx));
             param_idx += 1;
@@ -610,9 +583,6 @@ impl ConnectionRepository {
         if let Some(status) = values.status {
             query = query.bind(status.as_str());
         }
-        if let Some(is_default) = request.is_default_file_storage {
-            query = query.bind(is_default);
-        }
         if let Some(ref space_id) = request.space_id {
             query = query.bind(space_id);
         }
@@ -626,25 +596,6 @@ impl ConnectionRepository {
         query = query.bind(parsed);
 
         let mut tx = self.pool.begin().await?;
-        if request.is_default_file_storage == Some(true) {
-            // Serialize the tenant-scoped singleton transition and keep it in
-            // the same transaction as the optimistic row update.
-            sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
-                .bind(tenant_id)
-                .execute(&mut *tx)
-                .await?;
-            sqlx::query(
-                r#"
-                UPDATE connection_data_entity
-                SET is_default_file_storage = FALSE, updated_at = NOW()
-                WHERE tenant_id = $1 AND id <> $2 AND is_default_file_storage = TRUE
-                "#,
-            )
-            .bind(tenant_id)
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
-        }
 
         let result = query.execute(&mut *tx).await?;
         if result.rows_affected() == 0 {
@@ -727,7 +678,6 @@ impl ConnectionRepository {
             Option<String>,
             String,
             Option<serde_json::Value>,
-            bool,
             Option<String>,
             serde_json::Value,
         );
@@ -737,7 +687,7 @@ impl ConnectionRepository {
             r#"
             SELECT id, tenant_id, created_at, valid_until, updated_at, title,
                    connection_subtype, integration_id, status, rate_limit_config,
-                   is_default_file_storage, space_id, tags
+                   space_id, tags
             FROM connection_data_entity
             WHERE tenant_id = $1 AND integration_id = ANY($2)
             "#,
@@ -779,7 +729,6 @@ impl ConnectionRepository {
                     integration_id,
                     status,
                     rate_limit_config,
-                    is_default_file_storage,
                     space_id,
                     tags,
                 )| {
@@ -798,7 +747,6 @@ impl ConnectionRepository {
                         status: ConnectionStatus::parse(&status),
                         rate_limit_config: parse_rate_limit_config(rate_limit_config),
                         rate_limit_stats: None,
-                        is_default_file_storage,
                         default_for: Vec::new(),
                         edit_projection: None,
                         grant_state: None,

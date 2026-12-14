@@ -13,11 +13,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use runtara_test_runner::TestRunner;
 use runtara_test_runner::capability::{Call, Tested};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -33,7 +32,7 @@ fn components() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|| workspace_root().join("target/wasm32-wasip2/release"));
     assert!(
-        dir.join("runtara_agent_crypto.meta.json").exists(),
+        dir.join("runtara_agent_utils.meta.json").exists(),
         "missing the components in {}: scripts/build-agent-components.sh",
         dir.display()
     );
@@ -44,136 +43,6 @@ async fn call(runner: &TestRunner, call: Call) -> Tested {
     runner
         .test_capability(&components(), "tenant-test", call)
         .await
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn crypto_hashes_on_the_runner() {
-    let runner = TestRunner::start().await;
-    let output = call(
-        &runner,
-        Call::new("crypto", "hash", json!({"data": "hello"})),
-    )
-    .await
-    .output();
-    assert_eq!(
-        output["hash"],
-        "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
-    );
-    assert_eq!(output["algorithm"], "sha256");
-    assert_eq!(output["format"], "hex");
-}
-
-/// SQS capabilities need a live AWS connection; without one, a wired
-/// capability still deserializes its realistic input (the KMS and attribute
-/// maps among it) and fails on the missing connection, not on its input.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn sqs_takes_its_input_and_fails_on_the_missing_connection() {
-    let runner = TestRunner::start().await;
-    for (capability, input) in [
-        (
-            "queue-send-message",
-            json!({"queue_url": "https://sqs.us-east-1.amazonaws.com/123456789012/q", "message_body": "hello"}),
-        ),
-        (
-            "queue-create-queue",
-            json!({"queue_name": "orders.fifo", "kms_master_key_id": "alias/my-key", "attributes": {"VisibilityTimeout": "30"}, "fifo_queue": true}),
-        ),
-    ] {
-        let (code, message) = call(&runner, Call::new("sqs", capability, input))
-            .await
-            .failure();
-        assert!(
-            code.contains("SQS_MISSING_CONNECTION") || message.contains("SQS_MISSING_CONNECTION"),
-            "{capability}: {code}: {message}"
-        );
-    }
-}
-
-/// The compression agent does its real work inside its component: no host
-/// handler, no network.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn compression_round_trips_a_zip() {
-    let runner = TestRunner::start().await;
-    let created = call(
-        &runner,
-        Call::new(
-            "compression",
-            "create-archive",
-            json!({
-                "files": [
-                    { "file": { "content": STANDARD.encode("hello"), "filename": "a.txt" } },
-                    { "file": { "content": STANDARD.encode("x,y"), "filename": "b.csv" } }
-                ],
-                "format": "zip",
-                "compression_level": 6
-            }),
-        ),
-    )
-    .await
-    .output();
-    let archive = created["content"]
-        .as_str()
-        .unwrap_or_else(|| panic!("no archive content in {created}"))
-        .to_owned();
-    let raw = STANDARD.decode(&archive).expect("archive is base64");
-    assert_eq!(&raw[..4], b"PK\x03\x04", "not a zip archive");
-
-    let listed = call(
-        &runner,
-        Call::new(
-            "compression",
-            "list-archive",
-            json!({ "archive": { "content": archive } }),
-        ),
-    )
-    .await
-    .output();
-    assert_eq!(listed["total_count"], 2);
-
-    let extracted = call(
-        &runner,
-        Call::new(
-            "compression",
-            "extract-file",
-            json!({ "archive": { "content": archive }, "file_path": "b.csv" }),
-        ),
-    )
-    .await
-    .output();
-    let content = extracted["content"]
-        .as_str()
-        .unwrap_or_else(|| panic!("no extracted content in {extracted}"));
-    assert_eq!(STANDARD.decode(content).unwrap(), b"x,y");
-}
-
-/// The xlsx agent parses a workbook inside its component.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn xlsx_parses_a_workbook() {
-    let runner = TestRunner::start().await;
-    // One sheet "Orders": a header row and two data rows.
-    let workbook = include_str!("fixtures/orders_xlsx.b64").trim();
-    let sheets = call(
-        &runner,
-        Call::new("xlsx", "get-sheets", json!({ "data": workbook })),
-    )
-    .await
-    .output();
-    assert_eq!(sheets[0]["name"], "Orders");
-    assert_eq!(sheets[0]["rows"], 3);
-
-    let parsed = call(
-        &runner,
-        Call::new(
-            "xlsx",
-            "from-xlsx",
-            json!({ "data": workbook, "has_headers": true }),
-        ),
-    )
-    .await
-    .output();
-    assert_eq!(parsed[0]["sku"], "ABC-1");
-    assert_eq!(parsed[0]["qty"], 4);
-    assert_eq!(parsed[1]["sku"], "XYZ-9");
 }
 
 #[derive(Debug, Deserialize)]

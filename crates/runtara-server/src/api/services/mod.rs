@@ -6,7 +6,6 @@ pub mod agent_catalog;
 pub mod agent_testing;
 pub mod compilation;
 pub mod connections_host;
-pub mod endpoint_ref;
 pub mod input_validation;
 pub mod instance_waits;
 pub mod lisp_module_steps;

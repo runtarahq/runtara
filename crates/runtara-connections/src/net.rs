@@ -383,7 +383,7 @@ pub fn connection_http_allowed(host: &str) -> bool {
 /// IP literal. `http://` (and a private literal) is allowed only for a host on
 /// one of the operator's dev allowlists — `RUNTARA_CONNECTION_ALLOW_HTTP_HOSTS`
 /// (the save-time list) or `RUNTARA_PROXY_ALLOWED_HOSTS` (the private-host
-/// egress list, which loopback emulators such as the Teams mock rely on).
+/// egress list, which loopback emulators rely on).
 pub fn validate_credentialed_endpoint(raw: &str) -> Result<(), String> {
     validate_public_url(raw, |host| {
         connection_http_allowed(host) || host_is_allowlisted_for_egress(host)

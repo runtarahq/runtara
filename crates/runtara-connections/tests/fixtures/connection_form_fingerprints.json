@@ -12,12 +12,6 @@
     "fnv1a64": "3aef8e60025ee815"
   },
   {
-    "integrationId": "azure_blob_storage",
-    "fieldCount": 4,
-    "serializedBytes": 1479,
-    "fnv1a64": "b8f430a26d056579"
-  },
-  {
     "integrationId": "bedrock_api_key",
     "fieldCount": 2,
     "serializedBytes": 863,
@@ -118,12 +112,6 @@
     "fieldCount": 2,
     "serializedBytes": 906,
     "fnv1a64": "696ef4f6ada5845d"
-  },
-  {
-    "integrationId": "teams_bot",
-    "fieldCount": 5,
-    "serializedBytes": 2164,
-    "fnv1a64": "c20a6588110a2be2"
   },
   {
     "integrationId": "telegram_bot",

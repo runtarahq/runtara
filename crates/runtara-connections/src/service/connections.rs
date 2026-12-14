@@ -3,7 +3,7 @@
 //! Business logic for connection management
 //! Handles validation and error mapping
 
-use crate::integration_compatibility::{IntegrationCompatibility, OBJECT_STORAGE_DEFAULT_FOR};
+use crate::integration_compatibility::IntegrationCompatibility;
 use crate::repository::connections::ConnectionRepository;
 use crate::types::*;
 use crate::util::rate_limit_defaults::get_default_rate_limit_config;
@@ -103,47 +103,6 @@ fn validate_connection_parameters(
             .and_then(|v| v.as_str());
         let display = field.display_name.unwrap_or(field.name);
         validate_url_field(display, raw, field.is_required, field.is_url)?;
-    }
-    // teams_bot: a single-tenant bot (the default, and the only kind Microsoft
-    // still lets you create) must name its Microsoft Entra tenant; legacy
-    // multi-tenant registrations must opt in explicitly via app_type. Runtime
-    // token resolution stays lenient for connections stored before app_type
-    // existed (accept-and-warn), so this gate applies only to new saves/edits.
-    if integration_id == "teams_bot" {
-        let get = |key: &str| {
-            params
-                .and_then(|p| p.get(key))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        };
-        let app_type = get("app_type").unwrap_or("single_tenant");
-        if app_type != "multi_tenant" && get("azure_tenant_id").is_none() {
-            return Err(ServiceError::ValidationError(
-                "Tenant ID is required for a single-tenant Teams bot. Set App Type to \
-                 Multi Tenant only for a legacy multi-tenant Azure Bot registration"
-                    .to_string(),
-            ));
-        }
-        // MVP is scoped to the public Microsoft cloud. Government/GCC clouds
-        // use different token bases and Bot Connector serviceUrl hosts and are
-        // not yet supported. This is also a CREDENTIAL-EXFILTRATION gate: the
-        // client_secret is POSTed to `{authority_host}/{tenant}/oauth2/...`, so
-        // a prefix check (starts_with) is unsafe — `login.microsoftonline.com.
-        // attacker.example` and `login.microsoftonline.com@attacker.example`
-        // both pass a prefix test but resolve to an attacker host. Parse the
-        // URL and require the HOST to EXACTLY equal an allowlisted authority,
-        // with no userinfo.
-        if let Some(host) = get("authority_host")
-            && !is_allowed_teams_authority(host)
-        {
-            return Err(ServiceError::ValidationError(
-                "Authority Host must be the public Microsoft cloud \
-                 (https://login.microsoftonline.com). Government/GCC authorities \
-                 are not yet supported; a custom host is not permitted."
-                    .to_string(),
-            ));
-        }
     }
     Ok(())
 }
@@ -501,38 +460,6 @@ fn validate_url_field(
         )));
     }
     Ok(())
-}
-
-/// Validate a Teams `authority_host` for the credential-exfiltration gate.
-///
-/// The Teams bot's `client_secret` is POSTed to
-/// `{authority_host}/{tenant}/oauth2/v2.0/token`, so this host must be trusted.
-/// A prefix match is NOT safe: `https://login.microsoftonline.com.evil.example`
-/// and `https://login.microsoftonline.com@evil.example` both begin with the
-/// public authority string but resolve to an attacker-controlled host. We parse
-/// the URL and require:
-///   * an `https` scheme for the real cloud (loopback may be `http`),
-///   * NO userinfo (`user:pass@` — the `@evil.example` trick),
-///   * the host to EXACTLY equal an allowlisted authority.
-fn is_allowed_teams_authority(raw: &str) -> bool {
-    let Ok(url) = url::Url::parse(raw.trim()) else {
-        return false;
-    };
-    // Reject `user[:pass]@host` — the classic prefix-check bypass.
-    if !url.username().is_empty() || url.password().is_some() {
-        return false;
-    }
-    let Some(host) = url.host_str() else {
-        return false;
-    };
-    let host = host.to_ascii_lowercase();
-    match url.scheme() {
-        // Public Microsoft cloud: only the exact login host over https.
-        "https" if host == "login.microsoftonline.com" => true,
-        // Loopback authorities for local testing / mock token endpoints only.
-        "http" | "https" if host == "localhost" || host == "127.0.0.1" => true,
-        _ => false,
-    }
 }
 
 pub struct ConnectionService {
@@ -894,19 +821,13 @@ impl ConnectionService {
         .map_err(ServiceError::ValidationError)
     }
 
-    fn normalize_default_for(
-        default_for: Option<Vec<String>>,
-        is_default_file_storage: Option<bool>,
-    ) -> Vec<String> {
+    fn normalize_default_for(default_for: Option<Vec<String>>) -> Vec<String> {
         let mut values = BTreeSet::new();
         for value in default_for.unwrap_or_default() {
             let trimmed = value.trim();
             if !trimmed.is_empty() {
                 values.insert(trimmed.to_string());
             }
-        }
-        if is_default_file_storage == Some(true) {
-            values.insert(OBJECT_STORAGE_DEFAULT_FOR.to_string());
         }
         values.into_iter().collect()
     }
@@ -1343,19 +1264,9 @@ impl ConnectionService {
             );
         }
 
-        let default_for = Self::normalize_default_for(
-            request.default_for.clone(),
-            request.is_default_file_storage,
-        );
+        let default_for = Self::normalize_default_for(request.default_for.clone());
         let integration_id = request.integration_id.clone().unwrap_or_default();
         self.validate_default_for(&integration_id, &default_for)?;
-
-        if default_for
-            .iter()
-            .any(|value| value == OBJECT_STORAGE_DEFAULT_FOR)
-        {
-            request.is_default_file_storage = Some(true);
-        }
 
         // An interactive OAuth (authorization-code) connection is not usable until
         // the consent popup completes and the callback stores tokens + flips it to
@@ -1599,9 +1510,10 @@ impl ConnectionService {
             validate_rate_limit_config(cfg)?;
         }
 
-        let default_for = request.default_for.clone().map(|default_for| {
-            Self::normalize_default_for(Some(default_for), request.is_default_file_storage)
-        });
+        let default_for = request
+            .default_for
+            .clone()
+            .map(|default_for| Self::normalize_default_for(Some(default_for)));
 
         // Every public update is optimistic, including title-only updates. Load
         // the current row before any side effect so stale requests fail closed.
@@ -1641,13 +1553,6 @@ impl ConnectionService {
             .unwrap_or_default();
 
         let expected_version = request.version.clone();
-        if let Some(ref default_for) = default_for {
-            request.is_default_file_storage = Some(
-                default_for
-                    .iter()
-                    .any(|value| value == OBJECT_STORAGE_DEFAULT_FOR),
-            );
-        }
 
         let old_params = if request.connection_parameter_patch.is_some() {
             self.repository
@@ -2022,9 +1927,9 @@ struct PreparedUpdate {
 mod tests {
     use super::{
         ServiceError, apply_connection_parameter_patch, apply_connection_parameter_patch_to_meta,
-        build_edit_projection, build_grant_state, is_allowed_teams_authority,
-        requires_interactive_oauth, validate_connection_parameters,
-        validate_create_connection_parameters, validate_rate_limit_config, validate_url_field,
+        build_edit_projection, build_grant_state, requires_interactive_oauth,
+        validate_connection_parameters, validate_create_connection_parameters,
+        validate_rate_limit_config, validate_url_field,
     };
     use crate::types::{ConnectionParameterPatch, RateLimitConfigDto, UpdateConnectionRequest};
     use serde_json::json;
@@ -2763,52 +2668,6 @@ mod tests {
         assert_rejected(&cfg);
     }
 
-    #[test]
-    fn teams_authority_accepts_only_exact_public_host() {
-        assert!(is_allowed_teams_authority(
-            "https://login.microsoftonline.com"
-        ));
-        assert!(is_allowed_teams_authority(
-            "https://login.microsoftonline.com/"
-        ));
-        // Loopback authorities for local/mock testing.
-        assert!(is_allowed_teams_authority("http://localhost:3999"));
-        assert!(is_allowed_teams_authority("http://127.0.0.1:8080"));
-        assert!(is_allowed_teams_authority("https://localhost"));
-    }
-
-    #[test]
-    fn teams_authority_rejects_prefix_and_userinfo_bypasses() {
-        // The bugs the exact-host check exists to close:
-        assert!(!is_allowed_teams_authority(
-            "https://login.microsoftonline.com.attacker.example"
-        ));
-        assert!(!is_allowed_teams_authority(
-            "https://login.microsoftonline.com@attacker.example"
-        ));
-        assert!(!is_allowed_teams_authority(
-            "https://login.microsoftonline.com.attacker.example/tenant/oauth2/v2.0/token"
-        ));
-        // Sub-host and unrelated hosts.
-        assert!(!is_allowed_teams_authority(
-            "https://evil.login.microsoftonline.com"
-        ));
-        assert!(!is_allowed_teams_authority("https://attacker.example"));
-        // Government cloud is not yet supported — must be rejected, not silently
-        // accepted by a broad match.
-        assert!(!is_allowed_teams_authority(
-            "https://login.microsoftonline.us"
-        ));
-        // Plain-http public cloud is rejected (creds would go over cleartext).
-        assert!(!is_allowed_teams_authority(
-            "http://login.microsoftonline.com"
-        ));
-        // Non-loopback http and garbage.
-        assert!(!is_allowed_teams_authority("http://attacker.example"));
-        assert!(!is_allowed_teams_authority("not a url"));
-        assert!(!is_allowed_teams_authority(""));
-    }
-
     #[tokio::test]
     async fn prepare_create_trims_title_and_enforces_trimmed_bounds() {
         let pool = sqlx::postgres::PgPoolOptions::new()
@@ -2839,7 +2698,6 @@ mod tests {
             integration_id: Some("openai_api_key".to_string()),
             rate_limit_config: None,
             valid_until: None,
-            is_default_file_storage: None,
             default_for: None,
             connection_id: None,
             sealed_secrets: None,
@@ -2856,7 +2714,6 @@ mod tests {
             integration_id: Some("openai_api_key".to_string()),
             rate_limit_config: None,
             valid_until: None,
-            is_default_file_storage: None,
             default_for: None,
             connection_id: None,
             sealed_secrets: None,

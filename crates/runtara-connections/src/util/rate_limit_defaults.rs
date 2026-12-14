@@ -47,7 +47,7 @@ pub const RATE_LIMIT_OPT_OUT: &[&str] = &[
 ///
 /// Returns `None` for connection types where rate limiting doesn't apply
 /// (e.g., database connections), where egress does not traverse the proxy
-/// (e.g., postgres, presigned S3/Azure), or where the target API's
+/// (e.g., postgres, presigned object-store URLs), or where the target API's
 /// limits are unknown (see [`RATE_LIMIT_OPT_OUT`]).
 pub fn get_default_rate_limit_config(integration_id: &str) -> Option<RateLimitConfigDto> {
     // A type declared whole says its own.

@@ -22,8 +22,7 @@ use seal_format::{FieldName, PolicyName};
 use serde_json::{Value, json};
 
 use crate::auth::provider_auth::{
-    first_string_param, normalize_endpoint, openai_proxy_base_url, resolve_azure_blob_base_url,
-    resolve_named_endpoint,
+    first_string_param, normalize_endpoint, openai_proxy_base_url, resolve_named_endpoint,
 };
 
 /// Destinations a deployment lets credentials go to that seal refuses by
@@ -763,54 +762,11 @@ fn aws_secrets(integration_id: &str, params: &Value) -> Option<Vec<Secret>> {
     Some(secrets)
 }
 
-/// An Azure storage account key, which signs each request (Shared Key).
-fn azure_blob_secrets(params: &Value) -> Option<Vec<Secret>> {
-    let account = filled(params, "account_name")?;
-    let base_url = resolve_azure_blob_base_url(params, account)?;
-    let shared_key = |presign: bool| {
-        let mut options = json!({"account": {"literal": account}, "service": "blob"});
-        if presign {
-            options["allow_presign"] = json!({"max_expiry_s": MAX_PRESIGN_SECONDS});
-        }
-        inject_from(json!({"azure_shared_key": options}))
-    };
-    Some(vec![Secret {
-        field: "account_key",
-        usage: Usage::Targets(vec![
-            Target {
-                base_url: base_url.clone(),
-                inject: shared_key(true)?,
-                exact_path: false,
-                methods: Some(presign_methods()),
-                plain: Vec::new(),
-            },
-            Target {
-                base_url,
-                inject: shared_key(false)?,
-                exact_path: false,
-                methods: None,
-                plain: Vec::new(),
-            },
-        ]),
-    }])
-}
-
 /// The client-credentials types, and the parameter that holds each one's
 /// client secret.
 const CLIENT_CREDENTIALS_TYPES: &[(&str, &str)] = &[
     ("microsoft_entra_client_credentials", "client_secret"),
     ("http_oauth2_client_credentials", "client_secret"),
-    ("teams_bot", "app_password"),
-];
-
-/// The Bot Connector hosts, where a Teams bot's replies go: the ones a
-/// conversation's service URL may name (see the server's check of it). Every
-/// name under these domains is Microsoft's.
-const TEAMS_BOT_CONNECTORS: &[&str] = &[
-    "smba.trafficmanager.net",
-    "*.smba.trafficmanager.net",
-    "botframework.com",
-    "*.botframework.com",
 ];
 
 /// What stands for a secret while a connection's token request is worked
@@ -895,10 +851,6 @@ fn token_grant(integration_id: &str, params: &Value) -> Option<TokenGrant> {
                 .map(|path| (format!("{base}{path}"), false))
                 .collect()
         }
-        "teams_bot" => TEAMS_BOT_CONNECTORS
-            .iter()
-            .map(|host| (format!("https://{host}"), true))
-            .collect(),
         _ => vec![(base_url?, false)],
     };
     Some(TokenGrant {
@@ -1466,6 +1418,18 @@ fn declared_secrets(
             InjectSpec::Path { prefix } => Inject::Path {
                 prefix: prefix.clone(),
             },
+            InjectSpec::AzureSharedKey {
+                account,
+                service,
+                presign,
+            } => {
+                let account = declaration.render(account, &env).ok()?;
+                let mut options = json!({"account": {"literal": account}, "service": service});
+                if *presign {
+                    options["allow_presign"] = json!({"max_expiry_s": MAX_PRESIGN_SECONDS});
+                }
+                inject_from(json!({"azure_shared_key": options}))?
+            }
         })
     };
     let methods = |methods: &Option<Vec<String>>| -> Option<Option<Vec<Method>>> {
@@ -1679,7 +1643,6 @@ fn secrets_for(
             field: client_secret_field(integration_id)?,
             usage: Usage::ClientSecret(token_grant(integration_id, params)?),
         }]),
-        "azure_blob_storage" => azure_blob_secrets(params),
         "http_bearer" => one("token", filled(params, "base_url")?, bearer()),
         "http_basic" => {
             let username = params["username"].as_str()?;
@@ -1700,6 +1663,38 @@ fn secrets_for(
         ),
         _ => None,
     }
+}
+
+/// How seal presigns a connection's URLs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Presigning {
+    /// A presigned URL (AWS Signature Version 4).
+    AwsSigV4,
+    /// A shared access signature (Azure Storage).
+    AzureSharedKey,
+}
+
+/// How a connection's URLs are presigned: `None` when none of its secrets
+/// may presign one.
+pub fn presigning(integration_id: &str, params: &Value) -> Option<Presigning> {
+    let presigns = |inject: &Inject| match inject {
+        Inject::AwsSigv4 {
+            allow_presign: Some(_),
+            ..
+        } => Some(Presigning::AwsSigV4),
+        Inject::AzureSharedKey {
+            allow_presign: Some(_),
+            ..
+        } => Some(Presigning::AzureSharedKey),
+        _ => None,
+    };
+    secrets(integration_id, params)?
+        .iter()
+        .find_map(|secret| match &secret.usage {
+            Usage::Send { inject, .. } => presigns(inject),
+            Usage::Targets(targets) => targets.iter().find_map(|t| presigns(&t.inject)),
+            _ => None,
+        })
 }
 
 /// The parameters a connection's requests present to seal: its sealed secrets
@@ -2079,11 +2074,9 @@ pub const SEALABLE_TYPES: &[&str] = &[
     "mcp",
     "aws_credentials",
     "s3_compatible",
-    "azure_blob_storage",
     "http_mtls",
     "microsoft_entra_client_credentials",
     "http_oauth2_client_credentials",
-    "teams_bot",
     "http_oauth2_authorization_code",
     "postgres",
     "http_bearer",
@@ -2263,23 +2256,6 @@ pub fn policies(
                     } else {
                         grant.api = vec![(api_base.clone(), true)];
                     }
-                } else if integration_id == "teams_bot" {
-                    // A host the operator allowlisted for egress may stand
-                    // for a Bot Connector (an emulator), as the server's
-                    // check of a conversation's service URL has it.
-                    grant
-                        .api
-                        .extend(allowances.private_hosts.iter().map(|entry| {
-                            let host = entry
-                                .rsplit_once(':')
-                                .map_or(entry.as_str(), |(host, _)| host);
-                            let scheme = if allowances.allows_plain_http(host) {
-                                "http"
-                            } else {
-                                "https"
-                            };
-                            (format!("{scheme}://{entry}"), true)
-                        }));
                 }
                 client_secret_policy(&grant, allowances)?
             }
@@ -3222,44 +3198,6 @@ mod tests {
     }
 
     #[test]
-    fn a_teams_bots_token_goes_to_the_bot_connector() {
-        let (field, policy) = client_secret(
-            "teams_bot",
-            json!({"app_id": "app-1", "app_password": "s", "azure_tenant_id": "tenant-1"}),
-        );
-        assert_eq!(field, "app_password");
-        assert_eq!(
-            policy["rules"][0]["destination"]["path"],
-            "/tenant-1/oauth2/v2.0/token"
-        );
-        // A conversation names its own service URL, on one of the hosts the
-        // server accepts one from.
-        let hosts: Vec<&str> = policy["definitions"]["api"]["rules"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|rule| {
-                assert_eq!(
-                    rule["inject"],
-                    json!({"header": {"name": "Authorization", "format": "Bearer {}"}})
-                );
-                assert_eq!(rule["destination"]["scheme"], "https");
-                assert_eq!(rule["destination"].get("path_prefix"), None);
-                rule["destination"]["host"].as_str().unwrap()
-            })
-            .collect();
-        assert_eq!(
-            hosts,
-            [
-                "smba.trafficmanager.net",
-                "*.smba.trafficmanager.net",
-                "botframework.com",
-                "*.botframework.com",
-            ]
-        );
-    }
-
-    #[test]
     fn a_client_secret_with_nowhere_to_go_is_not_sealed() {
         // No token endpoint, or no API.
         for params in [
@@ -3282,9 +3220,10 @@ mod tests {
     }
 
     #[test]
-    fn an_azure_account_key_signs_for_the_accounts_blob_endpoint() {
+    fn a_declared_storage_account_key_signs_for_the_accounts_blob_endpoint() {
+        crate::sealed::testing::register_blob_storage("policy_blobs");
         let params = json!({"account_name": "acme", "account_key": "a2V5"});
-        let policies = policies("azure_blob_storage", &params, &Allowances::default()).unwrap();
+        let policies = policies("policy_blobs", &params, &Allowances::default()).unwrap();
         let destination = json!({"scheme": "https", "host": "acme.blob.core.windows.net"});
         assert_eq!(
             canonical(&policies["account_key"])["rules"],
@@ -3307,27 +3246,28 @@ mod tests {
                 },
             ])
         );
+        assert_eq!(request_fields("policy_blobs", &params), ["account_key"]);
         assert_eq!(
-            request_fields("azure_blob_storage", &params),
-            ["account_key"]
-        );
-        assert_eq!(
-            injected_headers("azure_blob_storage", &params),
+            injected_headers("policy_blobs", &params),
             ["Authorization", "x-ms-date", "Date"]
         );
+        assert_eq!(
+            presigning("policy_blobs", &params),
+            Some(Presigning::AzureSharedKey)
+        );
         // An endpoint addressed by path holds the key to the account's path.
-        let azurite = json!({
+        let emulator = json!({
             "account_name": "devstore", "account_key": "a2V5",
-            "endpoint_override": "https://azurite.example.com",
+            "endpoint": "https://emulator.example.com/devstore",
         });
-        let policies = super::policies("azure_blob_storage", &azurite, &Allowances::default());
+        let policies = super::policies("policy_blobs", &emulator, &Allowances::default());
         assert_eq!(
             canonical(&policies.unwrap()["account_key"])["rules"][1]["destination"],
-            json!({"scheme": "https", "host": "azurite.example.com", "path_prefix": "/devstore"})
+            json!({"scheme": "https", "host": "emulator.example.com", "path_prefix": "/devstore"})
         );
         // No account, no destination.
         assert_eq!(
-            super::policies("azure_blob_storage", &json!({}), &Allowances::default()),
+            super::policies("policy_blobs", &json!({}), &Allowances::default()),
             None
         );
     }

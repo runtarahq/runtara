@@ -31,6 +31,12 @@ browser's validator.
 
 ### Changed
 
+- **A declared connection type can have seal sign each request.** Its
+  secret's injection may be `azureSharedKey` (`account`, `service`, and
+  `presign` for a blob's shared access signature), as a compiled type's
+  could, and a store address step may keep its whole path
+  (`{"storeOrigin": {}}`). A URL is presigned for any connection whose
+  sealed key may presign one.
 - **A compile placed on an executor names its agent catalog instead of
   carrying it.** The request held the whole catalog inline (about 6.8 MB
   of JSON with the bundled agents), which every compile sent and its
@@ -133,6 +139,44 @@ browser's validator.
 
 ### Removed
 
+- **Microsoft Teams.** The `teams` agent, the `teams_bot` connection type,
+  and the per-request endpoint reference (`endpoint_ref`: a signed binding
+  that moved a request's base URL to a Bot Connector conversation) are
+  gone, with `RUNTARA_ENDPOINT_REF_SECRET`. A `teams_bot` connection no
+  longer loads.
+- **What the workflow language does, as agents.** `text` keeps only
+  `hash-text`, `from-base64`, `to-base64`, `detect-encoding` and the
+  `regex-*` capabilities, and `transform` only `from-json-string` and
+  `to-json-string`; the rest (case, trim, split, pad, truncate, wrap,
+  slugify, compare, count, extract numbers, emails or URLs; and extract,
+  paths, filter, sort, group, map fields, coalesce, append, flat-map,
+  lengths) is written in Runtara Lisp (`runtara.string`, `get-in`,
+  `assoc-in`, `filter`, `sort-by`, `group-by`, …). So is
+  `render-template`: a Jinja template is a language inside the language,
+  and a workflow builds its text with `str` and `str/join`.
+  `as-byte-array` is gone too: the language has no bytes, and a file
+  travels as base64. A workflow that calls one fails to compile.
+- **Agents in runtara.** `slack`, `mailgun`, `sqs`, `openai`, `crypto`,
+  `compression`, `csv`, `xlsx`, `xml`, `text`, `transform` and
+  `azure-blob-storage` are built in runtara-integrations and staged from its
+  archive, with their ids unchanged.
+- **A tenant's default file storage.** Nothing outside a workflow works
+  with a tenant's storage, and nothing read the `object_storage` default or
+  the connection's `isDefaultFileStorage` flag: both are gone from the API
+  (a create or update that still sends `isDefaultFileStorage` is refused, as
+  any unknown field is), and a migration drops
+  the column and the defaults that named it. A connection is still the
+  default for an agent (`defaultFor`).
+- **Azure Blob Storage in the platform.** `azure_blob_storage` is a
+  connection type declared in runtara-integrations, not compiled here: the
+  server no longer rewrites an Azure copy source (the agent names it
+  whole), and runtara keeps no Azure signer of its own. Its
+  `endpoint_suffix` and `endpoint_override` fields are gone: a sovereign
+  cloud, Azure Stack or Azurite is the one `endpoint` field, the account's
+  blob endpoint whole (Azurite's with the account,
+  `http://127.0.0.1:10000/devstoreaccount1`). A connection that set either
+  old field is saved again with `endpoint`; one in the public cloud keeps
+  its sealed key as it is.
 - **The `wf/ai-agent` form.** An AI agent is an ordinary workflow
   (`docs/examples/ai-agent.rt`, `docs/ai-agent-workflow.md`), so the form,
   its step kind (`AiAgent` on the canvas, `updateAiAgentStep`, its
@@ -212,6 +256,9 @@ browser's validator.
 
 ### Fixed
 
+- **An S3-compatible connection's URLs are presigned.** The host's presign
+  service named the S3 type `s3_storage`, which is no connection type, and
+  refused every S3 connection; it now asks the connection's sealed policy.
 - **The AI Tools capabilities take their provider from the connection.**
   `text-completion`, `image-generation`, `vision-to-text`, `vision-to-image`
   and `embed-text` no longer need `provider`: a Mistral connection is served

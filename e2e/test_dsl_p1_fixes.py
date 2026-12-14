@@ -218,9 +218,9 @@ def check_parent_variables():
 
 def check_error_context():
     source = workflow_source("p1-a12-error-context", """(try
-    (fn [] (transform/from-json-string {:value "{not json"} {:max-retries 0 :id "parse"}))
+    (fn [] (utils/country-name-to-iso-code {:country_name ""} {:max-retries 0 :id "parse"}))
     (fn [err] {:code (:code err) :message (:message err) :step (:stepId err) :typo (:mesage err)}))""",
-                             requires=["transform :as transform"])
+                             requires=["utils :as utils"])
     out = run("p1-a12-error-context", source).get("outputs") or {}
     check("A12 a try handler reads the failed step's error; a misspelt field is nil",
           out.get("code") and out.get("message") and out.get("step") == "parse" and out.get("typo") is None,

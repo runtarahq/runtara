@@ -38,6 +38,8 @@ async fn test_db() -> runtara_store_postgres::test_db::TestDatabase {
     runtara_server::test_db::server_db().await
 }
 
+/// A declared object store whose account key seal signs with (Shared Key).
+const BLOBS: &str = "server_blobs";
 fn allow_local_egress_for_this_test_binary() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
@@ -45,12 +47,6 @@ fn allow_local_egress_for_this_test_binary() {
         // process environment variables.
         runtara_connections::net::allow_loopback_for_tests();
         runtara_server::api::services::outbound_http::allow_proxy_http_loopback_for_tests();
-        runtara_server::api::services::endpoint_ref::EndpointRefKeyring::init_for_tests(
-            runtara_server::api::services::endpoint_ref::EndpointRefKeyring::new(
-                "1",
-                b"synthetic-outbound-ref-key".to_vec(),
-            ),
-        );
         runtara_server::config::init_with_overrides(&[
             ("TENANT_ID", "native_outbound_test"),
             // Databases a test reaches are its own, on loopback.
@@ -207,7 +203,6 @@ async fn an_mtls_connections_certificates_are_checked_at_save_and_its_key_is_sea
         integration_id: Some("http_mtls".to_string()),
         rate_limit_config: None,
         valid_until: None,
-        is_default_file_storage: None,
         default_for: None,
         connection_id: None,
         sealed_secrets: None,
@@ -333,7 +328,6 @@ async fn real_http_component_uses_stored_credentials_without_internal_listener()
                 integration_id: Some("http_bearer".into()),
                 rate_limit_config: None,
                 valid_until: None,
-                is_default_file_storage: None,
                 default_for: None,
                 connection_id: None,
                 sealed_secrets: None,
@@ -505,7 +499,6 @@ async fn request_deadline_includes_waiting_for_connection_lookup() -> anyhow::Re
             connection_id: "absent-fixture".into(),
             url: "/unused".into(),
             endpoint: None,
-            endpoint_ref: None,
             ai_provider: None,
             aws_service: None,
         }),
@@ -548,7 +541,6 @@ async fn synthetic_connection(
             connection_parameters: Some(parameters),
             rate_limit_config: None,
             valid_until: None,
-            is_default_file_storage: None,
             default_for: None,
             connection_id: None,
             sealed_secrets: None,
@@ -567,7 +559,6 @@ fn connection_request(connection: &str, path: &str) -> RequestOptions {
             connection_id: connection.into(),
             url: path.into(),
             endpoint: None,
-            endpoint_ref: None,
             ai_provider: None,
             aws_service: None,
         }),
@@ -580,8 +571,7 @@ fn connection_request(connection: &str, path: &str) -> RequestOptions {
 }
 
 #[tokio::test]
-async fn native_destination_controls_pin_urls_and_verify_endpoint_bindings() -> anyhow::Result<()> {
-    use runtara_server::api::services::endpoint_ref::{EndpointBinding, EndpointRefKeyring, sign};
+async fn native_destination_controls_pin_urls() -> anyhow::Result<()> {
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
     allow_local_egress_for_this_test_binary();
@@ -590,7 +580,7 @@ async fn native_destination_controls_pin_urls_and_verify_endpoint_bindings() -> 
     let pool = _db.pool.clone();
     let provider = MockServer::start().await;
     Mock::given(method("GET"))
-        .and(path("/bound/v3/conversations/fixture/activities"))
+        .and(path("/bound/resource"))
         .and(header("authorization", "Bearer synthetic-pin-token"))
         .respond_with(ResponseTemplate::new(200).set_body_string("bound"))
         .expect(1)
@@ -601,8 +591,8 @@ async fn native_destination_controls_pin_urls_and_verify_endpoint_bindings() -> 
         &pool,
         &tenant,
         "http_bearer",
-        // The token is sealed for this base: a binding may narrow where a
-        // request goes, never move it outside.
+        // The token is sealed for this base: a request may narrow where it
+        // goes, never move it outside.
         json!({"base_url":format!("{}/bound", provider.uri()), "token":"synthetic-pin-token"}),
     )
     .await?;
@@ -633,48 +623,8 @@ async fn native_destination_controls_pin_urls_and_verify_endpoint_bindings() -> 
         "NAMED_ENDPOINT_REJECTED"
     );
 
-    let keyring = EndpointRefKeyring::new("1", b"synthetic-outbound-ref-key".to_vec());
-    let mut binding = EndpointBinding {
-        v: EndpointBinding::CURRENT_VERSION,
-        tenant_id: tenant,
-        connection_id: connection.clone(),
-        base_url: format!("{}/bound/", provider.uri()),
-        conversation_id: Some("fixture".into()),
-        conversation_type: None,
-        ms_tenant_id: None,
-        iat: 1_700_000_000,
-    };
-    let bound = |binding: &EndpointBinding, target_path: &str| {
-        let mut request = connection_request(&connection, target_path);
-        if let Destination::Connection(ref mut target) = request.destination {
-            target.endpoint_ref = Some(sign(&keyring, binding));
-        }
-        request
-    };
-    let target_path = "/v3/conversations/fixture/activities";
-    binding.tenant_id = "foreign-fixture-tenant".into();
-    assert_eq!(
-        outbound
-            .request(&context, bound(&binding, target_path))
-            .await
-            .unwrap_err()
-            .status,
-        Some(403)
-    );
-    binding.tenant_id.clone_from(&context.tenant_id);
-    assert_eq!(
-        outbound
-            .request(
-                &context,
-                bound(&binding, "/v3/conversations/other/activities")
-            )
-            .await
-            .unwrap_err()
-            .status,
-        Some(403)
-    );
     let response = outbound
-        .request(&context, bound(&binding, target_path))
+        .request(&context, connection_request(&connection, "/resource"))
         .await
         .unwrap();
     assert_eq!(response.status, 200);
@@ -807,7 +757,9 @@ async fn native_outbound_refreshes_oauth_and_persists_rotation_before_reuse() ->
 }
 
 #[tokio::test]
-async fn native_outbound_signs_exact_binary_payload_for_aws_and_azure() -> anyhow::Result<()> {
+async fn native_outbound_signs_exact_binary_payload_for_aws_and_a_storage_account()
+-> anyhow::Result<()> {
+    runtara_connections::sealed::testing::register_blob_storage(BLOBS);
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     use sha2::{Digest, Sha256};
     use wiremock::matchers::{method, path};
@@ -837,10 +789,10 @@ async fn native_outbound_signs_exact_binary_payload_for_aws_and_azure() -> anyho
         }),
     )
     .await?;
-    let azure = synthetic_connection(&pool, &tenant, "azure_blob_storage", json!({
-        "endpoint_override":provider.uri(), "account_name":"fixture", "account_key":STANDARD.encode(b"synthetic-account-key")
+    let blobs = synthetic_connection(&pool, &tenant, BLOBS, json!({
+        "endpoint":format!("{}/fixture", provider.uri()), "account_name":"fixture", "account_key":STANDARD.encode(b"synthetic-account-key")
     })).await?;
-    for (connection, destination) in [(&aws, "/bucket/file.bin"), (&azure, "/container/file.bin")] {
+    for (connection, destination) in [(&aws, "/bucket/file.bin"), (&blobs, "/container/file.bin")] {
         let expected_path = if connection == &aws {
             destination.into()
         } else {
@@ -880,11 +832,11 @@ async fn native_outbound_signs_exact_binary_payload_for_aws_and_azure() -> anyho
     );
     assert!(aws_request.headers.get("x-amz-security-token").is_none());
     assert_ne!(aws_request.headers["x-amz-date"], "guest-forged");
-    let azure_request = &received[1];
-    assert_ne!(azure_request.headers["x-ms-date"], "guest-forged");
+    let blob_request = &received[1];
+    assert_ne!(blob_request.headers["x-ms-date"], "guest-forged");
     // Independently verify Shared Key against the actual bytes/headers on the wire.
     use hmac::{Hmac, Mac};
-    let mut ms_headers = azure_request
+    let mut ms_headers = blob_request
         .headers
         .iter()
         .filter(|(name, _)| name.as_str().starts_with("x-ms-"))
@@ -905,7 +857,7 @@ async fn native_outbound_signs_exact_binary_payload_for_aws_and_azure() -> anyho
         "SharedKey fixture:{}",
         STANDARD.encode(mac.finalize().into_bytes())
     );
-    assert!(azure_request.headers["authorization"] == expected);
+    assert!(blob_request.headers["authorization"] == expected);
     provider.verify().await;
     Ok(())
 }
@@ -1084,7 +1036,6 @@ async fn native_outbound_sends_a_sealed_connections_request_through_seal() -> an
             })),
             rate_limit_config: None,
             valid_until: None,
-            is_default_file_storage: None,
             default_for: None,
             connection_id: None,
             sealed_secrets: None,
@@ -1171,6 +1122,7 @@ async fn native_outbound_sends_a_sealed_connections_request_through_seal() -> an
 #[tokio::test]
 async fn native_outbound_has_seal_sign_a_sealed_storage_connections_request() -> anyhow::Result<()>
 {
+    runtara_connections::sealed::testing::register_blob_storage(BLOBS);
     use base64::Engine;
     use runtara_connections::sealed::keys::PgKeySource;
     use runtara_connections::sealed::{Allowances, SealedCredentials, is_sealed, testing};
@@ -1209,17 +1161,16 @@ async fn native_outbound_has_seal_sign_a_sealed_storage_connections_request() ->
     .create_connection_entering(
         CreateConnectionRequest {
             title: format!("Sealed storage {}", Uuid::new_v4()),
-            integration_id: Some("azure_blob_storage".into()),
+            integration_id: Some(BLOBS.into()),
             connection_subtype: None,
             // An endpoint addressed by path, as Azurite's is.
             connection_parameters: Some(json!({
                 "account_name": "devstore",
                 "account_key": account_key,
-                "endpoint_override": provider.uri(),
+                "endpoint": format!("{}/devstore", provider.uri()),
             })),
             rate_limit_config: None,
             valid_until: None,
-            is_default_file_storage: None,
             default_for: None,
             connection_id: None,
             sealed_secrets: None,
@@ -1307,6 +1258,7 @@ async fn native_outbound_has_seal_sign_a_sealed_storage_connections_request() ->
 /// `PresignService` has seal presign the URL directly.
 #[tokio::test]
 async fn a_sealed_storage_connections_presigned_url_comes_from_seal() -> anyhow::Result<()> {
+    runtara_connections::sealed::testing::register_blob_storage(BLOBS);
     use base64::Engine;
     use runtara_component_host::{PresignErrorKind, PresignHost};
     use runtara_connections::sealed::keys::PgKeySource;
@@ -1336,12 +1288,11 @@ async fn a_sealed_storage_connections_presigned_url_comes_from_seal() -> anyhow:
     .create_connection_entering(
         CreateConnectionRequest {
             title: format!("Presign {}", Uuid::new_v4()),
-            integration_id: Some("azure_blob_storage".into()),
+            integration_id: Some(BLOBS.into()),
             connection_subtype: None,
             connection_parameters: Some(parameters),
             rate_limit_config: None,
             valid_until: None,
-            is_default_file_storage: None,
             default_for: None,
             connection_id: None,
             sealed_secrets: None,
@@ -1482,7 +1433,6 @@ async fn native_outbound_has_seal_present_a_sealed_client_certificate() -> anyho
                 integration_id: Some("http_mtls".to_string()),
                 rate_limit_config: None,
                 valid_until: None,
-                is_default_file_storage: None,
                 default_for: None,
                 connection_id: None,
                 sealed_secrets: None,
@@ -1633,7 +1583,6 @@ async fn native_outbound_presents_a_token_got_with_a_sealed_client_secret() -> a
             })),
             rate_limit_config: None,
             valid_until: None,
-            is_default_file_storage: None,
             default_for: None,
             connection_id: None,
             sealed_secrets: None,
@@ -1794,7 +1743,6 @@ async fn native_outbound_hands_on_a_streamed_answer_as_it_arrives() -> anyhow::R
             })),
             rate_limit_config: None,
             valid_until: None,
-            is_default_file_storage: None,
             default_for: None,
             connection_id: None,
             sealed_secrets: None,

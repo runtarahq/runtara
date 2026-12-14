@@ -184,9 +184,6 @@ pub struct ConnectionDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "rateLimitStats")]
     pub rate_limit_stats: Option<PeriodStatsDto>,
-    /// Legacy alias for the object_storage default; does not persist webhook attachments.
-    #[serde(rename = "isDefaultFileStorage")]
-    pub is_default_file_storage: bool,
     /// Agent/operator ids this connection is the tenant default for.
     #[serde(default, rename = "defaultFor")]
     pub default_for: Vec<String>,
@@ -276,9 +273,6 @@ pub struct CreateConnectionRequest {
     #[serde(rename = "validUntil")]
     pub valid_until: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[serde(rename = "isDefaultFileStorage")]
-    pub is_default_file_storage: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "defaultFor")]
     pub default_for: Option<Vec<String>>,
     /// The id the connection will have: the one an offer gave
@@ -339,9 +333,6 @@ pub struct UpdateConnectionRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "validUntil")]
     pub valid_until: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[serde(rename = "isDefaultFileStorage")]
-    pub is_default_file_storage: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "defaultFor")]
     pub default_for: Option<Vec<String>>,

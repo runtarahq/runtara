@@ -1,8 +1,6 @@
 //! Native outbound HTTP service shared by host invocations.
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
-use runtara_connections::{
-    AzureSigningParams, ConnectionsFacade, RateLimitEventType, ResolvedConnectionAuth,
-};
+use runtara_connections::{ConnectionsFacade, RateLimitEventType, ResolvedConnectionAuth};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -166,10 +164,10 @@ fn map_proxy_reject(reject: &ProxyReject, connection_id: &str) -> (u16, Value) {
 fn connection_pin_policy(
     uses_mtls: bool,
     uses_aws_signing: bool,
-    uses_azure_signing: bool,
+    signs_requests: bool,
     relax_path: bool,
 ) -> (ProxyStrictMode, proxy_url::PinOptions) {
-    let effective_mode = if uses_mtls || uses_aws_signing || uses_azure_signing {
+    let effective_mode = if uses_mtls || uses_aws_signing || signs_requests {
         ProxyStrictMode::Enforce
     } else {
         proxy_strict_mode()
@@ -200,7 +198,6 @@ struct OutboundRequest {
     connection_id: Option<String>,
     ai_provider: Option<String>,
     aws_service: Option<String>,
-    endpoint_ref: Option<String>,
     endpoint: Option<String>,
     max_response_bytes: Option<usize>,
 }
@@ -226,7 +223,6 @@ impl NativeOutboundHttp {
             connection_id: None,
             ai_provider: None,
             aws_service: None,
-            endpoint_ref: None,
             endpoint: None,
             max_response_bytes: Some(limit),
         };
@@ -243,7 +239,6 @@ impl NativeOutboundHttp {
                 internal.connection_id = Some(connection.connection_id);
                 internal.ai_provider = connection.ai_provider;
                 internal.aws_service = connection.aws_service;
-                internal.endpoint_ref = connection.endpoint_ref;
                 internal.endpoint = connection.endpoint;
             }
         }
@@ -483,134 +478,6 @@ fn map_credential_resolution_error(e: &runtara_connections::ConnectionsError) ->
     )
 }
 
-/// Resolve an agent-declared endpoint ref into the request's base URL.
-///
-/// The ref is a signed token binding a validated base URL to a specific
-/// `(tenant, connection)`. This verifies the signature and enforces that the
-/// ref belongs to the current tenant and the request's connection, then pins
-/// `resolved.base_url` to the ref's URL. As defense in depth, when the ref
-/// carries a conversation id it must appear in the request path (the ref for
-/// conversation A cannot be used to POST to conversation B). Any failure is a
-/// hard reject (mapped to 403) — the credential must not egress.
-///
-/// No-op when no ref is supplied. A connection with no static base (e.g.
-/// `teams_bot`) then reaches `pin_url_to_base` with `base_url = None` and is
-/// rejected there (fail-closed): such a connection cannot egress without a ref.
-fn apply_endpoint_ref_override(
-    endpoint_ref: Option<&str>,
-    tenant_id: &str,
-    connection_id: &str,
-    agent_url: &str,
-    resolved: &mut ResolvedConnectionAuth,
-) -> Result<(), (u16, Value)> {
-    let Some(token) = endpoint_ref else {
-        return Ok(());
-    };
-    let keyring =
-        crate::api::services::endpoint_ref::EndpointRefKeyring::from_env().map_err(|e| {
-            (
-                500,
-                json!({ "error": format!("Endpoint reference key unavailable: {e}") }),
-            )
-        })?;
-    apply_endpoint_ref_override_with_keyring(
-        Some(token),
-        tenant_id,
-        connection_id,
-        agent_url,
-        resolved,
-        keyring,
-    )
-}
-
-fn apply_endpoint_ref_override_with_keyring(
-    endpoint_ref: Option<&str>,
-    tenant_id: &str,
-    connection_id: &str,
-    agent_url: &str,
-    resolved: &mut ResolvedConnectionAuth,
-    keyring: &crate::api::services::endpoint_ref::EndpointRefKeyring,
-) -> Result<(), (u16, Value)> {
-    let Some(token) = endpoint_ref else {
-        return Ok(());
-    };
-    let reject = |msg: &str| {
-        tracing::warn!(
-            target: "proxy",
-            connection_id,
-            reason = msg,
-            "proxy.endpoint_ref.rejected"
-        );
-        (
-            403,
-            json!({ "error": format!("Endpoint reference rejected: {msg}") }),
-        )
-    };
-
-    let binding = crate::api::services::endpoint_ref::verify(keyring, token)
-        .map_err(|e| reject(&e.to_string()))?;
-
-    if binding.tenant_id != tenant_id {
-        return Err(reject("tenant mismatch"));
-    }
-    if binding.connection_id != connection_id {
-        return Err(reject("connection mismatch"));
-    }
-
-    // Defense in depth: the ref's conversation must be the one being targeted.
-    // A substring check is NOT enough — an attacker who controls the agent URL
-    // could stuff the bound conversation id anywhere in the path (a query-like
-    // tail, a sibling resource, a different conversation whose id is a prefix)
-    // while actually addressing a different `conversations/{id}`. Bot Connector
-    // reply URLs are `.../v3/conversations/{conversationId}/activities...`, so
-    // we require the segment immediately after `conversations` to EXACTLY equal
-    // the bound conversation id.
-    if let Some(conversation_id) = binding.conversation_id.as_deref()
-        && !path_targets_conversation(agent_url, conversation_id)
-    {
-        return Err(reject(
-            "request path does not target the bound conversation",
-        ));
-    }
-
-    resolved.base_url = Some(binding.base_url);
-    Ok(())
-}
-
-/// True iff `agent_url`'s path addresses the Bot Connector conversation
-/// `conversation_id` — i.e. the path segment right after a `conversations`
-/// segment, percent-decoded, is exactly `conversation_id`.
-///
-/// The agent encodes the conversation id as a single RFC-3986 path segment
-/// (any `/` inside becomes `%2F`), so splitting the RAW path on `/` keeps the
-/// whole encoded id in one segment; decoding that one segment recovers the
-/// exact original id. There is no `conversations` segment ⇒ not a
-/// conversation-scoped call ⇒ rejected (the ref exists to pin a reply).
-fn path_targets_conversation(agent_url: &str, conversation_id: &str) -> bool {
-    let raw_path = match url::Url::parse(agent_url) {
-        Ok(u) => u.path().to_string(),
-        // Relative path-only agent URL (the Teams agent sends these).
-        Err(_) => agent_url
-            .split(['?', '#'])
-            .next()
-            .unwrap_or(agent_url)
-            .to_string(),
-    };
-    let mut segments = raw_path.split('/');
-    while let Some(seg) = segments.next() {
-        if seg == "conversations" {
-            let Some(next) = segments.next() else {
-                return false;
-            };
-            let decoded = urlencoding::decode(next)
-                .map(|s| s.into_owned())
-                .unwrap_or_else(|_| next.to_string());
-            return decoded == conversation_id;
-        }
-    }
-    false
-}
-
 /// The request's content. A POST, PUT or PATCH with none still says so with
 /// `Content-Length: 0`: hyper writes no length for an empty body, and some
 /// servers refuse such a request with 411 Length Required (eBay's edge, for
@@ -643,7 +510,6 @@ async fn execute_request(
     let response_limit = proxy_response_limit(request.max_response_bytes)?;
     let mut final_headers = request.headers.clone();
     let mut final_url = request.url.clone();
-    let mut azure_signing: Option<AzureSigningParams> = None;
     // A connection's type and parameters, where a request presents a
     // credential. Its secrets are markers, not values: seal attaches them
     // (a token, a signature, a client certificate) and sends the request.
@@ -706,17 +572,6 @@ async fn execute_request(
             &mut resolved,
         )?;
 
-        // Agent-declared endpoint ref (generic per-request base URL binding) —
-        // see `apply_endpoint_ref_override`. Runs before the pin so the ref's
-        // validated URL becomes the pin base.
-        apply_endpoint_ref_override(
-            request.endpoint_ref.as_deref(),
-            tenant_id,
-            connection_id,
-            &request.url,
-            &mut resolved,
-        )?;
-
         // A stand-in for the type's API, in end-to-end tests
         // (`RUNTARA_STAND_IN_API_BASES`): seal's policy names it too.
         if let Some(base) = crate::stand_in_api_bases().get(integration_id) {
@@ -747,13 +602,12 @@ async fn execute_request(
         // (object stores, MCP single endpoint, signed requests). Signed
         // integrations always enforce — warn mode would sign+send a request
         // bound to an unpinned URL.
-        let relax_path = integration_id == "mcp"
-            || resolved.aws_signing.is_some()
-            || resolved.azure_signing.is_some();
+        let relax_path =
+            integration_id == "mcp" || resolved.aws_signing.is_some() || resolved.signs_requests;
         let (effective_mode, pin_opts) = connection_pin_policy(
             uses_mtls,
             resolved.aws_signing.is_some(),
-            resolved.azure_signing.is_some(),
+            resolved.signs_requests,
             relax_path,
         );
         match proxy_url::pin_url_to_base(&final_url, resolved.base_url.as_deref(), true, &pin_opts)
@@ -778,7 +632,6 @@ async fn execute_request(
         }
 
         let aws_signing = resolved.aws_signing;
-        azure_signing = resolved.azure_signing;
         // What the request presents to seal: the connection's parameters,
         // with the access token got for it if its OAuth secrets are sealed.
         let mut presenting = resolved.sealed_parameters.unwrap_or_else(|| params.clone());
@@ -865,35 +718,6 @@ async fn execute_request(
 
     // A key that signs requests signs nothing here: seal signs the request
     // it sends, with the body's hash.
-    // ── Azure Storage: what a Shared Key signature covers ────────────────
-    if azure_signing.is_some() {
-        let parsed_url = url::Url::parse(&final_url).map_err(|e| {
-            (
-                400,
-                json!({"error": format!("Invalid URL for Azure signing: {}", e)}),
-            )
-        })?;
-
-        // Rewrite a relative x-ms-copy-source header to an absolute URL on the
-        // same storage account before signing, so the canonical resource and the
-        // header value stay in sync.
-        let copy_source_key = final_headers
-            .keys()
-            .find(|k| k.eq_ignore_ascii_case("x-ms-copy-source"))
-            .cloned();
-        if let Some(key) = copy_source_key
-            && let Some(value) = final_headers.get(&key).cloned()
-            && value.starts_with('/')
-        {
-            let scheme = parsed_url.scheme();
-            let host = parsed_url.host_str().unwrap_or("");
-            let absolute = match parsed_url.port() {
-                Some(port) => format!("{}://{}:{}{}", scheme, host, port, value),
-                None => format!("{}://{}{}", scheme, host, value),
-            };
-            final_headers.insert(key, absolute);
-        }
-    }
 
     // ── Sealed credentials: seal sends the request ───────────────────────
     // Everything above still applies: the URL is pinned to the connection's
@@ -1679,7 +1503,7 @@ mod tests {
                 region: region.into(),
                 service: service.into(),
             }),
-            azure_signing: None,
+            signs_requests: false,
             sealed_parameters: None,
             rotated_sealed: None,
             token_minted: false,
@@ -1742,7 +1566,7 @@ mod tests {
         let mut resolved = ResolvedConnectionAuth {
             base_url: Some("https://api.example.com".into()),
             aws_signing: None,
-            azure_signing: None,
+            signs_requests: false,
             sealed_parameters: None,
             rotated_sealed: None,
             token_minted: false,
@@ -1767,7 +1591,7 @@ mod tests {
         ResolvedConnectionAuth {
             base_url: Some(BOOKS_BASE.into()),
             aws_signing: None,
-            azure_signing: None,
+            signs_requests: false,
             sealed_parameters: None,
             rotated_sealed: None,
             token_minted: false,
@@ -1954,253 +1778,5 @@ mod tests {
         )
         .unwrap();
         assert!(!elsewhere.contains("attacker.example"), "got {elsewhere}");
-    }
-
-    // ── Endpoint-ref override ────────────────────────────────────────────
-    use crate::api::services::endpoint_ref::{EndpointBinding, EndpointRefKeyring, sign};
-
-    const CONV_ID: &str = "19:abc@thread.tacv2;messageid=1";
-    const SVC_URL: &str = "https://smba.trafficmanager.net/amer/";
-
-    fn ref_keyring() -> EndpointRefKeyring {
-        EndpointRefKeyring::new("1", b"internal-proxy-test-secret".to_vec())
-    }
-
-    fn teams_binding(tenant: &str, connection: &str) -> EndpointBinding {
-        EndpointBinding {
-            v: EndpointBinding::CURRENT_VERSION,
-            tenant_id: tenant.into(),
-            connection_id: connection.into(),
-            base_url: SVC_URL.into(),
-            conversation_id: Some(CONV_ID.into()),
-            conversation_type: Some("channel".into()),
-            ms_tenant_id: Some("ms-tenant".into()),
-            iat: 1_700_000_000,
-        }
-    }
-
-    /// The Teams agent percent-encodes the conversation id into a relative path.
-    fn teams_agent_url() -> String {
-        format!(
-            "/v3/conversations/{}/activities",
-            urlencoding::encode(CONV_ID)
-        )
-    }
-
-    fn empty_resolved() -> ResolvedConnectionAuth {
-        ResolvedConnectionAuth {
-            base_url: None,
-            aws_signing: None,
-            azure_signing: None,
-            sealed_parameters: None,
-            rotated_sealed: None,
-            token_minted: false,
-        }
-    }
-
-    #[test]
-    fn endpoint_ref_noop_without_ref() {
-        let mut resolved = empty_resolved();
-        apply_endpoint_ref_override_with_keyring(
-            None,
-            "tenant-a",
-            "conn-1",
-            "/v3/x",
-            &mut resolved,
-            &ref_keyring(),
-        )
-        .unwrap();
-        assert_eq!(resolved.base_url, None);
-    }
-
-    #[test]
-    fn endpoint_ref_pins_base_url_and_then_joins_under_service_url() {
-        let keyring = ref_keyring();
-        let token = sign(&keyring, &teams_binding("tenant-a", "conn-1"));
-        let agent_url = teams_agent_url();
-        let mut resolved = empty_resolved();
-        apply_endpoint_ref_override_with_keyring(
-            Some(&token),
-            "tenant-a",
-            "conn-1",
-            &agent_url,
-            &mut resolved,
-            &keyring,
-        )
-        .expect("valid ref accepted");
-        assert_eq!(resolved.base_url.as_deref(), Some(SVC_URL));
-
-        // The full pin must place the request UNDER the serviceUrl base path
-        // (/amer/), not replace it, and stay contained there.
-        let pinned = proxy_url::pin_url_to_base(
-            &agent_url,
-            resolved.base_url.as_deref(),
-            true,
-            &proxy_url::PinOptions::strict(),
-        )
-        .expect("relative agent path pins under the service url");
-        assert!(
-            pinned.starts_with("https://smba.trafficmanager.net/amer/v3/conversations/"),
-            "unexpected pinned url: {pinned}"
-        );
-        assert!(pinned.ends_with("/activities"));
-    }
-
-    #[test]
-    fn endpoint_ref_rejects_tenant_mismatch() {
-        let keyring = ref_keyring();
-        let token = sign(&keyring, &teams_binding("tenant-a", "conn-1"));
-        let mut resolved = empty_resolved();
-        let err = apply_endpoint_ref_override_with_keyring(
-            Some(&token),
-            "tenant-B",
-            "conn-1",
-            &teams_agent_url(),
-            &mut resolved,
-            &keyring,
-        )
-        .expect_err("foreign tenant rejected");
-        assert_eq!(err.0, 403);
-        assert_eq!(resolved.base_url, None);
-    }
-
-    #[test]
-    fn endpoint_ref_rejects_connection_mismatch() {
-        let keyring = ref_keyring();
-        let token = sign(&keyring, &teams_binding("tenant-a", "conn-1"));
-        let mut resolved = empty_resolved();
-        let err = apply_endpoint_ref_override_with_keyring(
-            Some(&token),
-            "tenant-a",
-            "conn-OTHER",
-            &teams_agent_url(),
-            &mut resolved,
-            &keyring,
-        )
-        .expect_err("foreign connection rejected");
-        assert_eq!(err.0, 403);
-    }
-
-    #[test]
-    fn endpoint_ref_rejects_forged_signature() {
-        let keyring = ref_keyring();
-        let forged = EndpointRefKeyring::new("1", b"attacker-secret".to_vec());
-        let token = sign(&forged, &teams_binding("tenant-a", "conn-1"));
-        let mut resolved = empty_resolved();
-        let err = apply_endpoint_ref_override_with_keyring(
-            Some(&token),
-            "tenant-a",
-            "conn-1",
-            &teams_agent_url(),
-            &mut resolved,
-            &keyring,
-        )
-        .expect_err("forged signature rejected");
-        assert_eq!(err.0, 403);
-    }
-
-    #[test]
-    fn endpoint_ref_rejects_conversation_id_not_in_path() {
-        let keyring = ref_keyring();
-        let token = sign(&keyring, &teams_binding("tenant-a", "conn-1"));
-        let mut resolved = empty_resolved();
-        // A ref for CONV_ID used to POST to a different conversation.
-        let wrong_path = "/v3/conversations/19:zzz@thread.tacv2/activities";
-        let err = apply_endpoint_ref_override_with_keyring(
-            Some(&token),
-            "tenant-a",
-            "conn-1",
-            wrong_path,
-            &mut resolved,
-            &keyring,
-        )
-        .expect_err("conversation-path mismatch rejected");
-        assert_eq!(err.0, 403);
-    }
-
-    #[test]
-    fn endpoint_ref_rejects_conversation_id_as_non_target_segment() {
-        // The substring-check bypass: address a DIFFERENT conversation but slip
-        // the bound id into the activity-id position so the old `contains` test
-        // passed. The exact-segment check must reject this.
-        let keyring = ref_keyring();
-        let token = sign(&keyring, &teams_binding("tenant-a", "conn-1"));
-        let mut resolved = empty_resolved();
-        let evil = urlencoding::encode("19:evil@thread.tacv2");
-        let bound = urlencoding::encode(CONV_ID);
-        let sneaky_path = format!("/v3/conversations/{evil}/activities/{bound}");
-        let err = apply_endpoint_ref_override_with_keyring(
-            Some(&token),
-            "tenant-a",
-            "conn-1",
-            &sneaky_path,
-            &mut resolved,
-            &keyring,
-        )
-        .expect_err("bound id in a non-conversation segment must be rejected");
-        assert_eq!(err.0, 403);
-    }
-
-    #[test]
-    fn endpoint_ref_rejects_prefix_conversation_id() {
-        // A conversation whose id merely has the bound id as a prefix must not
-        // be accepted (exact match, not prefix/substring).
-        let keyring = ref_keyring();
-        let token = sign(&keyring, &teams_binding("tenant-a", "conn-1"));
-        let mut resolved = empty_resolved();
-        let longer = urlencoding::encode(&format!("{CONV_ID}-attacker")).into_owned();
-        let path = format!("/v3/conversations/{longer}/activities");
-        let err = apply_endpoint_ref_override_with_keyring(
-            Some(&token),
-            "tenant-a",
-            "conn-1",
-            &path,
-            &mut resolved,
-            &keyring,
-        )
-        .expect_err("prefix conversation id must be rejected");
-        assert_eq!(err.0, 403);
-    }
-
-    #[test]
-    fn path_targets_conversation_matches_only_exact_segment() {
-        let enc = urlencoding::encode(CONV_ID).into_owned();
-        // Exact target segment (with and without an activity id).
-        assert!(path_targets_conversation(
-            &format!("/v3/conversations/{enc}/activities"),
-            CONV_ID
-        ));
-        assert!(path_targets_conversation(
-            &format!("/v3/conversations/{enc}/activities/1:2:3"),
-            CONV_ID
-        ));
-        // Absolute URL form.
-        assert!(path_targets_conversation(
-            &format!("https://smba.trafficmanager.net/amer/v3/conversations/{enc}/activities"),
-            CONV_ID
-        ));
-        // Bound id present but not as the conversation segment.
-        assert!(!path_targets_conversation(
-            &format!("/v3/conversations/19%3Aevil/activities/{enc}"),
-            CONV_ID
-        ));
-        // No conversations segment at all.
-        assert!(!path_targets_conversation("/v3/attachments/xyz", CONV_ID));
-        // Trailing conversations with nothing after it.
-        assert!(!path_targets_conversation("/v3/conversations", CONV_ID));
-    }
-
-    #[test]
-    fn teams_connection_without_ref_fails_closed_at_pin() {
-        // teams_bot resolves base_url = None; with no endpoint ref the pin must
-        // reject (the injected Bearer token cannot egress to an unpinned host).
-        let resolved = empty_resolved();
-        let result = proxy_url::pin_url_to_base(
-            &teams_agent_url(),
-            resolved.base_url.as_deref(),
-            true,
-            &proxy_url::PinOptions::strict(),
-        );
-        assert!(matches!(result, Err(proxy_url::ProxyReject::NoBaseUrl)));
     }
 }

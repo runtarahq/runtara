@@ -27,7 +27,6 @@ pub mod util;
 pub mod webhooks;
 
 pub use auth::aws_signing::AwsSigningParams;
-pub use auth::azure_signing::AzureSigningParams;
 pub use auth::provider_auth::{ResolvedConnectionAuth, resolve_connection_auth};
 pub use auth::token_cache::AuthResolutionError;
 pub use config::{
@@ -38,7 +37,7 @@ pub use config::{
 pub use error::ConnectionsError;
 pub use events::{ConnectionEventSink, ConnectionEvents, ConnectionLifecycleEvent};
 pub use facade::{ConnectionsFacade, SignatureCheck};
-pub use integration_compatibility::{IntegrationCompatibility, OBJECT_STORAGE_DEFAULT_FOR};
+pub use integration_compatibility::IntegrationCompatibility;
 pub use oauth_apps::{
     NewOAuthApp, OAuthAppCredentials, OAuthAppSummary, OAuthApps, StoredOAuthApps,
 };

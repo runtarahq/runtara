@@ -8,7 +8,6 @@ pub struct ConnectionDestination {
     pub connection_id: String,
     pub url: String,
     pub endpoint: Option<String>,
-    pub endpoint_ref: Option<String>,
     pub ai_provider: Option<String>,
     pub aws_service: Option<String>,
 }

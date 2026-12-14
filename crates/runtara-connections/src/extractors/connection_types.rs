@@ -361,70 +361,6 @@ pub struct SlackBotParams {
 }
 
 // ============================================================================
-// Microsoft Teams Bot Connection Type
-// ============================================================================
-
-/// Parameters for a Microsoft Teams Bot connection (used by channel triggers)
-#[derive(Debug, Deserialize, ConnectionParams)]
-#[connection(
-    integration_id = "teams_bot",
-    display_name = "Microsoft Teams Bot",
-    description = "Connect a Microsoft Teams Bot for conversational channel triggers",
-    category = "messaging",
-    auth_type = "oauth2_client_credentials"
-)]
-pub struct TeamsBotParams {
-    /// Microsoft App ID (from Azure Bot registration)
-    #[field(
-        display_name = "App ID",
-        description = "Microsoft App ID from the Azure Bot resource",
-        placeholder = "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
-        trim
-    )]
-    pub app_id: String,
-
-    /// Microsoft App Password (Client Secret)
-    #[field(
-        display_name = "App Password",
-        description = "Client secret from the Azure Bot resource's certificates & secrets",
-        placeholder = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-        secret,
-        trim
-    )]
-    pub app_password: String,
-
-    /// Microsoft Entra tenant ID (required for single-tenant bots)
-    #[serde(default)]
-    #[field(
-        display_name = "Tenant ID",
-        description = "Microsoft Entra tenant ID of the Azure Bot registration (required for single-tenant bots)",
-        placeholder = "00000000-0000-0000-0000-000000000000"
-    )]
-    pub azure_tenant_id: Option<String>,
-
-    /// App registration type. Single-tenant is the default; Microsoft deprecated
-    /// creation of multi-tenant bots after 2025-07-31 (existing ones keep working).
-    #[serde(default)]
-    #[field(
-        display_name = "App Type",
-        description = "Azure Bot app registration type. Single Tenant requires the Tenant ID; Multi Tenant is legacy (creation deprecated by Microsoft in July 2025)",
-        enum_values = "single_tenant,multi_tenant",
-        default = "single_tenant"
-    )]
-    pub app_type: Option<String>,
-
-    /// Microsoft identity authority host.
-    #[serde(default = "default_microsoft_entra_authority_host")]
-    #[field(
-        display_name = "Authority Host",
-        description = "Microsoft identity authority host (must be https). Only change for testing against a mock authority",
-        default = "https://login.microsoftonline.com",
-        is_url
-    )]
-    pub authority_host: String,
-}
-
-// ============================================================================
 // Microsoft Entra OAuth2 Client Credentials Connection Type
 // ============================================================================
 
@@ -674,63 +610,6 @@ fn default_s3_region() -> String {
 
 fn default_path_style() -> Option<bool> {
     Some(true)
-}
-
-// ============================================================================
-// Azure Blob Storage Connection Type
-// ============================================================================
-
-/// Parameters for Azure Blob Storage connection (Shared Key authentication).
-///
-/// Credentials are kept server-side; the runtime proxy signs every request
-/// with Azure Shared Key before forwarding upstream.
-#[derive(Debug, Deserialize, ConnectionParams)]
-#[connection(
-    integration_id = "azure_blob_storage",
-    display_name = "Azure Blob Storage",
-    description = "Connect to Azure Blob Storage using a storage account name and access key",
-    category = "storage"
-)]
-pub struct AzureBlobStorageParams {
-    /// Storage account name (e.g. `mystorageacct`)
-    #[field(
-        display_name = "Account Name",
-        description = "Azure storage account name",
-        placeholder = "mystorageacct",
-        trim
-    )]
-    pub account_name: String,
-
-    /// Base64-encoded account key (primary or secondary)
-    #[field(
-        display_name = "Account Key",
-        description = "Storage account access key (primary or secondary)",
-        placeholder = "base64-encoded key",
-        secret,
-        trim
-    )]
-    pub account_key: String,
-
-    /// DNS suffix for the blob endpoint. Defaults to `core.windows.net`.
-    /// Use `core.usgovcloudapi.net` for Azure Government, `core.chinacloudapi.cn`
-    /// for Azure China, or `core.cloudapi.de` for Azure Germany.
-    #[serde(default)]
-    #[field(
-        display_name = "Endpoint Suffix",
-        description = "DNS suffix for the blob endpoint (defaults to core.windows.net)",
-        placeholder = "core.windows.net"
-    )]
-    pub endpoint_suffix: Option<String>,
-
-    /// Full base URL override for Azurite or Azure Stack deployments
-    /// (e.g. `http://127.0.0.1:10000`). When set, takes precedence over `endpoint_suffix`.
-    #[serde(default)]
-    #[field(
-        display_name = "Endpoint Override",
-        description = "Full endpoint URL for Azurite or Azure Stack (e.g. http://127.0.0.1:10000)",
-        placeholder = "http://127.0.0.1:10000"
-    )]
-    pub endpoint_override: Option<String>,
 }
 
 // ============================================================================

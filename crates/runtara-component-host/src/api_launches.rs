@@ -2165,7 +2165,6 @@ impl WorkflowApiBackend for Backend {
                     connection_id: target.connection_id,
                     url: target.url,
                     endpoint: target.endpoint,
-                    endpoint_ref: target.endpoint_ref,
                     ai_provider: target.ai_provider,
                     aws_service: target.aws_service,
                 })
@@ -2233,7 +2232,6 @@ impl WorkflowApiBackend for Backend {
                     connection_id: target.connection_id,
                     url: target.url,
                     endpoint: target.endpoint,
-                    endpoint_ref: target.endpoint_ref,
                     ai_provider: target.ai_provider,
                     aws_service: target.aws_service,
                 })

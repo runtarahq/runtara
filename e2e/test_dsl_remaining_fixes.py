@@ -118,7 +118,7 @@ def check_validate_matches_save():
 # ---------------------------------------------------------------- D-onError
 
 
-BOOM = '(transform/from-json-string {:value "{not json"} {:max-retries 0 :id "%s"})'
+BOOM = '(utils/country-name-to-iso-code {:country_name ""} {:max-retries 0 :id "%s"})'
 
 
 def check_on_error_inside_handler():
@@ -128,7 +128,7 @@ def check_on_error_inside_handler():
       (try
         (fn [] {BOOM % "recover"})
         (fn [err] {{:stage "inner handler" :failed (:stepId err) :first (:stepId first-error)}}))))""",
-                             requires=["transform :as transform"])
+                             requires=["utils :as utils"])
     r = run("rf-nested-on-error", source)
     out = r.get("outputs") or {}
     check("D-onError a failing step inside a handler reaches its own handler",
@@ -139,7 +139,7 @@ def check_on_error_inside_handler():
     for level in reversed(range(5)):
         body = f"(try (fn [] {BOOM % f's{level}'}) (fn [e{level}] {body}))"
     ok, detail = refused_with("rf-deep-on-error", workflow_source(
-        "rf-deep-on-error", body, requires=["transform :as transform"]), "E149")
+        "rf-deep-on-error", body, requires=["utils :as utils"]), "E149")
     check("D-onError handler nesting past 4 levels is refused (E149)", ok, detail)
 
 

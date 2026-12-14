@@ -41,10 +41,11 @@ deployment.
   ([docs/ai-agent-workflow.md](docs/ai-agent-workflow.md)).
 - **Triggers**: start workflows from HTTP calls, cron schedules, incoming
   email, and events from connected applications.
-- **Integrations**: 39 agent components, from HTTP, CSV, XML, XLSX, crypto,
-  and transforms to OpenAI, Bedrock, MCP, Shopify, Stripe, HubSpot, Slack,
-  Jira, QuickBooks, Xero, Zendesk, S3, Azure Blob Storage, SharePoint, and
-  more (`crates/agents`).
+- **Integrations**: agent components for HTTP, PostgreSQL, MCP, AI tools and
+  S3-compatible storage here (`crates/agents`), and the rest, from CSV, XML,
+  XLSX, crypto and archives to OpenAI, Bedrock, Shopify, Stripe, HubSpot,
+  Slack, Jira, QuickBooks, Xero, Zendesk, Azure Blob Storage and SharePoint,
+  in [runtara-integrations](https://github.com/runtarahq/runtara-integrations).
 - **Connections**: provider credentials, OAuth, and rate limits, managed
   outside workflow definitions and stored sealed.
 - **Object model**: schema-driven operational records stored in a tenant's own

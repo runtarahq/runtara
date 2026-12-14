@@ -61,12 +61,12 @@ fn version_one() -> String {
     format!(
         r#"(ns up.order
   (:require [runtara.core :as wf]
-            [crypto :as crypto]))
+            [utils :as utils]))
 
 (defn run [data]
-  (let [digest (crypto/hash {{:data (:text data) :algorithm "sha256"}})
+  (let [digest (utils/country-name-to-iso-code {{:country_name (:text data)}})
         _ (wf/delay {PAUSE_MS} {{:id "pause"}})]
-    {{:hash (:hash digest)}}))"#
+    {{:hash digest}}))"#
     )
 }
 
@@ -76,14 +76,14 @@ fn version_two() -> String {
     format!(
         r#"(ns up.order
   (:require [runtara.core :as wf]
-            [crypto :as crypto]
-            [text :as text]))
+            [utils :as utils]
+            [testkit :as testkit]))
 
 (defn run [data]
-  (let [digest (crypto/hash {{:data (:text data) :algorithm "sha256"}})
-        note (text/slugify {{:text "Order Received"}})
+  (let [digest (utils/country-name-to-iso-code {{:country_name (:text data)}})
+        note (testkit/delay-in-ms {{:delay_value 7}})
         _ (wf/delay {PAUSE_MS} {{:id "pause"}})]
-    {{:hash (:hash digest) :note note :version 2}}))"#
+    {{:hash digest :note note :version 2}}))"#
     )
 }
 
@@ -92,12 +92,12 @@ fn version_three() -> String {
     format!(
         r#"(ns up.order
   (:require [runtara.core :as wf]
-            [crypto :as crypto]))
+            [utils :as utils]))
 
 (defn run [data]
-  (let [digest (crypto/hash {{:data (:text data) :algorithm "sha256"}})
+  (let [digest (utils/country-name-to-iso-code {{:country_name (:text data)}})
         _ (wf/delay {PAUSE_MS} {{:id "pause"}})]
-    {{:hash (:hash digest) :version 3}}))"#
+    {{:hash digest :version 3}}))"#
     )
 }
 
@@ -106,12 +106,12 @@ fn version_four() -> String {
     format!(
         r#"(ns up.order
   (:require [runtara.core :as wf]
-            [crypto :as crypto]))
+            [testkit :as testkit]))
 
 (defn run [data]
-  (let [digest (crypto/hmac {{:data (:text data) :key "k" :algorithm "sha256"}})
+  (let [digest (testkit/calculate {{:expression "1 + 1"}})
         _ (wf/delay {PAUSE_MS} {{:id "pause"}})]
-    {{:hash (:hash digest)}}))"#
+    {{:hash digest}}))"#
     )
 }
 
@@ -443,23 +443,15 @@ impl Harness {
 /// would), so that the check asks about it.
 fn side_effects() -> BTreeMap<String, bool> {
     BTreeMap::from([
-        ("crypto/hash".to_owned(), false),
-        ("crypto/hmac".to_owned(), false),
-        ("text/slugify".to_owned(), true),
+        ("utils/country-name-to-iso-code".to_owned(), false),
+        ("testkit/calculate".to_owned(), false),
+        ("testkit/delay-in-ms".to_owned(), true),
         // The compiler's upgrade cases call the test agent where its demo
         // host has mock agents with side effects.
         ("testkit/return-input".to_owned(), true),
         ("testkit/return-input-string".to_owned(), true),
         ("testkit/park".to_owned(), true),
     ])
-}
-
-fn sha256(text: &str) -> String {
-    use sha2::Digest as _;
-    sha2::Sha256::digest(text.as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
 }
 
 /// The run parks on version 1; version 3 changes only what follows the
@@ -474,7 +466,7 @@ async fn a_parked_run_is_checked_moved_and_finishes_on_the_new_version() {
     let v3 = h.image(3, &version_three()).await;
     let v4 = h.image(4, &version_four()).await;
 
-    let run = h.start(&v1, json!({"text": "abc"})).await;
+    let run = h.start(&v1, json!({"text": "Germany"})).await;
     let parked = h.status(&run).await;
     assert_eq!(parked.status, InstanceStatus::Suspended, "{parked:?}");
     assert!(parked.sleep_until.is_some(), "{parked:?}");
@@ -505,7 +497,7 @@ async fn a_parked_run_is_checked_moved_and_finishes_on_the_new_version() {
     let new_step = h.check(&run, &v2, BTreeMap::new()).await;
     assert_eq!(new_step.verdict, Verdict::Decision, "{new_step:#?}");
     let needed = &new_step.decisions[0];
-    assert_eq!(needed.capability, "text/slugify", "{new_step:#?}");
+    assert_eq!(needed.capability, "testkit/delay-in-ms", "{new_step:#?}");
     // Named as the run's step view names it: a step bound to a name has it
     // for its id.
     assert_eq!(needed.step_name.as_deref(), Some("note"), "{needed:?}");
@@ -580,8 +572,8 @@ async fn a_parked_run_is_checked_moved_and_finishes_on_the_new_version() {
     assert_eq!(finished.status, InstanceStatus::Completed, "{finished:?}");
     let output: Value = serde_json::from_slice(finished.output.as_deref().unwrap()).unwrap();
     assert_eq!(output["version"], 2, "{output}");
-    assert_eq!(output["hash"], sha256("abc"), "{output}");
-    assert_eq!(output["note"], "order-received", "{output}");
+    assert_eq!(output["hash"], "DE", "{output}");
+    assert_eq!(output["note"], 7, "{output}");
 }
 
 /// A run waiting for an answer, with a deadline: its wait is read as it
@@ -591,13 +583,13 @@ fn waiting(version: i32) -> String {
     format!(
         r#"(ns up.approval
   (:require [runtara.core :as wf]
-            [crypto :as crypto]))
+            [utils :as utils]))
 
 (defn run [data]
-  (let [digest (crypto/hash {{:data (:text data) :algorithm "sha256"}})
+  (let [digest (utils/country-name-to-iso-code {{:country_name (:text data)}})
         answer (wf/wait-for-signal {{:id "approve" :timeout-ms 600000
                                      :response-schema {{:ok {{:type :boolean :required true}}}}}})]
-    {{:hash (:hash digest) :ok (:ok answer) :version {version}}}))"#
+    {{:hash digest :ok (:ok answer) :version {version}}}))"#
     )
 }
 
@@ -606,7 +598,7 @@ async fn a_run_waiting_for_an_answer_parks_on_the_same_wait() {
     let h = harness().await;
     let v1 = h.image(1, &waiting(1)).await;
     let v2 = h.image(2, &waiting(2)).await;
-    let run = h.start(&v1, json!({"text": "abc"})).await;
+    let run = h.start(&v1, json!({"text": "Germany"})).await;
     let parked = h.status(&run).await;
     assert_eq!(parked.status, InstanceStatus::Suspended, "{parked:?}");
 
@@ -629,11 +621,11 @@ fn with_steps(steps: &str, output: &str) -> String {
     format!(
         r#"(ns up.order
   (:require [runtara.core :as wf]
-            [crypto :as crypto]
-            [text :as text]))
+            [utils :as utils]
+            [testkit :as testkit]))
 
 (defn run [data]
-  (let [digest (crypto/hash {{:data (:text data) :algorithm "sha256"}})
+  (let [digest (utils/country-name-to-iso-code {{:country_name (:text data)}})
         {steps}
         _ (wf/delay {PAUSE_MS} {{:id "pause"}})]
     {output}))"#
@@ -650,12 +642,12 @@ async fn a_skipped_step_never_runs() {
         .image(
             2,
             &with_steps(
-                r#"note (text/slugify {:text "Order Received"})"#,
-                r#"{:hash (:hash digest) :version 2}"#,
+                r#"note (testkit/delay-in-ms {:delay_value 7})"#,
+                r#"{:hash digest :version 2}"#,
             ),
         )
         .await;
-    let run = h.start(&v1, json!({"text": "abc"})).await;
+    let run = h.start(&v1, json!({"text": "Germany"})).await;
 
     let check = h.check(&run, &v2, BTreeMap::new()).await;
     assert_eq!(check.verdict, Verdict::Decision, "{check:#?}");
@@ -672,7 +664,7 @@ async fn a_skipped_step_never_runs() {
     assert_eq!(finished.status, InstanceStatus::Completed, "{finished:?}");
     let output: Value = serde_json::from_slice(finished.output.as_deref().unwrap()).unwrap();
     assert_eq!(output["version"], 2, "{output}");
-    assert_eq!(output["hash"], sha256("abc"), "{output}");
+    assert_eq!(output["hash"], "DE", "{output}");
     // The run reported its steps; the skipped one never started.
     assert!(h.started(&run, "digest").await > 0);
     assert_eq!(h.started(&run, &needed.step_id).await, 0);
@@ -687,8 +679,8 @@ async fn a_renamed_step_takes_its_record() {
         .image(
             1,
             &with_steps(
-                r#"send-welcome (text/slugify {:text "Welcome Aboard"})"#,
-                r#"{:hash (:hash digest) :welcome send-welcome}"#,
+                r#"send-welcome (testkit/delay-in-ms {:delay_value 9})"#,
+                r#"{:hash digest :welcome send-welcome}"#,
             ),
         )
         .await;
@@ -696,12 +688,12 @@ async fn a_renamed_step_takes_its_record() {
         .image(
             2,
             &with_steps(
-                r#"welcome-email (text/slugify {:text "Welcome Aboard"})"#,
-                r#"{:hash (:hash digest) :welcome welcome-email :version 2}"#,
+                r#"welcome-email (testkit/delay-in-ms {:delay_value 9})"#,
+                r#"{:hash digest :welcome welcome-email :version 2}"#,
             ),
         )
         .await;
-    let run = h.start(&v1, json!({"text": "abc"})).await;
+    let run = h.start(&v1, json!({"text": "Germany"})).await;
     let old = h.records(&run).await;
     assert!(old.contains_key("send-welcome"), "{old:?}");
 
@@ -736,7 +728,7 @@ async fn a_renamed_step_takes_its_record() {
     assert_eq!(finished.status, InstanceStatus::Completed, "{finished:?}");
     let output: Value = serde_json::from_slice(finished.output.as_deref().unwrap()).unwrap();
     assert_eq!(output["version"], 2, "{output}");
-    assert_eq!(output["welcome"], "welcome-aboard", "{output}");
+    assert_eq!(output["welcome"], 9, "{output}");
     assert_eq!(h.started(&run, "welcome-email").await, 0);
 }
 
@@ -751,14 +743,14 @@ async fn a_bulk_upgrade_moves_the_workflows_parked_runs() {
         .image(
             2,
             &with_steps(
-                r#"note (text/slugify {:text "Order Received"})"#,
-                r#"{:hash (:hash digest) :version 2}"#,
+                r#"note (testkit/delay-in-ms {:delay_value 7})"#,
+                r#"{:hash digest :version 2}"#,
             ),
         )
         .await;
     let runs = [
-        h.start(&v1, json!({"text": "abc"})).await,
-        h.start(&v1, json!({"text": "xyz"})).await,
+        h.start(&v1, json!({"text": "Germany"})).await,
+        h.start(&v1, json!({"text": "France"})).await,
     ];
     let jobs = RunUpgradeJobs::new(h.pool.clone(), h.upgrades.clone());
     let job = jobs
@@ -785,13 +777,13 @@ async fn a_bulk_upgrade_moves_the_workflows_parked_runs() {
     assert_eq!(view.job.state, UpgradeJobState::Done, "{view:#?}");
     assert_eq!((view.job.moved, view.job.stayed), (2, 0), "{view:#?}");
 
-    for (run, text) in runs.iter().zip(["abc", "xyz"]) {
+    for (run, text) in runs.iter().zip(["DE", "FR"]) {
         assert_eq!(h.bound(run).await, v2.id);
         h.wake(run, &v2.digest).await;
         let finished = h.status(run).await;
         assert_eq!(finished.status, InstanceStatus::Completed, "{finished:?}");
         let output: Value = serde_json::from_slice(finished.output.as_deref().unwrap()).unwrap();
-        assert_eq!(output, json!({"hash": sha256(text), "version": 2}));
+        assert_eq!(output, json!({"hash": text, "version": 2}));
     }
 }
 
@@ -1017,11 +1009,11 @@ fn calling_a_child(output: &str) -> String {
     format!(
         r#"(ns up.order
   (:require [runtara.core :as wf]
-            [crypto :as crypto]
+            [utils :as utils]
             [nap :as nap]))
 
 (defn run [data]
-  (let [digest (crypto/hash {{:data (:text data) :algorithm "sha256"}})
+  (let [digest (utils/country-name-to-iso-code {{:country_name (:text data)}})
         rest (nap/run {{:ms 1000}} {{:id "rest" :max-retries 0}})]
     {output}))"#
     )
@@ -1056,18 +1048,15 @@ async fn a_run_parked_on_its_child_run_is_moved_and_takes_the_childs_output() {
         json!({"ms": {"type": "integer", "required": true}}),
     );
     let v1 = h
-        .image(
-            1,
-            &calling_a_child("{:hash (:hash digest) :slept (:slept rest)}"),
-        )
+        .image(1, &calling_a_child("{:hash digest :slept (:slept rest)}"))
         .await;
     let v2 = h
         .image(
             2,
-            &calling_a_child("{:hash (:hash digest) :slept (:slept rest) :version 2}"),
+            &calling_a_child("{:hash digest :slept (:slept rest) :version 2}"),
         )
         .await;
-    let run = h.start(&v1, json!({"text": "abc"})).await;
+    let run = h.start(&v1, json!({"text": "Germany"})).await;
     let parked = h.status(&run).await;
     assert_eq!(parked.status, InstanceStatus::Suspended, "{parked:?}");
     assert_eq!(
@@ -1102,10 +1091,7 @@ async fn a_run_parked_on_its_child_run_is_moved_and_takes_the_childs_output() {
     let finished = h.status(&run).await;
     assert_eq!(finished.status, InstanceStatus::Completed, "{finished:?}");
     let output: Value = serde_json::from_slice(finished.output.as_deref().unwrap()).unwrap();
-    assert_eq!(
-        output,
-        json!({"hash": sha256("abc"), "slept": 1000, "version": 2})
-    );
+    assert_eq!(output, json!({"hash": "DE", "slept": 1000, "version": 2}));
     assert_eq!(children.started.lock().unwrap().len(), 1, "one child, ever");
 }
 
@@ -1119,15 +1105,15 @@ fn stating(version: i32, writes: bool) -> String {
     format!(
         r#"(ns up.order
   (:require [runtara.core :as wf]
-            [crypto :as crypto]))
+            [utils :as utils]))
 
 (def config {{:name "order" :state {{:stage {{:type :string}}}}}})
 
 (defn run [data]
-  (let [digest (crypto/hash {{:data (:text data) :algorithm "sha256"}})
+  (let [digest (utils/country-name-to-iso-code {{:country_name (:text data)}})
         {write}
         _ (wf/delay {PAUSE_MS} {{:id "pause"}})]
-    {{:hash (:hash digest) :version {version}}}))"#
+    {{:hash digest :version {version}}}))"#
     )
 }
 
@@ -1139,7 +1125,7 @@ async fn a_new_state_write_needs_a_decision() {
     let h = harness().await;
     let v1 = h.image(1, &stating(1, false)).await;
     let v2 = h.image(2, &stating(2, true)).await;
-    let run = h.start(&v1, json!({"text": "abc"})).await;
+    let run = h.start(&v1, json!({"text": "Germany"})).await;
 
     let check = h.check(&run, &v2, BTreeMap::new()).await;
     assert_eq!(check.verdict, Verdict::Decision, "{check:#?}");
@@ -1176,14 +1162,14 @@ fn calling_two_children(version: i32) -> String {
     format!(
         r#"(ns up.order
   (:require [runtara.core :as wf]
-            [crypto :as crypto]
+            [utils :as utils]
             [nap :as nap]))
 
 (defn run [data]
-  (let [digest (crypto/hash {{:data (:text data) :algorithm "sha256"}})
+  (let [digest (utils/country-name-to-iso-code {{:country_name (:text data)}})
         a (future (nap/run {{:ms 1000}} {{:id "rest-a" :max-retries 0}}))
         b (future (nap/run {{:ms 2000}} {{:id "rest-b" :max-retries 0}}))]
-    {{:hash (:hash digest) :a (:slept @a) :b (:slept @b) :version {version}}}))"#
+    {{:hash digest :a (:slept @a) :b (:slept @b) :version {version}}}))"#
     )
 }
 
@@ -1216,7 +1202,7 @@ async fn a_run_parked_on_parallel_child_runs_is_compared_at_each() {
     );
     let v1 = h.image(1, &calling_two_children(1)).await;
     let v2 = h.image(2, &calling_two_children(2)).await;
-    let run = h.start(&v1, json!({"text": "abc"})).await;
+    let run = h.start(&v1, json!({"text": "Germany"})).await;
     let parked = h.status(&run).await;
     assert_eq!(parked.status, InstanceStatus::Suspended, "{parked:?}");
     assert_eq!(children.started.lock().unwrap().len(), 2);

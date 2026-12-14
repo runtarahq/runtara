@@ -7,7 +7,6 @@ use serde_json::Value;
 use std::collections::HashMap;
 
 use super::aws_signing::AwsSigningParams;
-use super::azure_signing::AzureSigningParams;
 use super::token_cache::{
     self, DEFAULT_CLIENT_CREDENTIALS_TTL_SECONDS, DeferredAuth, TokenRequestBody,
 };
@@ -15,7 +14,9 @@ use super::token_cache::{
 pub struct ResolvedConnectionAuth {
     pub base_url: Option<String>,
     pub aws_signing: Option<AwsSigningParams>,
-    pub azure_signing: Option<AzureSigningParams>,
+    /// Whether seal signs each request with the connection's secret (its
+    /// declaration's [`InjectSpec::signs_requests`](runtara_dsl::declared_connection::InjectSpec::signs_requests)).
+    pub signs_requests: bool,
     /// For a connection whose OAuth secrets are sealed: its parameters with
     /// the sealed access token a request presents. The token was got through
     /// seal and is never readable here.
@@ -32,7 +33,7 @@ pub struct ResolvedConnectionAuth {
 pub(crate) struct ConnectionAuthDescriptor {
     pub base_url: Option<String>,
     pub aws_signing: Option<AwsSigningParams>,
-    pub azure_signing: Option<AzureSigningParams>,
+    pub signs_requests: bool,
     pub deferred_auth: Option<DeferredAuth>,
 }
 
@@ -90,7 +91,7 @@ pub async fn resolve_connection_auth(
     Ok(ResolvedConnectionAuth {
         base_url: descriptor.base_url,
         aws_signing: descriptor.aws_signing,
-        azure_signing: descriptor.azure_signing,
+        signs_requests: descriptor.signs_requests,
         sealed_parameters,
         rotated_sealed,
         token_minted,
@@ -123,7 +124,7 @@ pub(crate) fn describe_connection_auth(
                 ConnectionAuthDescriptor {
                     base_url: None,
                     aws_signing: None,
-                    azure_signing: None,
+                    signs_requests: false,
                     deferred_auth: None,
                 }
             }
@@ -137,7 +138,7 @@ pub(crate) fn describe_connection_auth(
         return ConnectionAuthDescriptor {
             base_url,
             aws_signing: None,
-            azure_signing: None,
+            signs_requests: declared.declaration.signs_requests(),
             deferred_auth,
         };
     }
@@ -145,13 +146,13 @@ pub(crate) fn describe_connection_auth(
         "openai_api_key" => ConnectionAuthDescriptor {
             base_url: Some(openai_proxy_base_url(params)),
             aws_signing: None,
-            azure_signing: None,
+            signs_requests: false,
             deferred_auth: None,
         },
         "mistral_api_key" => ConnectionAuthDescriptor {
             base_url: Some(MISTRAL_API_BASE_URL.into()),
             aws_signing: None,
-            azure_signing: None,
+            signs_requests: false,
             deferred_auth: None,
         },
         // Any OpenAI-compatible API: its base URL is the connection's, and
@@ -159,13 +160,13 @@ pub(crate) fn describe_connection_auth(
         "openai_compatible" => ConnectionAuthDescriptor {
             base_url: openai_compatible_base_url(params),
             aws_signing: None,
-            azure_signing: None,
+            signs_requests: false,
             deferred_auth: None,
         },
         "microsoft_entra_client_credentials" => ConnectionAuthDescriptor {
             base_url: first_string_param(params, &["base_url"]),
             aws_signing: None,
-            azure_signing: None,
+            signs_requests: false,
             deferred_auth: describe_microsoft_entra_client_credentials_auth(connection_id, params),
         },
         // Generic bring-your-own-endpoint OAuth2 client-credentials (M2M): every
@@ -174,7 +175,7 @@ pub(crate) fn describe_connection_auth(
         "http_oauth2_client_credentials" => ConnectionAuthDescriptor {
             base_url: first_string_param(params, &["base_url"]),
             aws_signing: None,
-            azure_signing: None,
+            signs_requests: false,
             deferred_auth: describe_http_oauth2_client_credentials_auth(connection_id, params),
         },
         // The generic OAuth2 authorization-code type: its base URL is the
@@ -183,7 +184,7 @@ pub(crate) fn describe_connection_auth(
         "gemini_api_key" => ConnectionAuthDescriptor {
             base_url: Some(GEMINI_API_BASE_URL.into()),
             aws_signing: None,
-            azure_signing: None,
+            signs_requests: false,
             deferred_auth: None,
         },
         // A Bedrock API key: the Bedrock runtime of its region. The key is
@@ -191,7 +192,7 @@ pub(crate) fn describe_connection_auth(
         "bedrock_api_key" => ConnectionAuthDescriptor {
             base_url: bedrock_api_key_base_url(params),
             aws_signing: None,
-            azure_signing: None,
+            signs_requests: false,
             deferred_auth: None,
         },
         // Anthropic: one host, and every request names the Messages API
@@ -201,27 +202,15 @@ pub(crate) fn describe_connection_auth(
             ConnectionAuthDescriptor {
                 base_url: Some(ANTHROPIC_API_BASE_URL.into()),
                 aws_signing: None,
-                azure_signing: None,
+                signs_requests: false,
                 deferred_auth: None,
             }
         }
         "slack_bot" => ConnectionAuthDescriptor {
             base_url: Some("https://slack.com".into()),
             aws_signing: None,
-            azure_signing: None,
+            signs_requests: false,
             deferred_auth: None,
-        },
-        // ── Microsoft Teams bot (Bot Framework Connector) ────────
-        // Deferred OAuth2 client-credentials against Microsoft Entra. There is
-        // deliberately no static base_url: the Bot Connector base is the
-        // per-conversation serviceUrl, supplied per request via a validated
-        // endpoint binding — a teams_bot credentialed request without one
-        // must fail closed at the proxy's pin step.
-        "teams_bot" => ConnectionAuthDescriptor {
-            base_url: None,
-            aws_signing: None,
-            azure_signing: None,
-            deferred_auth: describe_teams_bot_auth(connection_id, params),
         },
         "mailgun" => {
             let region = params["region"].as_str().unwrap_or("us");
@@ -232,7 +221,7 @@ pub(crate) fn describe_connection_auth(
             ConnectionAuthDescriptor {
                 base_url: Some(base),
                 aws_signing: None,
-                azure_signing: None,
+                signs_requests: false,
                 deferred_auth: None,
             }
         }
@@ -240,21 +229,21 @@ pub(crate) fn describe_connection_auth(
         "http_bearer" => ConnectionAuthDescriptor {
             base_url: params["base_url"].as_str().map(|u| u.to_string()),
             aws_signing: None,
-            azure_signing: None,
+            signs_requests: false,
             deferred_auth: None,
         },
         // ── HTTP Basic ──────────────────────────────────────────
         "http_basic" => ConnectionAuthDescriptor {
             base_url: params["base_url"].as_str().map(|u| u.to_string()),
             aws_signing: None,
-            azure_signing: None,
+            signs_requests: false,
             deferred_auth: None,
         },
         // ── HTTP API Key ────────────────────────────────────────
         "http_api_key" => ConnectionAuthDescriptor {
             base_url: params["base_url"].as_str().map(|u| u.to_string()),
             aws_signing: None,
-            azure_signing: None,
+            signs_requests: false,
             deferred_auth: None,
         },
         // ── HTTP mutual TLS ─────────────────────────────────────
@@ -264,7 +253,7 @@ pub(crate) fn describe_connection_auth(
         "http_mtls" => ConnectionAuthDescriptor {
             base_url: params["base_url"].as_str().map(ToString::to_string),
             aws_signing: None,
-            azure_signing: None,
+            signs_requests: false,
             deferred_auth: None,
         },
         // ── MCP (Model Context Protocol) ─────────────────────────
@@ -275,7 +264,7 @@ pub(crate) fn describe_connection_auth(
         "mcp" => ConnectionAuthDescriptor {
             base_url: params["url"].as_str().map(|u| u.to_string()),
             aws_signing: None,
-            azure_signing: None,
+            signs_requests: false,
             deferred_auth: None,
         },
         "aws_credentials" | "s3_compatible" => {
@@ -303,25 +292,14 @@ pub(crate) fn describe_connection_auth(
             ConnectionAuthDescriptor {
                 base_url,
                 aws_signing: Some(AwsSigningParams { region, service }),
-                azure_signing: None,
-                deferred_auth: None,
-            }
-        }
-        "azure_blob_storage" => {
-            let account_name = first_string_param(params, &["account_name"]).unwrap_or_default();
-            let base_url = resolve_azure_blob_base_url(params, &account_name);
-
-            ConnectionAuthDescriptor {
-                base_url,
-                aws_signing: None,
-                azure_signing: Some(AzureSigningParams { account_name }),
+                signs_requests: false,
                 deferred_auth: None,
             }
         }
         _ => ConnectionAuthDescriptor {
             base_url: params["base_url"].as_str().map(|u| u.to_string()),
             aws_signing: None,
-            azure_signing: None,
+            signs_requests: false,
             deferred_auth: None,
         },
     }
@@ -362,64 +340,6 @@ fn describe_microsoft_entra_client_credentials_auth(
             ("client_id".to_string(), client_id),
             ("client_secret".to_string(), client_secret),
             ("scope".to_string(), scope),
-        ]),
-        basic_auth: None,
-        default_ttl_seconds: DEFAULT_CLIENT_CREDENTIALS_TTL_SECONDS,
-    })
-}
-
-/// Bot Framework scope is fixed by the protocol; it cannot be replaced with a
-/// custom scope.
-const BOT_FRAMEWORK_SCOPE: &str = "https://api.botframework.com/.default";
-
-/// Authority tenant used by legacy multi-tenant bots. Microsoft deprecated
-/// creation of multi-tenant bots after 2025-07-31; existing ones keep working.
-const BOT_FRAMEWORK_MULTI_TENANT_AUTHORITY: &str = "botframework.com";
-
-/// Authority tenant for a teams_bot connection. Single-tenant (the modern
-/// default) uses the configured Microsoft tenant; the legacy multi-tenant
-/// authority is used when the connection explicitly declares that app type or
-/// predates the app_type field and has no tenant configured (accept-and-warn:
-/// save-time validation rejects NEW tenant-less single-tenant connections).
-fn teams_bot_authority_tenant(params: &Value) -> String {
-    let app_type = params["app_type"].as_str().unwrap_or("single_tenant");
-    let tenant = first_string_param(params, &["azure_tenant_id"])
-        .map(|t| t.trim_matches('/').to_string())
-        .filter(|t| !t.is_empty());
-    match (app_type, tenant) {
-        ("multi_tenant", _) | (_, None) => BOT_FRAMEWORK_MULTI_TENANT_AUTHORITY.to_string(),
-        (_, Some(tenant)) => tenant,
-    }
-}
-
-fn describe_teams_bot_auth(connection_id: &str, params: &Value) -> Option<DeferredAuth> {
-    let app_id = first_string_param(params, &["app_id"])?;
-    let app_password = first_string_param(params, &["app_password"])?;
-    let tenant = teams_bot_authority_tenant(params);
-    let authority_host = first_string_param(params, &["authority_host"])
-        .unwrap_or_else(|| "https://login.microsoftonline.com".to_string())
-        .trim_end_matches('/')
-        .to_string();
-
-    Some(DeferredAuth::OAuth2ClientCredentials {
-        cache_key: token_cache::build_token_cache_key(
-            connection_id,
-            &[
-                "teams_bot",
-                &authority_host,
-                &tenant,
-                &app_id,
-                BOT_FRAMEWORK_SCOPE,
-            ],
-        ),
-        token_url: format!("{authority_host}/{tenant}/oauth2/v2.0/token"),
-        header_name: "Authorization".to_string(),
-        header_value_prefix: Some("Bearer ".to_string()),
-        request_body: TokenRequestBody::FormUrlEncoded(vec![
-            ("grant_type".to_string(), "client_credentials".to_string()),
-            ("client_id".to_string(), app_id),
-            ("client_secret".to_string(), app_password),
-            ("scope".to_string(), BOT_FRAMEWORK_SCOPE.to_string()),
         ]),
         basic_auth: None,
         default_ttl_seconds: DEFAULT_CLIENT_CREDENTIALS_TTL_SECONDS,
@@ -540,7 +460,7 @@ fn describe_oauth_authcode_auth(integration_id: &str, params: &Value) -> Connect
     ConnectionAuthDescriptor {
         base_url,
         aws_signing: None,
-        azure_signing: None,
+        signs_requests: false,
         deferred_auth: None,
     }
 }
@@ -837,35 +757,6 @@ pub(crate) fn normalize_endpoint(endpoint: &str) -> String {
 /// AWS service and the connection pinned no explicit endpoint.
 pub fn aws_default_endpoint(service: &str, region: &str) -> String {
     format!("https://{service}.{region}.amazonaws.com")
-}
-
-pub(crate) fn resolve_azure_blob_base_url(params: &Value, account_name: &str) -> Option<String> {
-    if let Some(raw) = first_string_param(params, &["endpoint_override", "endpoint"]) {
-        let trimmed = raw.trim_end_matches('/').to_string();
-        let normalized = normalize_endpoint(&trimmed);
-        // For path-style endpoints (Azurite/Azure Stack), append the account when
-        // it isn't already part of the configured URL.
-        if normalized.ends_with(&format!("/{}", account_name)) || account_name.is_empty() {
-            return Some(normalized);
-        }
-        return Some(format!(
-            "{}/{}",
-            normalized.trim_end_matches('/'),
-            account_name
-        ));
-    }
-
-    if account_name.is_empty() {
-        return None;
-    }
-
-    let suffix = first_string_param(params, &["endpoint_suffix"])
-        .unwrap_or_else(|| "core.windows.net".to_string());
-    Some(format!(
-        "https://{}.blob.{}",
-        account_name,
-        suffix.trim_start_matches('.').trim_end_matches('/')
-    ))
 }
 
 #[cfg(test)]
@@ -1270,124 +1161,6 @@ mod tests {
             resolve_named_endpoint_for("no_such_integration", "graphql", &json!({})),
             Err(NamedEndpointError::NotDeclared { .. })
         ));
-    }
-
-    fn teams_deferred(params: serde_json::Value) -> DeferredAuth {
-        describe_teams_bot_auth("conn-1", &params).expect("teams_bot deferred auth")
-    }
-
-    fn teams_token_url(params: serde_json::Value) -> String {
-        let DeferredAuth::OAuth2ClientCredentials { token_url, .. } = teams_deferred(params);
-        token_url
-    }
-
-    #[test]
-    fn teams_bot_single_tenant_uses_configured_tenant_authority() {
-        let url = teams_token_url(json!({
-            "app_id": "app-guid",
-            "app_password": "secret",
-            "azure_tenant_id": "tenant-guid",
-        }));
-        assert_eq!(
-            url,
-            "https://login.microsoftonline.com/tenant-guid/oauth2/v2.0/token"
-        );
-    }
-
-    #[test]
-    fn teams_bot_explicit_multi_tenant_uses_botframework_authority() {
-        let url = teams_token_url(json!({
-            "app_id": "app-guid",
-            "app_password": "secret",
-            "app_type": "multi_tenant",
-            // A stray tenant id must not override the explicit legacy app type.
-            "azure_tenant_id": "tenant-guid",
-        }));
-        assert_eq!(
-            url,
-            "https://login.microsoftonline.com/botframework.com/oauth2/v2.0/token"
-        );
-    }
-
-    #[test]
-    fn teams_bot_legacy_tenantless_connection_falls_back_to_botframework() {
-        // Connections stored before app_type existed: accept-and-warn.
-        let url = teams_token_url(json!({
-            "app_id": "app-guid",
-            "app_password": "secret",
-        }));
-        assert_eq!(
-            url,
-            "https://login.microsoftonline.com/botframework.com/oauth2/v2.0/token"
-        );
-    }
-
-    #[test]
-    fn teams_bot_authority_host_override_is_honored() {
-        let url = teams_token_url(json!({
-            "app_id": "app-guid",
-            "app_password": "secret",
-            "azure_tenant_id": "tenant-guid",
-            "authority_host": "https://mock-login.local:9443/",
-        }));
-        assert_eq!(
-            url,
-            "https://mock-login.local:9443/tenant-guid/oauth2/v2.0/token"
-        );
-    }
-
-    #[test]
-    fn teams_bot_mint_body_is_fixed_scope_client_credentials() {
-        match teams_deferred(json!({
-            "app_id": "app-guid",
-            "app_password": "secret",
-            "azure_tenant_id": "tenant-guid",
-        })) {
-            DeferredAuth::OAuth2ClientCredentials {
-                request_body: TokenRequestBody::FormUrlEncoded(pairs),
-                header_name,
-                header_value_prefix,
-                ..
-            } => {
-                assert_eq!(header_name, "Authorization");
-                assert_eq!(header_value_prefix.as_deref(), Some("Bearer "));
-                let get = |k: &str| {
-                    pairs
-                        .iter()
-                        .find(|(name, _)| name == k)
-                        .map(|(_, v)| v.as_str())
-                };
-                assert_eq!(get("grant_type"), Some("client_credentials"));
-                assert_eq!(get("client_id"), Some("app-guid"));
-                assert_eq!(get("client_secret"), Some("secret"));
-                assert_eq!(get("scope"), Some("https://api.botframework.com/.default"));
-            }
-            _ => panic!("unexpected deferred auth shape"),
-        }
-    }
-
-    #[test]
-    fn teams_bot_descriptor_has_no_static_base_url() {
-        // The Bot Connector base is the per-conversation serviceUrl, bound at
-        // request time via a validated endpoint ref. A static base here would
-        // let credentialed requests egress without a binding.
-        let mut headers = HashMap::new();
-        let descriptor = describe_connection_auth(
-            "conn-1",
-            "teams_bot",
-            &json!({
-                "app_id": "app-guid",
-                "app_password": "secret",
-                "azure_tenant_id": "tenant-guid",
-            }),
-            &mut headers,
-        );
-        assert!(descriptor.base_url.is_none());
-        assert!(descriptor.deferred_auth.is_some());
-        assert!(
-            headers.is_empty(),
-            "no eager header injection for teams_bot"
-        );
     }
 
     #[test]

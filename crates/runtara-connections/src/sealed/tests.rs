@@ -898,7 +898,8 @@ fn received_headers(request: &wiremock::Request) -> Vec<(String, String)> {
 }
 
 #[tokio::test]
-async fn an_azure_account_key_signs_the_request_seal_sends() {
+async fn a_storage_account_key_signs_the_request_seal_sends() {
+    testing::register_blob_storage("sealed_blobs");
     use base64::Engine;
     let account_key = base64::engine::general_purpose::STANDARD.encode("account-key-CANARY");
     let server = MockServer::start().await;
@@ -912,13 +913,13 @@ async fn an_azure_account_key_signs_the_request_seal_sends() {
     let params = json!({
         "account_name": "devstore",
         "account_key": account_key,
-        "endpoint_override": server.uri(),
+        "endpoint": format!("{}/devstore", server.uri()),
     });
     let stored = sealed
-        .seal_parameters(TENANT, CONNECTION, "azure_blob_storage", &params, None)
+        .seal_parameters(TENANT, CONNECTION, "sealed_blobs", &params, None)
         .await
         .unwrap()
-        .expect("azure_blob_storage is sealed");
+        .expect("sealed_blobs is sealed");
     assert!(is_sealed(&stored["account_key"]));
     assert!(!without_sealed(&stored).to_string().contains(&account_key));
 
@@ -927,7 +928,7 @@ async fn an_azure_account_key_signs_the_request_seal_sends() {
         .send_bounded(
             TENANT,
             CONNECTION,
-            "azure_blob_storage",
+            "sealed_blobs",
             &stored,
             "PUT",
             &url,
@@ -970,7 +971,7 @@ async fn an_azure_account_key_signs_the_request_seal_sends() {
         .send_bounded(
             TENANT,
             CONNECTION,
-            "azure_blob_storage",
+            "sealed_blobs",
             &stored,
             "GET",
             &format!("{}/devstore/container/blob.txt", elsewhere.uri()),

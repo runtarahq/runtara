@@ -97,7 +97,7 @@ no runner to place work on refuses to start and says why.
 - `runtara-component-host`: `workflow.rs` (8), cleanup-alarm (7), raw HTTP
   (2), and the integration suites that use the in-process dispatcher or
   executor (`workflow_api_entry`, `capability_fixtures`, `control_agent`,
-  `dispatcher`, `native_free_agents`, `attachment_downloads`,
+  `dispatcher`, `native_free_agents`,
   `outbound_http`, `cooperative_cancellation`).
 - Harnesses that already run on runners: `runtara-runner-executor`'s
   `executor_runner.rs` (17, a real executor and `runtara-run` over mutual

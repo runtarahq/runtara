@@ -47,8 +47,6 @@ pub struct ConnectionTarget {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub endpoint_ref: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ai_provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aws_service: Option<String>,
@@ -118,7 +116,6 @@ mod tests {
                 connection_id: "conn-1".into(),
                 url: "https://api.example.com/v1/items".into(),
                 endpoint: None,
-                endpoint_ref: None,
                 ai_provider: None,
                 aws_service: None,
             }),
