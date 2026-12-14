@@ -7,6 +7,7 @@
 //! serves the workflow API runs reach over the run channel. [`MockRunner`]
 //! backs the tests.
 
+pub mod connection_hooks;
 pub mod lifecycle;
 pub mod mock;
 pub mod provider;
