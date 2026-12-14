@@ -352,6 +352,15 @@ optional_fields:
     - ReferenceValues
 ```
 
+A request body written in its operation, with no schema of its own, is named
+by the operation's id, as `operations:` names it. Medusa's spec requires every
+field of a new customer:
+
+```yaml
+optional_fields:
+  PostCustomers: [company_name, first_name, last_name, phone, metadata]
+```
+
 **The spec types an input wrongly.** Slack's spec types some message
 timestamps (`ts`) as numbers; sent as one, `1712345678.000100` becomes
 `1712345678.0001`, another message's id. Give the input name the type (or the

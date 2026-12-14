@@ -1465,6 +1465,29 @@ class MergeTest(unittest.TestCase):
             merge(("Track", "track", merge_spec("/track", "track", {"Reply": reply})), optional_fields={"Reply": ["note"]})
         self.assertIn("['note']", str(raised.exception))
 
+    def test_optional_fields_name_an_operations_own_request_body(self):
+        # Medusa's spec writes a new customer's body in its operation and
+        # requires every field of it.
+        reply = {"type": "object", "properties": {"id": {"type": "string"}}}
+
+        def spec():
+            created = merge_spec("/customers", "PostCustomers", {"Reply": reply})
+            operation = created["paths"]["/customers"].pop("get")
+            operation["requestBody"] = {"content": {"application/json": {"schema": {
+                "type": "object", "required": ["email", "first_name", "phone"],
+                "properties": {name: {"type": "string"} for name in ("email", "first_name", "phone")}}}}}
+            created["paths"]["/customers"]["post"] = operation
+            return (("Customers", "PostCustomers", created),)
+
+        merged = merge(*spec(), optional_fields={"PostCustomers": ["first_name", "phone"]},
+                       operation_names={"PostCustomers": "createCustomer"})
+        body = merged["paths"]["/customers"]["post"]["requestBody"]["content"]["application/json"]["schema"]
+        self.assertEqual(body["required"], ["email"])
+        self.assertEqual(merged["paths"]["/customers"]["post"]["operationId"], "createCustomer")
+        with self.assertRaises(SystemExit) as raised:
+            merge(*spec(), optional_fields={"GetCustomers": ["phone"]})
+        self.assertIn("`GetCustomers`", str(raised.exception))
+
     @staticmethod
     def based(path: str, op_id: str, base: str, *more_servers) -> dict:
         """A spec served, like eBay's, from `https://api.example.com{basePath}`."""

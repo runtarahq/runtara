@@ -45,11 +45,18 @@ pub enum CheckKind {
         signature_prefix: String,
         /// How the signature is written.
         encoding: Encoding,
-        /// Where the time it was signed is, in seconds since the epoch: a
-        /// template. With `max_age_secs`, a webhook signed longer ago than
-        /// that, or that far ahead, is refused.
+        /// The text the signature is written in, when it is written inside
+        /// another: decoded first, and the signature read after it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wrapped: Option<Wrapped>,
+        /// Where the time it was signed is, since the epoch in
+        /// `timestamp_unit`: a template. With `max_age_secs`, a webhook
+        /// signed longer ago than that, or that far ahead, is refused.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         timestamp: Option<String>,
+        /// What `timestamp` counts: seconds (the default) or milliseconds.
+        #[serde(default, skip_serializing_if = "TimestampUnit::is_seconds")]
+        timestamp_unit: TimestampUnit,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_age_secs: Option<u64>,
     },
@@ -61,6 +68,42 @@ pub enum CheckKind {
 pub enum Encoding {
     Hex,
     Base64,
+}
+
+/// A signature written inside a text of its own, as EspoCRM writes
+/// base64(`{webhook id}:{hex signature}`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Wrapped {
+    /// How the text is written.
+    pub encoding: Encoding,
+    /// What precedes the signature in the text: it is read after the last
+    /// one. Empty, the whole text is the signature.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub after: String,
+}
+
+/// What a signed webhook's timestamp counts since the epoch.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TimestampUnit {
+    #[default]
+    Seconds,
+    Milliseconds,
+}
+
+impl TimestampUnit {
+    fn is_seconds(&self) -> bool {
+        *self == Self::Seconds
+    }
+
+    /// `count` of this unit, in seconds.
+    fn seconds(self, count: i64) -> i64 {
+        match self {
+            Self::Seconds => count,
+            Self::Milliseconds => count.div_euclid(1000),
+        }
+    }
 }
 
 /// What a webhook presents to be checked, read from it by its declaration.
@@ -81,7 +124,9 @@ pub fn declared(integration_id: &str) -> Option<WebhookCheck> {
             signature: signature.to_owned(),
             signature_prefix: String::new(),
             encoding: Encoding::Hex,
+            wrapped: None,
             timestamp: None,
+            timestamp_unit: TimestampUnit::Seconds,
             max_age_secs: None,
         },
     };
@@ -163,7 +208,9 @@ impl WebhookCheck {
                 signature,
                 signature_prefix,
                 encoding,
+                wrapped,
                 timestamp,
+                timestamp_unit,
                 max_age_secs,
             } => {
                 if let (Some(timestamp), Some(max_age)) = (timestamp, max_age_secs) {
@@ -171,6 +218,7 @@ impl WebhookCheck {
                     let at: i64 = std::str::from_utf8(&at)
                         .ok()
                         .and_then(|at| at.trim().parse().ok())
+                        .map(|at| timestamp_unit.seconds(at))
                         .ok_or("the webhook's timestamp is not a time")?;
                     if now.abs_diff(at) > *max_age {
                         return Err("the webhook was signed too long ago".to_owned());
@@ -181,22 +229,46 @@ impl WebhookCheck {
                 let written = std::str::from_utf8(&written)
                     .map_err(|_| "the webhook's signature is not text")?
                     .trim();
+                let not_as_written = || {
+                    "the webhook's signature is not written as its platform writes it".to_owned()
+                };
                 let written = written
                     .strip_prefix(signature_prefix.as_str())
-                    .ok_or("the webhook's signature is not written as its platform writes it")?;
-                let mac = match encoding {
-                    Encoding::Hex => hex::decode(written).ok(),
-                    Encoding::Base64 => {
-                        use base64::Engine as _;
-                        base64::engine::general_purpose::STANDARD
-                            .decode(written)
-                            .ok()
+                    .ok_or_else(not_as_written)?;
+                let unwrapped;
+                let written = match wrapped {
+                    None => written,
+                    Some(Wrapped { encoding, after }) => {
+                        unwrapped = decode(*encoding, written)
+                            .and_then(|text| String::from_utf8(text).ok())
+                            .ok_or_else(not_as_written)?;
+                        if after.is_empty() {
+                            unwrapped.as_str()
+                        } else {
+                            unwrapped
+                                .rsplit_once(after.as_str())
+                                .map(|(_, signature)| signature)
+                                .ok_or_else(not_as_written)?
+                        }
                     }
-                }
-                .filter(|mac| !mac.is_empty())
-                .ok_or("the webhook's signature is not written as its platform writes it")?;
+                };
+                let mac = decode(*encoding, written)
+                    .filter(|mac| !mac.is_empty())
+                    .ok_or_else(not_as_written)?;
                 Ok(Presented { message, mac })
             }
+        }
+    }
+}
+
+fn decode(encoding: Encoding, written: &str) -> Option<Vec<u8>> {
+    match encoding {
+        Encoding::Hex => hex::decode(written).ok(),
+        Encoding::Base64 => {
+            use base64::Engine as _;
+            base64::engine::general_purpose::STANDARD
+                .decode(written)
+                .ok()
         }
     }
 }
@@ -300,6 +372,91 @@ mod tests {
     }
 
     const NOW: i64 = 1_700_000_000;
+
+    #[test]
+    fn a_signature_wrapped_in_a_text_of_its_own_is_read_from_it() {
+        // As EspoCRM signs: base64("{webhook id}:{hex HMAC of the body}").
+        let check: WebhookCheck = serde_json::from_value(serde_json::json!({
+            "secretField": "webhook_secret",
+            "kind": "hmacSha256",
+            "message": "{body}",
+            "signature": "{header:signature}",
+            "encoding": "hex",
+            "wrapped": {"encoding": "base64", "after": ":"},
+        }))
+        .unwrap();
+        let body = br#"[{"id":"9fd777930afbb83b4","name":"Ada"}]"#;
+        let signed = mac("s3cret", body);
+        let wrap = |text: String| {
+            use base64::Engine as _;
+            base64::engine::general_purpose::STANDARD.encode(text)
+        };
+        let written = wrap(format!("eeb1a87b888f11190:{}", hex::encode(&signed)));
+        let request = Request::new([("Signature", written.as_str())], body);
+        let presented = check.presented(&request, NOW).unwrap();
+        assert_eq!(presented.mac, signed);
+        assert_eq!(presented.message, body);
+        // Not base64, no `:` in it, or not hex after it.
+        for written in [
+            "not base64!".to_owned(),
+            wrap(hex::encode(&signed)),
+            wrap("eeb1a87b888f11190:zz".to_owned()),
+        ] {
+            let request = Request::new([("Signature", written.as_str())], body);
+            assert!(check.presented(&request, NOW).is_err(), "{written}");
+        }
+    }
+
+    #[test]
+    fn a_timestamp_in_milliseconds_is_held_to_the_same_age() {
+        // As a platform that signs `{milliseconds}:{body}` declares it.
+        let check: WebhookCheck = serde_json::from_value(serde_json::json!({
+            "secretField": "webhook_secret",
+            "kind": "hmacSha256",
+            "message": "{header:x-signed-at}:{body}",
+            "signature": "{header:x-signature}",
+            "encoding": "hex",
+            "timestamp": "{header:x-signed-at}",
+            "timestampUnit": "milliseconds",
+            "maxAgeSecs": 300,
+        }))
+        .unwrap();
+        let body = br#"{"eventName":"person.created"}"#;
+        let millis = (NOW * 1000 + 250).to_string();
+        let signed = mac(
+            "s3cret",
+            format!("{millis}:{}", std::str::from_utf8(body).unwrap()).as_bytes(),
+        );
+        let signature = hex::encode(&signed);
+        let request = Request::new(
+            [
+                ("x-signed-at", millis.as_str()),
+                ("x-signature", signature.as_str()),
+            ],
+            body,
+        );
+        assert_eq!(check.presented(&request, NOW + 10).unwrap().mac, signed);
+        assert!(check.presented(&request, NOW + 360).is_err());
+        assert!(check.presented(&request, NOW - 360).is_err());
+        // Read as seconds, the same timestamp would be ages ahead.
+        let mut in_seconds = check.clone();
+        if let CheckKind::HmacSha256 { timestamp_unit, .. } = &mut in_seconds.kind {
+            *timestamp_unit = TimestampUnit::Seconds;
+        }
+        assert!(in_seconds.presented(&request, NOW).is_err());
+        // A declaration that names no unit counts seconds, and says none.
+        let seconds: WebhookCheck = serde_json::from_value(serde_json::json!({
+            "secretField": "s", "kind": "hmacSha256", "message": "{body}",
+            "signature": "{header:x-s}", "encoding": "hex",
+            "timestamp": "{header:x-t}", "maxAgeSecs": 300,
+        }))
+        .unwrap();
+        assert!(
+            !serde_json::to_string(&seconds)
+                .unwrap()
+                .contains("timestampUnit")
+        );
+    }
 
     #[test]
     fn slack_signs_its_timestamp_and_body() {
