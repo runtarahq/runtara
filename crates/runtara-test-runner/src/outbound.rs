@@ -125,14 +125,12 @@ impl OutboundHttpHost for PublicHttp {
         request: RequestOptions,
     ) -> Result<Response, OutboundError> {
         assert!(!context.tenant_id.is_empty());
-        let (url, connection, endpoint, endpoint_ref, provider, service) = match request.destination
-        {
-            Destination::Public(url) => (url, None, None, None, None, None),
+        let (url, connection, endpoint, provider, service) = match request.destination {
+            Destination::Public(url) => (url, None, None, None, None),
             Destination::Connection(c) => (
                 c.url,
                 Some(c.connection_id),
                 c.endpoint,
-                c.endpoint_ref,
                 c.ai_provider,
                 c.aws_service,
             ),
@@ -154,7 +152,7 @@ impl OutboundHttpHost for PublicHttp {
         );
         let metadata = json!({
             "tenant":context.tenant_id,"instance":context.instance_id,
-            "url":url,"connection_id":connection,"endpoint":endpoint,"endpoint_ref":endpoint_ref,
+            "url":url,"connection_id":connection,"endpoint":endpoint,
             "ai_provider":provider,"aws_service":service,"method":request.method,
             "headers":request.headers.iter().cloned().collect::<std::collections::HashMap<_,_>>(),
             "timeout_ms":request.timeout_ms,"max_response_bytes":request.max_response_bytes,"body_present":request.body.is_some(),

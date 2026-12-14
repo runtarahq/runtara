@@ -49,7 +49,7 @@ pub mod types;
 use types::{McpError, Tool};
 
 // ============================================================================
-// Local AgentError shim (mirrors the shim in runtara-agent-slack)
+// Local AgentError shim
 // ============================================================================
 
 impl From<McpError> for AgentError {

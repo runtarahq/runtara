@@ -171,15 +171,6 @@ async fn components_preserve_typed_fields_identity_and_public_urls() {
     assert!(result.success(), "{:?}", result.0);
     let result = call(
         &runner,
-        "openai",
-        "openai-moderate-content",
-        json!({"input":"hi"}),
-        true,
-    )
-    .await;
-    assert!(result.success(), "{:?}", result.0);
-    let result = call(
-        &runner,
         "mcp",
         "mcp-tool-invoke",
         json!({"tool_name":"echo", "args":{"value":1}}),
@@ -188,7 +179,7 @@ async fn components_preserve_typed_fields_identity_and_public_urls() {
     .await;
     assert!(result.success(), "{:?}", result.0);
     let calls = service.calls.lock().unwrap();
-    assert_eq!(calls.len(), 6);
+    assert_eq!(calls.len(), 5);
     assert!(calls.iter().all(|(context, _)| context.tenant_id == "host-tenant" && context.instance_id.is_none()));
     let Destination::Connection(connection) = &calls[0].1.destination else {
         panic!("connection destination")
@@ -201,11 +192,11 @@ async fn components_preserve_typed_fields_identity_and_public_urls() {
     );
     assert!(matches!(&calls[1].1.destination, Destination::Public(url) if url == signed_url));
     let Destination::Connection(connection) = &calls[2].1.destination else {
-        panic!("provider connection")
+        panic!("MCP connection")
     };
     assert_eq!(connection.connection_id, "opaque-connection");
     assert_eq!(
-        calls[5]
+        calls[4]
             .1
             .headers
             .iter()

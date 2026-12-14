@@ -41,7 +41,6 @@ pub struct RequestBuilder {
     pub(crate) timeout: Option<Duration>,
     pub(crate) connection_id: Option<String>,
     pub(crate) endpoint: Option<String>,
-    pub(crate) endpoint_ref: Option<String>,
     pub(crate) ai_provider: Option<String>,
     pub(crate) aws_service: Option<String>,
     pub(crate) max_response_bytes: Option<u64>,
@@ -165,7 +164,6 @@ impl RequestBuilder {
             timeout: None,
             connection_id: None,
             endpoint: None,
-            endpoint_ref: None,
             ai_provider: None,
             aws_service: None,
             max_response_bytes: None,
@@ -214,12 +212,6 @@ impl RequestBuilder {
     /// Select a named endpoint declared by the connection type.
     pub fn endpoint(mut self, value: &str) -> Self {
         self.endpoint = Some(value.to_owned());
-        self
-    }
-
-    /// Use a host-issued endpoint reference bound to the connection.
-    pub fn endpoint_ref(mut self, value: &str) -> Self {
-        self.endpoint_ref = Some(value.to_owned());
         self
     }
 

@@ -60,11 +60,6 @@ run_test "Stale artifact + trigger replay idempotency (regression)" "${SCRIPT_DI
 run_test "Pending input across concurrent branches (regression)" "${SCRIPT_DIR}/test_pending_input_concurrent_branches.sh"
 run_test "Wake scheduler drains a backlog in batches (regression)" "${SCRIPT_DIR}/test_wake_drain_throughput.sh"
 
-# Microsoft Teams. These boot their OWN isolated runtara-server + Valkey (docker)
-# on dedicated high ports and mock the Bot Framework, so they are self-contained
-# and do not depend on ./start.sh. They need docker + python3 + openssl.
-run_test "Teams outbound send-message (mock Bot Connector)" "${SCRIPT_DIR}/test_teams_send_message.sh"
-
 # Connection named endpoints. Also self-contained (own server + Valkey); needs
 # docker + python3 + jq. Nothing egresses — every case fail-closes at the proxy.
 run_test "Connection named endpoints (QuickBooks Online)" "${SCRIPT_DIR}/test_connection_named_endpoint.sh"

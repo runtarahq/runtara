@@ -800,17 +800,6 @@ fn azure_blob_secrets(params: &Value) -> Option<Vec<Secret>> {
 const CLIENT_CREDENTIALS_TYPES: &[(&str, &str)] = &[
     ("microsoft_entra_client_credentials", "client_secret"),
     ("http_oauth2_client_credentials", "client_secret"),
-    ("teams_bot", "app_password"),
-];
-
-/// The Bot Connector hosts, where a Teams bot's replies go: the ones a
-/// conversation's service URL may name (see the server's check of it). Every
-/// name under these domains is Microsoft's.
-const TEAMS_BOT_CONNECTORS: &[&str] = &[
-    "smba.trafficmanager.net",
-    "*.smba.trafficmanager.net",
-    "botframework.com",
-    "*.botframework.com",
 ];
 
 /// What stands for a secret while a connection's token request is worked
@@ -895,10 +884,6 @@ fn token_grant(integration_id: &str, params: &Value) -> Option<TokenGrant> {
                 .map(|path| (format!("{base}{path}"), false))
                 .collect()
         }
-        "teams_bot" => TEAMS_BOT_CONNECTORS
-            .iter()
-            .map(|host| (format!("https://{host}"), true))
-            .collect(),
         _ => vec![(base_url?, false)],
     };
     Some(TokenGrant {
@@ -2079,7 +2064,6 @@ pub const SEALABLE_TYPES: &[&str] = &[
     "http_mtls",
     "microsoft_entra_client_credentials",
     "http_oauth2_client_credentials",
-    "teams_bot",
     "http_oauth2_authorization_code",
     "postgres",
     "http_bearer",
@@ -2259,23 +2243,6 @@ pub fn policies(
                     } else {
                         grant.api = vec![(api_base.clone(), true)];
                     }
-                } else if integration_id == "teams_bot" {
-                    // A host the operator allowlisted for egress may stand
-                    // for a Bot Connector (an emulator), as the server's
-                    // check of a conversation's service URL has it.
-                    grant
-                        .api
-                        .extend(allowances.private_hosts.iter().map(|entry| {
-                            let host = entry
-                                .rsplit_once(':')
-                                .map_or(entry.as_str(), |(host, _)| host);
-                            let scheme = if allowances.allows_plain_http(host) {
-                                "http"
-                            } else {
-                                "https"
-                            };
-                            (format!("{scheme}://{entry}"), true)
-                        }));
                 }
                 client_secret_policy(&grant, allowances)?
             }
@@ -3215,44 +3182,6 @@ mod tests {
                 "{url}"
             );
         }
-    }
-
-    #[test]
-    fn a_teams_bots_token_goes_to_the_bot_connector() {
-        let (field, policy) = client_secret(
-            "teams_bot",
-            json!({"app_id": "app-1", "app_password": "s", "azure_tenant_id": "tenant-1"}),
-        );
-        assert_eq!(field, "app_password");
-        assert_eq!(
-            policy["rules"][0]["destination"]["path"],
-            "/tenant-1/oauth2/v2.0/token"
-        );
-        // A conversation names its own service URL, on one of the hosts the
-        // server accepts one from.
-        let hosts: Vec<&str> = policy["definitions"]["api"]["rules"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|rule| {
-                assert_eq!(
-                    rule["inject"],
-                    json!({"header": {"name": "Authorization", "format": "Bearer {}"}})
-                );
-                assert_eq!(rule["destination"]["scheme"], "https");
-                assert_eq!(rule["destination"].get("path_prefix"), None);
-                rule["destination"]["host"].as_str().unwrap()
-            })
-            .collect();
-        assert_eq!(
-            hosts,
-            [
-                "smba.trafficmanager.net",
-                "*.smba.trafficmanager.net",
-                "botframework.com",
-                "*.botframework.com",
-            ]
-        );
     }
 
     #[test]

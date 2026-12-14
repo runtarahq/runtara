@@ -27,10 +27,6 @@ name = "control_agent"
 required-features = ["component-integration-tests"]
 
 [[test]]
-name = "attachment_downloads"
-required-features = ["component-integration-tests"]
-
-[[test]]
 name = "outbound_http"
 required-features = ["component-integration-tests"]
 

@@ -768,15 +768,15 @@ async fn a_dry_run_is_answered_from_its_mocks_on_the_executor() {
             version: 1,
             lisp_source: r#"(ns dry.executor
   (:require [runtara.core :as wf]
-            [crypto :as crypto]))
+            [utils :as utils]))
 
 (defn run [data]
-  (let [digest (crypto/hash {:data (:text data) :algorithm "sha256"})
+  (let [digest (utils/country-name-to-iso-code {:country_name (:text data)})
         t (wf/now)
         _ (wf/delay 3600000 {:id "pause"})
         later (wf/now)
         id (wf/random-uuid)]
-    {:hash (:hash digest) :t t :later later :id id}))"#
+    {:hash digest :t t :later later :id id}))"#
                 .into(),
             child_workflows: Vec::new(),
             agent_catalog: Some(Arc::new(catalog)),
@@ -802,17 +802,14 @@ async fn a_dry_run_is_answered_from_its_mocks_on_the_executor() {
             .test_elsewhere(TestElsewhere {
                 tenant_id: "tenant-x".into(),
                 artifact: artifact.clone(),
-                input: serde_json::to_vec(&json!({"data": {"text": "abc"}, "variables": {}}))
+                input: serde_json::to_vec(&json!({"data": {"text": "Germany"}, "variables": {}}))
                     .unwrap(),
                 acts_for_tenant: false,
                 memory_bytes: 256 * 1024 * 1024,
                 timeout: Duration::from_secs(60),
                 initial_state: None,
                 dry_run: Some(DryRunSetup {
-                    mocks: json!({"digest": {"hash": "mocked", "algorithm": "sha256"}})
-                        .as_object()
-                        .cloned()
-                        .unwrap(),
+                    mocks: json!({"digest": "mocked"}).as_object().cloned().unwrap(),
                     clock_ms: 1_700_000_000_000,
                     unmocked: UnmockedMode::Error,
                     capabilities: Default::default(),

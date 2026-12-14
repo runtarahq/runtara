@@ -17,26 +17,14 @@ path = "src/main.rs"
 runtara-dsl = { path = "../runtara-dsl" }
 runtara-agent-ai-tools = { path = "../agents/runtara-agent-ai-tools" }
 runtara-agent-azure-blob-storage = { path = "../agents/runtara-agent-azure-blob-storage" }
-runtara-agent-compression = { path = "../agents/runtara-agent-compression" }
 runtara-agent-control = { path = "../agents/runtara-agent-control" }
-runtara-agent-crypto = { path = "../agents/runtara-agent-crypto" }
-runtara-agent-csv = { path = "../agents/runtara-agent-csv" }
 runtara-agent-http = { path = "../agents/runtara-agent-http" }
-runtara-agent-mailgun = { path = "../agents/runtara-agent-mailgun" }
 runtara-agent-mcp = { path = "../agents/runtara-agent-mcp" }
 runtara-agent-postgres = { path = "../agents/runtara-agent-postgres" }
-runtara-agent-openai = { path = "../agents/runtara-agent-openai" }
 runtara-agent-s3-storage = { path = "../agents/runtara-agent-s3-storage" }
-runtara-agent-sqs = { path = "../agents/runtara-agent-sqs" }
-runtara-agent-slack = { path = "../agents/runtara-agent-slack" }
-runtara-agent-teams = { path = "../agents/runtara-agent-teams" }
-runtara-agent-text = { path = "../agents/runtara-agent-text" }
-runtara-agent-transform = { path = "../agents/runtara-agent-transform" }
 runtara-agent-utils = { path = "../agents/runtara-agent-utils" }
 # Test-only: its meta.json is written beside its wasm for tests; never staged.
 runtara-agent-testkit = { path = "../runtara-agent-testkit" }
-runtara-agent-xlsx = { path = "../agents/runtara-agent-xlsx" }
-runtara-agent-xml = { path = "../agents/runtara-agent-xml" }
 serde_json = { workspace = true }
 anyhow = "1"
 

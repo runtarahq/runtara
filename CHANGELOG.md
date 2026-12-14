@@ -133,6 +133,27 @@ browser's validator.
 
 ### Removed
 
+- **Microsoft Teams.** The `teams` agent, the `teams_bot` connection type,
+  and the per-request endpoint reference (`endpoint_ref`: a signed binding
+  that moved a request's base URL to a Bot Connector conversation) are
+  gone, with `RUNTARA_ENDPOINT_REF_SECRET`. A `teams_bot` connection no
+  longer loads.
+- **What the workflow language does, as agents.** `text` keeps only
+  `hash-text`, `from-base64`, `to-base64`, `detect-encoding` and the
+  `regex-*` capabilities, and `transform` only `from-json-string` and
+  `to-json-string`; the rest (case, trim, split, pad, truncate, wrap,
+  slugify, compare, count, extract numbers, emails or URLs; and extract,
+  paths, filter, sort, group, map fields, coalesce, append, flat-map,
+  lengths) is written in Runtara Lisp (`runtara.string`, `get-in`,
+  `assoc-in`, `filter`, `sort-by`, `group-by`, …). So is
+  `render-template`: a Jinja template is a language inside the language,
+  and a workflow builds its text with `str` and `str/join`.
+  `as-byte-array` is gone too: the language has no bytes, and a file
+  travels as base64. A workflow that calls one fails to compile.
+- **Agents in runtara.** `slack`, `mailgun`, `sqs`, `openai`, `crypto`,
+  `compression`, `csv`, `xlsx`, `xml`, `text` and `transform` are built in
+  runtara-integrations and staged from its archive, with their ids
+  unchanged.
 - **The `wf/ai-agent` form.** An AI agent is an ordinary workflow
   (`docs/examples/ai-agent.rt`, `docs/ai-agent-workflow.md`), so the form,
   its step kind (`AiAgent` on the canvas, `updateAiAgentStep`, its

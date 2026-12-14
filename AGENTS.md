@@ -54,18 +54,21 @@ scoped README files, examples.
   package generator. Do not add WIT anywhere else.
 - `crates/runtara-component-host` is the server's side of the workflow API:
   what runs on runners reach. No guest runs in the server's process.
-- Workflow agents are standalone component crates. The platform's own
-  (HTTP, transforms, files, control, Postgres, MCP, AI tools, storage, and
-  the chat platforms HITL uses) are under `crates/agents/runtara-agent-*`:
-  register every one in `runtara-agent-bundle-emit` in the same change, or
-  the server fails at boot. A vendor's agent is in
+- Workflow agents are standalone component crates. Only the platform's own
+  are here, under `crates/agents/runtara-agent-*`: those that reach the
+  engine or a host API of the server (HTTP, control, Postgres, MCP, AI
+  tools, storage) and `utils`, which core tests run: register every one in
+  `runtara-agent-bundle-emit` in the same change, or the server fails at
+  boot. Every other agent, a vendor's or a library of data functions
+  (JSON, regex, encodings, CSV, XML, spreadsheets, archives, hashing), is in
   [runtarahq/runtara-integrations](https://github.com/runtarahq/runtara-integrations)
-  (`agents/<id>`), generated from the vendor's spec with
+  (`agents/<id>`), a vendor's generated from its spec with
   `scripts/connector_gen` (its `README.md`), and built into that repository's
   archive, which runtara pins (`INTEGRATIONS`) and stages beside its own
   components (`scripts/fetch-integrations.sh`,
-  `stage-agent-components.py --integrations`). Do not add a vendor's agent
-  here.
+  `stage-agent-components.py --integrations`). Do not add such an agent
+  here, and do not add a capability that the language does: what a workflow
+  can write in Runtara Lisp is not an agent's.
 - A vendor's connection type is declared, not compiled: its declaration is
   `connections/<id>/connection.json` in
   [runtarahq/runtara-integrations](https://github.com/runtarahq/runtara-integrations)
@@ -89,11 +92,12 @@ scoped README files, examples.
   the engine alone, `members.rs`) say what they may do, read on every
   request. Do not put a tenant or a role in a token, or a member record in
   Valkey.
-- The server has no code for a chat platform: Slack, Email, Teams, and
-  Telegram integrate for HITL through `wf/wait-for-signal` (`:on-wait`),
-  intake webhook triggers with declared verification, and
-  `control/send-signal`. Do not add a platform's webhook route, verifier or
-  reply adapter to the server.
+- The server has no code for a chat platform: one integrates for HITL
+  through `wf/wait-for-signal` (`:on-wait`), intake webhook triggers with
+  declared verification, and `control/send-signal`, and its agent is in
+  runtara-integrations. Do not add a platform's webhook route, verifier,
+  reply adapter or request binding to the server, nor shape the platform
+  around one vendor's protocol.
 - `crates/runtara-connections` owns credential storage, OAuth, connection
   schemas, and rate limiting. A connection's secrets are stored and used
   sealed only (its `sealed` module, over

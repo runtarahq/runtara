@@ -45,12 +45,6 @@ fn allow_local_egress_for_this_test_binary() {
         // process environment variables.
         runtara_connections::net::allow_loopback_for_tests();
         runtara_server::api::services::outbound_http::allow_proxy_http_loopback_for_tests();
-        runtara_server::api::services::endpoint_ref::EndpointRefKeyring::init_for_tests(
-            runtara_server::api::services::endpoint_ref::EndpointRefKeyring::new(
-                "1",
-                b"synthetic-outbound-ref-key".to_vec(),
-            ),
-        );
         runtara_server::config::init_with_overrides(&[
             ("TENANT_ID", "native_outbound_test"),
             // Databases a test reaches are its own, on loopback.
@@ -505,7 +499,6 @@ async fn request_deadline_includes_waiting_for_connection_lookup() -> anyhow::Re
             connection_id: "absent-fixture".into(),
             url: "/unused".into(),
             endpoint: None,
-            endpoint_ref: None,
             ai_provider: None,
             aws_service: None,
         }),
@@ -567,7 +560,6 @@ fn connection_request(connection: &str, path: &str) -> RequestOptions {
             connection_id: connection.into(),
             url: path.into(),
             endpoint: None,
-            endpoint_ref: None,
             ai_provider: None,
             aws_service: None,
         }),
@@ -580,8 +572,7 @@ fn connection_request(connection: &str, path: &str) -> RequestOptions {
 }
 
 #[tokio::test]
-async fn native_destination_controls_pin_urls_and_verify_endpoint_bindings() -> anyhow::Result<()> {
-    use runtara_server::api::services::endpoint_ref::{EndpointBinding, EndpointRefKeyring, sign};
+async fn native_destination_controls_pin_urls() -> anyhow::Result<()> {
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
     allow_local_egress_for_this_test_binary();
@@ -590,7 +581,7 @@ async fn native_destination_controls_pin_urls_and_verify_endpoint_bindings() -> 
     let pool = _db.pool.clone();
     let provider = MockServer::start().await;
     Mock::given(method("GET"))
-        .and(path("/bound/v3/conversations/fixture/activities"))
+        .and(path("/bound/resource"))
         .and(header("authorization", "Bearer synthetic-pin-token"))
         .respond_with(ResponseTemplate::new(200).set_body_string("bound"))
         .expect(1)
@@ -601,8 +592,8 @@ async fn native_destination_controls_pin_urls_and_verify_endpoint_bindings() -> 
         &pool,
         &tenant,
         "http_bearer",
-        // The token is sealed for this base: a binding may narrow where a
-        // request goes, never move it outside.
+        // The token is sealed for this base: a request may narrow where it
+        // goes, never move it outside.
         json!({"base_url":format!("{}/bound", provider.uri()), "token":"synthetic-pin-token"}),
     )
     .await?;
@@ -633,48 +624,8 @@ async fn native_destination_controls_pin_urls_and_verify_endpoint_bindings() -> 
         "NAMED_ENDPOINT_REJECTED"
     );
 
-    let keyring = EndpointRefKeyring::new("1", b"synthetic-outbound-ref-key".to_vec());
-    let mut binding = EndpointBinding {
-        v: EndpointBinding::CURRENT_VERSION,
-        tenant_id: tenant,
-        connection_id: connection.clone(),
-        base_url: format!("{}/bound/", provider.uri()),
-        conversation_id: Some("fixture".into()),
-        conversation_type: None,
-        ms_tenant_id: None,
-        iat: 1_700_000_000,
-    };
-    let bound = |binding: &EndpointBinding, target_path: &str| {
-        let mut request = connection_request(&connection, target_path);
-        if let Destination::Connection(ref mut target) = request.destination {
-            target.endpoint_ref = Some(sign(&keyring, binding));
-        }
-        request
-    };
-    let target_path = "/v3/conversations/fixture/activities";
-    binding.tenant_id = "foreign-fixture-tenant".into();
-    assert_eq!(
-        outbound
-            .request(&context, bound(&binding, target_path))
-            .await
-            .unwrap_err()
-            .status,
-        Some(403)
-    );
-    binding.tenant_id.clone_from(&context.tenant_id);
-    assert_eq!(
-        outbound
-            .request(
-                &context,
-                bound(&binding, "/v3/conversations/other/activities")
-            )
-            .await
-            .unwrap_err()
-            .status,
-        Some(403)
-    );
     let response = outbound
-        .request(&context, bound(&binding, target_path))
+        .request(&context, connection_request(&connection, "/resource"))
         .await
         .unwrap();
     assert_eq!(response.status, 200);

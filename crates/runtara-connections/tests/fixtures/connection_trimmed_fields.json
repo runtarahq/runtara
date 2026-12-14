@@ -152,15 +152,6 @@
     ]
   },
   {
-    "integrationId": "teams_bot",
-    "trimmedByTheServer": [
-      "app_id"
-    ],
-    "trimmedFields": [
-      "app_password"
-    ]
-  },
-  {
     "integrationId": "telegram_bot",
     "trimmedByTheServer": [],
     "trimmedFields": [

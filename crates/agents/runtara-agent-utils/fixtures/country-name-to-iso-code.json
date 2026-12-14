@@ -1,0 +1,7 @@
+{
+  "input": { "country_name": "Germany", "code_type": "alpha3" },
+  "expect": {
+    "success": true,
+    "output_equals": "DEU"
+  }
+}

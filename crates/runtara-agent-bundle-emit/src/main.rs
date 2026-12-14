@@ -26,26 +26,14 @@ fn agents() -> Vec<(&'static str, AgentInfo)> {
             "azure-blob-storage",
             runtara_agent_azure_blob_storage::agent_info(),
         ),
-        ("compression", runtara_agent_compression::agent_info()),
         ("control", runtara_agent_control::agent_info()),
-        ("crypto", runtara_agent_crypto::agent_info()),
-        ("csv", runtara_agent_csv::agent_info()),
         ("http", runtara_agent_http::agent_info()),
-        ("mailgun", runtara_agent_mailgun::agent_info()),
         ("mcp", runtara_agent_mcp::agent_info()),
         ("postgres", runtara_agent_postgres::agent_info()),
-        ("openai", runtara_agent_openai::agent_info()),
         ("s3-storage", runtara_agent_s3_storage::agent_info()),
-        ("sqs", runtara_agent_sqs::agent_info()),
-        ("slack", runtara_agent_slack::agent_info()),
-        ("teams", runtara_agent_teams::agent_info()),
-        ("text", runtara_agent_text::agent_info()),
-        ("transform", runtara_agent_transform::agent_info()),
         ("utils", runtara_agent_utils::agent_info()),
         // Test-only (never staged); see crates/runtara-agent-testkit.
         ("testkit", runtara_agent_testkit::agent_info()),
-        ("xlsx", runtara_agent_xlsx::agent_info()),
-        ("xml", runtara_agent_xml::agent_info()),
         // Subsequent agents are added here as they migrate to the macro-derived
         // metadata path.
     ]

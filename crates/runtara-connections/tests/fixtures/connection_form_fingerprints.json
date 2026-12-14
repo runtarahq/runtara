@@ -120,12 +120,6 @@
     "fnv1a64": "696ef4f6ada5845d"
   },
   {
-    "integrationId": "teams_bot",
-    "fieldCount": 5,
-    "serializedBytes": 2164,
-    "fnv1a64": "c20a6588110a2be2"
-  },
-  {
     "integrationId": "telegram_bot",
     "fieldCount": 2,
     "serializedBytes": 908,

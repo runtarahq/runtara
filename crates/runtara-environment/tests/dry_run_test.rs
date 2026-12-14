@@ -142,11 +142,11 @@ fn completed(tested: TestedElsewhere) -> (Value, Vec<DryRunTraceEntry>) {
 
 const HASH_ONE: &str = r#"(ns dry.value
   (:require [runtara.core :as wf]
-            [crypto :as crypto]))
+            [utils :as utils]))
 
 (defn run [data]
-  (let [digest (crypto/hash {:data (:text data) :algorithm "sha256"})]
-    {:hash (:hash digest)}))"#;
+  (let [digest (utils/country-name-to-iso-code {:country_name (:text data)})]
+    {:hash digest}))"#;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_value_mock_answers_the_agent_call() {
@@ -155,10 +155,8 @@ async fn a_value_mock_answers_the_agent_call() {
     let tested = h
         .run(
             artifact,
-            json!({"text": "abc"}),
-            Some(setup(
-                json!({"digest": {"hash": "mocked", "algorithm": "sha256"}}),
-            )),
+            json!({"text": "Germany"}),
+            Some(setup(json!({"digest": "mocked"}))),
         )
         .await
         .unwrap();
@@ -168,10 +166,7 @@ async fn a_value_mock_answers_the_agent_call() {
     assert_eq!(trace[0].key, "digest");
     assert_eq!(trace[0].kind, "agent");
     assert_eq!(trace[0].mocked, "value");
-    assert_eq!(
-        trace[0].input,
-        json!({"data": "abc", "algorithm": "sha256"})
-    );
+    assert_eq!(trace[0].input, json!({"country_name": "Germany"}));
 }
 
 /// A workflow that is no dry run runs on the runner: an artifact of the
@@ -180,12 +175,12 @@ async fn a_value_mock_answers_the_agent_call() {
 async fn a_workflow_compiled_as_deploy_compiles_it_runs_on_the_runner() {
     let h = harness().await;
     let artifact = h.build(HASH_ONE).await;
-    let tested = h.run(artifact, json!({"text": "abc"}), None).await.unwrap();
+    let tested = h
+        .run(artifact, json!({"text": "Germany"}), None)
+        .await
+        .unwrap();
     let (output, trace) = completed(tested);
-    assert_eq!(
-        output["hash"], "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-        "{output}"
-    );
+    assert_eq!(output["hash"], "DE", "{output}");
     assert!(trace.is_empty(), "{trace:?}");
 }
 
@@ -196,13 +191,13 @@ async fn an_error_mock_is_caught_by_wf_try() {
         .build(
             r#"(ns dry.try
   (:require [runtara.core :as wf]
-            [crypto :as crypto]))
+            [utils :as utils]))
 
 (defn run [data]
   (try
     (fn []
-      (let [digest (crypto/hash {:data "x" :algorithm "sha256"})]
-        {:ok (:hash digest)}))
+      (let [digest (utils/country-name-to-iso-code {:country_name "Germany"})]
+        {:ok digest}))
     (fn [err] {:caught (:code err) :message (:message err)})))"#,
         )
         .await;
@@ -229,7 +224,7 @@ async fn an_unmocked_effect_fails_the_run_by_default() {
     let h = harness().await;
     let artifact = h.build(HASH_ONE).await;
     let tested = h
-        .run(artifact, json!({"text": "abc"}), Some(setup(json!({}))))
+        .run(artifact, json!({"text": "Germany"}), Some(setup(json!({}))))
         .await
         .unwrap();
     let TestedElsewhere::Failed { code, message, .. } = tested else {
@@ -246,23 +241,20 @@ async fn an_unmocked_effect_is_synthesized_when_asked() {
     let mut setup = setup(json!({}));
     setup.unmocked = UnmockedMode::Synthesize;
     setup.capabilities.insert(
-        "crypto/hash".into(),
+        "utils/country-name-to-iso-code".into(),
         DryRunCapability {
             input_schema: None,
-            output_schema: Some(json!({
-                "type": "object", "required": ["hash"],
-                "properties": {"hash": {"type": "string"}}
-            })),
-            example_output: Some(json!({"hash": "example-hash", "algorithm": "sha256"})),
+            output_schema: Some(json!({"type": "string"})),
+            example_output: Some(json!("example-code")),
             has_side_effects: false,
         },
     );
     let tested = h
-        .run(artifact, json!({"text": "abc"}), Some(setup))
+        .run(artifact, json!({"text": "Germany"}), Some(setup))
         .await
         .unwrap();
     let (output, trace) = completed(tested);
-    assert_eq!(output["hash"], "example-hash", "{output}");
+    assert_eq!(output["hash"], "example-code", "{output}");
     assert_eq!(trace[0].mocked, "synthesized");
 }
 
@@ -273,21 +265,18 @@ async fn an_agent_kept_real_runs_for_real() {
     let mut setup = setup(json!({}));
     setup.unmocked = UnmockedMode::Real;
     setup.capabilities.insert(
-        "crypto/hash".into(),
+        "utils/country-name-to-iso-code".into(),
         DryRunCapability {
             has_side_effects: false,
             ..Default::default()
         },
     );
     let tested = h
-        .run(artifact, json!({"text": "abc"}), Some(setup))
+        .run(artifact, json!({"text": "Germany"}), Some(setup))
         .await
         .unwrap();
     let (output, trace) = completed(tested);
-    assert_eq!(
-        output["hash"], "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-        "the real agent hashed it: {output}"
-    );
+    assert_eq!(output["hash"], "DE", "the real agent answered: {output}");
     assert_eq!(trace.len(), 1, "{trace:?}");
     assert_eq!(
         (trace[0].key.as_str(), trace[0].mocked.as_str()),
@@ -299,34 +288,33 @@ async fn an_agent_kept_real_runs_for_real() {
 async fn an_input_that_breaks_its_schema_is_reported_not_failed() {
     let h = harness().await;
     let artifact = h.build(HASH_ONE).await;
-    let mut setup = setup(json!({"digest": {"hash": 7}}));
+    let mut setup = setup(json!({"digest": 7}));
     setup.capabilities.insert(
-        "crypto/hash".into(),
+        "utils/country-name-to-iso-code".into(),
         DryRunCapability {
             input_schema: Some(json!({
-                "type": "object", "required": ["data", "algorithm"],
-                "properties": {"data": {"type": "string"},
-                               "algorithm": {"enum": ["sha512"]}}
+                "type": "object", "required": ["country_name", "code_type"],
+                "properties": {"country_name": {"type": "string"},
+                               "code_type": {"enum": ["alpha3"]}}
             })),
-            output_schema: Some(json!({
-                "type": "object", "properties": {"hash": {"type": "string"}}
-            })),
+            output_schema: Some(json!({"type": "string"})),
             example_output: None,
             has_side_effects: false,
         },
     );
     let tested = h
-        .run(artifact, json!({"text": "abc"}), Some(setup))
+        .run(artifact, json!({"text": "Germany"}), Some(setup))
         .await
         .unwrap();
     let (output, trace) = completed(tested);
     assert_eq!(output["hash"], 7);
     assert_eq!(trace[0].input_check.len(), 1, "{:?}", trace[0].input_check);
-    assert!(trace[0].input_check[0].starts_with("$.algorithm"));
-    assert_eq!(
-        trace[0].output_check,
-        ["$.hash: expected string, got integer"]
+    assert!(
+        trace[0].input_check[0].contains("code_type"),
+        "{:?}",
+        trace[0].input_check
     );
+    assert_eq!(trace[0].output_check, ["$: expected string, got integer"]);
 }
 
 const JOURNAL: &str = r#"(ns dry.journal

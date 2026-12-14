@@ -153,10 +153,7 @@ impl ConnectionHookHttp for Requests {
                 "a hook sends only its own connection's requests",
             ));
         }
-        if target.endpoint.is_some()
-            || target.endpoint_ref.is_some()
-            || target.ai_provider.is_some()
-            || target.aws_service.is_some()
+        if target.endpoint.is_some() || target.ai_provider.is_some() || target.aws_service.is_some()
         {
             return Err(refused(
                 "DENIED",

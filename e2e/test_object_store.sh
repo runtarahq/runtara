@@ -226,7 +226,7 @@ run_echo() {
     done
     resp=$(curl -sS "${API}/workflows/instances/${instance}")
     [ "${status}" = "completed" ] && echo "${resp}" \
-        | jq -e '.data.outputs.answer == 42 and .data.outputs.hash == "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"' >/dev/null \
+        | jq -e '.data.outputs.answer == 42 and .data.outputs.hash == "DE"' >/dev/null \
         || { print_error "the run ended '${status}': $(echo "${resp}" | jq -c '.data.error // .data.outputs')"; tail -40 "${TEST_LOG}"; exit 1; }
 }
 
@@ -241,7 +241,7 @@ bucket_objects_in() {
         | grep -o '<Key>[^<]*</Key>' | sed -e 's#^<Key>##' -e 's#</Key>$##' -e "s#^${prefix}##"
 }
 
-HASH_OF_HELLO="2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+CODE_OF_GERMANY="DE"
 run_workflow() {
     local resp instance status
     resp=$(api_post "/workflows/$1/execute" '{"inputs": {"data": {}}}')
@@ -254,21 +254,21 @@ run_workflow() {
         sleep 0.5
     done
     resp=$(curl -sS "${API}/workflows/instances/${instance}")
-    [ "${status}" = "completed" ] && echo "${resp}" | jq -e --arg h "${HASH_OF_HELLO}" '.data.outputs.hash == $h' >/dev/null \
+    [ "${status}" = "completed" ] && echo "${resp}" | jq -e --arg h "${CODE_OF_GERMANY}" '.data.outputs.hash == $h' >/dev/null \
         || { print_error "the run ended '${status}': $(echo "${resp}" | jq -c '.data.error // .data.outputs')"; tail -40 "${TEST_LOG}"; exit 1; }
 }
 
 SOURCE=$(cat <<'LISP'
 (ns workflow.hash
   (:require [runtara.core :as wf]
-            [crypto :as crypto]))
+            [utils :as utils]))
 
 (def config
   {:name "Hash"})
 
 (defn run [data]
-  (let [hash (crypto/hash {:data "hello"})]
-    {:hash (:hash hash)}))
+  (let [hash (utils/country-name-to-iso-code {:country_name "Germany"})]
+    {:hash hash}))
 LISP
 )
 
@@ -282,8 +282,8 @@ bucket_objects "blobs/sha256/" | grep -qx "${DIGEST}" \
     || { print_error "the workflow image ${DIGEST} is not in the bucket"; exit 1; }
 RELEASE=$(bucket_objects "manifests/agents/index/" | head -1 | sed "s/\.json$//")
 [ -n "${RELEASE}" ] || { print_error "no release index in the bucket"; exit 1; }
-bucket_objects "manifests/agents/crypto/" | grep -q '\.json$' \
-    || { print_error "no crypto record in the bucket"; exit 1; }
+bucket_objects "manifests/agents/utils/" | grep -q '\.json$' \
+    || { print_error "no utils record in the bucket"; exit 1; }
 [ ! -e "${TEST_DATA_DIR}/a/artifacts" ] || { print_error "artifacts were stored under the data dir"; exit 1; }
 echo "  release ${RELEASE}, agent records and the workflow image are objects in the bucket; none under the data dir ✓"
 

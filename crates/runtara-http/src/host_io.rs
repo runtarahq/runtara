@@ -32,7 +32,6 @@ fn encode(request: RequestBuilder) -> Result<(OutboundMeta, Option<Vec<u8>>), Ht
             connection_id,
             url,
             endpoint: request.endpoint,
-            endpoint_ref: request.endpoint_ref,
             ai_provider: request.ai_provider,
             aws_service: request.aws_service,
         }),
@@ -169,7 +168,6 @@ mod tests {
         let request = RequestBuilder::new("POST", "/items")
             .connection_id("opaque-id")
             .endpoint("files")
-            .endpoint_ref("opaque-ref")
             .ai_provider("openai")
             .aws_service("s3")
             .max_response_bytes(1024)
@@ -183,7 +181,6 @@ mod tests {
         assert_eq!(connection.connection_id, "opaque-id");
         assert_eq!(connection.url, "/items?q=a%20b");
         assert_eq!(connection.endpoint.as_deref(), Some("files"));
-        assert_eq!(connection.endpoint_ref.as_deref(), Some("opaque-ref"));
         assert_eq!(connection.ai_provider.as_deref(), Some("openai"));
         assert_eq!(connection.aws_service.as_deref(), Some("s3"));
         assert_eq!(body.as_deref(), Some(br#"{"text":"hi"}"#.as_slice()));

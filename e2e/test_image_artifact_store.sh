@@ -194,7 +194,7 @@ run_echo() {
     done
     resp=$(curl -sS "${API}/workflows/instances/${instance}")
     [ "${status}" = "completed" ] && echo "${resp}" \
-        | jq -e '.data.outputs.answer == 42 and .data.outputs.hash == "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"' >/dev/null \
+        | jq -e '.data.outputs.answer == 42 and .data.outputs.hash == "DE"' >/dev/null \
         || { print_error "the run ended '${status}': $(echo "${resp}" | jq -c '.data.error // .data.outputs')"; tail -40 "${TEST_LOG}"; exit 1; }
 }
 
@@ -203,15 +203,15 @@ print_step "1. A compiled workflow runs from the artifact store..."
 SOURCE=$(cat <<'LISP'
 (ns workflow.answer
   (:require [runtara.core :as wf]
-            [crypto :as crypto]))
+            [utils :as utils]))
 
 (def config
   {:name "Answer"})
 
 (defn run [data]
-  (let [hash (crypto/hash {:data "hello"})]
+  (let [hash (utils/country-name-to-iso-code {:country_name "Germany"})]
     {:answer 42
-     :hash (:hash hash)}))
+     :hash hash}))
 LISP
 )
 WF_ID=$(create_and_compile "Answer" "${SOURCE}")
@@ -253,33 +253,33 @@ print_step "4. The components were published as a release; boot without them..."
 INDEX=$(find "${TEST_DATA_DIR}/artifacts/manifests/agents/index" -name '*.json')
 [ "$(echo "${INDEX}" | wc -l | tr -d ' ')" = "1" ] || { print_error "expected one release index, got: ${INDEX}"; exit 1; }
 RELEASE=$(basename "${INDEX}" .json)
-CRYPTO=$(find "${TEST_DATA_DIR}/artifacts/manifests/agents/crypto" -name '*.json' | head -1)
-[ -n "${CRYPTO}" ] || { print_error "no record for the crypto agent"; exit 1; }
-jq -e '.metadata.id == "crypto" and (.content | test("^[0-9a-f]{64}$"))' "${CRYPTO}" >/dev/null \
-    || { print_error "the crypto record is not its metadata and content digest: $(head -c 200 "${CRYPTO}")"; exit 1; }
-[ -f "${TEST_DATA_DIR}/artifacts/blobs/sha256/$(jq -r .content "${CRYPTO}")" ] \
-    || { print_error "the crypto record names content that is not stored"; exit 1; }
+UTILS=$(find "${TEST_DATA_DIR}/artifacts/manifests/agents/utils" -name '*.json' | head -1)
+[ -n "${UTILS}" ] || { print_error "no record for the utils agent"; exit 1; }
+jq -e '.metadata.id == "utils" and (.content | test("^[0-9a-f]{64}$"))' "${UTILS}" >/dev/null \
+    || { print_error "the utils record is not its metadata and content digest: $(head -c 200 "${UTILS}")"; exit 1; }
+[ -f "${TEST_DATA_DIR}/artifacts/blobs/sha256/$(jq -r .content "${UTILS}")" ] \
+    || { print_error "the utils record names content that is not stored"; exit 1; }
 echo "  release ${RELEASE}: one record per agent (metadata + content digest), and an index ✓"
 METADATA=$(runtime_sql "SELECT metadata FROM images WHERE image_id = '${IMAGE_ID}'")
 INDEX_DIGEST=$(jq -r .content "${INDEX}")
 echo "${METADATA}" | jq -e --arg r "${RELEASE}" --arg i "${INDEX_DIGEST}" \
     '.workflow.componentRelease == {release: $r, index: $i}' >/dev/null \
     || { print_error "the image does not record release ${RELEASE} (${INDEX_DIGEST}): $(echo "${METADATA}" | jq -c .workflow.componentRelease)"; exit 1; }
-COMPOSED=$(echo "${METADATA}" | jq -r '[.workflow.directArtifact.agentComponents[] | select(.agentId == "crypto") | .wasm.sha256][0] // empty')
-[ "${COMPOSED#sha256:}" = "$(jq -r .content "${CRYPTO}")" ] \
-    || { print_error "the image composed crypto ${COMPOSED}, not the release's $(jq -r .content "${CRYPTO}")"; exit 1; }
-echo "  the image names the release and the crypto digest it was composed from ✓"
+COMPOSED=$(echo "${METADATA}" | jq -r '[.workflow.directArtifact.agentComponents[] | select(.agentId == "utils") | .wasm.sha256][0] // empty')
+[ "${COMPOSED#sha256:}" = "$(jq -r .content "${UTILS}")" ] \
+    || { print_error "the image composed utils ${COMPOSED}, not the release's $(jq -r .content "${UTILS}")"; exit 1; }
+echo "  the image names the release and the utils digest it was composed from ✓"
 
 kill "${SERVER_PID}"; wait "${SERVER_PID}" 2>/dev/null || true
 SERVER_PID=""
 AGENTS_DIR="" start_server
 grep -q "Loaded metadata for [0-9]* agent(s) from release ${RELEASE}" "${TEST_LOG}" \
     || { print_error "the server did not load its agents from release ${RELEASE}"; tail -20 "${TEST_LOG}"; exit 1; }
-curl -sS "${API}/agents" | jq -e '[.. | objects | select(.id? == "crypto")] | length > 0' >/dev/null \
-    || { print_error "the agents API does not list crypto: $(curl -sS "${API}/agents" | head -c 300)"; exit 1; }
-RESP=$(api_post "/agents/crypto/capabilities/hash/test" '{"input": {"data": "hello"}}')
-echo "${RESP}" | jq -e '.. | objects | select(has("hash")) | .hash == "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"' >/dev/null \
-    || { print_error "testing crypto from the release failed: ${RESP}"; exit 1; }
+curl -sS "${API}/agents" | jq -e '[.. | objects | select(.id? == "utils")] | length > 0' >/dev/null \
+    || { print_error "the agents API does not list utils: $(curl -sS "${API}/agents" | head -c 300)"; exit 1; }
+RESP=$(api_post "/agents/utils/capabilities/country-name-to-iso-code/test" '{"input": {"country_name": "Germany"}}')
+echo "${RESP}" | jq -e '[.. | strings] | index("DE") != null' >/dev/null \
+    || { print_error "testing utils from the release failed: ${RESP}"; exit 1; }
 run_echo
 WF_ID=$(create_and_compile "Answer Again" "${SOURCE/\"Answer\"/\"Answer Again\"}")
 run_echo
