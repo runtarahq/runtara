@@ -23,7 +23,7 @@ use runtara_connections::{
     ConnectionsConfig, ConnectionsFacade, ConnectionsState, CreateConnectionRequest,
     IntegrationCompatibility,
 };
-use runtara_server::api::services::outbound_http::NativeOutboundHttp;
+use runtara_environment::outbound_http::NativeOutboundHttp;
 use serde_json::json;
 use sqlx::PgPool;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -46,7 +46,7 @@ fn allow_local_egress_for_this_test_binary() {
         // Allow loopback egress and plain HTTP on loopback without mutating
         // process environment variables.
         runtara_connections::net::allow_loopback_for_tests();
-        runtara_server::api::services::outbound_http::allow_proxy_http_loopback_for_tests();
+        runtara_environment::outbound_http::allow_proxy_http_loopback_for_tests();
         runtara_server::config::init_with_overrides(&[
             ("TENANT_ID", "native_outbound_test"),
             // Databases a test reaches are its own, on loopback.
@@ -342,6 +342,8 @@ async fn real_http_component_uses_stored_credentials_without_internal_listener()
     let outbound = Arc::new(NativeOutboundHttp {
         facade: facade.clone(),
         client: runtara_connections::net::build_hardened_client(),
+        stand_in_api_bases: Default::default(),
+        adaptive_rate_limiting: true,
     });
     // The agent runs on a runner, as every agent does: its calls reach the
     // server's outbound service and connection resolver over the workflow API.
@@ -350,9 +352,7 @@ async fn real_http_component_uses_stored_credentials_without_internal_listener()
         HostServices {
             outbound_http: Some(outbound),
             connections: Some(Arc::new(
-                runtara_server::api::services::connection_resolver::NativeConnectionResolver(
-                    facade,
-                ),
+                runtara_environment::outbound_http::NativeConnectionResolver(facade),
             )),
             ..HostServices::default()
         },
@@ -452,6 +452,8 @@ async fn public_signed_urls_statuses_body_deadlines_and_client_reuse() -> anyhow
     let outbound = NativeOutboundHttp {
         facade: Arc::new(facade(_db.pool.clone(), compatibility())),
         client: runtara_connections::net::build_hardened_client(),
+        stand_in_api_bases: Default::default(),
+        adaptive_rate_limiting: true,
     };
     let context = OutboundContext {
         tenant_id: "public-fixture".into(),
@@ -489,6 +491,8 @@ async fn request_deadline_includes_waiting_for_connection_lookup() -> anyhow::Re
     let outbound = NativeOutboundHttp {
         facade: Arc::new(facade(pool.clone(), compatibility())),
         client: runtara_connections::net::build_hardened_client(),
+        stand_in_api_bases: Default::default(),
+        adaptive_rate_limiting: true,
     };
     let context = OutboundContext {
         tenant_id: "lookup-fixture".into(),
@@ -599,6 +603,8 @@ async fn native_destination_controls_pin_urls() -> anyhow::Result<()> {
     let outbound = NativeOutboundHttp {
         facade: Arc::new(facade(pool.clone(), compatibility())),
         client: runtara_connections::net::build_hardened_client(),
+        stand_in_api_bases: Default::default(),
+        adaptive_rate_limiting: true,
     };
     let context = OutboundContext {
         tenant_id: tenant.clone(),
@@ -717,6 +723,8 @@ async fn native_outbound_refreshes_oauth_and_persists_rotation_before_reuse() ->
     let outbound = NativeOutboundHttp {
         facade: Arc::new(facade(pool.clone(), compatibility())),
         client: runtara_connections::net::build_hardened_client(),
+        stand_in_api_bases: Default::default(),
+        adaptive_rate_limiting: true,
     };
     let context = OutboundContext {
         tenant_id: tenant,
@@ -778,6 +786,8 @@ async fn native_outbound_signs_exact_binary_payload_for_aws_and_a_storage_accoun
     let outbound = NativeOutboundHttp {
         facade: Arc::new(facade(pool.clone(), compatibility())),
         client: runtara_connections::net::build_hardened_client(),
+        stand_in_api_bases: Default::default(),
+        adaptive_rate_limiting: true,
     };
     let aws = synthetic_connection(
         &pool,
@@ -888,6 +898,8 @@ async fn native_public_egress_rejects_oversize_stream_and_does_not_follow_redire
     let outbound = NativeOutboundHttp {
         facade: Arc::new(facade(_db.pool.clone(), compatibility())),
         client: runtara_connections::net::build_hardened_client(),
+        stand_in_api_bases: Default::default(),
+        adaptive_rate_limiting: true,
     };
     let context = OutboundContext {
         tenant_id: "egress-fixture".into(),
@@ -956,6 +968,8 @@ async fn native_preflight_rate_limit_returns_retry_headers_without_provider_io()
             Some(manager.clone()),
         )),
         client: runtara_connections::net::build_hardened_client(),
+        stand_in_api_bases: Default::default(),
+        adaptive_rate_limiting: true,
     };
     let response = outbound
         .request(
@@ -1082,6 +1096,8 @@ async fn native_outbound_sends_a_sealed_connections_request_through_seal() -> an
     let outbound = NativeOutboundHttp {
         facade: Arc::new(facade_with(sealed)),
         client: runtara_connections::net::build_hardened_client(),
+        stand_in_api_bases: Default::default(),
+        adaptive_rate_limiting: true,
     };
     let context = OutboundContext {
         tenant_id: tenant.clone(),
@@ -1210,6 +1226,8 @@ async fn native_outbound_has_seal_sign_a_sealed_storage_connections_request() ->
             },
         ))),
         client: runtara_connections::net::build_hardened_client(),
+        stand_in_api_bases: Default::default(),
+        adaptive_rate_limiting: true,
     };
     let mut put = connection_request(&connection, "/container/blob.txt");
     put.method = "PUT".into();
@@ -1263,7 +1281,7 @@ async fn a_sealed_storage_connections_presigned_url_comes_from_seal() -> anyhow:
     use runtara_component_host::{PresignErrorKind, PresignHost};
     use runtara_connections::sealed::keys::PgKeySource;
     use runtara_connections::sealed::{Allowances, SealedCredentials};
-    use runtara_server::api::services::presign::PresignService;
+    use runtara_environment::outbound_http::PresignService;
     use runtara_workflow_api::PresignRequest;
     allow_local_egress_for_this_test_binary();
     init_server_config();
@@ -1496,6 +1514,8 @@ async fn native_outbound_has_seal_present_a_sealed_client_certificate() -> anyho
             },
         ))),
         client: runtara_connections::net::build_hardened_client(),
+        stand_in_api_bases: Default::default(),
+        adaptive_rate_limiting: true,
     };
     let response = outbound
         .request(
@@ -1623,6 +1643,8 @@ async fn native_outbound_presents_a_token_got_with_a_sealed_client_secret() -> a
             },
         ))),
         client: runtara_connections::net::build_hardened_client(),
+        stand_in_api_bases: Default::default(),
+        adaptive_rate_limiting: true,
     };
     let context = OutboundContext {
         tenant_id: tenant,
@@ -1772,6 +1794,8 @@ async fn native_outbound_hands_on_a_streamed_answer_as_it_arrives() -> anyhow::R
             },
         ))),
         client: runtara_connections::net::build_hardened_client(),
+        stand_in_api_bases: Default::default(),
+        adaptive_rate_limiting: true,
     };
     let context = OutboundContext {
         tenant_id: tenant.clone(),

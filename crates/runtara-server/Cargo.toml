@@ -25,7 +25,7 @@ name = "dump_openapi"
 path = "src/bin/dump_openapi.rs"
 
 [features]
-db-integration-tests = ["runtara-store-postgres/test-support"]
+db-integration-tests = ["runtara-store-postgres/test-support", "runtara-environment/outbound-test-support"]
 # A test that runs an agent on a runner, against the built components and
 # `runtara-run`.
 component-integration-tests = ["runtara-environment/db-integration-tests"]

@@ -42,7 +42,9 @@ pub enum ProxyReject {
     UnparseableAgentUrl(String),
     /// The agent URL's normalized path escapes the connection's base path (F3).
     PathEscape {
+        /// The request's path, normalized.
         final_path: String,
+        /// The base URL's path it must stay below.
         base_path: String,
     },
 }
