@@ -807,6 +807,10 @@ pub struct OAuthConfig {
     /// sends the user on to the URL registered under that name, runtara's
     /// callback. Empty = runtara's callback URL.
     pub redirect_uri_param: &'static str,
+    /// Fallback access-token lifetime in seconds when the provider omits
+    /// `expires_in` from its token response. `None` leaves initial expiry
+    /// unset and uses the default refresh cache lifetime.
+    pub default_token_ttl_seconds: Option<i64>,
     /// The declaration of a type declared outside runtara
     /// ([`crate::declared_connection`]): its URLs are templates over the
     /// connection's values, which take the place of the URL fields.

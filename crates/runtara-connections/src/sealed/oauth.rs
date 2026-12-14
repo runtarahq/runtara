@@ -297,12 +297,10 @@ impl SealedCredentials {
                 let refresh_field = FieldName::new(policy::REFRESH_TOKEN_FIELD).map_err(|_| {
                     AuthResolutionError::permanent("The refresh token's field is not valid")
                 })?;
+                let default_ttl = refresh_default_ttl(config);
                 Ok(token_cache::TokenResponse {
                     access_token: sealed_access_token(&reply)?,
-                    expires_at: token_cache::token_expiry(
-                        &reply.body,
-                        token_cache::DEFAULT_CLIENT_CREDENTIALS_TTL_SECONDS,
-                    ),
+                    expires_at: token_cache::token_expiry(&reply.body, default_ttl),
                     refresh_token: reply
                         .sealed
                         .get(&refresh_field)
@@ -537,6 +535,16 @@ pub(crate) fn marker_of(envelope: &str) -> Result<Value, AuthResolutionError> {
     Ok(json!({ SEALED_MARKER: { "envelope": envelope, "policy": "" } }))
 }
 
+/// Fallback access-token TTL in seconds when a refresh response omits
+/// `expires_in`: prefers a positive descriptor default over the generic
+/// client-credentials fallback.
+fn refresh_default_ttl(config: &runtara_dsl::agent_meta::OAuthConfig) -> i64 {
+    config
+        .default_token_ttl_seconds
+        .filter(|secs| *secs > 0)
+        .unwrap_or(token_cache::DEFAULT_CLIENT_CREDENTIALS_TTL_SECONDS)
+}
+
 /// What a token endpoint's refusal means, as when this process sends the
 /// request itself: only the status and the standard OAuth error fields are
 /// passed on, never the body.
@@ -550,5 +558,55 @@ fn token_endpoint_refusal(status: u16, body: &Value) -> AuthResolutionError {
         AuthResolutionError::permanent(message)
     } else {
         AuthResolutionError::transient(message)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refresh_uses_declared_default_token_ttl_when_expires_in_omitted() {
+        let declared: runtara_dsl::declared_connection::DeclaredConnectionType =
+            serde_json::from_value(json!({
+                "integrationId": "example_short_ttl_oauth",
+                "displayName": "Example Short TTL",
+                "rateLimitOptOut": "test type",
+                "fields": [
+                    {"name": "client_id", "displayName": "Client ID"},
+                    {"name": "client_secret", "displayName": "Client Secret", "secret": true, "access": "write"}
+                ],
+                "baseUrl": "https://api.example.com",
+                "secrets": [{"field": "client_secret", "clientSecret": null}],
+                "oauth": {
+                    "authUrl": "https://auth.example.com/authorize",
+                    "tokenUrl": "https://auth.example.com/token",
+                    "defaultTokenTtlSeconds": 3600
+                }
+            }))
+            .unwrap();
+        crate::conformance::add_declared(declared).unwrap();
+
+        let cfg = crate::registry::find_connection_type("example_short_ttl_oauth")
+            .and_then(|meta| meta.oauth_config)
+            .expect("declared type registered with OAuthConfig");
+        let ttl = refresh_default_ttl(cfg);
+        assert_eq!(ttl, 3600);
+
+        let before = chrono::Utc::now();
+        let expires_at = token_cache::token_expiry(&json!({"access_token": "tok"}), ttl)
+            .expect("expiry computed from fallback TTL");
+        let after = chrono::Utc::now();
+        assert!(expires_at >= before + chrono::Duration::seconds(3595));
+        assert!(expires_at <= after + chrono::Duration::seconds(3605));
+
+        // Types without default_token_ttl_seconds keep the generic fallback.
+        let generic_cfg = crate::registry::find_connection_type("http_oauth2_authorization_code")
+            .and_then(|meta| meta.oauth_config)
+            .expect("generic oauth type registered");
+        assert_eq!(
+            refresh_default_ttl(generic_cfg),
+            token_cache::DEFAULT_CLIENT_CREDENTIALS_TTL_SECONDS
+        );
     }
 }

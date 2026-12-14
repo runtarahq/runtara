@@ -3867,6 +3867,329 @@ class FormBodyAndEndpointUnitTest(unittest.TestCase):
             (crate / "connector.yaml").write_text(yaml.safe_dump(base_config))
             self.assertTrue(any("connection_path_prefix" in p for p in cg.drift(crate)))
 
+    def test_method_path_operation_selectors_and_per_spec_server(self):
+        import hashlib
+
+        spec_a = {
+            "openapi": "3.0.1",
+            "info": {"title": "Staffing", "version": "7"},
+            "servers": [{"url": "https://<tenantHostname>/staffing/v7"}],
+            "paths": {
+                "/workers": {
+                    "get": {
+                        "summary": "List workers",
+                        "responses": {
+                            "200": {
+                                "description": "ok",
+                                "content": {
+                                    "application/json": {
+                                        "schema": {
+                                            "type": "object",
+                                            "properties": {
+                                                "data": {
+                                                    "type": "array",
+                                                    "items": {"$ref": "#/components/schemas/worker_abc"},
+                                                }
+                                            },
+                                        }
+                                    }
+                                },
+                            }
+                        },
+                    }
+                }
+            },
+            "components": {
+                "schemas": {
+                    "INSTANCE_MODEL_REFERENCE": {
+                        "type": "object",
+                        "properties": {
+                            "id": {"type": "string"},
+                            "descriptor": {"type": "string"},
+                        },
+                    },
+                    "manager_deadbeef": {
+                        "description": "Primary manager of the worker.",
+                        "allOf": [
+                            {"$ref": "#/components/schemas/INSTANCE_MODEL_REFERENCE"},
+                            {"type": "object"},
+                        ],
+                    },
+                    "worker_abc": {
+                        "type": "object",
+                        "properties": {
+                            "id": {"type": "string"},
+                            "manager": {"$ref": "#/components/schemas/manager_deadbeef"},
+                        },
+                    },
+                }
+            },
+        }
+        spec_b = {
+            "openapi": "3.0.1",
+            "info": {"title": "WQL", "version": "1"},
+            "servers": [{"url": "https://<tenantHostname>/wql/v1"}],
+            "paths": {
+                "/dataSources": {
+                    "get": {
+                        "summary": "List data sources",
+                        "responses": {"200": {"description": "ok"}},
+                    }
+                }
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            crate = Path(tmp)
+            raw_a = json.dumps(spec_a).encode()
+            raw_b = json.dumps(spec_b).encode()
+            (crate / "a.json").write_bytes(raw_a)
+            (crate / "b.json").write_bytes(raw_b)
+            cfg = {
+                "agent": {
+                    "id": "sample",
+                    "name": "Sample",
+                    "description": "Sample.",
+                    "integration_id": "sample_creds",
+                    "error_prefix": "SAMPLE",
+                },
+                "collapse_schema_aliases": True,
+                "model_names": {
+                    "INSTANCE_MODEL_REFERENCE": "InstanceRef",
+                    "worker_abc": "Worker",
+                },
+                "specs": [
+                    {
+                        "name": "Staffing",
+                        "path": "a.json",
+                        "sha256": hashlib.sha256(raw_a).hexdigest(),
+                        "server": "https://api.example.com/staffing/v7",
+                        "operations": [
+                            {"id": "listWorkers", "method": "GET", "path": "/workers"},
+                        ],
+                    },
+                    {
+                        "name": "Wql",
+                        "path": "b.json",
+                        "sha256": hashlib.sha256(raw_b).hexdigest(),
+                        "server": "https://api.example.com/wql/v1",
+                        "operations": [
+                            {"id": "listDataSources", "method": "GET", "path": "/dataSources"},
+                        ],
+                    },
+                ],
+            }
+            (crate / "connector.yaml").write_text(yaml.safe_dump(cfg))
+            with contextlib.redirect_stdout(io.StringIO()):
+                cg.fetch(crate)
+            self.assertEqual(cg.drift(crate), [])
+            sliced = json.loads((crate / "spec.slice.json").read_text())
+            self.assertEqual(sliced["servers"], [{"url": "https://api.example.com"}])
+            self.assertIn("/staffing/v7/workers", sliced["paths"])
+            self.assertIn("/wql/v1/dataSources", sliced["paths"])
+            self.assertEqual(
+                sliced["paths"]["/staffing/v7/workers"]["get"]["operationId"], "listWorkers"
+            )
+            # Object alias `manager_deadbeef` collapsed into `InstanceRef` while keeping description.
+            schemas = sliced["components"]["schemas"]
+            self.assertNotIn("manager_deadbeef", schemas)
+            self.assertIn("InstanceRef", schemas)
+            manager_prop = schemas["Worker"]["properties"]["manager"]
+            self.assertEqual(manager_prop["description"], "Primary manager of the worker.")
+            self.assertEqual(
+                manager_prop["allOf"], [{"$ref": "#/components/schemas/InstanceRef"}]
+            )
+
+            # Changing path in connector.yaml without re-fetching is detected as drift.
+            edited = copy.deepcopy(cfg)
+            edited["specs"][0]["operations"][0]["path"] = "/people"
+            (crate / "connector.yaml").write_text(yaml.safe_dump(edited))
+            self.assertTrue(any("selector" in p for p in cg.drift(crate)))
+
+    def test_method_path_selector_rejects_errors(self):
+        spec = {
+            "openapi": "3.0.1",
+            "info": {"title": "T", "version": "1"},
+            "paths": {
+                "/named": {"get": {"operationId": "existingOp", "responses": {"200": {"description": "ok"}}}},
+                "/unnamed": {"get": {"responses": {"200": {"description": "ok"}}}},
+            },
+        }
+        # Existing different operationId must not be silently overridden.
+        with self.assertRaises(SystemExit):
+            cg.slice_spec(spec, [{"id": "renamedOp", "method": "GET", "path": "/named"}])
+        # Missing path is refused.
+        with self.assertRaises(SystemExit):
+            cg.slice_spec(spec, [{"id": "missingOp", "method": "GET", "path": "/missing"}])
+        # Stale collapse_schema_aliases flag is refused when no aliases exist.
+        with self.assertRaises(SystemExit):
+            cg.slice_spec(
+                spec,
+                [{"id": "getUnnamed", "method": "GET", "path": "/unnamed"}],
+                collapse_schema_aliases=True,
+            )
+
+    def test_path_parameters_win_handles_allof_and_case_insensitive_names(self):
+        spec = {
+            "openapi": "3.0.1",
+            "info": {"title": "T", "version": "1"},
+            "paths": {
+                "/steps/{ID}/approve": {
+                    "post": {
+                        "operationId": "approveStep",
+                        "parameters": [
+                            {"name": "ID", "in": "path", "required": True, "schema": {"type": "string"}},
+                        ],
+                        "requestBody": {
+                            "content": {
+                                "application/json": {
+                                    "schema": {"$ref": "#/components/schemas/StepApprove"}
+                                }
+                            }
+                        },
+                        "responses": {
+                            "201": {
+                                "description": "ok",
+                                "content": {
+                                    "application/json": {
+                                        "schema": {"$ref": "#/components/schemas/StepApprove"}
+                                    }
+                                },
+                            }
+                        },
+                    }
+                }
+            },
+            "components": {
+                "schemas": {
+                    "StepApprove": {
+                        "allOf": [
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "id": {"type": "string"},
+                                    "comment": {"type": "string"},
+                                },
+                                "required": ["id"],
+                            }
+                        ]
+                    }
+                }
+            },
+        }
+        sliced = cg.slice_spec(spec, ["approveStep"], path_parameters_win=True)
+        body_schema = sliced["components"]["schemas"]["ApproveStepBody"]
+        # Body copy drops `id` (colliding with path `{ID}`), while response schema keeps `id`.
+        body_props = (
+            body_schema["allOf"][0]["properties"]
+            if "allOf" in body_schema
+            else body_schema["properties"]
+        )
+        self.assertNotIn("id", body_props)
+        self.assertIn("comment", body_props)
+        self.assertNotIn("required", body_schema)
+        resp_schema = sliced["components"]["schemas"]["StepApprove"]
+        resp_props = (
+            resp_schema["allOf"][0]["properties"]
+            if "allOf" in resp_schema
+            else resp_schema["properties"]
+        )
+        self.assertIn("id", resp_props)
+
+    def test_retype_fields_reaches_allof_properties(self):
+        sliced = {
+            "components": {
+                "schemas": {
+                    "Balance": {
+                        "allOf": [
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "quantity": {
+                                        "type": "number",
+                                        "format": "double",
+                                        "description": "Decimal balance.",
+                                    },
+                                    "nested": {
+                                        "allOf": [
+                                            {
+                                                "type": "object",
+                                                "properties": {
+                                                    "score": {"type": "integer", "description": "Score."},
+                                                },
+                                            }
+                                        ]
+                                    },
+                                },
+                            }
+                        ]
+                    }
+                }
+            }
+        }
+        cg.retype_fields(sliced, {"Balance": {"quantity": {}}, "Balance.nested": {"score": "string"}})
+        qty = sliced["components"]["schemas"]["Balance"]["allOf"][0]["properties"]["quantity"]
+        self.assertEqual(qty, {"description": "Decimal balance."})
+        score = sliced["components"]["schemas"]["Balance"]["allOf"][0]["properties"]["nested"]["allOf"][0]["properties"]["score"]
+        self.assertEqual(score, {"description": "Score.", "type": "string"})
+
+    def test_collapse_object_aliases_preserves_behavioral_modifiers(self):
+        sliced = {
+            "paths": {
+                "/items": {
+                    "get": {
+                        "operationId": "listItems",
+                        "responses": {
+                            "200": {
+                                "description": "ok",
+                                "content": {
+                                    "application/json": {
+                                        "schema": {"$ref": "#/components/schemas/Holder"}
+                                    }
+                                },
+                            }
+                        },
+                    }
+                }
+            },
+            "components": {
+                "schemas": {
+                    "Ref": {
+                        "type": "object",
+                        "properties": {"id": {"type": "string"}},
+                    },
+                    "PlainAlias": {
+                        "description": "Plain wrapper description.",
+                        "allOf": [{"$ref": "#/components/schemas/Ref"}, {"type": "object"}],
+                    },
+                    "ReadOnlyAlias": {
+                        "readOnly": True,
+                        "allOf": [{"$ref": "#/components/schemas/Ref"}, {"type": "object"}],
+                    },
+                    "NullableAlias": {
+                        "nullable": True,
+                        "allOf": [{"$ref": "#/components/schemas/Ref"}, {"type": "object"}],
+                    },
+                    "Holder": {
+                        "type": "object",
+                        "properties": {
+                            "plain": {"$ref": "#/components/schemas/PlainAlias"},
+                            "ro": {"$ref": "#/components/schemas/ReadOnlyAlias"},
+                            "opt": {"$ref": "#/components/schemas/NullableAlias"},
+                        },
+                    },
+                }
+            },
+        }
+        collapsed = cg.collapse_object_aliases(sliced)
+        self.assertEqual(collapsed, {"PlainAlias"})
+        props = sliced["components"]["schemas"]["Holder"]["properties"]
+        self.assertEqual(
+            props["plain"],
+            {"$ref": "#/components/schemas/Ref", "description": "Plain wrapper description."},
+        )
+        self.assertEqual(props["ro"], {"$ref": "#/components/schemas/ReadOnlyAlias"})
+        self.assertEqual(props["opt"], {"$ref": "#/components/schemas/NullableAlias"})
+
 
 if __name__ == "__main__":
     unittest.main()

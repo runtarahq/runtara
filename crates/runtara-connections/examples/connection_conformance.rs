@@ -5,6 +5,7 @@
 //! ```text
 //! connection_conformance skeleton <id>       a declaration's start, from the compiled descriptor
 //! connection_conformance golden <dir>...     write <dir>/conformance.json from the compiled type
+//! connection_conformance record <dir>...     write <dir>/conformance.json from a declared type
 //! connection_conformance check <dir>...      the declaration in <dir> describes as conformance.json
 //! ```
 //!
@@ -31,6 +32,9 @@ fn main() {
         Some("golden") if args.len() >= 2 => {
             args[1..].iter().try_for_each(|dir| golden(Path::new(dir)))
         }
+        Some("record") if args.len() >= 2 => {
+            args[1..].iter().try_for_each(|dir| record(Path::new(dir)))
+        }
         Some("check") if args.len() >= 2 => {
             let mut failed = 0;
             for dir in &args[1..] {
@@ -48,7 +52,8 @@ fn main() {
             }
         }
         _ => Err(
-            "usage: connection_conformance skeleton <id> | golden <dir>... | check <dir>...".into(),
+            "usage: connection_conformance skeleton <id> | golden <dir>... | record <dir>... | check <dir>..."
+                .into(),
         ),
     };
     if let Err(error) = result {
@@ -82,6 +87,20 @@ fn golden(dir: &Path) -> Result<(), String> {
     }
     let (samples, probes) = samples(dir)?;
     let doc = conformance::describe(id, &samples, &probes);
+    write(&dir.join("conformance.json"), &doc)
+}
+
+fn record(dir: &Path) -> Result<(), String> {
+    let declared = declaration(dir)?;
+    let id = declared.integration_id.clone();
+    if runtara_connections::registry::find_compiled_connection_type(&id).is_some() {
+        return Err(format!(
+            "`{id}` is compiled into this runtara; use `golden` instead"
+        ));
+    }
+    let (samples, probes) = samples(dir)?;
+    conformance::add_declared(declared)?;
+    let doc = conformance::describe(&id, &samples, &probes);
     write(&dir.join("conformance.json"), &doc)
 }
 

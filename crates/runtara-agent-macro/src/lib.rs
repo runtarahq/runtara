@@ -898,6 +898,9 @@ struct ConnectionContainerArgs {
     /// callback URL (eBay's RuName)
     #[darling(default)]
     oauth_redirect_uri_param: Option<String>,
+    /// Fallback access-token TTL in seconds when the provider omits `expires_in`
+    #[darling(default)]
+    oauth_default_token_ttl_seconds: Option<i64>,
     /// Additional descriptor-declared endpoints this connection may egress to,
     /// selectable per request. Repeat the attribute once per endpoint.
     #[darling(multiple)]
@@ -1275,6 +1278,10 @@ pub fn derive_connection_params(input: TokenStream) -> TokenStream {
             let authorize_params = args.oauth_authorize_params.as_deref().unwrap_or("");
             let token_header_prefix = args.oauth_token_header_prefix.as_deref().unwrap_or("");
             let redirect_uri_param = args.oauth_redirect_uri_param.as_deref().unwrap_or("");
+            let default_token_ttl_seconds = match args.oauth_default_token_ttl_seconds {
+                Some(ttl) => quote! { Some(#ttl) },
+                None => quote! { None },
+            };
             quote! {
                 Some({
                     static OAUTH_CFG: runtara_dsl::agent_meta::OAuthConfig = runtara_dsl::agent_meta::OAuthConfig {
@@ -1294,6 +1301,7 @@ pub fn derive_connection_params(input: TokenStream) -> TokenStream {
                         authorize_params: #authorize_params,
                         token_header_prefix: #token_header_prefix,
                         redirect_uri_param: #redirect_uri_param,
+                        default_token_ttl_seconds: #default_token_ttl_seconds,
                         declared: None,
                     };
                     &OAUTH_CFG

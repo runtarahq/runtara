@@ -256,6 +256,9 @@ fn materialize(declaration: &'static DeclaredConnectionType) -> &'static Connect
             authorize_params: oauth.authorize_params.as_str(),
             token_header_prefix: oauth.token_header_prefix.as_str(),
             redirect_uri_param: oauth.redirect_uri_field.as_str(),
+            default_token_ttl_seconds: oauth
+                .default_token_ttl_seconds
+                .and_then(|secs| i64::try_from(secs).ok()),
             declared: Some(declaration),
         }))
     });
