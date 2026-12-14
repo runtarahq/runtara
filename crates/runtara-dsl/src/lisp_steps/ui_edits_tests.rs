@@ -2599,7 +2599,7 @@ fn ui_edits_insert_at_and_update_binding_materialize_wildcard_destructured_and_c
     let log_bp = apply_ui_edit(
         log_src,
         UiEdit::UpdateStepConfig {
-            node_id: "call-1".into(),
+            node_id: "log".into(),
             id: None,
             name: None,
             breakpoint: Some(true),
@@ -2803,7 +2803,7 @@ fn ui_edits_clearing_step_id_or_toggling_breakpoint_with_null_id_preserves_valid
     (fn [err] nil)))"#;
     let log_try_bp: UiEdit = serde_json::from_value(json!({
         "op": "updateStepConfig",
-        "nodeId": "call-1",
+        "nodeId": "log",
         "id": null,
         "breakpoint": true
     }))
@@ -2842,7 +2842,7 @@ fn ui_edits_clearing_step_id_or_toggling_breakpoint_with_null_id_preserves_valid
     42))"#;
     let log_wild_bp: UiEdit = serde_json::from_value(json!({
         "op": "updateStepConfig",
-        "nodeId": "call-1",
+        "nodeId": "log",
         "id": null,
         "breakpoint": true
     }))
@@ -2860,7 +2860,7 @@ fn ui_edits_clearing_step_id_or_toggling_breakpoint_with_null_id_preserves_valid
     x))"#;
     let log_if_bp: UiEdit = serde_json::from_value(json!({
         "op": "updateStepConfig",
-        "nodeId": "call-1",
+        "nodeId": "log",
         "id": null,
         "breakpoint": true
     }))

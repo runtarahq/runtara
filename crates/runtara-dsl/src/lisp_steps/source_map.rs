@@ -71,10 +71,10 @@ mod tests {
     }
 
     /// A step is named as the compiler names it: a call with no name of its
-    /// own is `Call:<n>`, and a conditional is no step.
+    /// own is named after its effect, and a conditional is no step.
     #[test]
     fn steps_are_named_as_the_compiler_names_them() {
-        let src = "(ns demo.map\n  (:require [runtara.core :as wf]))\n\n(defn run [data]\n  (let [a (wf/delay 10)]\n    (if (:loud data)\n      (wf/log :info \"loud\")\n      (wf/log :info \"quiet\"))))\n";
+        let src = "(ns demo.map\n  (:require [runtara.core :as wf]))\n\n(defn run [data]\n  (let [a (wf/delay 10)]\n    (if (:loud data)\n      (wf/log :info \"loud\")\n      (wf/log :info \"quiet\" {:id \"quiet\"}))))\n";
         let wf = parse_workflow(src).expect("parses");
         let lines: Vec<(String, usize)> = step_source_map(src, &wf)
             .iter()
@@ -84,15 +84,15 @@ mod tests {
             lines,
             [
                 ("a".to_string(), 5),
-                ("call-1".to_string(), 7),
-                ("call-2".to_string(), 8)
+                ("log".to_string(), 7),
+                ("quiet".to_string(), 8)
             ],
         );
         let noted = "(ns demo.notes\n  (:require [runtara.core :as wf]))\n\n(defn run [data]\n  (do\n    ;; Say so.\n    (wf/log :info \"hello\")\n    {:ok true}))\n";
         let wf = parse_workflow(noted).expect("parses");
         let notes = step_notes(noted, &wf);
         assert_eq!(
-            notes.get("call-1").map(String::as_str),
+            notes.get("log").map(String::as_str),
             Some("Say so."),
             "{notes:?}"
         );
