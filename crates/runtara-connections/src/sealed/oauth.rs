@@ -163,6 +163,7 @@ impl SealedCredentials {
             default_ttl_seconds,
             ..
         } = request;
+        let token_url = self.allowances.stood_in(integration_id, &token_url);
         let cached = token_cache::resolve_cached_token(&cache_key.sealed(), || async {
             // The request as the type builds it, without the secret: seal
             // puts that where the secret's policy says.
@@ -238,8 +239,9 @@ impl SealedCredentials {
     ) -> Result<(Value, Option<RotatedSealed>), AuthResolutionError> {
         let unsupported =
             || AuthResolutionError::permanent("The connection's token refresh cannot be formed");
-        let tokens =
+        let mut tokens =
             policy::sealed_authorized_tokens(integration_id, parameters).ok_or_else(unsupported)?;
+        tokens.token_url = self.allowances.stood_in(integration_id, &tokens.token_url);
 
         // The stored token, while it is fresh: no request, and no lock.
         let stored = &parameters[policy::ACCESS_TOKEN_FIELD];
@@ -407,8 +409,9 @@ impl SealedCredentials {
         if !policy::sealed_authorized_client(integration_id, parameters) {
             return Err(unsupported());
         }
-        let tokens =
+        let mut tokens =
             policy::authorized_tokens(integration_id, parameters).ok_or_else(unsupported)?;
+        tokens.token_url = self.allowances.stood_in(integration_id, &tokens.token_url);
         let config = crate::registry::find_connection_type(integration_id)
             .and_then(|meta| meta.oauth_config)
             .ok_or_else(unsupported)?;

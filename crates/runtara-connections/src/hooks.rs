@@ -154,6 +154,9 @@ impl HookHttp for SealedHookHttp {
                 }
                 format!("{base}{}", request.url)
             };
+            // A stand-in for the provider (in end-to-end tests) answers for
+            // every host of it the hook asks.
+            let url = self.sealed.stood_in(&self.integration_id, &url);
             let response = self
                 .sealed
                 .send_bounded(
