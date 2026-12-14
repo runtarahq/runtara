@@ -2345,4 +2345,104 @@ mod tests {
         );
         assert_eq!(steps[6]["error"]["code"], "BOOM", "{}", steps[6]);
     }
+
+    #[test]
+    fn explicit_step_name_is_marked_named_on_executed_and_not_run_rows() {
+        use crate::api::services::lisp_module_steps::{ordered_module_steps, steps_of_description};
+
+        let module_steps = steps_of_description(&json!({
+            "steps": [
+                {
+                    "stepId": "call-1",
+                    "kind": "Agent",
+                    "name": "Ask #order-desk",
+                    "path": [],
+                    "named": false,
+                    "effect": "slack/post-message",
+                },
+                {
+                    "stepId": "call-2",
+                    "kind": "Agent",
+                    "name": "Ask #order-desk",
+                    "path": [],
+                    "named": false,
+                    "effect": "slack/post-message",
+                },
+                {
+                    "stepId": "call-3",
+                    "kind": "Agent",
+                    "name": "   ",
+                    "path": [],
+                    "named": false,
+                    "effect": "http/http-request",
+                },
+                {
+                    "stepId": "call-4",
+                    "kind": "Agent",
+                    "name": "   ",
+                    "path": [],
+                    "named": false,
+                    "effect": "http/http-request",
+                },
+            ],
+            "sites": [],
+        }))
+        .unwrap();
+
+        let now = Utc::now();
+        let executed = |step_id: &str| crate::runtime_types::StepSummary {
+            step_id: step_id.to_string(),
+            step_name: None,
+            step_type: "Agent".to_string(),
+            scope_id: None,
+            parent_scope_id: None,
+            status: StepStatus::Completed,
+            started_at: now,
+            completed_at: Some(now),
+            duration_ms: Some(5),
+            inputs: None,
+            outputs: Some(json!({"ok": true})),
+            error: None,
+            launched_at_ms: None,
+            settled_at_ms: None,
+        };
+
+        let steps = assemble_run_steps_over(
+            InstanceStatus::Completed,
+            None,
+            None,
+            ordered_module_steps(&module_steps),
+            vec![executed("call-1"), executed("call-3")],
+            Vec::new(),
+            &HashMap::new(),
+            None,
+            &[],
+        );
+
+        assert_eq!(steps.len(), 4);
+
+        // Executed step with explicit :name and named=false in module description
+        assert_eq!(steps[0]["stepId"], "call-1");
+        assert_eq!(steps[0]["status"], "completed");
+        assert_eq!(steps[0]["named"], true);
+        assert_eq!(steps[0]["stepName"], "Ask #order-desk");
+
+        // Not-run step with explicit :name and named=false in module description
+        assert_eq!(steps[1]["stepId"], "call-2");
+        assert_eq!(steps[1]["status"], "not_run");
+        assert_eq!(steps[1]["named"], true);
+        assert_eq!(steps[1]["stepName"], "Ask #order-desk");
+
+        // Executed step with whitespace-only :name stays named=false
+        assert_eq!(steps[2]["stepId"], "call-3");
+        assert_eq!(steps[2]["status"], "completed");
+        assert_eq!(steps[2]["named"], false);
+        assert_eq!(steps[2]["stepName"], "call-3");
+
+        // Not-run step with whitespace-only :name stays named=false
+        assert_eq!(steps[3]["stepId"], "call-4");
+        assert_eq!(steps[3]["status"], "not_run");
+        assert_eq!(steps[3]["named"], false);
+        assert_eq!(steps[3]["stepName"], "call-4");
+    }
 }

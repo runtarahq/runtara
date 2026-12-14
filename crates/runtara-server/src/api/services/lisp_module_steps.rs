@@ -287,14 +287,12 @@ pub(crate) fn ordered_module_steps(steps: &[LispModuleStep]) -> Vec<OrderedWorkf
                 hops += 1;
             }
             let root_step_id = steps[root].step_id.clone();
+            let explicit_name = step.name.clone().filter(|name| !name.trim().is_empty());
+            let named = step.named || explicit_name.is_some();
             OrderedWorkflowStep {
                 step_id: step.step_id.clone(),
                 number: (at + 1) as i32,
-                step_name: step
-                    .name
-                    .clone()
-                    .filter(|name| !name.trim().is_empty())
-                    .unwrap_or_else(|| step.step_id.clone()),
+                step_name: explicit_name.unwrap_or_else(|| step.step_id.clone()),
                 step_type,
                 kind_label,
                 // A connection is an option of the call, which the
@@ -302,7 +300,7 @@ pub(crate) fn ordered_module_steps(steps: &[LispModuleStep]) -> Vec<OrderedWorkf
                 connection_id: None,
                 root_step_id,
                 loop_path,
-                named: step.named,
+                named,
                 continuation_of: step.continuation_of.clone(),
             }
         })
@@ -678,5 +676,54 @@ mod tests {
         assert_eq!(kept.sites.as_ref().map(Vec::len), Some(4));
         assert_eq!(record_of_image(&compiled_to_a_module).unwrap().sites, None);
         assert_eq!(image_record(b"\0asm\x01\0\0\0"), None);
+    }
+
+    #[test]
+    fn explicit_name_sets_named_even_when_step_id_was_unnamed() {
+        let steps = steps_of_description(&json!({
+            "steps": [
+                {
+                    "stepId": "call-1",
+                    "kind": "Agent",
+                    "name": "Ask #order-desk",
+                    "path": [],
+                    "named": false,
+                    "effect": "slack/post-message",
+                },
+                {
+                    "stepId": "call-2",
+                    "kind": "Agent",
+                    "name": "   ",
+                    "path": [],
+                    "named": false,
+                    "effect": "http/http-request",
+                },
+                {
+                    "stepId": "explicit_id",
+                    "kind": "Agent",
+                    "name": "   ",
+                    "path": [],
+                    "named": true,
+                    "effect": "http/http-request",
+                },
+            ],
+            "sites": [],
+        }))
+        .unwrap();
+
+        let ordered = ordered_module_steps(&steps);
+        assert_eq!(ordered.len(), 3);
+
+        assert_eq!(ordered[0].step_id, "call-1");
+        assert_eq!(ordered[0].step_name, "Ask #order-desk");
+        assert!(ordered[0].named);
+
+        assert_eq!(ordered[1].step_id, "call-2");
+        assert_eq!(ordered[1].step_name, "call-2");
+        assert!(!ordered[1].named);
+
+        assert_eq!(ordered[2].step_id, "explicit_id");
+        assert_eq!(ordered[2].step_name, "explicit_id");
+        assert!(ordered[2].named);
     }
 }
