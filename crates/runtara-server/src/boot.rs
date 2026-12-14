@@ -5,12 +5,84 @@
 //! A host binary that composes the server differently (its own workflow
 //! runner) calls [`run`] with its [`ServerOptions`].
 
+use std::ffi::OsString;
+
 use sqlx::postgres::PgPoolOptions;
 
 pub use crate::server::ServerOptions;
 
+const USAGE: &str = "\
+Usage:
+  runtara-server
+  runtara-server <command> [args...]
+  runtara-server (-h | --help | help)
+  runtara-server (-V | --version)
+
+Options:
+  -h, --help       Show this help message and exit
+  -V, --version    Print version and exit
+
+Commands:
+  publish-release      Publish a built components bundle to the artifact store
+  migrate-tenant       Copy a single tenant into a shared deployment
+  seal-keys            Export or forget database-stored seal keys
+  destroy-seal-keys    Destroy a tenant's seal keys
+  invite               Create a tenant invitation link
+  members              Manage tenant members (members add ...)
+  tenants              List, add, configure, or remove served tenants
+  oauth-apps           Manage platform OAuth apps (put, list, remove)
+
+Environment:
+  RUNTARA_ROLE     Server role when serving: all (default), api, engine, or intake";
+
+#[derive(Debug, PartialEq, Eq)]
+enum TopLevelArg {
+    Serve,
+    Help,
+    Version,
+    Subcommand,
+}
+
+fn parse_top_level(args: impl IntoIterator<Item = OsString>) -> Result<TopLevelArg, String> {
+    let mut args = args.into_iter();
+    let _program = args.next();
+    let Some(arg) = args.next() else {
+        return Ok(TopLevelArg::Serve);
+    };
+    let arg = arg.to_string_lossy();
+    match arg.as_ref() {
+        "-h" | "--help" | "help" => Ok(TopLevelArg::Help),
+        "-V" | "--version" => Ok(TopLevelArg::Version),
+        crate::publish_release::COMMAND
+        | crate::migrate_tenant::COMMAND
+        | crate::seal_keys::COMMAND
+        | crate::destroy_seal_keys::COMMAND
+        | "invite"
+        | "members"
+        | crate::tenants_command::COMMAND
+        | crate::oauth_apps::COMMAND => Ok(TopLevelArg::Subcommand),
+        _ => Err(format!("unknown command or flag: {arg}\n\n{USAGE}")),
+    }
+}
+
 /// Run the process `std::env::args_os()` asks for, composed with `options`.
 pub async fn run(options: ServerOptions) -> Result<(), Box<dyn std::error::Error>> {
+    match parse_top_level(std::env::args_os()) {
+        Ok(TopLevelArg::Help) => {
+            println!("{USAGE}");
+            return Ok(());
+        }
+        Ok(TopLevelArg::Version) => {
+            println!("runtara-server {}", crate::release_version::version());
+            return Ok(());
+        }
+        Ok(TopLevelArg::Serve | TopLevelArg::Subcommand) => {}
+        Err(msg) => {
+            eprintln!("{msg}");
+            std::process::exit(2);
+        }
+    }
+
     // A maintenance command, like starting the server, is the platform's own
     // work on every tenant's rows.
     runtara_store_postgres::tenant_scope::system(run_as_platform(options)).await
@@ -221,4 +293,99 @@ async fn run_as_platform(options: ServerOptions) -> Result<(), Box<dyn std::erro
     }
 
     crate::server::start_with(pool, options).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<TopLevelArg, String> {
+        parse_top_level(args.iter().map(OsString::from))
+    }
+
+    #[test]
+    fn no_args_serves() {
+        assert_eq!(parse(&[]), Ok(TopLevelArg::Serve));
+        assert_eq!(parse(&["runtara-server"]), Ok(TopLevelArg::Serve));
+    }
+
+    #[test]
+    fn help_flags_return_help() {
+        for flag in ["-h", "--help", "help"] {
+            assert_eq!(
+                parse(&["runtara-server", flag]),
+                Ok(TopLevelArg::Help),
+                "expected Help for {flag}"
+            );
+        }
+    }
+
+    #[test]
+    fn version_flags_return_version() {
+        for flag in ["-V", "--version"] {
+            assert_eq!(
+                parse(&["runtara-server", flag]),
+                Ok(TopLevelArg::Version),
+                "expected Version for {flag}"
+            );
+        }
+    }
+
+    #[test]
+    fn known_subcommands_return_subcommand() {
+        let subcommands = [
+            "publish-release",
+            "migrate-tenant",
+            "seal-keys",
+            "destroy-seal-keys",
+            "invite",
+            "members",
+            "tenants",
+            "oauth-apps",
+        ];
+        for cmd in subcommands {
+            assert_eq!(
+                parse(&["runtara-server", cmd]),
+                Ok(TopLevelArg::Subcommand),
+                "expected Subcommand for {cmd}"
+            );
+            assert_eq!(
+                parse(&["runtara-server", cmd, "--help"]),
+                Ok(TopLevelArg::Subcommand),
+                "expected Subcommand when {cmd} has trailing args"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_args_fail_with_usage() {
+        for arg in ["--bogus", "start", "-x", "--serve"] {
+            let err =
+                parse(&["runtara-server", arg]).expect_err(&format!("expected Err for {arg}"));
+            assert!(
+                err.starts_with(&format!("unknown command or flag: {arg}\n\n")),
+                "unexpected error prefix for {arg}: {err}"
+            );
+            assert!(err.contains(USAGE), "error should include USAGE for {arg}");
+        }
+    }
+
+    #[test]
+    fn usage_documents_all_subcommands_flags_and_role() {
+        for needle in [
+            "publish-release",
+            "migrate-tenant",
+            "seal-keys",
+            "destroy-seal-keys",
+            "invite",
+            "members",
+            "tenants",
+            "oauth-apps",
+            "--help",
+            "--version",
+            "RUNTARA_ROLE",
+        ] {
+            assert!(USAGE.contains(needle), "USAGE missing {needle}");
+        }
+    }
 }
