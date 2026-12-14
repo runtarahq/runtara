@@ -675,6 +675,7 @@ pub fn write_step(step: &StepNode<Expr>, original: &EffectCallExpr) -> Expr {
                 };
                 parts.put("on-timeout", written, false);
             }
+            parts.scalar("include-meta", wait.include_meta.map(Expr::Bool), false);
             parts.scalar("breakpoint", wait.breakpoint.map(Expr::Bool), false);
             let (namespace, alias) = core();
             parts.finish(namespace, "wait-for-signal", alias, Vec::new())
@@ -870,8 +871,9 @@ mod tests {
               :name "Approval"
               :on-wait (fn [request] (http/notify {:id (:signalId request)}))
               :on-timeout (fn [] {:decision "nobody"})
+              :include-meta true
               :breakpoint true})"#,
-        r#"(wf/wait-for-signal {:id "approval" :timeout-ms 1000})"#,
+        r#"(wf/wait-for-signal {:id "approval" :timeout-ms 1000 :include-meta true})"#,
         "(wf/wait-for-signal)",
         r#"(wf/wait-for-instances (:ids data) {:id "all" :mode :any :deadline-ms 60000})"#,
         "(wf/wait-for-instances (:ids data))",

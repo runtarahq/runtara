@@ -1273,6 +1273,172 @@ fn a_wait_for_a_signal_suspends_the_run_until_someone_answers() {
 }
 
 #[test]
+fn a_wait_for_a_signal_keeps_raw_payload_by_default_and_surfaces_meta_when_opted_in() {
+    use runtara_core::persistence::inputs::InputAcceptanceContext;
+
+    let harness = Harness::new();
+    let payload = json!({"decision": "approve"});
+    let user_ctx = InputAcceptanceContext::new(
+        "user",
+        "user-1",
+        &json!({
+            "tenantId": "secret-tenant",
+            "userId": "user-1",
+            "name": "Alice",
+            "email": "alice@example.com"
+        }),
+        &payload,
+    )
+    .unwrap();
+
+    // 1. Default wait without :include-meta returns raw payload unchanged even when metadata exists.
+    let built_default = harness.build(
+        r#"(ns demo.default-wait (:require [runtara.core :as wf]))
+(def config {:name "default wait"})
+(defn run [_data]
+  (let [answer (wf/wait-for-signal
+                 {:timeout-ms 86400000
+                  :response-schema {:decision {:type :string :required true}}}
+                 {:id "approval"})]
+    answer))"#,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let signal = match suspended(harness.launch(&built_default, &host, json!({}))).as_slice() {
+        [WorkflowWake::OnSignal(wait)] => wait.checkpoint_id.clone(),
+        other => panic!("{other:?}"),
+    };
+    host.accept_response_with_meta(
+        &signal,
+        &payload,
+        Some(&user_ctx),
+        Some("LGTM"),
+        Some("user-1".into()),
+    );
+    assert_eq!(
+        completed(harness.launch(&built_default, &host, json!({}))),
+        json!({"decision": "approve"})
+    );
+
+    // 2. Opt-in :include-meta true (both 1-map and 2-map) returns {value, note, answeredBy, acceptedAt}
+    //    and never leaks tenantId or raw acceptance_context.
+    for spell in [
+        r#"(wf/wait-for-signal {:timeout-ms 86400000 :include-meta true} {:id "approval"})"#,
+        r#"(wf/wait-for-signal {:timeout-ms 86400000} {:id "approval" :include-meta true})"#,
+    ] {
+        let built = harness.build(&format!(
+            "(ns demo.meta-wait (:require [runtara.core :as wf]))\n\
+             (def config {{:name \"meta wait\"}})\n\
+             (defn run [_data]\n  {spell})"
+        ));
+        let host = Arc::new(CheckpointingRuntimeHost::new());
+        let signal = match suspended(harness.launch(&built, &host, json!({}))).as_slice() {
+            [WorkflowWake::OnSignal(wait)] => wait.checkpoint_id.clone(),
+            other => panic!("{other:?}"),
+        };
+        host.accept_response_with_meta(
+            &signal,
+            &payload,
+            Some(&user_ctx),
+            Some("approved with note"),
+            None,
+        );
+        let output = completed(harness.launch(&built, &host, json!({})));
+        assert_eq!(output["value"], json!({"decision": "approve"}), "{spell}");
+        assert_eq!(output["note"], json!("approved with note"), "{spell}");
+        assert_eq!(
+            output["answeredBy"],
+            json!({
+                "id": "user-1",
+                "name": "Alice",
+                "email": "alice@example.com",
+            }),
+            "{spell}"
+        );
+        assert!(
+            output["acceptedAt"]
+                .as_str()
+                .is_some_and(|s| s.contains('T')),
+            "expected RFC3339 acceptedAt: {output:?}"
+        );
+        let serialized = output.to_string();
+        assert!(!serialized.contains("secret-tenant"), "{serialized}");
+        assert!(!serialized.contains("caller_payload"), "{serialized}");
+    }
+
+    // 3. inputs::close race path: answer arrives right before close after deadline.
+    let built_race = harness.build(
+        r#"(ns demo.meta-close-race (:require [runtara.core :as wf]))
+(def config {:name "meta close race"})
+(defn run [_data]
+  (wf/wait-for-signal {:timeout-ms 5000 :include-meta true} {:id "approval"}))"#,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let signal = match suspended(harness.launch(&built_race, &host, json!({}))).as_slice() {
+        [WorkflowWake::OnSignal(wait)] => wait.checkpoint_id.clone(),
+        other => panic!("{other:?}"),
+    };
+    *host.accept_on_close.lock().unwrap() = Some(PendingInputMeta {
+        signal,
+        payload: payload.clone(),
+        context: Some(user_ctx.clone()),
+        note: Some("just in time".into()),
+        answered_by: Some("user-1".into()),
+    });
+    *host.clock_offset_ms.lock().unwrap() = 10_000;
+    let output = completed(harness.launch(&built_race, &host, json!({})));
+    assert_eq!(output["value"], json!({"decision": "approve"}));
+    assert_eq!(output["note"], json!("just in time"));
+    assert_eq!(
+        output["answeredBy"],
+        json!({
+            "id": "user-1",
+            "name": "Alice",
+            "email": "alice@example.com",
+        })
+    );
+    assert!(output["acceptedAt"].as_str().is_some());
+
+    // 4. Non-user acceptance_context with answered_by exposes only id (name/email null).
+    let non_user_ctx = InputAcceptanceContext::new(
+        "control",
+        "svc-1",
+        &json!({
+            "tenantId": "secret-tenant",
+            "name": "Should Not Leak",
+            "email": "no@example.com"
+        }),
+        &payload,
+    )
+    .unwrap();
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let built_non_user = harness.build(
+        r#"(ns demo.meta-non-user (:require [runtara.core :as wf]))
+(def config {:name "meta non-user"})
+(defn run [_data]
+  (wf/wait-for-signal {:timeout-ms 86400000 :include-meta true} {:id "approval"}))"#,
+    );
+    let signal = match suspended(harness.launch(&built_non_user, &host, json!({}))).as_slice() {
+        [WorkflowWake::OnSignal(wait)] => wait.checkpoint_id.clone(),
+        other => panic!("{other:?}"),
+    };
+    host.accept_response_with_meta(
+        &signal,
+        &payload,
+        Some(&non_user_ctx),
+        None,
+        Some("svc-1".into()),
+    );
+    let output = completed(harness.launch(&built_non_user, &host, json!({})));
+    assert_eq!(output["value"], json!({"decision": "approve"}));
+    assert_eq!(output["note"], Value::Null);
+    assert_eq!(
+        output["answeredBy"],
+        json!({"id": "svc-1", "name": null, "email": null})
+    );
+    assert!(output["acceptedAt"].as_str().is_some());
+}
+
+#[test]
 fn a_wait_tells_someone_it_is_waiting_and_gives_its_timeout_s_value() {
     let harness = Harness::new();
     let built = harness.build(

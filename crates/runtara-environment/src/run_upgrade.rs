@@ -41,6 +41,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use runtara_artifact_store::{ArtifactStore, Digest};
 use runtara_component_host::instance_wait_host::InstanceWaitMode;
+use runtara_component_host::runtime_host::InputActor;
 use runtara_component_host::upgrade_check::{
     ExpectedWait, SeededInput, ShadowReport, ShadowSetup, ShadowStop, StepPlan,
 };
@@ -480,9 +481,50 @@ struct InputRow {
     on_timeout: String,
     #[serde(skip)]
     payload: Option<Vec<u8>>,
+    note: Option<String>,
+    answered_by: Option<String>,
+    accepted_at: Option<DateTime<Utc>>,
+    #[serde(skip)]
+    acceptance_context: Option<Vec<u8>>,
     closure_reason: Option<String>,
     deadline: Option<DateTime<Utc>>,
     wake_pending: bool,
+}
+
+fn extract_input_actor(
+    answered_by: Option<&str>,
+    acceptance_context: Option<&[u8]>,
+) -> Option<InputActor> {
+    if let Some(bytes) = acceptance_context
+        && let Ok(parsed) = serde_json::from_slice::<Value>(bytes)
+        && parsed.get("source").and_then(Value::as_str) == Some("user")
+    {
+        let scope = parsed.get("scope");
+        let id = scope
+            .and_then(|s| s.get("userId"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| answered_by.filter(|s| !s.is_empty()).map(str::to_owned));
+        if let Some(id) = id {
+            let name = scope
+                .and_then(|s| s.get("name"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let email = scope
+                .and_then(|s| s.get("email"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            return Some(InputActor { id, name, email });
+        }
+    }
+    answered_by.filter(|s| !s.is_empty()).map(|id| InputActor {
+        id: id.to_owned(),
+        name: None,
+        email: None,
+    })
 }
 
 /// A wait for other runs of the run, as it stands.
@@ -700,6 +742,12 @@ impl RunSnapshot {
                 let seeded = match input.state.as_str() {
                     "accepted" => SeededInput::Accepted {
                         payload: input.payload.clone().unwrap_or_default(),
+                        note: input.note.clone(),
+                        answered_by: extract_input_actor(
+                            input.answered_by.as_deref(),
+                            input.acceptance_context.as_deref(),
+                        ),
+                        accepted_at: input.accepted_at.map(|ts| ts.to_rfc3339()),
                     },
                     "closed" => SeededInput::Closed {
                         reason: input
@@ -1320,8 +1368,9 @@ impl RunUpgrades {
         .and_then(|text| serde_json::from_str::<Map<String, Value>>(&text).ok())
         .unwrap_or_default();
         let inputs = sqlx::query(
-            "SELECT request_id, signal_id, state, on_timeout, accepted_payload, closure_reason, \
-                    deadline, wake_pending \
+            "SELECT request_id, signal_id, state, on_timeout, accepted_payload, \
+                    note, answered_by, accepted_at, acceptance_context, \
+                    closure_reason, deadline, wake_pending \
              FROM instance_input_requests WHERE instance_id = $1 \
              ORDER BY signal_id, created_at, request_id",
         )
@@ -1335,6 +1384,10 @@ impl RunUpgrades {
             state: row.get("state"),
             on_timeout: row.get("on_timeout"),
             payload: row.get("accepted_payload"),
+            note: row.get("note"),
+            answered_by: row.get("answered_by"),
+            accepted_at: row.get("accepted_at"),
+            acceptance_context: row.get("acceptance_context"),
             closure_reason: row.get("closure_reason"),
             deadline: row.get("deadline"),
             wake_pending: row.get("wake_pending"),
@@ -2374,6 +2427,10 @@ mod tests {
                 state: "open".into(),
                 on_timeout: "remind".into(),
                 payload: None,
+                note: None,
+                answered_by: None,
+                accepted_at: None,
+                acceptance_context: None,
                 closure_reason: None,
                 deadline: Some(past),
                 wake_pending: false,
@@ -2464,6 +2521,119 @@ mod tests {
             )
             .0,
             Verdict::Fail
+        );
+    }
+
+    #[test]
+    fn seeded_inputs_expose_note_safe_actor_and_accepted_at_only() {
+        let now = DateTime::parse_from_rfc3339("2026-12-14T13:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let user_ctx = serde_json::to_vec(&json!({
+            "source": "user",
+            "principal": "user-1",
+            "scope": {
+                "tenantId": "tenant-secret",
+                "userId": "user-1",
+                "name": "Alice",
+                "email": "alice@example.com"
+            },
+            "caller_payload": {"secret": true}
+        }))
+        .unwrap();
+        let non_user_ctx = serde_json::to_vec(&json!({
+            "source": "control",
+            "principal": "svc-1",
+            "scope": {
+                "tenantId": "tenant-secret",
+                "userId": "user-1",
+                "name": "Hidden",
+                "email": "hidden@example.com"
+            }
+        }))
+        .unwrap();
+        let snapshot = RunSnapshot {
+            tenant_id: "t".into(),
+            instance_id: "r".into(),
+            status: "suspended".into(),
+            termination_reason: Some("waiting_signal".into()),
+            wake_reason: None,
+            sleep_until: None,
+            wake_claimed_until: None,
+            input: Vec::new(),
+            image: CheckedImage {
+                image_id: "im".into(),
+                tenant_id: "t".into(),
+                name: "wf:1".into(),
+                digest: None,
+                metadata: None,
+            },
+            checkpoints: BTreeMap::new(),
+            state: Map::new(),
+            inputs: vec![
+                InputRow {
+                    request_id: "req-1".into(),
+                    signal_id: "approve_w".into(),
+                    state: "accepted".into(),
+                    on_timeout: "fail".into(),
+                    payload: Some(br#"{"decision":"approve"}"#.to_vec()),
+                    note: Some("approved by lead".into()),
+                    answered_by: Some("user-1".into()),
+                    accepted_at: Some(now),
+                    acceptance_context: Some(user_ctx),
+                    closure_reason: None,
+                    deadline: None,
+                    wake_pending: false,
+                },
+                InputRow {
+                    request_id: "req-2".into(),
+                    signal_id: "svc_w".into(),
+                    state: "accepted".into(),
+                    on_timeout: "fail".into(),
+                    payload: Some(b"{}".to_vec()),
+                    note: None,
+                    answered_by: Some("svc-1".into()),
+                    accepted_at: Some(now),
+                    acceptance_context: Some(non_user_ctx),
+                    closure_reason: None,
+                    deadline: None,
+                    wake_pending: false,
+                },
+            ],
+            waits: Vec::new(),
+            custom_signals: Vec::new(),
+            lifecycle_signals: 0,
+            active_launches: 0,
+            continuations: 0,
+            input_wake_scheduled: false,
+            wait_target_wake_pending: false,
+        };
+        let seeded = snapshot.seeded_inputs();
+        assert_eq!(
+            seeded.get("approve_w"),
+            Some(&SeededInput::Accepted {
+                payload: br#"{"decision":"approve"}"#.to_vec(),
+                note: Some("approved by lead".into()),
+                answered_by: Some(InputActor {
+                    id: "user-1".into(),
+                    name: Some("Alice".into()),
+                    email: Some("alice@example.com".into()),
+                }),
+                accepted_at: Some(now.to_rfc3339()),
+            })
+        );
+        assert_eq!(
+            seeded.get("svc_w"),
+            Some(&SeededInput::Accepted {
+                payload: b"{}".to_vec(),
+                note: None,
+                answered_by: Some(InputActor {
+                    id: "svc-1".into(),
+                    name: None,
+                    email: None,
+                }),
+                accepted_at: Some(now.to_rfc3339()),
+            })
         );
     }
 }

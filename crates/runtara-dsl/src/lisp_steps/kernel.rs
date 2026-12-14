@@ -823,6 +823,7 @@ fn expand_call(call: &EffectCallExpr, span: Span) -> KExpr {
                     body: exb(&o.body),
                 }),
                 on_timeout: None,
+                include_meta: w.include_meta,
                 breakpoint: w.breakpoint,
             }));
             match &w.on_timeout {

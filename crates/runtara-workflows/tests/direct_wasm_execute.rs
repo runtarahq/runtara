@@ -135,6 +135,14 @@ const CHECKPOINTING_HOST_PAUSE: &str = "pause-on-write";
 /// HITS on the second — the test's stand-in for the wake scheduler
 /// relaunching a parked instance. `sleeps` records blocking
 /// `durable-sleep-checkpoint` calls (never fired on the store-freeing path).
+struct PendingInputMeta {
+    signal: String,
+    payload: Value,
+    context: Option<runtara_core::persistence::inputs::InputAcceptanceContext>,
+    note: Option<String>,
+    answered_by: Option<String>,
+}
+
 struct CheckpointingRuntimeHost {
     custom_events: Mutex<Vec<(String, Vec<u8>)>>,
     advance_clock_on_step_end: Mutex<Option<(String, u64)>>,
@@ -160,6 +168,9 @@ struct CheckpointingRuntimeHost {
     pinned_clock_ms: Mutex<Option<u64>>,
     /// One caller response accepted after the next wait registers.
     next_input_response: Mutex<Option<Value>>,
+    /// One caller response submitted right before `close_input` executes, to
+    /// exercise the `inputs::close` race path.
+    accept_on_close: Mutex<Option<PendingInputMeta>>,
     /// What each managed input was registered with, in order.
     input_descriptors: Mutex<Vec<Vec<u8>>>,
     /// The operations and waits released, in order.
@@ -191,6 +202,7 @@ impl CheckpointingRuntimeHost {
             clock_offset_ms: Mutex::new(0),
             pinned_clock_ms: Mutex::new(None),
             next_input_response: Mutex::new(None),
+            accept_on_close: Mutex::new(None),
             input_descriptors: Mutex::new(Vec::new()),
             released: Mutex::new(Vec::new()),
             pending_signal: std::sync::atomic::AtomicBool::new(false),
@@ -216,6 +228,26 @@ impl CheckpointingRuntimeHost {
                 self.managed_inputs
                     .respond(signal, &serde_json::from_slice(payload).unwrap()),
             )
+            .unwrap();
+    }
+
+    fn accept_response_with_meta(
+        &self,
+        signal: &str,
+        payload: &Value,
+        context: Option<&runtara_core::persistence::inputs::InputAcceptanceContext>,
+        note: Option<&str>,
+        answered_by: Option<String>,
+    ) {
+        tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(self.managed_inputs.respond_with_meta(
+                signal,
+                payload,
+                context,
+                note,
+                answered_by,
+            ))
             .unwrap();
     }
 
@@ -357,6 +389,20 @@ impl runtara_component_host::runtime_host::RuntimeHost for CheckpointingRuntimeH
         &self,
         signal: String,
     ) -> Result<runtara_component_host::runtime_host::RuntimeInputState, String> {
+        let on_close = self.accept_on_close.lock().unwrap().take();
+        if let Some(pending) = on_close
+            && pending.signal == signal
+        {
+            self.managed_inputs
+                .respond_with_meta(
+                    &pending.signal,
+                    &pending.payload,
+                    pending.context.as_ref(),
+                    pending.note.as_deref(),
+                    pending.answered_by,
+                )
+                .await?;
+        }
         self.managed_inputs.close(&signal).await
     }
     async fn get_checkpoint(&self, checkpoint_id: String) -> Result<Option<Vec<u8>>, String> {

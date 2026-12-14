@@ -1393,6 +1393,27 @@ mod module {
     /// then the run suspends on the request.
     fn wait_for_signal(call: &Call) -> Answer {
         let (signal_id, deadline) = wait_request(call)?;
+        let include_meta = call.input["include-meta"].as_bool() == Some(true)
+            || call.options["include-meta"].as_bool() == Some(true);
+        let accepted_value = |accepted: inputs::InputAccepted| -> Value {
+            let value = outcome_json(&accepted.value);
+            if !include_meta {
+                return value;
+            }
+            let answered_by = accepted.answered_by.map(|actor| {
+                json!({
+                    "id": actor.id,
+                    "name": actor.name,
+                    "email": actor.email,
+                })
+            });
+            json!({
+                "value": value,
+                "note": accepted.note,
+                "answeredBy": answered_by,
+                "acceptedAt": accepted.accepted_at,
+            })
+        };
         let closed = |reason: &str, timed_out: bool| {
             let (code, category) = match reason {
                 _ if timed_out => ("WAIT_TIMEOUT", "timeout"),
@@ -1412,7 +1433,7 @@ mod module {
         let read = inputs::poll(&signal_id, 0)
             .map_err(|refused| host_failure("a wait could not be read", refusal(&refused)))?;
         match read {
-            inputs::InputRead::Accepted(value) => Ok(outcome_json(&value)),
+            inputs::InputRead::Accepted(accepted) => Ok(accepted_value(accepted)),
             inputs::InputRead::Closed(reason) => Err(closed(&reason, false)),
             inputs::InputRead::Open => {
                 // Still open past its deadline: the run closes it. An answer
@@ -1428,7 +1449,7 @@ mod module {
                     host_failure("a wait could not be closed", refusal(&refused))
                 })?;
                 match read {
-                    inputs::InputRead::Accepted(value) => Ok(outcome_json(&value)),
+                    inputs::InputRead::Accepted(accepted) => Ok(accepted_value(accepted)),
                     inputs::InputRead::Closed(reason) => Err(closed(&reason, true)),
                     inputs::InputRead::Open => Err(closed("expired", true)),
                 }

@@ -3,13 +3,14 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Mutex;
 
-use runtara_component_host::runtime_host::RuntimeInputState;
+use runtara_component_host::runtime_host::{AcceptedInput, InputActor, RuntimeInputState};
 use runtara_core::domain::InstanceStatus;
 use runtara_core::persistence::{
     Persistence,
     inputs::{
-        InputAuthority, InputClosure, InputRequest, InputRequestSpec, InputState,
-        persistence_deadline_ms, request_id, submit_input,
+        InputAcceptanceContext, InputAuthority, InputClosure, InputRequest, InputRequestSpec,
+        InputState, persistence_deadline_ms, request_id, submit_input,
+        submit_input_with_context_and_note,
     },
     memory::InMemoryPersistence,
 };
@@ -116,6 +117,31 @@ impl ManagedInputs {
         .map_err(|e| e.to_string())
     }
 
+    pub(super) async fn respond_with_meta(
+        &self,
+        signal: &str,
+        payload: &serde_json::Value,
+        context: Option<&InputAcceptanceContext>,
+        note: Option<&str>,
+        answered_by: Option<String>,
+    ) -> Result<(), String> {
+        let request = request_id(&self.instance, signal);
+        submit_input_with_context_and_note(
+            self.persistence().await.input_requests().unwrap(),
+            TENANT,
+            &self.instance,
+            &request,
+            &format!("reply-{request}"),
+            payload,
+            context,
+            note,
+            answered_by,
+        )
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    }
+
     pub(super) async fn close(&self, signal: &str) -> Result<RuntimeInputState, String> {
         self.persistence()
             .await
@@ -142,10 +168,54 @@ impl ManagedInputs {
     }
 }
 
+fn extract_input_actor(
+    answered_by: Option<&str>,
+    acceptance_context: Option<&[u8]>,
+) -> Option<InputActor> {
+    if let Some(bytes) = acceptance_context
+        && let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(bytes)
+        && parsed.get("source").and_then(serde_json::Value::as_str) == Some("user")
+    {
+        let scope = parsed.get("scope");
+        let id = scope
+            .and_then(|s| s.get("userId"))
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| answered_by.filter(|s| !s.is_empty()).map(str::to_owned));
+        if let Some(id) = id {
+            let name = scope
+                .and_then(|s| s.get("name"))
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let email = scope
+                .and_then(|s| s.get("email"))
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            return Some(InputActor { id, name, email });
+        }
+    }
+    answered_by.filter(|s| !s.is_empty()).map(|id| InputActor {
+        id: id.to_owned(),
+        name: None,
+        email: None,
+    })
+}
+
 fn state(state: InputState) -> RuntimeInputState {
     match state {
         InputState::Open => RuntimeInputState::Open,
-        InputState::Accepted { receipt } => RuntimeInputState::Accepted(receipt.payload),
+        InputState::Accepted { receipt } => RuntimeInputState::Accepted(AcceptedInput {
+            payload: receipt.payload,
+            note: receipt.note,
+            answered_by: extract_input_actor(
+                receipt.answered_by.as_deref(),
+                receipt.acceptance_context.as_deref(),
+            ),
+            accepted_at: Some(receipt.accepted_at.to_rfc3339()),
+        }),
         InputState::Closed { reason, .. } => RuntimeInputState::Closed(reason.as_str().into()),
     }
 }

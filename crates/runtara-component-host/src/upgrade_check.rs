@@ -39,7 +39,8 @@ use serde_json::{Map, Value};
 use crate::instance_wait_host::{InstanceWaitError, InstanceWaitPoll, InstanceWaitRequest};
 use crate::run_state_host::EphemeralRunStateHost;
 use crate::runtime_host::{
-    RuntimeCheckpointResult, RuntimeHost, RuntimeInputState, RuntimeSignalInfo,
+    AcceptedInput, InputActor, RuntimeCheckpointResult, RuntimeHost, RuntimeInputState,
+    RuntimeSignalInfo,
 };
 
 /// The capability a write of state is named by in a check's decisions.
@@ -52,7 +53,15 @@ pub enum SeededInput {
     /// No answer yet.
     Open,
     /// Answered with these bytes; the run takes them when it wakes.
-    Accepted { payload: Vec<u8> },
+    Accepted {
+        payload: Vec<u8>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answered_by: Option<InputActor>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        accepted_at: Option<String>,
+    },
     /// Closed without an answer.
     Closed { reason: String },
 }
@@ -568,7 +577,17 @@ impl RuntimeHost for ShadowHost {
             .or_else(|| shadow.registered.get(&signal_id))
             .cloned();
         Ok(match seeded {
-            Some(SeededInput::Accepted { payload }) => RuntimeInputState::Accepted(payload),
+            Some(SeededInput::Accepted {
+                payload,
+                note,
+                answered_by,
+                accepted_at,
+            }) => RuntimeInputState::Accepted(AcceptedInput {
+                payload,
+                note,
+                answered_by,
+                accepted_at,
+            }),
             Some(SeededInput::Closed { reason }) => RuntimeInputState::Closed(reason),
             Some(SeededInput::Open) | None => RuntimeInputState::Open,
         })
@@ -1023,6 +1042,19 @@ mod tests {
     async fn waits_read_as_they_stood() {
         let mut seeded = setup(Some(&[]));
         seeded.inputs.insert("approve_w".into(), SeededInput::Open);
+        seeded.inputs.insert(
+            "answered_w".into(),
+            SeededInput::Accepted {
+                payload: br#"{"decision":"approve"}"#.to_vec(),
+                note: Some("looks good".into()),
+                answered_by: Some(InputActor {
+                    id: "user-1".into(),
+                    name: Some("Alice".into()),
+                    email: Some("alice@example.com".into()),
+                }),
+                accepted_at: Some("2026-12-14T13:00:00Z".into()),
+            },
+        );
         let host = ShadowHost::new(seeded);
         let descriptor = json!({"signal_id": "approve_w", "step_id": "approve"});
         host.register_input(serde_json::to_vec(&descriptor).unwrap(), None)
@@ -1031,6 +1063,33 @@ mod tests {
         assert_eq!(
             host.poll_input("approve_w".into()).await.unwrap(),
             RuntimeInputState::Open
+        );
+        assert_eq!(
+            host.poll_input("answered_w".into()).await.unwrap(),
+            RuntimeInputState::Accepted(AcceptedInput {
+                payload: br#"{"decision":"approve"}"#.to_vec(),
+                note: Some("looks good".into()),
+                answered_by: Some(InputActor {
+                    id: "user-1".into(),
+                    name: Some("Alice".into()),
+                    email: Some("alice@example.com".into()),
+                }),
+                accepted_at: Some("2026-12-14T13:00:00Z".into()),
+            })
+        );
+        let legacy: SeededInput = serde_json::from_value(json!({
+            "state": "accepted",
+            "payload": [123, 125]
+        }))
+        .unwrap();
+        assert_eq!(
+            legacy,
+            SeededInput::Accepted {
+                payload: b"{}".to_vec(),
+                note: None,
+                answered_by: None,
+                accepted_at: None,
+            }
         );
         let other = json!({"signal_id": "review_w", "step_id": "review"});
         host.register_input(serde_json::to_vec(&other).unwrap(), None)
