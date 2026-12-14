@@ -1527,9 +1527,11 @@ async fn an_accepted_signal_carries_note_safe_actor_and_accepted_at_across_upgra
     sqlx::query(
         "INSERT INTO instance_input_requests (
             instance_id, tenant_id, request_id, signal_id, spec, state,
-            accepted_payload, accepted_at, note, answered_by, acceptance_context, wake_pending
+            receipt_id, operation_id, accepted_payload, accepted_at,
+            note, answered_by, acceptance_context, wake_pending
         ) VALUES (
             $1, $2, repeat('b', 64), 'approve_w', '{}', 'accepted',
+            '11111111-1111-1111-1111-111111111111'::uuid, 'op-upgrade-meta-1',
             $3, '2026-12-14T13:00:00Z'::timestamptz, 'LGTM', 'user-42', $4, FALSE
         )",
     )
