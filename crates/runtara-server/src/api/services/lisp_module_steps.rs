@@ -295,6 +295,7 @@ pub(crate) fn ordered_module_steps(steps: &[LispModuleStep]) -> Vec<OrderedWorkf
                 step_name: explicit_name.unwrap_or_else(|| step.step_id.clone()),
                 step_type,
                 kind_label,
+                effect: step.effect.clone(),
                 // A connection is an option of the call, which the
                 // description does not carry.
                 connection_id: None,
@@ -409,6 +410,9 @@ mod tests {
         };
         assert_eq!(row(0), (1, "rows", "Every row", "Split", "Split", "rows"));
         assert_eq!(row(1), (2, "order", "order", "Agent", "Shopify", "rows"));
+        assert_eq!(ordered[0].effect, None);
+        assert_eq!(ordered[1].effect.as_deref(), Some("shopify/get-order"));
+        assert_eq!(ordered[3].effect.as_deref(), Some("runtara.core/log"));
         assert_eq!(row(2), (3, "while-2", "while-2", "While", "While", "rows"));
         assert_eq!(row(3), (4, "call-3", "call-3", "Log", "Log", "rows"));
         assert!(ordered[0].loop_path.is_empty());

@@ -367,6 +367,38 @@ impl StepIdentity {
     }
 }
 
+fn connection_id_from_inputs(inputs: Option<&Value>) -> Option<&str> {
+    let inputs = inputs?;
+    inputs
+        .get("connectionId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            inputs
+                .get("connection")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+}
+
+fn resolve_step_connection(
+    meta_connection_id: Option<&str>,
+    inputs: Option<&Value>,
+    conn_titles: &HashMap<String, String>,
+) -> Option<Value> {
+    let cid = meta_connection_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| connection_id_from_inputs(inputs))?;
+    let title = conn_titles
+        .get(cid)
+        .cloned()
+        .unwrap_or_else(|| cid.to_string());
+    Some(json!({ "id": cid, "title": title }))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_run_step_json(
     step_id: &str,
@@ -374,6 +406,7 @@ fn build_run_step_json(
     step_name: Option<String>,
     step_type: &str,
     kind_label: &str,
+    effect: Option<&str>,
     status: &str,
     started_at: Option<DateTime<Utc>>,
     completed_at: Option<DateTime<Utc>>,
@@ -397,6 +430,7 @@ fn build_run_step_json(
     obj.insert("stepName".to_string(), json!(step_name));
     obj.insert("stepType".to_string(), json!(step_type));
     obj.insert("kindLabel".to_string(), json!(kind_label));
+    obj.insert("effect".to_string(), json!(effect));
     obj.insert("status".to_string(), json!(status));
     obj.insert("startedAt".to_string(), json!(started_at));
     obj.insert("completedAt".to_string(), json!(completed_at));
@@ -1043,6 +1077,7 @@ fn earlier_version_steps(
     mut archived_by_step: HashMap<String, Vec<runtara_core::persistence::StepAttemptRecord>>,
     instance_status: crate::runtime_types::InstanceStatus,
     numbered: i32,
+    conn_titles: &HashMap<String, String>,
     upgrades: &[runtara_environment::run_upgrade::RunUpgradeRecord],
 ) -> Vec<Value> {
     if upgrades.is_empty() {
@@ -1083,12 +1118,14 @@ fn earlier_version_steps(
                 text,
                 error: err_str,
             });
+            let conn_val = resolve_step_connection(None, rec.inputs.as_ref(), conn_titles);
             let mut step = build_run_step_json(
                 &rec.step_id,
                 numbered + 1 + i as i32,
                 rec.step_name,
                 &rec.step_type,
                 &rec.step_type,
+                None,
                 outcome,
                 Some(rec.started_at),
                 rec.completed_at,
@@ -1096,7 +1133,7 @@ fn earlier_version_steps(
                 rec.inputs,
                 rec.outputs,
                 eff_err,
-                None,
+                conn_val,
                 attempts,
                 None,
                 StepIdentity {
@@ -1164,10 +1201,6 @@ pub(crate) fn assemble_run_steps_over(
             .into_iter()
             .map(|meta| {
                 let identity = StepIdentity::of(&meta);
-                let conn_val = meta.connection_id.as_ref().map(|cid| {
-                    let title = conn_titles.get(cid).cloned().unwrap_or_else(|| cid.clone());
-                    json!({ "id": cid, "title": title })
-                });
                 let allow_opaque = subgraph_counts.get(&meta.step_id).copied().unwrap_or(0) == 1;
                 let archived_records = if meta.loop_path.is_empty() {
                     archived_by_step.remove(&meta.step_id).unwrap_or_default()
@@ -1246,12 +1279,18 @@ pub(crate) fn assemble_run_steps_over(
                         text,
                         error: err_str,
                     });
+                    let conn_val = resolve_step_connection(
+                        meta.connection_id.as_deref(),
+                        rec.inputs.as_ref(),
+                        conn_titles,
+                    );
                     build_run_step_json(
                         &meta.step_id,
                         meta.number,
                         Some(meta.step_name),
                         &meta.step_type,
                         &meta.kind_label,
+                        meta.effect.as_deref(),
                         outcome,
                         Some(rec.started_at),
                         rec.completed_at,
@@ -1265,12 +1304,15 @@ pub(crate) fn assemble_run_steps_over(
                         identity,
                     )
                 } else {
+                    let conn_val =
+                        resolve_step_connection(meta.connection_id.as_deref(), None, conn_titles);
                     build_run_step_json(
                         &meta.step_id,
                         meta.number,
                         Some(meta.step_name),
                         &meta.step_type,
                         &meta.kind_label,
+                        meta.effect.as_deref(),
                         "not_run",
                         None,
                         None,
@@ -1291,6 +1333,7 @@ pub(crate) fn assemble_run_steps_over(
             archived_by_step,
             instance_status,
             numbered,
+            conn_titles,
             upgrades,
         ));
         steps
@@ -1329,12 +1372,14 @@ pub(crate) fn assemble_run_steps_over(
                     text,
                     error: err_str,
                 });
+                let conn_val = resolve_step_connection(None, rec.inputs.as_ref(), conn_titles);
                 build_run_step_json(
                     &rec.step_id,
                     num,
                     rec.step_name,
                     &rec.step_type,
                     &rec.step_type,
+                    None,
                     outcome,
                     Some(rec.started_at),
                     rec.completed_at,
@@ -1342,7 +1387,7 @@ pub(crate) fn assemble_run_steps_over(
                     rec.inputs,
                     rec.outputs,
                     eff_err,
-                    None,
+                    conn_val,
                     attempts,
                     None,
                     StepIdentity {
@@ -1378,6 +1423,7 @@ mod tests {
             step_name: step_name.into(),
             step_type: step_type.into(),
             kind_label: step_type.into(),
+            effect: None,
             connection_id: None,
             root_step_id,
             loop_path: loop_path
@@ -1723,6 +1769,7 @@ mod tests {
             Some("Call API".to_string()),
             "Agent",
             "HTTP",
+            Some("http/http-request"),
             "failed",
             Some(started),
             Some(started),
@@ -1736,6 +1783,7 @@ mod tests {
             StepIdentity::default(),
         );
         assert_eq!(failed_step["outputs"], Value::Null);
+        assert_eq!(failed_step["effect"], "http/http-request");
         assert!(
             failed_step.get("iterationStats").is_none(),
             "iterationStats must be omitted when None: {failed_step}"
@@ -1747,6 +1795,7 @@ mod tests {
             Some("Loop Body".to_string()),
             "Agent",
             "HTTP",
+            None,
             "completed",
             Some(started),
             Some(started),
@@ -1762,6 +1811,7 @@ mod tests {
                 continuation_of: Some("outer".into()),
             },
         );
+        assert_eq!(loop_step["effect"], Value::Null);
         assert_eq!(loop_step["named"], true);
         assert_eq!(loop_step["continuationOf"], "outer");
         assert_eq!(failed_step["named"], false);
@@ -2444,5 +2494,179 @@ mod tests {
         assert_eq!(steps[3]["status"], "not_run");
         assert_eq!(steps[3]["named"], false);
         assert_eq!(steps[3]["stepName"], "call-4");
+    }
+
+    #[test]
+    fn run_steps_expose_effect_and_resolve_connection_from_meta_or_inputs() {
+        use crate::api::services::lisp_module_steps::{ordered_module_steps, steps_of_description};
+
+        let module_steps = steps_of_description(&json!({
+            "steps": [
+                {
+                    "stepId": "ai_step",
+                    "kind": "Agent",
+                    "name": "Ask LLM",
+                    "path": [],
+                    "named": true,
+                    "effect": "ai-tools/chat-turn",
+                },
+                {
+                    "stepId": "http_step",
+                    "kind": "Agent",
+                    "name": "Fetch",
+                    "path": [],
+                    "named": true,
+                    "effect": "http/http-request",
+                },
+                {
+                    "stepId": "unreached_step",
+                    "kind": "Agent",
+                    "name": "Later",
+                    "path": [],
+                    "named": true,
+                    "effect": "slack/post-message",
+                },
+                {
+                    "stepId": "log_step",
+                    "kind": "Log",
+                    "name": null,
+                    "path": [],
+                    "named": false,
+                    "effect": null,
+                },
+            ],
+            "sites": [],
+        }))
+        .unwrap();
+
+        let mut ordered = ordered_module_steps(&module_steps);
+        // Simulate an explicit connection_id on meta taking precedence over inputs.
+        ordered[2].connection_id = Some("conn_meta".to_string());
+
+        let now = Utc::now();
+        let make_summary = |step_id: &str, inputs: Option<Value>, started_at: DateTime<Utc>| {
+            crate::runtime_types::StepSummary {
+                step_id: step_id.to_string(),
+                step_name: Some(step_id.to_string()),
+                step_type: "Agent".to_string(),
+                scope_id: None,
+                parent_scope_id: None,
+                status: StepStatus::Completed,
+                started_at,
+                completed_at: Some(started_at),
+                duration_ms: Some(12),
+                inputs,
+                outputs: Some(json!({"ok": true})),
+                error: None,
+                launched_at_ms: None,
+                settled_at_ms: None,
+            }
+        };
+
+        let conn_titles: HashMap<String, String> = [
+            ("conn_ai".to_string(), "OpenAI Prod".to_string()),
+            ("conn_http".to_string(), "Partner API".to_string()),
+            ("conn_meta".to_string(), "Slack Workspace".to_string()),
+            ("conn_prev".to_string(), "Legacy Webhook".to_string()),
+        ]
+        .into_iter()
+        .collect();
+
+        let upgrades = [runtara_environment::run_upgrade::RunUpgradeRecord {
+            from_image_name: "wf:1@abc".into(),
+            to_image_name: "wf:2@def".into(),
+            asked_by: None,
+            decisions: Default::default(),
+            at: now + chrono::Duration::seconds(10),
+        }];
+
+        let steps = assemble_run_steps_over(
+            InstanceStatus::Completed,
+            None,
+            None,
+            ordered,
+            vec![
+                make_summary(
+                    "ai_step",
+                    Some(json!({"connectionId": "conn_ai", "prompt": "hi"})),
+                    now + chrono::Duration::seconds(20),
+                ),
+                make_summary(
+                    "http_step",
+                    Some(json!({"connection": "conn_http", "url": "https://example.test"})),
+                    now + chrono::Duration::seconds(21),
+                ),
+                // Earlier-version step not in current module still resolves connection via conn_titles.
+                make_summary("old_step", Some(json!({"connectionId": "conn_prev"})), now),
+            ],
+            Vec::new(),
+            &conn_titles,
+            None,
+            &upgrades,
+        );
+
+        assert_eq!(steps.len(), 5);
+
+        assert_eq!(steps[0]["stepId"], "ai_step");
+        assert_eq!(steps[0]["effect"], "ai-tools/chat-turn");
+        assert_eq!(
+            steps[0]["connection"],
+            json!({"id": "conn_ai", "title": "OpenAI Prod"})
+        );
+
+        assert_eq!(steps[1]["stepId"], "http_step");
+        assert_eq!(steps[1]["effect"], "http/http-request");
+        assert_eq!(
+            steps[1]["connection"],
+            json!({"id": "conn_http", "title": "Partner API"})
+        );
+
+        // Not-run step keeps effect and meta.connection_id resolution.
+        assert_eq!(steps[2]["stepId"], "unreached_step");
+        assert_eq!(steps[2]["status"], "not_run");
+        assert_eq!(steps[2]["effect"], "slack/post-message");
+        assert_eq!(
+            steps[2]["connection"],
+            json!({"id": "conn_meta", "title": "Slack Workspace"})
+        );
+
+        // Step with null effect emits null.
+        assert_eq!(steps[3]["stepId"], "log_step");
+        assert_eq!(steps[3]["effect"], Value::Null);
+        assert_eq!(steps[3]["connection"], Value::Null);
+
+        // Earlier-version step resolves connection from inputs via conn_titles.
+        assert_eq!(steps[4]["stepId"], "old_step");
+        assert_eq!(steps[4]["fromVersion"], 1);
+        assert_eq!(steps[4]["effect"], Value::Null);
+        assert_eq!(
+            steps[4]["connection"],
+            json!({"id": "conn_prev", "title": "Legacy Webhook"})
+        );
+
+        // Meta connection_id takes precedence over inputs, and unknown titles fall back to id.
+        let mut meta_priority_step = ord_step(1, "s1", "S1", "Agent", &[]);
+        meta_priority_step.connection_id = Some("conn_unknown".to_string());
+        meta_priority_step.effect = Some("http/http-request".to_string());
+        let priority_steps = assemble_run_steps_over(
+            InstanceStatus::Completed,
+            None,
+            None,
+            vec![meta_priority_step],
+            vec![make_summary(
+                "s1",
+                Some(json!({"connectionId": "conn_ai"})),
+                now,
+            )],
+            Vec::new(),
+            &conn_titles,
+            None,
+            &[],
+        );
+        assert_eq!(
+            priority_steps[0]["connection"],
+            json!({"id": "conn_unknown", "title": "conn_unknown"})
+        );
+        assert_eq!(priority_steps[0]["effect"], "http/http-request");
     }
 }

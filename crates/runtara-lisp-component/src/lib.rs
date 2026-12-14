@@ -93,6 +93,177 @@ mod bindings {
     });
 }
 
+#[cfg(any(target_arch = "wasm32", test))]
+mod step_inputs {
+    /// Maximum total serialized byte size for captured `step_debug_start.inputs`.
+    pub(crate) const MAX_STEP_INPUT_BYTES: usize = 32 * 1024;
+    /// Maximum byte length for any individual string inside `step_debug_start.inputs`.
+    const MAX_STEP_INPUT_STRING_BYTES: usize = 4 * 1024;
+    /// Maximum number of Unicode scalar values kept in a truncated string preview.
+    pub(crate) const STEP_INPUT_STRING_PREVIEW_CHARS: usize = 256;
+
+    struct ByteCounter(usize);
+
+    impl std::io::Write for ByteCounter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 = self.0.saturating_add(buf.len());
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    pub(crate) fn json_byte_len(value: &serde_json::Value) -> usize {
+        let mut counter = ByteCounter(0);
+        if serde_json::to_writer(&mut counter, value).is_err() {
+            return usize::MAX;
+        }
+        counter.0
+    }
+
+    fn truncate_preview(s: &str, max_chars: usize) -> String {
+        match s.char_indices().nth(max_chars) {
+            Some((end, _)) => s[..end].to_string(),
+            None => s.to_string(),
+        }
+    }
+
+    fn truncated_string_value(s: &str) -> serde_json::Value {
+        serde_json::json!({
+            "_truncated": true,
+            "originalBytes": s.len(),
+            "preview": truncate_preview(s, STEP_INPUT_STRING_PREVIEW_CHARS),
+        })
+    }
+
+    fn truncate_large_strings(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::String(s) => {
+                if s.len() > MAX_STEP_INPUT_STRING_BYTES {
+                    *value = truncated_string_value(s);
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    truncate_large_strings(item);
+                }
+            }
+            serde_json::Value::Object(map) => {
+                for (_, v) in map.iter_mut() {
+                    truncate_large_strings(v);
+                }
+            }
+            serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {
+            }
+        }
+    }
+
+    fn build_compact_input_summary(
+        original_bytes: usize,
+        keys: &[serde_json::Value],
+        connection_id: Option<&str>,
+    ) -> serde_json::Value {
+        let mut summary = serde_json::Map::new();
+        summary.insert("_truncated".to_string(), serde_json::Value::Bool(true));
+        summary.insert(
+            "originalBytes".to_string(),
+            serde_json::json!(original_bytes),
+        );
+        summary.insert("keys".to_string(), serde_json::Value::Array(keys.to_vec()));
+        if let Some(cid) = connection_id {
+            summary.insert(
+                "connectionId".to_string(),
+                serde_json::Value::String(cid.to_string()),
+            );
+        }
+        serde_json::Value::Object(summary)
+    }
+
+    fn bound_step_inputs(mut value: serde_json::Value) -> serde_json::Value {
+        let original_bytes = json_byte_len(&value);
+        truncate_large_strings(&mut value);
+        if json_byte_len(&value) <= MAX_STEP_INPUT_BYTES {
+            return value;
+        }
+
+        let (keys, connection_id) = match &value {
+            serde_json::Value::Object(map) => {
+                let keys: Vec<serde_json::Value> =
+                    map.keys().cloned().map(serde_json::Value::String).collect();
+                let cid = map
+                    .get("connectionId")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| {
+                        if s.len() > MAX_STEP_INPUT_STRING_BYTES {
+                            truncate_preview(s, STEP_INPUT_STRING_PREVIEW_CHARS)
+                        } else {
+                            s.to_string()
+                        }
+                    });
+                (keys, cid)
+            }
+            _ => (Vec::new(), None),
+        };
+
+        let full = build_compact_input_summary(original_bytes, &keys, connection_id.as_deref());
+        if json_byte_len(&full) <= MAX_STEP_INPUT_BYTES {
+            return full;
+        }
+
+        // Binary-search the longest key prefix whose summary fits within MAX_STEP_INPUT_BYTES.
+        let mut lo = 0usize;
+        let mut hi = keys.len();
+        while lo < hi {
+            let mid = lo + (hi - lo).div_ceil(2);
+            let candidate =
+                build_compact_input_summary(original_bytes, &keys[..mid], connection_id.as_deref());
+            if json_byte_len(&candidate) <= MAX_STEP_INPUT_BYTES {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        build_compact_input_summary(original_bytes, &keys[..lo], connection_id.as_deref())
+    }
+
+    pub(crate) fn from_args_value(args: &serde_json::Value) -> Option<serde_json::Value> {
+        let obj = args.as_object()?;
+        let input = obj.get("input").cloned().unwrap_or(serde_json::Value::Null);
+        let connection_id = obj
+            .get("options")
+            .and_then(|opts| opts.get("connection"))
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        let combined = match (input, connection_id) {
+            (serde_json::Value::Null, None) => return None,
+            (serde_json::Value::Null, Some(cid)) => {
+                serde_json::json!({ "connectionId": cid })
+            }
+            (serde_json::Value::Object(mut map), Some(cid)) => {
+                map.insert("connectionId".to_string(), serde_json::Value::String(cid));
+                serde_json::Value::Object(map)
+            }
+            (other, Some(cid)) => {
+                serde_json::json!({ "value": other, "connectionId": cid })
+            }
+            (other, None) => other,
+        };
+
+        Some(bound_step_inputs(combined))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_args(args: &[u8]) -> Option<serde_json::Value> {
+        let parsed: serde_json::Value = serde_json::from_slice(args).ok()?;
+        from_args_value(&parsed)
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 mod module {
     use std::cell::{Cell, RefCell};
@@ -402,6 +573,11 @@ mod module {
     /// of the run.
     struct Steps {
         durable: Durable<Checkpoints>,
+        /// Effect-calling steps entered via `group_enter` whose `step_debug_start`
+        /// event is deferred until `before_effect` receives `arguments` (or flushed
+        /// on child entry / `group_exit`). Keyed by `(group.id, group.path)`,
+        /// storing the `started_at_ms` captured at `group_enter`.
+        pending_starts: std::collections::HashMap<(u32, Vec<u32>), u64>,
     }
 
     /// The pass a step is in and the pass around that one, as an event names
@@ -419,7 +595,14 @@ mod module {
     }
 
     impl Steps {
-        fn report(&self, group: Place<'_>, kind: &str, outputs: Option<Value>) {
+        fn report_step(
+            &self,
+            group: Place<'_>,
+            kind: &str,
+            timestamp_ms: Option<u64>,
+            inputs: Option<Value>,
+            outputs: Option<Value>,
+        ) {
             if faulted().is_some() {
                 return;
             }
@@ -428,7 +611,13 @@ mod module {
             let Some(step) = tables::group(group.id) else {
                 return;
             };
-            let Ok(now) = event_time() else { return };
+            let now = match timestamp_ms {
+                Some(ts) => ts,
+                None => match event_time() {
+                    Ok(ts) => ts,
+                    Err(_) => return,
+                },
+            };
             let (scope, parent_scope) = scopes(group.id, &step, group.path);
             let mut payload = json!({
                 "step_id": step.step_id,
@@ -439,10 +628,49 @@ mod module {
                 "loop_indices": group.path,
                 "timestamp_ms": now,
             });
+            if let Some(inputs) = inputs {
+                payload["inputs"] = inputs;
+            }
             if let Some(outputs) = outputs {
                 payload["outputs"] = outputs;
             }
             let _ = event(kind, &payload);
+        }
+
+        fn flush_pending_ancestors(&mut self, group: Place<'_>) {
+            let mut ancestors = Vec::new();
+            let mut cursor = tables::group(group.id).and_then(|step| step.parent);
+            while let Some(parent_id) = cursor {
+                if ancestors.len() >= 1024 {
+                    break;
+                }
+                let Some(parent_step) = tables::group(parent_id) else {
+                    break;
+                };
+                let parent_path = &group.path[..group.path.len().min(parent_step.path.len())];
+                let key = (parent_id, parent_path.to_vec());
+                if self.pending_starts.contains_key(&key) {
+                    ancestors.push(key);
+                }
+                cursor = parent_step.parent;
+            }
+            for (parent_id, parent_path) in ancestors.into_iter().rev() {
+                if let Some(started_at_ms) = self
+                    .pending_starts
+                    .remove(&(parent_id, parent_path.clone()))
+                {
+                    self.report_step(
+                        Place {
+                            id: parent_id,
+                            path: &parent_path,
+                        },
+                        "step_debug_start",
+                        Some(started_at_ms),
+                        None,
+                        None,
+                    );
+                }
+            }
         }
     }
 
@@ -487,13 +715,39 @@ mod module {
             if let Some(abort) = fault_abort() {
                 return Before::Abort(abort);
             }
+            let parsed_args = serde_json::from_slice::<Value>(args).ok();
+            if let Some(group_id) = tables::site(site.id).and_then(|info| info.group)
+                && let Some(step) = tables::group(group_id)
+            {
+                let group_path = &site.path[..site.path.len().min(step.path.len())];
+                if let Some(started_at_ms) =
+                    self.pending_starts.remove(&(group_id, group_path.to_vec()))
+                {
+                    let inputs = parsed_args
+                        .as_ref()
+                        .and_then(crate::step_inputs::from_args_value);
+                    self.report_step(
+                        Place {
+                            id: group_id,
+                            path: group_path,
+                        },
+                        "step_debug_start",
+                        Some(started_at_ms),
+                        inputs,
+                        None,
+                    );
+                    if let Some(abort) = fault_abort() {
+                        return Before::Abort(abort);
+                    }
+                }
+            }
             // A call may say it is not durable, as the way in use lets one:
             // its outcome is not recorded, nor that of its step, and a
             // relaunch makes the call again. A call that acts on another run
             // is then answered by the host from what it kept of the
             // operation, and says so.
-            let options = serde_json::from_slice::<Value>(args)
-                .ok()
+            let options = parsed_args
+                .as_ref()
                 .map(|args| args["options"]["durable"] == false);
             if options == Some(true)
                 && let Some(group) = tables::site(site.id).and_then(|site| site.group)
@@ -569,13 +823,28 @@ mod module {
             }
             let entered = self.durable.group_enter(group);
             // A step whose recorded outcome is used is not reported again.
-            if matches!(entered, GroupEnter::Run) {
-                self.report(group, "step_debug_start", None);
+            if matches!(entered, GroupEnter::Run)
+                && let Some(step) = tables::group(group.id)
+            {
+                self.flush_pending_ancestors(group);
+                if step.effect.is_some() {
+                    if let Ok(started_at_ms) = event_time() {
+                        self.pending_starts
+                            .insert((group.id, group.path.to_vec()), started_at_ms);
+                    }
+                } else {
+                    self.report_step(group, "step_debug_start", None, None, None);
+                }
             }
             entered
         }
 
         fn group_exit(&mut self, group: Place<'_>, outcome: &GroupOutcome) {
+            if let Some(started_at_ms) =
+                self.pending_starts.remove(&(group.id, group.path.to_vec()))
+            {
+                self.report_step(group, "step_debug_start", Some(started_at_ms), None, None);
+            }
             // The step of a call that is not durable records no outcome.
             if !NOT_DURABLE.with(|steps| steps.borrow().contains(&group.id)) {
                 self.durable.group_exit(group, outcome);
@@ -586,7 +855,7 @@ mod module {
                     json!({"_error": true, "error": group_outcome_json(error)})
                 }
             };
-            self.report(group, "step_debug_end", Some(outputs));
+            self.report_step(group, "step_debug_end", None, None, Some(outputs));
         }
     }
 
@@ -595,6 +864,7 @@ mod module {
     pub extern "C" fn rt_plug_install() {
         plug::install(Box::new(Steps {
             durable: Durable::new(Checkpoints),
+            pending_starts: std::collections::HashMap::new(),
         }));
     }
 
@@ -3007,5 +3277,189 @@ mod tests {
         );
         // And it is set once, from what the run says of itself.
         assert_eq!(source.matches(concat!("DRY_RUN", ".set(")).count(), 1);
+    }
+
+    #[test]
+    fn step_inputs_capture_preserves_fields_and_connection_id() {
+        let args = serde_json::json!({
+            "input": {
+                "url": "https://service.test/orders",
+                "method": "POST",
+                "model": "gpt-4o",
+                "prompt": "hello",
+            },
+            "options": {
+                "connection": "conn_openai_1",
+                "max-retries": 2,
+                "timeout-ms": 5000,
+            }
+        })
+        .to_string()
+        .into_bytes();
+
+        let inputs = super::step_inputs::from_args(&args).expect("inputs captured");
+        assert_eq!(
+            inputs,
+            serde_json::json!({
+                "url": "https://service.test/orders",
+                "method": "POST",
+                "model": "gpt-4o",
+                "prompt": "hello",
+                "connectionId": "conn_openai_1",
+            })
+        );
+    }
+
+    #[test]
+    fn step_inputs_handles_null_and_missing_connection() {
+        assert_eq!(super::step_inputs::from_args(br#"{"input": null}"#), None);
+        assert_eq!(
+            super::step_inputs::from_args(
+                br#"{"input": null, "options": {"connection": "conn-1"}}"#
+            ),
+            Some(serde_json::json!({"connectionId": "conn-1"}))
+        );
+        assert_eq!(
+            super::step_inputs::from_args(br#"{"input": {"n": 3}, "options": {"connection": ""}}"#),
+            Some(serde_json::json!({"n": 3}))
+        );
+    }
+
+    #[test]
+    fn step_inputs_truncates_oversized_strings_preserving_utf8_and_scalars() {
+        // Multi-byte UTF-8 characters ('🦀' is 4 bytes each): 1200 chars = 4800 bytes > 4 KiB.
+        let oversized_utf8 = "🦀".repeat(1200);
+        let oversized_b64 = "A".repeat(12_000);
+        let args = serde_json::json!({
+            "input": {
+                "model": "gpt-4o",
+                "url": "https://api.example.test/v1/chat",
+                "method": "POST",
+                "prompt": oversized_utf8,
+                "messages": [
+                    {"role": "user", "content": [{"type": "image", "data": oversized_b64}]}
+                ]
+            },
+            "options": {
+                "connection": "openai:prod"
+            }
+        })
+        .to_string()
+        .into_bytes();
+
+        let inputs = super::step_inputs::from_args(&args).expect("bounded inputs");
+        assert_eq!(inputs["connectionId"], "openai:prod");
+        assert_eq!(inputs["model"], "gpt-4o");
+        assert_eq!(inputs["url"], "https://api.example.test/v1/chat");
+        assert_eq!(inputs["method"], "POST");
+        assert_eq!(inputs["prompt"]["_truncated"], true);
+        assert_eq!(inputs["prompt"]["originalBytes"], 4800);
+        assert_eq!(
+            inputs["prompt"]["preview"]
+                .as_str()
+                .unwrap()
+                .chars()
+                .count(),
+            super::step_inputs::STEP_INPUT_STRING_PREVIEW_CHARS
+        );
+        assert_eq!(inputs["messages"][0]["role"], "user");
+        assert_eq!(
+            inputs["messages"][0]["content"][0]["data"]["_truncated"],
+            true
+        );
+        assert_eq!(
+            inputs["messages"][0]["content"][0]["data"]["originalBytes"],
+            12_000
+        );
+        assert!(
+            super::step_inputs::json_byte_len(&inputs) <= super::step_inputs::MAX_STEP_INPUT_BYTES
+        );
+    }
+
+    #[test]
+    fn step_inputs_emits_compact_summary_when_total_exceeds_32k() {
+        let mut big_input = serde_json::Map::new();
+        let chunk = "x".repeat(3_000); // Under 4 KiB per-string cap, but 15 * 3000 > 32 KiB.
+        for i in 0..15 {
+            big_input.insert(
+                format!("field_{i:02}"),
+                serde_json::Value::String(chunk.clone()),
+            );
+        }
+        let args = serde_json::json!({
+            "input": big_input,
+            "options": {"connection": "conn-big"}
+        })
+        .to_string()
+        .into_bytes();
+
+        let inputs = super::step_inputs::from_args(&args).expect("compact summary");
+        assert_eq!(inputs["_truncated"], true);
+        assert!(
+            inputs["originalBytes"].as_u64().unwrap()
+                > super::step_inputs::MAX_STEP_INPUT_BYTES as u64
+        );
+        assert_eq!(inputs["connectionId"], "conn-big");
+        let keys = inputs["keys"].as_array().expect("keys array");
+        assert!(keys.contains(&serde_json::json!("field_00")));
+        assert!(keys.contains(&serde_json::json!("connectionId")));
+        assert!(
+            super::step_inputs::json_byte_len(&inputs) <= super::step_inputs::MAX_STEP_INPUT_BYTES
+        );
+
+        // Even with thousands of keys, the compact summary never exceeds 32 KiB.
+        let mut many_keys = serde_json::Map::new();
+        for i in 0..5_000 {
+            many_keys.insert(format!("very_long_field_name_{i:05}"), serde_json::json!(i));
+        }
+        let many_args = serde_json::json!({ "input": many_keys })
+            .to_string()
+            .into_bytes();
+        let bounded = super::step_inputs::from_args(&many_args).expect("bounded summary");
+        assert_eq!(bounded["_truncated"], true);
+        assert!(bounded.get("connectionId").is_none());
+        assert!(
+            super::step_inputs::json_byte_len(&bounded) <= super::step_inputs::MAX_STEP_INPUT_BYTES
+        );
+    }
+
+    #[test]
+    fn step_inputs_excludes_options_secrets_and_bounds_nested_utf8_and_huge_keys() {
+        let secret_args = serde_json::json!({
+            "input": {"url": "https://service.test/orders"},
+            "options": {
+                "connection": "conn-1",
+                "secret": "sk-live-should-never-appear",
+                "api_key": "raw-api-key"
+            }
+        });
+        let captured = super::step_inputs::from_args_value(&secret_args).expect("captured");
+        assert_eq!(
+            captured,
+            serde_json::json!({"url": "https://service.test/orders", "connectionId": "conn-1"})
+        );
+        let serialized = captured.to_string();
+        assert!(!serialized.contains("sk-live-should-never-appear"));
+        assert!(!serialized.contains("raw-api-key"));
+
+        // Huge multi-byte UTF-8 key (> 32 KiB) and oversized connection string are still bounded.
+        let mut huge_key_map = serde_json::Map::new();
+        huge_key_map.insert("🦀".repeat(9_000), serde_json::json!("ok"));
+        let nested = serde_json::json!({
+            "input": {
+                "deep": { "a": { "b": huge_key_map } },
+                "items": vec!["🦀".repeat(500); 25],
+            },
+            "options": {
+                "connection": "🔑".repeat(2_000),
+                "secret": "top-secret",
+            }
+        });
+        let bounded = super::step_inputs::from_args_value(&nested).expect("bounded");
+        assert_eq!(bounded["_truncated"], true);
+        assert!(
+            super::step_inputs::json_byte_len(&bounded) <= super::step_inputs::MAX_STEP_INPUT_BYTES
+        );
+        assert!(!bounded.to_string().contains("top-secret"));
     }
 }

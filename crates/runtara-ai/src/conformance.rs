@@ -576,6 +576,11 @@ fn a_plain_answer_is_its_text_with_usage() {
             .unwrap_or_else(|error| panic!("{}: {error}", wire.name()));
         assert_eq!(text_of(&answered), "Hello there", "{}", wire.name());
         assert!(calls_of(&answered).is_empty(), "{}", wire.name());
+        assert!(
+            answered.model.as_deref().is_some_and(|m| !m.is_empty()),
+            "{}: no model",
+            wire.name()
+        );
         let usage = answered
             .usage
             .unwrap_or_else(|| panic!("{}: no usage", wire.name()));

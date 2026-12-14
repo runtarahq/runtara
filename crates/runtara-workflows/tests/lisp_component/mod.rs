@@ -4519,3 +4519,273 @@ fn wait_descriptor_preserves_context_order_and_on_timeout_fallback() {
 // ---------------------------------------------------------------------------
 // Step input capture (`step_debug_start.inputs`)
 // ---------------------------------------------------------------------------
+
+#[test]
+fn step_debug_start_captures_inputs_and_connection_id() {
+    let harness = Harness::new();
+    let built = harness.build(
+        r#"(ns demo.step-inputs (:require [runtara.core :as wf] [http :as http]))
+(def config {:name "step-inputs"})
+(defn run [data]
+  (let [page (http/http-request
+               {:url "https://service.test/orders" :method "POST" :body {:order (:id data)}}
+               {:id "post-order" :connection "http:prod"})]
+    {:status (:status_code page)}))"#,
+    );
+    let description = description_of(&built);
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let output = completed(harness.launch(&built, &host, json!({"id": "ord-42"})));
+    assert_eq!(output, json!({"status": 200}));
+
+    let reported = reported(&host, &description);
+    assert_paired(&reported);
+
+    let starts = events_of(&host, "step_debug_start");
+    let step = starts
+        .iter()
+        .find(|e| e["step_id"] == "post-order")
+        .expect("step_debug_start for post-order");
+    assert_eq!(
+        step["inputs"],
+        json!({
+            "url": "https://service.test/orders",
+            "method": "POST",
+            "body": {"order": "ord-42"},
+            "connectionId": "http:prod",
+        })
+    );
+    assert!(step["inputs"].get("_connection").is_none());
+}
+
+#[test]
+fn step_debug_start_flushes_on_arg_eval_error_before_effect() {
+    let harness = Harness::new();
+    let built = harness.build(
+        r#"(ns demo.arg-error (:require [http :as http]))
+(def config {:name "arg-error"})
+(defn run [data]
+  (http/http-request
+    {:url (str "https://service.test/" (/ 1 (:by data)))}
+    {:id "bad-arg"}))"#,
+    );
+    let description = description_of(&built);
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let _ = failed(harness.launch(&built, &host, json!({"by": 0})));
+
+    let events = reported(&host, &description);
+    assert_paired(&events);
+    assert_eq!(
+        events,
+        [
+            ("start", "bad-arg".to_string(), None),
+            ("end", "bad-arg".to_string(), None),
+        ]
+    );
+
+    let starts = events_of(&host, "step_debug_start");
+    assert_eq!(starts.len(), 1);
+    assert!(
+        starts[0].get("inputs").is_none() || starts[0]["inputs"].is_null(),
+        "arg-eval error should flush step_debug_start with no inputs: {}",
+        starts[0]
+    );
+    let ends = events_of(&host, "step_debug_end");
+    assert_eq!(ends.len(), 1);
+    assert_eq!(ends[0]["outputs"]["_error"], true);
+
+    // A nested step evaluated while computing an outer step's arguments
+    // flushes the pending parent start first so parent start precedes child start.
+    let nested = harness.build(
+        r#"(ns demo.nested-arg (:require [http :as http]))
+(def config {:name "nested-arg"})
+(defn run [_]
+  (http/http-request
+    {:url (str "https://service.test/outer/"
+               (:status_code (http/http-request {:url "https://service.test/inner"} {:id "inner"})))}
+    {:id "outer"}))"#,
+    );
+    let nested_desc = description_of(&nested);
+    let nested_host = Arc::new(CheckpointingRuntimeHost::new());
+    let out = completed(harness.launch(&nested, &nested_host, json!({})));
+    assert_eq!(out["status_code"], 200);
+    let nested_reported = reported(&nested_host, &nested_desc);
+    assert_paired(&nested_reported);
+    assert_eq!(
+        nested_reported,
+        [
+            ("start", "outer".to_string(), None),
+            ("start", "inner".to_string(), Some("outer~0".to_string())),
+            ("end", "inner".to_string(), Some("outer~0".to_string())),
+            ("end", "outer".to_string(), None),
+        ]
+    );
+    let nested_starts = events_of(&nested_host, "step_debug_start");
+    assert_eq!(nested_starts[0]["step_id"], "outer");
+    assert!(nested_starts[0].get("inputs").is_none());
+    assert_eq!(nested_starts[1]["step_id"], "inner");
+    assert_eq!(
+        nested_starts[1]["inputs"],
+        json!({"url": "https://service.test/inner"})
+    );
+}
+
+#[test]
+fn step_debug_start_captures_per_iteration_and_wave_inputs() {
+    let harness = Harness::new();
+    let built = harness.build(
+        r#"(ns demo.nested-loops (:require [http :as http]))
+(def config {:name "nested-loops"})
+(defn run [data]
+  (let [rows ^{:id "rows"} (mapv (fn [row]
+                                   (loop [i 0 acc []]
+                                     (if (< i (:count row))
+                                       (let [resp (http/http-request
+                                                    {:url (str "https://service.test/" (:name row) "/" i)}
+                                                    {:id "fetch"})]
+                                         (recur (inc i) (conj acc (:status_code resp))))
+                                       acc)))
+                                 (:rows data))
+        wave ^{:parallelism 2 :id "wave"} (pmap (fn [item]
+                                                  (http/http-request
+                                                    {:url (str "https://service.test/wave/" item)}
+                                                    {:id "branch"}))
+                                                (:items data))
+        retried (http/http-request {:url "https://service.test/flaky"}
+                                   {:id "flaky" :max-retries 2 :retry-delay-ms 5})]
+    {:rows rows :waveCount (count wave) :retried (:status_code retried)}))"#,
+    );
+    let description = description_of(&built);
+    harness
+        .service
+        .answer_with(&[200, 200, 200, 200, 200, 503, 200]);
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let output = completed(harness.launch(
+        &built,
+        &host,
+        json!({
+            "rows": [{"name": "a", "count": 2}, {"name": "b", "count": 1}],
+            "items": [10, 20],
+        }),
+    ));
+    assert_eq!(
+        output,
+        json!({"rows": [[200, 200], [200]], "waveCount": 2, "retried": 200})
+    );
+
+    let reported = reported(&host, &description);
+    assert_paired(&reported);
+
+    let starts = events_of(&host, "step_debug_start");
+    let fetch_inputs: Vec<(Option<&str>, &str)> = starts
+        .iter()
+        .filter(|e| e["step_id"] == "fetch")
+        .map(|e| {
+            (
+                e["scope_id"].as_str(),
+                e["inputs"]["url"].as_str().expect("fetch inputs.url"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        fetch_inputs,
+        [
+            (Some("rows~0.while~0"), "https://service.test/a/0"),
+            (Some("rows~0.while~1"), "https://service.test/a/1"),
+            (Some("rows~1.while~0"), "https://service.test/b/0"),
+        ]
+    );
+
+    let mut branch_inputs: Vec<(Option<&str>, &str)> = starts
+        .iter()
+        .filter(|e| e["step_id"] == "branch")
+        .map(|e| {
+            (
+                e["scope_id"].as_str(),
+                e["inputs"]["url"].as_str().expect("branch inputs.url"),
+            )
+        })
+        .collect();
+    branch_inputs.sort();
+    assert_eq!(
+        branch_inputs,
+        [
+            (Some("wave~0"), "https://service.test/wave/10"),
+            (Some("wave~1"), "https://service.test/wave/20"),
+        ]
+    );
+
+    let flaky_starts: Vec<&Value> = starts.iter().filter(|e| e["step_id"] == "flaky").collect();
+    assert_eq!(flaky_starts.len(), 1);
+    assert_eq!(
+        flaky_starts[0]["inputs"]["url"],
+        "https://service.test/flaky"
+    );
+}
+
+#[test]
+fn step_debug_start_enforces_step_input_size_caps() {
+    let harness = Harness::new();
+
+    // 1. Per-string 4 KiB cap preserves scalar fields and UTF-8 preview.
+    let per_string = harness.build(
+        r#"(ns demo.cap-string (:require [http :as http]))
+(def config {:name "cap-string"})
+(defn run [data]
+  (http/http-request
+    {:url "https://service.test/ai"
+     :method "POST"
+     :model "gpt-4o"
+     :prompt (:prompt data)
+     :blob (:blob data)}
+    {:id "capped-str" :connection "openai:prod"}))"#,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let prompt = "🦀".repeat(1200); // 4800 UTF-8 bytes > 4 KiB
+    let blob = "B".repeat(10_000);
+    completed(harness.launch(&per_string, &host, json!({"prompt": prompt, "blob": blob})));
+    let starts = events_of(&host, "step_debug_start");
+    let step = starts
+        .iter()
+        .find(|e| e["step_id"] == "capped-str")
+        .expect("capped-str start");
+    assert_eq!(step["inputs"]["connectionId"], "openai:prod");
+    assert_eq!(step["inputs"]["model"], "gpt-4o");
+    assert_eq!(step["inputs"]["url"], "https://service.test/ai");
+    assert_eq!(step["inputs"]["method"], "POST");
+    assert_eq!(step["inputs"]["prompt"]["_truncated"], true);
+    assert_eq!(step["inputs"]["prompt"]["originalBytes"], 4800);
+    assert_eq!(step["inputs"]["prompt"]["preview"], "🦀".repeat(256));
+    assert_eq!(step["inputs"]["blob"]["_truncated"], true);
+    assert_eq!(step["inputs"]["blob"]["originalBytes"], 10_000);
+    assert_eq!(step["inputs"]["blob"]["preview"], "B".repeat(256));
+    assert!(serde_json::to_vec(&step["inputs"]).unwrap().len() <= 32 * 1024);
+
+    // 2. Total 32 KiB cap emits compact summary with keys and connectionId.
+    let total_cap = harness.build(
+        r#"(ns demo.cap-total (:require [http :as http]))
+(def config {:name "cap-total"})
+(defn run [data]
+  (http/http-request
+    {:url "https://service.test/big"
+     :f00 (:s data) :f01 (:s data) :f02 (:s data) :f03 (:s data)
+     :f04 (:s data) :f05 (:s data) :f06 (:s data) :f07 (:s data)
+     :f08 (:s data) :f09 (:s data) :f10 (:s data) :f11 (:s data)}
+    {:id "capped-total" :connection "http:big"}))"#,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let chunk = "x".repeat(3_000); // Under 4 KiB individually, > 32 KiB across 12 fields.
+    completed(harness.launch(&total_cap, &host, json!({"s": chunk})));
+    let starts = events_of(&host, "step_debug_start");
+    let step = starts
+        .iter()
+        .find(|e| e["step_id"] == "capped-total")
+        .expect("capped-total start");
+    assert_eq!(step["inputs"]["_truncated"], true);
+    assert!(step["inputs"]["originalBytes"].as_u64().unwrap() > 32 * 1024);
+    assert_eq!(step["inputs"]["connectionId"], "http:big");
+    let keys = step["inputs"]["keys"].as_array().expect("keys array");
+    assert!(keys.contains(&json!("f00")));
+    assert!(keys.contains(&json!("url")));
+    assert!(keys.contains(&json!("connectionId")));
+    assert!(serde_json::to_vec(&step["inputs"]).unwrap().len() <= 32 * 1024);
+}

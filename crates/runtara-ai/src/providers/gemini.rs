@@ -407,7 +407,19 @@ impl GeminiCompletionModel {
             }
         });
 
-        Ok(CompletionResponse { choice, usage })
+        let model = resp
+            .get("modelVersion")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .map(str::to_string)
+            .or_else(|| Some(self.model.clone()));
+
+        Ok(CompletionResponse {
+            choice,
+            model,
+            usage,
+        })
     }
 }
 
@@ -635,6 +647,33 @@ mod tests {
         assert_eq!(call.function.name, "lookup");
         assert_eq!(call.function.arguments, json!({"sku": "A1"}));
         assert_eq!(response.usage.unwrap().total_tokens, 12);
+    }
+
+    #[test]
+    fn model_version_is_captured_from_response_streaming_or_requested_fallback() {
+        let requested = Client::from_connection_id("conn").completion_model(Some("gemini-2.5-pro"));
+
+        let from_resp = requested
+            .parse_response(json!({
+                "modelVersion": "gemini-2.5-pro-002",
+                "candidates": [{"content": {"role": "model", "parts": [{"text": "ok"}]}, "finishReason": "STOP"}]
+            }))
+            .unwrap();
+        assert_eq!(from_resp.model.as_deref(), Some("gemini-2.5-pro-002"));
+
+        let fallback = requested
+            .parse_response(json!({
+                "candidates": [{"content": {"role": "model", "parts": [{"text": "ok"}]}, "finishReason": "STOP"}]
+            }))
+            .unwrap();
+        assert_eq!(fallback.model.as_deref(), Some("gemini-2.5-pro"));
+
+        let mut gathered = Gathered::default();
+        gathered
+            .take(r#"{"candidates":[{"content":{"role":"model","parts":[{"text":"hi"}]},"finishReason":"STOP"}],"modelVersion":"gemini-2.5-flash-001"}"#)
+            .unwrap();
+        let streamed = requested.parse_response(gathered.into_response()).unwrap();
+        assert_eq!(streamed.model.as_deref(), Some("gemini-2.5-flash-001"));
     }
 
     #[test]

@@ -3709,6 +3709,7 @@ pub(crate) struct OrderedWorkflowStep {
     pub step_name: String,
     pub step_type: String,
     pub kind_label: String,
+    pub effect: Option<String>,
     pub connection_id: Option<String>,
     /// Enclosing root-level step ID (`step_id` itself for root steps, or the
     /// outermost `Split`/`While` step ID for subgraph steps).
