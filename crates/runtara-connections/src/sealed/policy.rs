@@ -1065,7 +1065,11 @@ pub fn shared_client_policy(
     }
     let mut tokens = authorized_tokens(integration_id, params)?;
     if let Some(api_base) = allowances.api_bases.get(integration_id) {
-        tokens.api = vec![(api_base.clone(), true)];
+        tokens.api = if let Some(declared) = crate::declared::find(integration_id) {
+            declared.oauth_api(params, Some(api_base))?
+        } else {
+            vec![(api_base.clone(), true)]
+        };
     }
     let client = client_inject(integration_id, params)?;
     authorized_client_policy(&tokens, &client, true, allowances)
@@ -3911,6 +3915,91 @@ mod tests {
         assert_eq!(
             first,
             policies("http_bearer", &other, &Allowances::default()).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_declared_oauth_types_api_targets_survive_stand_in_bases_including_shared_clients() {
+        let id = "example_scoped_oauth";
+        let declared: runtara_dsl::declared_connection::DeclaredConnectionType =
+            serde_json::from_value(json!({
+                "integrationId": id,
+                "displayName": "Example Scoped OAuth",
+                "rateLimitOptOut": "test type",
+                "fields": [
+                    {"name": "client_id", "displayName": "Client ID", "trim": true},
+                    {"name": "client_secret", "displayName": "Client Secret", "secret": true, "trim": true, "access": "write"}
+                ],
+                "baseUrl": "https://api.example.com",
+                "secrets": [{"field": "client_secret", "clientSecret": null}],
+                "oauth": {
+                    "authUrl": "https://api.example.com/auth/authorize",
+                    "tokenUrl": "https://api.example.com/auth/token",
+                    "tokenEndpointAuth": "http_basic",
+                    "apiUrl": "https://api.example.com",
+                    "apiTargets": [
+                        {"path": "/v1/items"},
+                        {"path": "/v1/orders"}
+                    ]
+                }
+            }))
+            .unwrap();
+        crate::conformance::add_declared(declared).unwrap();
+
+        let stand_in = Allowances {
+            private_hosts: vec!["127.0.0.1:9999".to_owned()],
+            plain_http_hosts: vec!["127.0.0.1".to_owned()],
+            api_bases: [(id.to_owned(), "http://127.0.0.1:9999".to_owned())]
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        };
+        let expected_rules = json!([
+            {
+                "destination": {
+                    "scheme": "http", "host": "127.0.0.1", "port": 9999,
+                    "path_prefix": "/v1/items",
+                },
+                "inject": {"header": {"name": "Authorization", "format": "Bearer {}"}},
+                "allow_plain_http": true,
+                "allow_private_destination": true,
+            },
+            {
+                "destination": {
+                    "scheme": "http", "host": "127.0.0.1", "port": 9999,
+                    "path_prefix": "/v1/orders",
+                },
+                "inject": {"header": {"name": "Authorization", "format": "Bearer {}"}},
+                "allow_plain_http": true,
+                "allow_private_destination": true,
+            },
+        ]);
+
+        let own = policies(
+            id,
+            &json!({"client_id": "cid", "client_secret": "s"}),
+            &stand_in,
+        )
+        .expect("stand-in policies build");
+        assert_eq!(canonical(&own["access_token"])["rules"], expected_rules);
+        assert_eq!(
+            canonical(&own["refresh_token"])["definitions"]["api"]["rules"],
+            expected_rules
+        );
+        assert_eq!(
+            canonical(&own["client_secret"])["definitions"]["api"]["rules"],
+            expected_rules
+        );
+
+        let shared = shared_client_policy(
+            id,
+            &json!({"client_id": "cid", crate::oauth_apps::OAUTH_APP_PARAM: "app-1"}),
+            &stand_in,
+        )
+        .expect("shared stand-in policy builds");
+        assert_eq!(
+            canonical(&shared)["definitions"]["api"]["rules"],
+            expected_rules
         );
     }
 }

@@ -532,6 +532,10 @@ pub struct DeclaredOAuth {
     /// the path): the token is sealed for the API's whole host.
     #[serde(default)]
     pub api_any_path: bool,
+    /// Fallback access-token lifetime in seconds when the provider omits
+    /// `expires_in` from its token response.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_token_ttl_seconds: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -1450,6 +1454,11 @@ impl DeclaredConnectionType {
             if self.field("client_id").is_none() {
                 return fail("an OAuth type stores its client in `client_id`".into());
             }
+            if let Some(secs) = oauth.default_token_ttl_seconds
+                && (secs == 0 || secs > i64::MAX as u64)
+            {
+                return fail("oauth defaultTokenTtlSeconds must be positive".into());
+            }
         }
         let mut endpoint_names = BTreeSet::new();
         for endpoint in &self.named_endpoints {
@@ -1871,5 +1880,34 @@ mod tests {
         assert!(!path_allowed(&allowed, "GET", "/api/v2/tickets/x"));
         assert!(!path_allowed(&allowed, "POST", "/api/v2/tickets/12"));
         assert!(!path_allowed(&allowed, "GET", "/api/v2/tickets/12/notes"));
+    }
+
+    #[test]
+    fn oauth_default_token_ttl_seconds_must_be_positive() {
+        let mut declared: DeclaredConnectionType = serde_json::from_value(json!({
+            "integrationId": "example_ttl",
+            "displayName": "Example TTL",
+            "rateLimitOptOut": "a test type",
+            "fields": [
+                {"name": "client_id"},
+                {"name": "client_secret", "secret": true}
+            ],
+            "baseUrl": "https://api.example.com",
+            "secrets": [{"field": "client_secret", "clientSecret": null}],
+            "oauth": {
+                "authUrl": "https://auth.example.com/authorize",
+                "tokenUrl": "https://auth.example.com/token",
+                "defaultTokenTtlSeconds": 3600
+            }
+        }))
+        .unwrap();
+        declared.validate().unwrap();
+        declared.oauth.as_mut().unwrap().default_token_ttl_seconds = Some(0);
+        assert!(
+            declared
+                .validate()
+                .unwrap_err()
+                .contains("defaultTokenTtlSeconds")
+        );
     }
 }

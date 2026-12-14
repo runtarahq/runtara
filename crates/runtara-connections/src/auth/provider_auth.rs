@@ -896,6 +896,7 @@ mod tests {
             authorize_params: "",
             token_header_prefix: "",
             redirect_uri_param: "",
+            default_token_ttl_seconds: None,
             declared: None,
         }
     }
@@ -1411,6 +1412,7 @@ mod tests {
             authorize_params: "",
             token_header_prefix: "",
             redirect_uri_param: "",
+            default_token_ttl_seconds: None,
             declared: None,
         };
         let hostile = json!({
@@ -1458,6 +1460,7 @@ mod tests {
             authorize_params: "",
             token_header_prefix: "",
             redirect_uri_param: "",
+            default_token_ttl_seconds: None,
             declared: None,
         };
         let params = json!({

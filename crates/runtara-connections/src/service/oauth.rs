@@ -939,24 +939,14 @@ where
         (None, String::new())
     };
 
-    // Build authorization URL. `response_type=code` is mandatory for the
-    // authorization-code grant (RFC 6749 §4.1.1); strict providers (Intuit)
-    // reject the request outright without it.
-    // The descriptor's own parameters go last, as written (Zoho issues a
-    // refresh token only for `access_type=offline`).
-    let authorize_params = match oauth_config.authorize_params {
-        "" => String::new(),
-        params => format!("&{params}"),
-    };
-    let url = format!(
-        "{}?response_type=code&client_id={}&redirect_uri={}&scope={}&state={}{}{}",
-        effective.auth_url,
-        urlencoding::encode(&client_id),
-        urlencoding::encode(&provider_redirect_uri),
-        urlencoding::encode(&scopes),
-        urlencoding::encode(&state),
-        pkce_query,
-        authorize_params,
+    let url = format_authorization_url(
+        &effective.auth_url,
+        &client_id,
+        &provider_redirect_uri,
+        &scopes,
+        &state,
+        &pkce_query,
+        oauth_config.authorize_params,
     );
 
     Ok(AuthorizationRequest {
@@ -1223,6 +1213,38 @@ impl HookRun<'_> {
     }
 }
 
+/// Build authorization URL. `response_type=code` is mandatory for the
+/// authorization-code grant (RFC 6749 §4.1.1); strict providers (Intuit)
+/// reject the request outright without it. Empty scopes are omitted per
+/// RFC 6749 §4.1.1 so providers that configure scopes on the API client
+/// never receive `&scope=`. The descriptor's own parameters go last, as
+/// written (Zoho issues a refresh token only for `access_type=offline`).
+fn format_authorization_url(
+    auth_url: &str,
+    client_id: &str,
+    redirect_uri: &str,
+    scopes: &str,
+    state: &str,
+    pkce_query: &str,
+    authorize_params: &str,
+) -> String {
+    let scope_query = if scopes.trim().is_empty() {
+        String::new()
+    } else {
+        format!("&scope={}", urlencoding::encode(scopes.trim()))
+    };
+    let extra_params = match authorize_params {
+        "" => String::new(),
+        params => format!("&{params}"),
+    };
+    format!(
+        "{auth_url}?response_type=code&client_id={}&redirect_uri={}{scope_query}&state={}{pkce_query}{extra_params}",
+        urlencoding::encode(client_id),
+        urlencoding::encode(redirect_uri),
+        urlencoding::encode(state),
+    )
+}
+
 /// What a completed flow adds to a connection: the tokens, their expiry, the
 /// time of authorization, and the descriptor's extra callback params.
 fn granted_fields(
@@ -1237,8 +1259,19 @@ fn granted_fields(
     if let Some(rt) = token_response.get("refresh_token") {
         obj.insert("refresh_token".to_string(), rt.clone());
     }
-    if let Some(expires_in) = token_response["expires_in"].as_u64() {
-        let expires_at = chrono::Utc::now() + chrono::Duration::seconds(expires_in as i64);
+    let now = chrono::Utc::now();
+    let expiry_from = |secs: i64| {
+        (secs > 0)
+            .then(|| chrono::Duration::try_seconds(secs))
+            .flatten()
+            .and_then(|delta| now.checked_add_signed(delta))
+    };
+    let expires_at = token_response["expires_in"]
+        .as_i64()
+        .or_else(|| token_response["expires_in"].as_str()?.trim().parse().ok())
+        .and_then(expiry_from)
+        .or_else(|| oauth_config.default_token_ttl_seconds.and_then(expiry_from));
+    if let Some(expires_at) = expires_at {
         obj.insert(
             "token_expires_at".to_string(),
             Value::String(expires_at.to_rfc3339()),
@@ -1319,6 +1352,7 @@ mod tests {
             authorize_params: "",
             token_header_prefix: "",
             redirect_uri_param: "",
+            default_token_ttl_seconds: None,
             declared: None,
         }
     }
@@ -1381,5 +1415,88 @@ mod tests {
         let mut obj = serde_json::Map::new();
         merge_extra_callback_params(&mut obj, &cfg, &HashMap::new()).unwrap();
         assert!(obj.is_empty());
+    }
+
+    #[test]
+    fn granted_fields_uses_default_token_ttl_when_expires_in_omitted() {
+        let mut cfg = cfg_with(&[]);
+        cfg.default_token_ttl_seconds = Some(3600);
+
+        let before = chrono::Utc::now();
+        let fields =
+            granted_fields(&json!({"access_token": "tok"}), &cfg, &HashMap::new()).unwrap();
+        let after = chrono::Utc::now();
+        let expires_at =
+            chrono::DateTime::parse_from_rfc3339(fields["token_expires_at"].as_str().unwrap())
+                .unwrap()
+                .with_timezone(&chrono::Utc);
+        assert!(expires_at >= before + chrono::Duration::seconds(3595));
+        assert!(expires_at <= after + chrono::Duration::seconds(3605));
+
+        // Explicit expires_in takes precedence over the descriptor default.
+        let explicit = granted_fields(
+            &json!({"access_token": "tok", "expires_in": "600"}),
+            &cfg,
+            &HashMap::new(),
+        )
+        .unwrap();
+        let explicit_at =
+            chrono::DateTime::parse_from_rfc3339(explicit["token_expires_at"].as_str().unwrap())
+                .unwrap()
+                .with_timezone(&chrono::Utc);
+        assert!(explicit_at <= chrono::Utc::now() + chrono::Duration::seconds(605));
+
+        // Overflowing expires_in falls back to the descriptor default TTL instead of leaving expiry unset.
+        let overflow_before = chrono::Utc::now();
+        let overflowed = granted_fields(
+            &json!({"access_token": "tok", "expires_in": i64::MAX}),
+            &cfg,
+            &HashMap::new(),
+        )
+        .unwrap();
+        let overflow_after = chrono::Utc::now();
+        let overflow_at =
+            chrono::DateTime::parse_from_rfc3339(overflowed["token_expires_at"].as_str().unwrap())
+                .unwrap()
+                .with_timezone(&chrono::Utc);
+        assert!(overflow_at >= overflow_before + chrono::Duration::seconds(3595));
+        assert!(overflow_at <= overflow_after + chrono::Duration::seconds(3605));
+
+        // Without expires_in or a descriptor fallback, token_expires_at stays unset.
+        let no_ttl = granted_fields(
+            &json!({"access_token": "tok"}),
+            &cfg_with(&[]),
+            &HashMap::new(),
+        )
+        .unwrap();
+        assert!(no_ttl.get("token_expires_at").is_none());
+    }
+
+    #[test]
+    fn authorization_url_omits_scope_param_when_empty_and_encodes_when_present() {
+        let without_scope = format_authorization_url(
+            "https://auth.example.com/v1/authorize",
+            "cid-1",
+            "http://localhost:7001/api/oauth/callback",
+            "   ",
+            "st-1",
+            "",
+            "",
+        );
+        assert!(!without_scope.contains("&scope="));
+        assert!(without_scope.contains("response_type=code"));
+        assert!(without_scope.contains("&state=st-1"));
+
+        let with_scope = format_authorization_url(
+            "https://auth.example.com/authorize",
+            "cid-1",
+            "http://localhost:7001/api/oauth/callback",
+            " read write ",
+            "st-1",
+            "",
+            "access_type=offline",
+        );
+        assert!(with_scope.contains("&scope=read%20write&state=st-1"));
+        assert!(with_scope.ends_with("&access_type=offline"));
     }
 }

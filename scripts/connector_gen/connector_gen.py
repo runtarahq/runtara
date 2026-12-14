@@ -102,8 +102,28 @@ def spec_sources(config: dict) -> list:
     return [{**config["spec"], "operations": config["operations"]}]
 
 
+def operation_entry(entry) -> tuple:
+    """One `operations:` entry: either a vendor `operationId` string, or a
+    `{id, method, path}` mapping for OpenAPI specs whose operations omit
+    `operationId`. Returns `(operation_id, (method, path) | None)`."""
+    if isinstance(entry, str):
+        return entry, None
+    if isinstance(entry, dict) and set(entry) == {"id", "method", "path"}:
+        op_id = entry["id"]
+        method = entry["method"]
+        path = entry["path"]
+        if (isinstance(op_id, str) and OPERATION_NAME.fullmatch(op_id)
+                and isinstance(method, str) and method.lower() in HTTP_METHODS
+                and isinstance(path, str) and path.startswith("/")):
+            return op_id, (method.lower(), path)
+    sys.exit(
+        f"operations entry {entry!r} must be an operationId string or "
+        "`{id: camelCaseName, method: GET|POST|..., path: /...}`"
+    )
+
+
 def operation_ids(config: dict) -> list:
-    return [op for source in spec_sources(config) for op in source["operations"]]
+    return [operation_entry(op)[0] for source in spec_sources(config) for op in source["operations"]]
 
 
 # ---------------------------------------------------------------------------
@@ -1404,6 +1424,7 @@ NAME_LISTS = {
 FLAGS = {
     "opaque_records": "no schema of the listed operations refers to another record",
     "path_parameters_win": "no listed operation's request body repeats one of its path parameters",
+    "collapse_schema_aliases": "no schema of the listed operations is an object alias",
 }
 
 
@@ -1424,7 +1445,8 @@ def slice_spec(spec: dict, operation_ids: list, model_names: dict = None, body_e
                pinned_path_parameters: list = (), omit_parameters: list = (),
                read_operations: list = (), connection_path_prefix: str = None,
                query_objects: dict = (), input_names: dict = (), opaque_records: bool = False,
-               path_parameters_win: bool = False, endpoint: str = None) -> dict:
+               path_parameters_win: bool = False, collapse_schema_aliases: bool = False,
+               endpoint: str = None) -> dict:
     """Keep the listed operations and every component they reference.
 
     openapi-generator's FILTER normalizer drops unlisted operations but still
@@ -1439,8 +1461,10 @@ def slice_spec(spec: dict, operation_ids: list, model_names: dict = None, body_e
                "query_objects": query_objects,
                "input_names": input_names,
                "opaque_records": opaque_records,
-               "path_parameters_win": path_parameters_win}
-    sliced, used = slice_one(spec, operation_ids, operation_ids[0], model_names or {},
+               "path_parameters_win": path_parameters_win,
+               "collapse_schema_aliases": collapse_schema_aliases}
+    first = operation_entry(operation_ids[0])[0]
+    sliced, used = slice_one(spec, operation_ids, first, model_names or {},
                              connection_path_prefix=connection_path_prefix, endpoint=endpoint, **options)
     check_used(options, used)
     return sliced
@@ -1454,7 +1478,7 @@ def slice_specs(specs: list, config: dict, reads: list = ()) -> dict:
     options.update({key: flag(config, key) for key in FLAGS})
     options["read_operations"] = [*options["read_operations"], *reads]
     model_names = config.get("model_names") or {}
-    first = specs[0][0]["operations"][0]
+    first = operation_entry(specs[0][0]["operations"][0])[0]
     slices, used = [], {}
     for source, spec in specs:
         prefix = (source["connection_path_prefix"] if "connection_path_prefix" in source
@@ -1467,14 +1491,17 @@ def slice_specs(specs: list, config: dict, reads: list = ()) -> dict:
         slices.append((source.get("name"), sliced))
     # A name only needs to match in one of the specs.
     check_used(options, used)
-    set_server(slices, config.get("server"))
+    default_server = config.get("server")
+    for (source, _), entry in zip(specs, slices):
+        per_spec = source.get("server") if "server" in source else default_server
+        set_server([entry], per_spec)
+    listed = [operation_entry(op)[0] for source, _ in specs for op in source["operations"]]
     if len(slices) == 1:
         sliced = slices[0][1]
     else:
         sliced = merge_slices(slices)
-        check_names(sliced, [op for source, _ in specs for op in source["operations"]], model_names)
+        check_names(sliced, listed, model_names)
     if config.get("operation_names"):
-        listed = [op for source, _ in specs for op in source["operations"]]
         rename_operations(sliced, config["operation_names"], listed)
         names = operation_names(config)
         check_names(sliced, [names.get(op, op) for op in listed], model_names)
@@ -1501,6 +1528,18 @@ def retyped_schema(schema: dict, new) -> dict:
     return {**{key: schema[key] for key in RETYPE_KEPT if key in schema}, **new}
 
 
+def _property_maps(sliced: dict, node: dict) -> list[dict]:
+    """Property maps owned directly by `node` or its inline `allOf` members."""
+    node = deref(sliced, node)
+    maps = []
+    if isinstance(node.get("properties"), dict):
+        maps.append(node["properties"])
+    for member in node.get("allOf") or ():
+        if isinstance(member, dict) and "$ref" not in member and isinstance(member.get("properties"), dict):
+            maps.append(member["properties"])
+    return maps
+
+
 def retype_fields(sliced: dict, fields: dict) -> None:
     """`field_types`: schema name -> {property: the type or schema the vendor's
     spec should have given it}, for a field `input_types` cannot reach, such as
@@ -1511,14 +1550,17 @@ def retype_fields(sliced: dict, fields: dict) -> None:
     order's line item."""
     schemas = sliced["components"].get("schemas", {})
     for schema, types in fields.items():
-        properties = deref(sliced, named_schema(sliced, schemas, schema)).get("properties")
-        if properties is None:
+        maps = _property_maps(sliced, named_schema(sliced, schemas, schema))
+        if not maps:
             sys.exit(f"field_types: `{schema}` is no schema with properties in spec.slice.json")
-        unknown = sorted(set(types) - set(properties))
+        known = {prop for props in maps for prop in props}
+        unknown = sorted(set(types) - known)
         if unknown:
             sys.exit(f"field_types: `{schema}` in spec.slice.json has no properties {unknown}")
         for name, new in types.items():
-            properties[name] = retyped_schema(deref(sliced, properties[name]), new)
+            for props in maps:
+                if name in props:
+                    props[name] = retyped_schema(deref(sliced, props[name]), new)
 
 
 def named_schema(sliced: dict, schemas: dict, key: str) -> dict:
@@ -1536,7 +1578,10 @@ def named_schema(sliced: dict, schemas: dict, key: str) -> dict:
         kind = node.get("type")
         array = kind == "array" or (isinstance(kind, list) and "array" in kind) or (
             kind is None and "items" in node and "properties" not in node)
-        node = (node.get("items") if step == "items" and array else (node.get("properties") or {}).get(step)) or {}
+        if step == "items" and array:
+            node = node.get("items") or {}
+        else:
+            node = next((props[step] for props in _property_maps(sliced, node) if step in props), {})
     return node
 
 
@@ -1801,32 +1846,49 @@ def leave_path_parameters_out_of_body(spec: dict, op: dict, item: dict, dropped:
     for parameter in [*item.get("parameters", []), *op.get("parameters", [])]:
         resolved = deref(spec, parameter)
         if resolved.get("in") == "path" and resolved.get("name") not in dropped:
-            path_names.add(resolved.get(INPUT_NAME) or resolved.get("name"))
+            path_names.add((resolved.get(INPUT_NAME) or resolved.get("name")).lower())
     body = deref(spec, op.get("requestBody"))
     if not path_names or not isinstance(body, dict) or not body.get("content"):
         return False
     name = model_name(op["operationId"]) + "Body"
     schemas = spec.setdefault("components", {}).setdefault("schemas", {})
     copied = None
+
+    def strip_matching(node: dict) -> bool:
+        removed = False
+        properties = node.get("properties") or {}
+        repeated = [field for field, prop in properties.items()
+                    if (prop.get(INPUT_NAME) or field).lower() in path_names
+                    and not deref(spec, prop).get("readOnly")]
+        if repeated:
+            removed = True
+            for field in repeated:
+                del node["properties"][field]
+            if "required" in node:
+                node["required"] = [field for field in node["required"] if field not in repeated]
+                if not node["required"]:
+                    del node["required"]
+        if isinstance(node.get("allOf"), list):
+            for idx, member in enumerate(node["allOf"]):
+                resolved_member = deref(spec, member)
+                if not isinstance(resolved_member, dict):
+                    continue
+                cloned_member = copy.deepcopy(resolved_member)
+                if strip_matching(cloned_member):
+                    node["allOf"][idx] = cloned_member
+                    removed = True
+        return removed
+
     for media in body["content"].values():
         schema = deref(spec, media.get("schema") or {})
-        properties = schema.get("properties") or {}
-        repeated = [field for field, prop in properties.items()
-                    if (prop.get(INPUT_NAME) or field) in path_names and not deref(spec, prop).get("readOnly")]
-        if not repeated:
+        own = copy.deepcopy(schema)
+        if not strip_matching(own):
             continue
         if copied is None:
             if name in schemas:
                 sys.exit(f"{op['operationId']}: path_parameters_win names this operation's body "
                          f"`{name}`, which is a schema of the spec's already")
             copied = copy.deepcopy(body)
-        own = copy.deepcopy(schema)
-        for field in repeated:
-            del own["properties"][field]
-        if "required" in own:
-            own["required"] = [field for field in own["required"] if field not in repeated]
-            if not own["required"]:
-                del own["required"]
         schemas[name] = own
         break
     if copied is None:
@@ -1913,11 +1975,95 @@ def rename_inputs(sliced: dict, names) -> set:
     return used
 
 
+def alias_target(schema: dict, schemas: dict):
+    """If `schema` is a pure object alias (`allOf: [$ref Target, {type: object}]`
+    with only annotations/extensions beside it), return `Target`; else None."""
+    if not isinstance(schema, dict) or "allOf" not in schema:
+        return None
+    allowed_outer = set(ANNOTATIONS) | {"allOf"}
+    if any(k not in allowed_outer and not k.startswith("x-") for k in schema):
+        return None
+    parts = schema["allOf"]
+    if not isinstance(parts, list) or not parts or not all(isinstance(p, dict) for p in parts):
+        return None
+    refs = []
+    allowed_empty_object = set(ANNOTATIONS) | {"type"}
+    for part in parts:
+        if "$ref" in part:
+            if len(part) != 1 or not str(part["$ref"]).startswith("#/components/schemas/"):
+                return None
+            target = part["$ref"].rsplit("/", 1)[1]
+            if target not in schemas:
+                return None
+            refs.append(target)
+        else:
+            if any(k not in allowed_empty_object and not k.startswith("x-") for k in part):
+                return None
+            if part.get("type", "object") != "object":
+                return None
+    return refs[0] if len(refs) == 1 else None
+
+
+def collapse_object_aliases(sliced: dict) -> set:
+    """`collapse_schema_aliases`: replace `$ref`s to wrapper schemas of the form
+    `allOf: [$ref Target, {type: object}]` (used heavily by Workday REST specs
+    for per-field WID-suffixed instance references) with direct `$ref`s to
+    `Target`, preserving the wrapper's description on the referring node.
+    Returns the alias schema names that were collapsed."""
+    schemas = sliced["components"].get("schemas") or {}
+    direct = {name: target for name, schema in schemas.items() if (target := alias_target(schema, schemas))}
+    if not direct:
+        return set()
+
+    resolved = {}
+    for name in direct:
+        cur, seen, desc = name, set(), None
+        while cur in direct and cur not in seen:
+            seen.add(cur)
+            if desc is None and isinstance(schemas[cur].get("description"), str):
+                desc = schemas[cur]["description"]
+            cur = direct[cur]
+        if cur != name:
+            resolved[name] = (cur, desc)
+
+    collapsed = set()
+
+    def rewrite(node, properties=False):
+        if isinstance(node, list):
+            return [rewrite(value) for value in node]
+        if not isinstance(node, dict):
+            return node
+        if properties:
+            return {k: rewrite(v) for k, v in node.items()}
+        ref = node.get("$ref")
+        if isinstance(ref, str) and ref.startswith("#/components/schemas/"):
+            target_name = ref.rsplit("/", 1)[1]
+            if target_name in resolved:
+                final_target, alias_desc = resolved[target_name]
+                collapsed.add(target_name)
+                out = {k: rewrite(v) for k, v in node.items() if k != "$ref"}
+                out["$ref"] = f"#/components/schemas/{final_target}"
+                if alias_desc and "description" not in out:
+                    out["description"] = alias_desc
+                return out
+        return {
+            key: rewrite(value, properties=True)
+            if key in NAME_MAPS and isinstance(value, dict)
+            else value if key in DATA_KEYS
+            else rewrite(value)
+            for key, value in node.items()
+        }
+
+    sliced["paths"] = rewrite(sliced["paths"])
+    sliced["components"] = rewrite(sliced["components"])
+    return collapsed
+
+
 def slice_one(spec: dict, operation_ids: list, first: str, model_names: dict, body_envelopes=(),
               connection_headers=(), connection_parameters=(), pinned_path_parameters=(),
               omit_parameters=(), read_operations=(), connection_path_prefix=None,
               query_objects=(), input_names=(), opaque_records=False, path_parameters_win=False,
-              endpoint=None) -> tuple:
+              collapse_schema_aliases=False, endpoint=None) -> tuple:
     """The slice of one spec, and the listed names (`NAME_LISTS`) it used, with
     what the `FLAGS` changed under theirs. `first` is the operation that
     carries the agent's module attributes."""
@@ -1927,11 +2073,36 @@ def slice_one(spec: dict, operation_ids: list, first: str, model_names: dict, bo
         spec = convert_swagger2(spec)
     if "openapi" not in spec:
         sys.exit("only OpenAPI 3.x and Swagger 2.0 specs are supported")
-    # These options add to or change the spec's components.
-    spec = copy.deepcopy(spec) if opaque_records or path_parameters_win or input_names else spec
+    entries = [operation_entry(entry) for entry in operation_ids]
+    selectors = [(op_id, selector) for op_id, selector in entries if selector is not None]
+    # These options add to or change the spec's components or operationIds.
+    spec = copy.deepcopy(spec) if (opaque_records or path_parameters_win or input_names or selectors) else spec
+    seen_ids, seen_selectors = set(), set()
+    for op_id, selector in entries:
+        if op_id in seen_ids:
+            sys.exit(f"operations lists `{op_id}` more than once")
+        seen_ids.add(op_id)
+        if selector is not None:
+            method, path = selector
+            if selector in seen_selectors:
+                sys.exit(f"operations selects `{method.upper()} {path}` more than once")
+            seen_selectors.add(selector)
+            item = spec.get("paths", {}).get(path)
+            op = item.get(method) if isinstance(item, dict) else None
+            if not isinstance(op, dict):
+                sys.exit(f"operation `{op_id}`: `{method.upper()} {path}` not found in the spec")
+            existing = op.get("operationId")
+            if existing and existing != op_id:
+                sys.exit(
+                    f"operation `{op_id}`: `{method.upper()} {path}` already has operationId "
+                    f"`{existing}`; list `{existing}` and rename it in operation_names instead"
+                )
+            op["operationId"] = op_id
+            op["x-runtara-selector"] = f"{method.upper()} {path}"
     opaque = make_records_opaque(spec) if opaque_records else set()
 
-    wanted = set(operation_ids)
+    resolved_ids = [op_id for op_id, _ in entries]
+    wanted = set(resolved_ids)
     paths = {}
     for path, item in spec.get("paths", {}).items():
         kept = {m: op for m, op in item.items() if m in HTTP_METHODS and op.get("operationId") in wanted}
@@ -2011,10 +2182,11 @@ def slice_one(spec: dict, operation_ids: list, first: str, model_names: dict, bo
     inline_example_refs(sliced, spec)
     inline_refs(sliced, spec)
     normalize_schemas(sliced)
-    # A scalar `allOf` no longer refers to its schema.
+    used["collapse_schema_aliases"] = collapse_object_aliases(sliced) if collapse_schema_aliases else set()
+    # A scalar `allOf` or collapsed object alias no longer refers to its schema.
     prune_components(sliced)
     rename_schemas(sliced, model_names)
-    check_names(sliced, operation_ids, model_names)
+    check_names(sliced, resolved_ids, model_names)
     used["input_names"] = rename_inputs(sliced, input_names)
     check_input_names(sliced)
     check_openapi_version(spec, sliced)
@@ -2698,10 +2870,28 @@ def drift(crate: Path) -> list:
             f"and {sorted(sliced_ops - listed)} are not in connector.yaml"
         )
 
-    expected_endpoints = {
-        names.get(op, op): source.get("endpoint")
+    expected_selectors = {
+        names.get(op_id, op_id): (f"{sel[0].upper()} {sel[1]}" if sel is not None else None)
         for source in spec_sources(config)
-        for op in source["operations"]
+        for op_id, sel in (operation_entry(op) for op in source["operations"])
+    }
+    actual_selectors = {
+        op["operationId"]: op.get("x-runtara-selector")
+        for item in sliced["paths"].values()
+        for method, op in item.items()
+        if method in HTTP_METHODS
+    }
+    for op_id, expected in expected_selectors.items():
+        if op_id in actual_selectors and actual_selectors[op_id] != expected:
+            problems.append(
+                f"operation `{op_id}` selector is {actual_selectors[op_id]!r} in spec.slice.json, "
+                f"connector.yaml sets {expected!r}"
+            )
+
+    expected_endpoints = {
+        names.get(op_id, op_id): source.get("endpoint")
+        for source in spec_sources(config)
+        for op_id, _ in (operation_entry(op) for op in source["operations"])
     }
     actual_endpoints = {
         op["operationId"]: op.get("x-runtara-endpoint")
@@ -2717,13 +2907,13 @@ def drift(crate: Path) -> list:
             )
 
     expected_prefixes = {
-        names.get(op, op): (
+        names.get(op_id, op_id): (
             source["connection_path_prefix"]
             if "connection_path_prefix" in source
             else config.get("connection_path_prefix")
         )
         for source in spec_sources(config)
-        for op in source["operations"]
+        for op_id, _ in (operation_entry(op) for op in source["operations"])
     }
     has_prefix_metadata = any(
         "x-runtara-connection-path-prefix" in op
