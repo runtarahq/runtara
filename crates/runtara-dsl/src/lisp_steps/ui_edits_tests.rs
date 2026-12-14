@@ -1901,7 +1901,8 @@ fn ui_edits_wrap_and_insert_inherited_containers_materialize_step_ids() {
     .unwrap();
     assert_valid(&try_let_case, "WrapInTry on let-bound Case");
 
-    // 3. WrapInTry / WrapInSplit / WrapInWhile on If inside `wf/parallel`
+    // 3. WrapInTry / WrapInSplit / WrapInWhile on If inside `wf/parallel`. The
+    //    branch `a` is a step of its own; the canvas names the If inside it `if-2`.
     let par_if = r#"(ns t.parif (:require [runtara.core :as wf]))
 (def config {:name "ParIf" :durable true})
 (defn run [data]
@@ -1910,7 +1911,7 @@ fn ui_edits_wrap_and_insert_inherited_containers_materialize_step_ids() {
     let par_try = apply_ui_edit(
         par_if,
         UiEdit::WrapInTry {
-            node_id: "a".into(),
+            node_id: "if-2".into(),
             error_var: None,
             catch_cond_source: None,
             catch_handler_source: None,
@@ -1923,7 +1924,7 @@ fn ui_edits_wrap_and_insert_inherited_containers_materialize_step_ids() {
     let par_split = apply_ui_edit(
         par_if,
         UiEdit::WrapInSplit {
-            node_id: "a".into(),
+            node_id: "if-2".into(),
             collection_source: "[1 2]".into(),
             item_var: None,
             index_var: None,
@@ -1935,7 +1936,7 @@ fn ui_edits_wrap_and_insert_inherited_containers_materialize_step_ids() {
     let par_while = apply_ui_edit(
         par_if,
         UiEdit::WrapInWhile {
-            node_id: "a".into(),
+            node_id: "if-2".into(),
             condition_source: "(< idx 3)".into(),
             prev_var: Some("prev".into()),
             index_var: Some("idx".into()),
