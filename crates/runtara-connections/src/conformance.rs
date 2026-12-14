@@ -44,17 +44,23 @@ pub fn describe(integration_id: &str, samples: &[Value], probes: &[Probe]) -> Va
         "synthetic": crate::sealed::policy::synthetic_secrets(integration_id),
         "sealable": crate::sealed::policy::is_sealable_type(integration_id),
         "clientSecretField": crate::sealed::policy::client_secret_field(integration_id),
-        "oauth": meta.and_then(|meta| meta.oauth_config).map(|config| json!({
-            "defaultScopes": config.default_scopes,
-            "tokenEndpointAuth": format!("{:?}", config.token_endpoint_auth),
-            "refreshTokenRotates": config.refresh_token_rotates,
-            "extraCallbackParams": config.extra_callback_params.iter().map(|p| json!([p.query_name, p.param_name, p.required])).collect::<Vec<_>>(),
-            "reauthOnErrorCodes": config.reauth_on_error_codes,
-            "pkceRequired": config.pkce_required,
-            "authorizeParams": config.authorize_params,
-            "tokenHeaderPrefix": config.token_header_prefix,
-            "redirectUriParam": config.redirect_uri_param,
-        })),
+        "oauth": meta.and_then(|meta| meta.oauth_config).map(|config| {
+            let mut oauth = json!({
+                "defaultScopes": config.default_scopes,
+                "tokenEndpointAuth": format!("{:?}", config.token_endpoint_auth),
+                "refreshTokenRotates": config.refresh_token_rotates,
+                "extraCallbackParams": config.extra_callback_params.iter().map(|p| json!([p.query_name, p.param_name, p.required])).collect::<Vec<_>>(),
+                "reauthOnErrorCodes": config.reauth_on_error_codes,
+                "pkceRequired": config.pkce_required,
+                "authorizeParams": config.authorize_params,
+                "tokenHeaderPrefix": config.token_header_prefix,
+                "redirectUriParam": config.redirect_uri_param,
+            });
+            if let Some(ttl) = config.default_token_ttl_seconds {
+                oauth["defaultTokenTtlSeconds"] = json!(ttl);
+            }
+            oauth
+        }),
         "namedEndpoints": meta.map(|meta| meta.named_endpoints.iter().map(|e| e.name).collect::<Vec<_>>()),
     });
     let mut per_sample = Vec::new();
