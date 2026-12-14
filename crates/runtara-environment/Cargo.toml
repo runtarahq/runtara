@@ -59,6 +59,8 @@ runtara-store-postgres = { path = "../runtara-store-postgres" }
 
 # The server's side of the workflow API runs reach (api_launches, runtime host)
 runtara-component-host = { path = "../runtara-component-host", version = "0.0.0" }
+# Connection hooks placed with a runner (runner::connection_hooks).
+runtara-connections = { path = "../runtara-connections" }
 # The `/v1` router served to runs on the workflow API ABI.
 runtara-workflow-api = { path = "../runtara-workflow-api", features = ["server"] }
 axum = "0.8"

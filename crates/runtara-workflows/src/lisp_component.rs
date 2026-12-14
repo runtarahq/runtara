@@ -484,9 +484,9 @@ mod tests {
   (do
     (if (:flag data)
       (wf/log :info "a")
-      (wf/log :info "b"))
+      (wf/log :info "b" {:id "b"}))
     (wf/set-state {:x 1})))"#,
-                &["call-1", "call-2", "call-3"],
+                &["log", "b", "set-state"],
             ),
             (
                 "tail_if_pure_then",
@@ -495,7 +495,7 @@ mod tests {
   (if (:flag data)
     {:ok true}
     (wf/set-state {:branch "else"})))"#,
-                &["call-1"],
+                &["set-state"],
             ),
             (
                 "tail_if_both",
@@ -504,7 +504,7 @@ mod tests {
   (if (:flag data)
     (wf/log :info "then")
     (wf/set-state {:branch "else"})))"#,
-                &["call-1", "call-2"],
+                &["log", "set-state"],
             ),
             (
                 "cond_multi",
@@ -512,9 +512,9 @@ mod tests {
 (defn run [data]
   (cond
     (= (:x data) 1) (wf/log :info "arm1")
-    (= (:x data) 2) (wf/log :info "arm2")
+    (= (:x data) 2) (wf/log :info "arm2" {:id "arm2"})
     :else (wf/set-state {:branch "else"})))"#,
-                &["call-1", "call-2", "call-3"],
+                &["log", "arm2", "set-state"],
             ),
             (
                 "case_multi",
@@ -522,9 +522,9 @@ mod tests {
 (defn run [data]
   (case (:k data)
     "a" (wf/log :info "arm1")
-    "b" (wf/log :info "arm2")
+    "b" (wf/log :info "arm2" {:id "arm2"})
     (wf/set-state {:branch "else"})))"#,
-                &["call-1", "call-2", "call-3"],
+                &["log", "arm2", "set-state"],
             ),
             (
                 "try_fail",
@@ -534,8 +534,8 @@ mod tests {
     (fn []
       (wf/log :info "try"))
     (fn [err]
-      (wf/log :error "caught"))))"#,
-                &["call-1", "call-2"],
+      (wf/log :error "caught" {:id "caught"}))))"#,
+                &["log", "caught"],
             ),
             (
                 "try_with_wf_fail",
@@ -547,8 +547,8 @@ mod tests {
         (wf/log :info "try")
         (fail {:category :permanent :code "BOOM" :message "boom"})))
     (fn [err]
-      (wf/log :error "caught"))))"#,
-                &["call-1", "call-2"],
+      (wf/log :error "caught" {:id "caught"}))))"#,
+                &["log", "caught"],
             ),
             (
                 "try_handler_is_one_named_step",
@@ -566,7 +566,7 @@ mod tests {
   ^{:id "sp"} (mapv (fn [item] (if (:ok item)
         (wf/log :info "ok")
         (wf/set-state {:bad item}))) (:items data)))"#,
-                &["sp", "call-1", "call-2"],
+                &["sp", "log", "set-state"],
             ),
         ];
         for (label, source, expected) in cases {
@@ -631,7 +631,7 @@ mod tests {
 (defn run [data]
   (do
     (wf/log :info "before")
-    ^{:name "Count up"} (loop [n 0] (if (< n 3) (do (wf/log :info "pass") (recur (inc n))) n))))"#,
+    ^{:name "Count up"} (loop [n 0] (if (< n 3) (do (wf/log :info "pass" {:id "pass"}) (recur (inc n))) n))))"#,
             ),
             (
                 "wait_with_handlers",
@@ -673,17 +673,17 @@ mod tests {
             [
                 "first",
                 "first-page",
-                "first-call-1",
-                "split-1",
+                "first-log",
+                "split",
                 "each-price",
                 "each-price-page",
-                "each-price-call-1"
+                "each-price-log"
             ]
         );
         let wait = lowered_step_ids(cases[6].1, &children).unwrap();
-        assert_eq!(wait, ["answer", "call-1", "others"]);
+        assert_eq!(wait, ["answer", "log", "others"]);
         let named_loop = lowered_step_ids(cases[5].1, &children).unwrap();
-        assert_eq!(named_loop, ["call-1", "while-2", "call-3"]);
+        assert_eq!(named_loop, ["log", "while", "pass"]);
 
         // Calls inside pure wrapper expressions (literals, assoc, etc.) are
         // projected as canvas steps matching the compiler's lowered step ids.
