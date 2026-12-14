@@ -451,6 +451,18 @@ mod module {
             .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(bytes).into()))
     }
 
+    /// A step's error as its `step_debug_end` reports it: the error's JSON.
+    /// A group keeps the error it failed with in the runtime's exact encoding
+    /// (so a replay gives back the same value), which is read back here; an
+    /// error that does not read so is reported as its bytes say.
+    fn error_json(bytes: &[u8]) -> Value {
+        serde_json::from_slice(bytes)
+            .ok()
+            .and_then(|stored| runtara_lisp_rt::value::decode_exact_owned(stored).ok())
+            .and_then(|error| runtara_lisp_rt::value::encode(&error).ok())
+            .unwrap_or_else(|| outcome_json(bytes))
+    }
+
     thread_local! {
         /// The steps whose call says it is not durable (`:durable false`):
         /// nothing is recorded of them, so every launch makes the call again.
@@ -571,7 +583,7 @@ mod module {
             }
             let outputs = match outcome {
                 GroupOutcome::Value(value) => outcome_json(value),
-                GroupOutcome::Error(error) => json!({"_error": true, "error": outcome_json(error)}),
+                GroupOutcome::Error(error) => json!({"_error": true, "error": error_json(error)}),
             };
             self.report(group, "step_debug_end", Some(outputs));
         }
