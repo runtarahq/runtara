@@ -45,11 +45,14 @@ pub enum CheckKind {
         signature_prefix: String,
         /// How the signature is written.
         encoding: Encoding,
-        /// Where the time it was signed is, in seconds since the epoch: a
-        /// template. With `max_age_secs`, a webhook signed longer ago than
-        /// that, or that far ahead, is refused.
+        /// Where the time it was signed is, since the epoch in
+        /// `timestamp_unit`: a template. With `max_age_secs`, a webhook
+        /// signed longer ago than that, or that far ahead, is refused.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         timestamp: Option<String>,
+        /// What `timestamp` counts: seconds (the default) or milliseconds.
+        #[serde(default, skip_serializing_if = "TimestampUnit::is_seconds")]
+        timestamp_unit: TimestampUnit,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_age_secs: Option<u64>,
     },
@@ -61,6 +64,29 @@ pub enum CheckKind {
 pub enum Encoding {
     Hex,
     Base64,
+}
+
+/// What a signed webhook's timestamp counts since the epoch.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TimestampUnit {
+    #[default]
+    Seconds,
+    Milliseconds,
+}
+
+impl TimestampUnit {
+    fn is_seconds(&self) -> bool {
+        *self == Self::Seconds
+    }
+
+    /// `count` of this unit, in seconds.
+    fn seconds(self, count: i64) -> i64 {
+        match self {
+            Self::Seconds => count,
+            Self::Milliseconds => count.div_euclid(1000),
+        }
+    }
 }
 
 /// What a webhook presents to be checked, read from it by its declaration.
@@ -82,6 +108,7 @@ pub fn declared(integration_id: &str) -> Option<WebhookCheck> {
             signature_prefix: String::new(),
             encoding: Encoding::Hex,
             timestamp: None,
+            timestamp_unit: TimestampUnit::Seconds,
             max_age_secs: None,
         },
     };
@@ -164,6 +191,7 @@ impl WebhookCheck {
                 signature_prefix,
                 encoding,
                 timestamp,
+                timestamp_unit,
                 max_age_secs,
             } => {
                 if let (Some(timestamp), Some(max_age)) = (timestamp, max_age_secs) {
@@ -171,6 +199,7 @@ impl WebhookCheck {
                     let at: i64 = std::str::from_utf8(&at)
                         .ok()
                         .and_then(|at| at.trim().parse().ok())
+                        .map(|at| timestamp_unit.seconds(at))
                         .ok_or("the webhook's timestamp is not a time")?;
                     if now.abs_diff(at) > *max_age {
                         return Err("the webhook was signed too long ago".to_owned());
@@ -300,6 +329,57 @@ mod tests {
     }
 
     const NOW: i64 = 1_700_000_000;
+
+    #[test]
+    fn a_timestamp_in_milliseconds_is_held_to_the_same_age() {
+        // As a platform that signs `{milliseconds}:{body}` declares it.
+        let check: WebhookCheck = serde_json::from_value(serde_json::json!({
+            "secretField": "webhook_secret",
+            "kind": "hmacSha256",
+            "message": "{header:x-signed-at}:{body}",
+            "signature": "{header:x-signature}",
+            "encoding": "hex",
+            "timestamp": "{header:x-signed-at}",
+            "timestampUnit": "milliseconds",
+            "maxAgeSecs": 300,
+        }))
+        .unwrap();
+        let body = br#"{"eventName":"person.created"}"#;
+        let millis = (NOW * 1000 + 250).to_string();
+        let signed = mac(
+            "s3cret",
+            format!("{millis}:{}", std::str::from_utf8(body).unwrap()).as_bytes(),
+        );
+        let signature = hex::encode(&signed);
+        let request = Request::new(
+            [
+                ("x-signed-at", millis.as_str()),
+                ("x-signature", signature.as_str()),
+            ],
+            body,
+        );
+        assert_eq!(check.presented(&request, NOW + 10).unwrap().mac, signed);
+        assert!(check.presented(&request, NOW + 360).is_err());
+        assert!(check.presented(&request, NOW - 360).is_err());
+        // Read as seconds, the same timestamp would be ages ahead.
+        let mut in_seconds = check.clone();
+        if let CheckKind::HmacSha256 { timestamp_unit, .. } = &mut in_seconds.kind {
+            *timestamp_unit = TimestampUnit::Seconds;
+        }
+        assert!(in_seconds.presented(&request, NOW).is_err());
+        // A declaration that names no unit counts seconds, and says none.
+        let seconds: WebhookCheck = serde_json::from_value(serde_json::json!({
+            "secretField": "s", "kind": "hmacSha256", "message": "{body}",
+            "signature": "{header:x-s}", "encoding": "hex",
+            "timestamp": "{header:x-t}", "maxAgeSecs": 300,
+        }))
+        .unwrap();
+        assert!(
+            !serde_json::to_string(&seconds)
+                .unwrap()
+                .contains("timestampUnit")
+        );
+    }
 
     #[test]
     fn slack_signs_its_timestamp_and_body() {
