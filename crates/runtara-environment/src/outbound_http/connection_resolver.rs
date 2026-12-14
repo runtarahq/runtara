@@ -4,6 +4,8 @@ use std::sync::Arc;
 use runtara_component_host::ConnectionResolverHost;
 use runtara_connections::{ConnectionsError, ConnectionsFacade};
 
+/// What a guest may know of its connections ([`ConnectionResolverHost`]):
+/// a connection's type and the fields its type gives guests, never a secret.
 pub struct NativeConnectionResolver(pub Arc<ConnectionsFacade>);
 
 // Errors crossing into a guest never contain provider bodies, parameters, or

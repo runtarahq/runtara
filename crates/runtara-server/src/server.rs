@@ -3261,15 +3261,19 @@ async fn start_as_platform(
             connections: connections_facade.clone(),
         });
     let connection_resolver: Arc<dyn runtara_component_host::ConnectionResolverHost> = Arc::new(
-        api::services::connection_resolver::NativeConnectionResolver(connections_facade.clone()),
+        runtara_environment::outbound_http::NativeConnectionResolver(connections_facade.clone()),
     );
     let outbound_http: Arc<dyn runtara_component_host::OutboundHttpHost> =
-        Arc::new(api::services::outbound_http::NativeOutboundHttp {
-            facade: connections_facade.clone(),
-            client: crate::egress_client::build_proxy_client(),
+        Arc::new(runtara_environment::outbound_http::NativeOutboundHttp {
+            stand_in_api_bases: crate::stand_in_api_bases().clone(),
+            adaptive_rate_limiting: config::adaptive_rate_limiting_enabled(),
+            ..runtara_environment::outbound_http::NativeOutboundHttp::new(
+                connections_facade.clone(),
+                crate::egress_client::build_proxy_client(),
+            )
         });
     let presign_host: Arc<dyn runtara_component_host::PresignHost> = Arc::new(
-        api::services::presign::PresignService(connections_facade.clone()),
+        runtara_environment::outbound_http::PresignService(connections_facade.clone()),
     );
 
     // The control service behind every run's `/v1/instances` calls and the

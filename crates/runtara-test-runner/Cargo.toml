@@ -34,6 +34,10 @@ required-features = ["component-integration-tests"]
 name = "postgres_database"
 required-features = ["component-integration-tests", "db-integration-tests"]
 
+[[test]]
+name = "sealed_outbound"
+required-features = ["component-integration-tests", "db-integration-tests"]
+
 [dependencies]
 runtara-artifact-store = { path = "../runtara-artifact-store" }
 runtara-component-host = { path = "../runtara-component-host" }
@@ -53,9 +57,14 @@ reqwest = { version = "0.12", features = ["rustls-tls"], default-features = fals
 
 [dev-dependencies]
 anyhow = "1"
+# A connection's request through seal, with no server (sealed_outbound.rs).
+runtara-connections = { path = "../runtara-connections", features = ["test-util"] }
+runtara-dsl = { path = "../runtara-dsl" }
+runtara-environment = { path = "../runtara-environment", features = ["outbound-test-support"] }
+sqlx = { version = "0.8", features = ["runtime-tokio", "tls-native-tls", "postgres", "json"] }
 runtara-database = { path = "../runtara-database" }
 runtara-database-contract = { path = "../runtara-database-contract" }
 serde = { workspace = true }
-tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util"] }
 url = "2"
 uuid = { version = "1", features = ["v4"] }

@@ -238,6 +238,11 @@ pub mod state_filter;
 /// In-process WASM execution backend.
 pub mod runner;
 
+/// The host's side of a guest's outbound HTTP: a connection's request through
+/// seal, pinned to its base URL and rate-limited, and a public one guarded
+/// against private addresses.
+pub mod outbound_http;
+
 /// The workflow event vocabulary handed to `runtara-core` per query.
 pub mod step_vocabulary;
 

@@ -15,6 +15,9 @@ path = "src/lib.rs"
 
 [features]
 db-integration-tests = []
+# Lets a test allow `http://` loopback base URLs for connections
+# (`outbound_http::allow_proxy_http_loopback_for_tests`).
+outbound-test-support = []
 # OpenAPI schemas of the types the server answers with (run upgrades).
 utoipa = ["dep:utoipa", "runtara-dsl/utoipa"]
 composed-workflow-integration-tests = ["db-integration-tests", "runtara-workflows/direct-wasm-integration-tests"]
@@ -90,7 +93,17 @@ getrandom = "0.3"
 async-trait = "0.1"
 futures-util = "0.3"
 
+# A guest's outbound HTTP (`outbound_http`): the request a connection's
+# secret goes with, pinned to its base URL.
+reqwest = { version = "0.12", features = ["json", "stream", "rustls-tls"], default-features = false }
+url = "2"
+urlencoding = "2"
+# Which AI provider a connection serves (`outbound_http`'s `aiProvider`).
+runtara-ai = { path = "../runtara-ai", default-features = false }
+
 [dev-dependencies]
+# Example declared connection types for `outbound_http`'s tests.
+runtara-connections = { path = "../runtara-connections", features = ["test-util"] }
 # Fake SQL hosts behind the workflow API connection tests.
 runtara-database-contract = { path = "../runtara-database-contract" }
 opentelemetry_sdk = { version = "0.32", features = ["metrics", "testing"] }
