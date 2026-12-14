@@ -100,7 +100,7 @@ mod module {
     use runtara_durable_keys::{self as keys, Kind, Record};
     use runtara_lisp_rt::abi::rt_alloc;
     use runtara_lisp_rt::hook::{After, Before, GroupEnter, GroupOutcome, Hook, Place, Settled};
-    use runtara_lisp_rt::{plug, tables};
+    use runtara_lisp_rt::{plug, tables, value};
     use runtara_plug_durable::{Durable, Store};
     use serde_json::{Value, json};
 
@@ -451,6 +451,17 @@ mod module {
             .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(bytes).into()))
     }
 
+    /// A step's outcome as a server reads it: the runtime hands it in its exact
+    /// encoding (a map is `{"~m": [[key, value], ...]}`), and a step's outputs are
+    /// the value's plain JSON.
+    fn group_outcome_json(bytes: &[u8]) -> Value {
+        let plain = serde_json::from_slice::<Value>(bytes)
+            .ok()
+            .and_then(|exact| value::decode_exact_owned(exact).ok())
+            .and_then(|decoded| value::encode(&decoded).ok());
+        plain.unwrap_or_else(|| outcome_json(bytes))
+    }
+
     thread_local! {
         /// The steps whose call says it is not durable (`:durable false`):
         /// nothing is recorded of them, so every launch makes the call again.
@@ -570,8 +581,10 @@ mod module {
                 self.durable.group_exit(group, outcome);
             }
             let outputs = match outcome {
-                GroupOutcome::Value(value) => outcome_json(value),
-                GroupOutcome::Error(error) => json!({"_error": true, "error": outcome_json(error)}),
+                GroupOutcome::Value(outcome) => group_outcome_json(outcome),
+                GroupOutcome::Error(error) => {
+                    json!({"_error": true, "error": group_outcome_json(error)})
+                }
             };
             self.report(group, "step_debug_end", Some(outputs));
         }

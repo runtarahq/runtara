@@ -262,6 +262,12 @@ browser's validator.
 
 ### Fixed
 
+- **A Lisp step's reported outputs are plain JSON.** The runtime hands a
+  step's outcome to the plug in its exact encoding, and since
+  runtara-compiler `d0bb497` its error too. `step_debug_end` reported those
+  bytes as they were, so a failed step's `error.code` read as null and a map
+  in a step's outputs read as `{"~m": [...]}`. The plug now decodes the
+  outcome and reports its plain JSON.
 - **An S3-compatible connection's URLs are presigned.** The host's presign
   service named the S3 type `s3_storage`, which is no connection type, and
   refused every S3 connection; it now asks the connection's sealed policy.
