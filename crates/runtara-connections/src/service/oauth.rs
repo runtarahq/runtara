@@ -337,86 +337,18 @@ impl OAuthService {
             .integration_id
             .as_deref()
             .ok_or(OAuthError::NotOAuthIntegration("none".to_string()))?;
-
-        // Look up OAuthConfig from the connection type metadata
-        let meta = find_connection_type(integration_id)
-            .ok_or_else(|| OAuthError::NotOAuthIntegration(integration_id.to_string()))?;
-
-        let oauth_config = meta
-            .oauth_config
-            .ok_or_else(|| OAuthError::NotOAuthIntegration(integration_id.to_string()))?;
-
         let params = conn.connection_parameters.unwrap_or(json!({}));
 
-        // Effective config: static descriptor for curated providers; connection
-        // params only for params-driven generic types (see provider_auth).
-        let effective =
-            crate::auth::provider_auth::resolve_effective_oauth_config(oauth_config, &params);
-        if effective.auth_url.is_empty() {
-            return Err(OAuthError::MissingParameter("auth_url".to_string()));
-        }
-
-        let app = self.app_for(tenant_id, integration_id, &params)?;
-        if app.is_some() && !self.tenantless_callback {
-            return Err(OAuthError::App(
-                "platform OAuth apps need the OAuth callback that names no tenant".to_string(),
-            ));
-        }
-        let (client_id, scopes) = match &app {
-            Some(app) => (
-                app.client_id.clone(),
-                oauth_apps::scopes_for(app, params["scopes"].as_str(), oauth_config.default_scopes)
-                    .map_err(OAuthError::App)?,
-            ),
-            None => (
-                params["client_id"]
-                    .as_str()
-                    .ok_or(OAuthError::MissingParameter("client_id".to_string()))?
-                    .to_string(),
-                params["scopes"]
-                    .as_str()
-                    .unwrap_or(oauth_config.default_scopes)
-                    .to_string(),
-            ),
-        };
-
-        // Generate a cryptographically random state token
-        let state = generate_state();
         let redirect_uri = self.redirect_uri(tenant_id, &params);
-        // What the provider takes as `redirect_uri`, in the authorize URL and
-        // the code exchange: runtara's callback URL, or the connection field
-        // the descriptor names (eBay's RuName, the name under which the
-        // callback URL is registered with eBay).
-        let provider_redirect_uri = match oauth_config.redirect_uri_param {
-            "" => redirect_uri.clone(),
-            field => {
-                if app.is_some() {
-                    return Err(OAuthError::App(format!(
-                        "platform OAuth apps do not carry the `{field}` a {integration_id} \
-                         connection sends as its redirect_uri"
-                    )));
-                }
-                params[field]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-                    .ok_or_else(|| OAuthError::MissingParameter(field.to_string()))?
-                    .to_string()
+        let request = authorization_request_with(integration_id, &params, &redirect_uri, || {
+            let app = self.app_for(tenant_id, integration_id, &params)?;
+            if app.is_some() && !self.tenantless_callback {
+                return Err(OAuthError::App(
+                    "platform OAuth apps need the OAuth callback that names no tenant".to_string(),
+                ));
             }
-        };
-
-        // PKCE (RFC 7636) when the provider descriptor requires it: attach an S256
-        // code_challenge to the authorize URL and keep the verifier in the flow.
-        let (code_verifier, pkce_query) = if effective.pkce_required {
-            let (verifier, challenge) = generate_pkce();
-            let q = format!(
-                "&code_challenge={}&code_challenge_method=S256",
-                urlencoding::encode(&challenge)
-            );
-            (Some(verifier), q)
-        } else {
-            (None, String::new())
-        };
+            Ok(app)
+        })?;
 
         let (binding, browser_nonce) = match binding {
             StartBinding::Browser => {
@@ -432,43 +364,23 @@ impl OAuthService {
         };
         flows
             .put(
-                &state,
+                &request.state,
                 &FlowRecord {
                     tenant_id: tenant_id.to_string(),
                     connection_id: connection_id.to_string(),
                     integration_id: integration_id.to_string(),
                     // The code exchange sends what the authorize URL sent.
-                    redirect_uri: provider_redirect_uri.clone(),
-                    code_verifier,
+                    redirect_uri: request.provider_redirect_uri,
+                    code_verifier: request.code_verifier,
                     binding,
                 },
             )
             .await
             .map_err(|e| OAuthError::Internal(e.to_string()))?;
 
-        // Build authorization URL. `response_type=code` is mandatory for the
-        // authorization-code grant (RFC 6749 §4.1.1); strict providers (Intuit)
-        // reject the request outright without it.
-        // The descriptor's own parameters go last, as written (Zoho issues a
-        // refresh token only for `access_type=offline`).
-        let authorize_params = match oauth_config.authorize_params {
-            "" => String::new(),
-            params => format!("&{params}"),
-        };
-        let authorization_url = format!(
-            "{}?response_type=code&client_id={}&redirect_uri={}&scope={}&state={}{}{}",
-            effective.auth_url,
-            urlencoding::encode(&client_id),
-            urlencoding::encode(&provider_redirect_uri),
-            urlencoding::encode(&scopes),
-            urlencoding::encode(&state),
-            pkce_query,
-            authorize_params,
-        );
-
         Ok(StartedFlow {
-            authorization_url,
-            state,
+            authorization_url: request.url,
+            state: request.state,
             redirect_uri,
             browser_nonce,
         })
@@ -548,11 +460,9 @@ impl OAuthService {
             None => None,
         };
 
-        // Look up OAuthConfig
-        let meta = find_connection_type(&flow.integration_id)
-            .ok_or_else(|| OAuthError::NotOAuthIntegration(flow.integration_id.clone()))?;
-        let oauth_config = meta
-            .oauth_config
+        // Only a type that takes OAuth has flows.
+        find_connection_type(&flow.integration_id)
+            .and_then(|meta| meta.oauth_config)
             .ok_or_else(|| OAuthError::NotOAuthIntegration(flow.integration_id.clone()))?;
 
         // Load connection to get client_id + client_secret
@@ -564,107 +474,28 @@ impl OAuthService {
             .ok_or(OAuthError::ConnectionNotFound)?;
 
         let params = conn.connection_parameters.unwrap_or(json!({}));
-        // seal sends the client secret with the code, so the pair comes back
-        // already sealed. A platform app's sealed secret goes with this
-        // exchange, and is never written back.
         let app = self.app_for(tenant_id, &flow.integration_id, &params)?;
-        let with_app = match &app {
-            Some(app) => Some(
-                self.sealed
-                    .with_app(&flow.integration_id, &params, app)
-                    .map_err(|error| OAuthError::Internal(error.to_string()))?,
-            ),
-            None => None,
-        };
-        let exchanging = with_app.as_ref().unwrap_or(&params);
-        if exchanging["client_id"].as_str().is_none() {
-            return Err(OAuthError::MissingParameter("client_id".to_string()));
-        }
-        if !crate::sealed::policy::sealed_authorized_client(&flow.integration_id, exchanging) {
-            return Err(OAuthError::MissingParameter("client_secret".to_string()));
-        }
-        // A declared type's own check of the callback, before the code is
-        // spent.
-        let declared = crate::declared::find(&flow.integration_id);
-        if let Some(declared) = &declared
-            && declared
-                .declaration
-                .hooks
-                .as_ref()
-                .is_some_and(|hooks| hooks.check_callback)
-        {
-            self.run_hook(
+        let Authorized {
+            fields: granted,
+            account: hook_account,
+            claims: _,
+        } = authorize(
+            &self.sealed,
+            &self.host_hooks,
+            CodeGrant {
                 tenant_id,
-                &flow.connection_id,
-                declared,
-                crate::hooks::HookPhase::Callback,
-                &params,
-                callback_params,
-                None,
-                started_by.is_some(),
-            )
-            .await?;
-        }
-
-        let sealed = &self.sealed;
-        let grant = sealed
-            .exchange_code(
-                tenant_id,
-                &flow.connection_id,
-                &flow.integration_id,
-                exchanging,
+                connection_id: &flow.connection_id,
+                integration_id: &flow.integration_id,
+                params: &params,
+                app: app.as_deref(),
                 code,
-                &flow.redirect_uri,
-                flow.code_verifier.as_deref(),
-            )
-            .await
-            .map_err(|error| {
-                if let Some(app) = &app {
-                    oauth_apps::record_provider_error(&app.app_id, "exchange", &error.message);
-                }
-                OAuthError::TokenExchangeFailed(error.message)
-            })?;
-        // What the access token says of the consent it came from, where seal
-        // read it: a sealed token cannot be read here.
-        let access_token_claims = grant.claims;
-        let mut token_response = json!({
-            "access_token": grant.access_token,
-            "expires_in": grant.expires_in,
-        });
-        if let Some(refresh_token) = grant.refresh_token {
-            token_response["refresh_token"] = refresh_token;
-        }
-
-        let mut granted = granted_fields(&token_response, oauth_config, callback_params)?;
-        // A declared type's hook finds the account the authorization is for,
-        // asking the provider with the tokens just granted.
-        let mut hook_account = None;
-        if let Some(declared) = &declared
-            && declared
-                .declaration
-                .hooks
-                .as_ref()
-                .is_some_and(|hooks| hooks.after_authorization)
-        {
-            let mut presenting = params.clone();
-            if let Some(obj) = presenting.as_object_mut() {
-                obj.extend(granted.clone());
-            }
-            let output = self
-                .run_hook(
-                    tenant_id,
-                    &flow.connection_id,
-                    declared,
-                    crate::hooks::HookPhase::Authorized,
-                    &presenting,
-                    callback_params,
-                    access_token_claims.as_ref(),
-                    started_by.is_some(),
-                )
-                .await?;
-            granted.extend(output.fields);
-            hook_account = output.account;
-        }
+                redirect_uri: &flow.redirect_uri,
+                code_verifier: flow.code_verifier.as_deref(),
+                callback_params,
+                confirmed_later: started_by.is_some(),
+            },
+        )
+        .await?;
         let mut updated_params = params.clone();
         let status = match started_by {
             None => {
@@ -739,89 +570,6 @@ impl OAuthService {
         Ok(CompletedFlow {
             connection_id: flow.connection_id,
             pending_confirmation: status == ConnectionStatus::PendingConfirmation,
-        })
-    }
-
-    /// Runs `declared`'s hook in `phase` for a flow of `connection_id`
-    /// whose connection holds `params` (with the tokens just granted, once
-    /// they are). Its requests go through seal as that connection; what it
-    /// hands back is held to the declaration. A hook that says the
-    /// authorization cannot be used, or that could not be run, fails the
-    /// flow as an account that could not be found does.
-    #[allow(clippy::too_many_arguments)]
-    async fn run_hook(
-        &self,
-        tenant_id: &str,
-        connection_id: &str,
-        declared: &crate::declared::DeclaredType,
-        phase: crate::hooks::HookPhase,
-        params: &Value,
-        callback_params: &std::collections::HashMap<String, String>,
-        claims: Option<&Value>,
-        confirmed_later: bool,
-    ) -> Result<crate::hooks::HookOutput, OAuthError> {
-        use crate::hooks::{HookPhase, HookRefusal};
-        let declaration = declared.declaration;
-        let component = declared
-            .component
-            .clone()
-            .ok_or_else(|| OAuthError::Internal("the type's hooks ship no component".into()))?;
-        let input = crate::hooks::input(
-            declaration,
-            phase,
-            connection_id,
-            params,
-            callback_params,
-            claims,
-            confirmed_later,
-        );
-        let max_requests = match phase {
-            HookPhase::Callback => 0,
-            HookPhase::Authorized => declaration
-                .hooks
-                .as_ref()
-                .and_then(|hooks| hooks.max_requests)
-                .unwrap_or(runtara_dsl::declared_connection::DEFAULT_HOOK_REQUESTS),
-        };
-        let request = crate::hooks::HookRequest {
-            tenant_id: tenant_id.to_owned(),
-            connection_id: connection_id.to_owned(),
-            integration_id: declaration.integration_id.clone(),
-            component,
-            input: serde_json::to_vec(&input).map_err(|e| OAuthError::Internal(e.to_string()))?,
-            max_requests,
-        };
-        let http = Arc::new(crate::hooks::SealedHookHttp {
-            sealed: self.sealed.clone(),
-            tenant_id: tenant_id.to_owned(),
-            connection_id: connection_id.to_owned(),
-            integration_id: declaration.integration_id.clone(),
-            params: params.clone(),
-        });
-        let display = &declaration.display_name;
-        let bytes = self
-            .host_hooks
-            .run_connection_hook(request, http)
-            .await
-            .map_err(|error| {
-                let message = match error {
-                    crate::config::ConnectionHostError::NotFound(m)
-                    | crate::config::ConnectionHostError::Invalid(m)
-                    | crate::config::ConnectionHostError::Internal(m) => m,
-                };
-                tracing::warn!(connection_id, integration_id = %declaration.integration_id, ?phase, %message, "a connection hook did not run");
-                OAuthError::AccountUnresolved(format!(
-                    "{display}: the account could not be found right now; authorize again"
-                ))
-            })?;
-        crate::hooks::checked_output(declaration, phase, &bytes).map_err(|refusal| match refusal {
-            HookRefusal::Said(message) => OAuthError::AccountUnresolved(format!("{display}: {message}")),
-            HookRefusal::Invalid(problem) => {
-                tracing::warn!(connection_id, integration_id = %declaration.integration_id, ?phase, %problem, "a connection hook's output was refused");
-                OAuthError::AccountUnresolved(format!(
-                    "{display}: the account could not be found; authorize again"
-                ))
-            }
         })
     }
 
@@ -1078,6 +826,401 @@ fn pending_expired(pending: &Value, now: chrono::DateTime<chrono::Utc>) -> bool 
         .as_str()
         .and_then(|until| chrono::DateTime::parse_from_rfc3339(until).ok())
         .is_none_or(|until| until <= now)
+}
+
+/// An authorization-code flow's first step, as the provider is to see it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthorizationRequest {
+    /// Where to send the user.
+    pub url: String,
+    /// The flow's state, as in the URL.
+    pub state: String,
+    /// The PKCE verifier the code exchange sends, if the provider wants PKCE.
+    pub code_verifier: Option<String>,
+    /// What the provider takes as `redirect_uri`, in the URL and the code
+    /// exchange: the redirect URI, or the connection field the descriptor
+    /// names (eBay's RuName).
+    pub provider_redirect_uri: String,
+}
+
+/// The authorization URL a connection of `integration_id` with `params`
+/// sends the user to, coming back to `redirect_uri`, on the platform `app`
+/// if it is on one. Keeps nothing: where the flow's state and verifier are
+/// held until the callback is the caller's choice.
+pub fn authorization_request(
+    integration_id: &str,
+    params: &Value,
+    redirect_uri: &str,
+    app: Option<&oauth_apps::OAuthAppCredentials>,
+) -> Result<AuthorizationRequest, OAuthError> {
+    authorization_request_with(integration_id, params, redirect_uri, || Ok(app))
+}
+
+/// [`authorization_request`], with the platform app found by `app` once the
+/// type is known to take OAuth.
+fn authorization_request_with<App>(
+    integration_id: &str,
+    params: &Value,
+    redirect_uri: &str,
+    app: impl FnOnce() -> Result<Option<App>, OAuthError>,
+) -> Result<AuthorizationRequest, OAuthError>
+where
+    App: std::ops::Deref<Target = oauth_apps::OAuthAppCredentials>,
+{
+    // Look up OAuthConfig from the connection type metadata
+    let meta = find_connection_type(integration_id)
+        .ok_or_else(|| OAuthError::NotOAuthIntegration(integration_id.to_string()))?;
+
+    let oauth_config = meta
+        .oauth_config
+        .ok_or_else(|| OAuthError::NotOAuthIntegration(integration_id.to_string()))?;
+
+    // Effective config: static descriptor for curated providers; connection
+    // params only for params-driven generic types (see provider_auth).
+    let effective =
+        crate::auth::provider_auth::resolve_effective_oauth_config(oauth_config, params);
+    if effective.auth_url.is_empty() {
+        return Err(OAuthError::MissingParameter("auth_url".to_string()));
+    }
+
+    let app = app()?;
+    let (client_id, scopes) = match &app {
+        Some(app) => (
+            app.client_id.clone(),
+            oauth_apps::scopes_for(app, params["scopes"].as_str(), oauth_config.default_scopes)
+                .map_err(OAuthError::App)?,
+        ),
+        None => (
+            params["client_id"]
+                .as_str()
+                .ok_or(OAuthError::MissingParameter("client_id".to_string()))?
+                .to_string(),
+            params["scopes"]
+                .as_str()
+                .unwrap_or(oauth_config.default_scopes)
+                .to_string(),
+        ),
+    };
+
+    // Generate a cryptographically random state token
+    let state = generate_state();
+    // What the provider takes as `redirect_uri`, in the authorize URL and
+    // the code exchange: runtara's callback URL, or the connection field
+    // the descriptor names (eBay's RuName, the name under which the
+    // callback URL is registered with eBay).
+    let provider_redirect_uri = match oauth_config.redirect_uri_param {
+        "" => redirect_uri.to_string(),
+        field => {
+            if app.is_some() {
+                return Err(OAuthError::App(format!(
+                    "platform OAuth apps do not carry the `{field}` a {integration_id} \
+                     connection sends as its redirect_uri"
+                )));
+            }
+            params[field]
+                .as_str()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| OAuthError::MissingParameter(field.to_string()))?
+                .to_string()
+        }
+    };
+
+    // PKCE (RFC 7636) when the provider descriptor requires it: attach an S256
+    // code_challenge to the authorize URL and keep the verifier in the flow.
+    let (code_verifier, pkce_query) = if effective.pkce_required {
+        let (verifier, challenge) = generate_pkce();
+        let q = format!(
+            "&code_challenge={}&code_challenge_method=S256",
+            urlencoding::encode(&challenge)
+        );
+        (Some(verifier), q)
+    } else {
+        (None, String::new())
+    };
+
+    // Build authorization URL. `response_type=code` is mandatory for the
+    // authorization-code grant (RFC 6749 §4.1.1); strict providers (Intuit)
+    // reject the request outright without it.
+    // The descriptor's own parameters go last, as written (Zoho issues a
+    // refresh token only for `access_type=offline`).
+    let authorize_params = match oauth_config.authorize_params {
+        "" => String::new(),
+        params => format!("&{params}"),
+    };
+    let url = format!(
+        "{}?response_type=code&client_id={}&redirect_uri={}&scope={}&state={}{}{}",
+        effective.auth_url,
+        urlencoding::encode(&client_id),
+        urlencoding::encode(&provider_redirect_uri),
+        urlencoding::encode(&scopes),
+        urlencoding::encode(&state),
+        pkce_query,
+        authorize_params,
+    );
+
+    Ok(AuthorizationRequest {
+        url,
+        state,
+        code_verifier,
+        provider_redirect_uri,
+    })
+}
+
+/// An authorization code come back to a connection, to be exchanged.
+#[derive(Debug, Clone, Copy)]
+pub struct CodeGrant<'a> {
+    pub tenant_id: &'a str,
+    pub connection_id: &'a str,
+    pub integration_id: &'a str,
+    /// The connection's parameters, as stored.
+    pub params: &'a Value,
+    /// The platform app the connection is on, if it is on one.
+    pub app: Option<&'a oauth_apps::OAuthAppCredentials>,
+    pub code: &'a str,
+    /// What the authorization URL sent as `redirect_uri`
+    /// ([`AuthorizationRequest::provider_redirect_uri`]).
+    pub redirect_uri: &'a str,
+    pub code_verifier: Option<&'a str>,
+    /// The callback's whole query.
+    pub callback_params: &'a std::collections::HashMap<String, String>,
+    /// Whether a member confirms the authorization afterwards: the hooks
+    /// are told.
+    pub confirmed_later: bool,
+}
+
+/// What an authorization code brought a connection.
+#[derive(Debug, Clone)]
+pub struct Authorized {
+    /// The fields to store on the connection: the tokens (sealed), their
+    /// expiry, when it was authorized, the descriptor's callback parameters,
+    /// and what the type's hook writes.
+    pub fields: serde_json::Map<String, Value>,
+    /// The account the authorization is for, if the type's hook says.
+    pub account: Option<crate::hooks::HookAccount>,
+    /// The access token's claims seal read out, as the type's policy names
+    /// them.
+    pub claims: Option<Value>,
+}
+
+/// Exchanges `grant`'s code for the connection's tokens through `sealed`,
+/// with the type's hooks run by `host_hooks` where its declaration has them:
+/// the callback's check before the code is spent, and the account's after,
+/// with the tokens just granted. Stores nothing.
+pub async fn authorize(
+    sealed: &Arc<crate::sealed::SealedCredentials>,
+    host_hooks: &Arc<dyn crate::config::ConnectionHostHooks>,
+    grant: CodeGrant<'_>,
+) -> Result<Authorized, OAuthError> {
+    let CodeGrant {
+        tenant_id,
+        connection_id,
+        integration_id,
+        params,
+        app,
+        code,
+        redirect_uri,
+        code_verifier,
+        callback_params,
+        confirmed_later,
+    } = grant;
+    // Look up OAuthConfig
+    let meta = find_connection_type(integration_id)
+        .ok_or_else(|| OAuthError::NotOAuthIntegration(integration_id.to_string()))?;
+    let oauth_config = meta
+        .oauth_config
+        .ok_or_else(|| OAuthError::NotOAuthIntegration(integration_id.to_string()))?;
+
+    // seal sends the client secret with the code, so the pair comes back
+    // already sealed. A platform app's sealed secret goes with this
+    // exchange, and is never written back.
+    let with_app = match app {
+        Some(app) => Some(
+            sealed
+                .with_app(integration_id, params, app)
+                .map_err(|error| OAuthError::Internal(error.to_string()))?,
+        ),
+        None => None,
+    };
+    let exchanging = with_app.as_ref().unwrap_or(params);
+    if exchanging["client_id"].as_str().is_none() {
+        return Err(OAuthError::MissingParameter("client_id".to_string()));
+    }
+    if !crate::sealed::policy::sealed_authorized_client(integration_id, exchanging) {
+        return Err(OAuthError::MissingParameter("client_secret".to_string()));
+    }
+    let hook = HookRun {
+        sealed,
+        host_hooks,
+        tenant_id,
+        connection_id,
+        callback_params,
+        confirmed_later,
+    };
+    // A declared type's own check of the callback, before the code is
+    // spent.
+    let declared = crate::declared::find(integration_id);
+    if let Some(declared) = &declared
+        && declared
+            .declaration
+            .hooks
+            .as_ref()
+            .is_some_and(|hooks| hooks.check_callback)
+    {
+        hook.run(declared, crate::hooks::HookPhase::Callback, params, None)
+            .await?;
+    }
+
+    let grant = sealed
+        .exchange_code(
+            tenant_id,
+            connection_id,
+            integration_id,
+            exchanging,
+            code,
+            redirect_uri,
+            code_verifier,
+        )
+        .await
+        .map_err(|error| {
+            if let Some(app) = app {
+                oauth_apps::record_provider_error(&app.app_id, "exchange", &error.message);
+            }
+            OAuthError::TokenExchangeFailed(error.message)
+        })?;
+    // What the access token says of the consent it came from, where seal
+    // read it: a sealed token cannot be read here.
+    let claims = grant.claims;
+    let mut token_response = json!({
+        "access_token": grant.access_token,
+        "expires_in": grant.expires_in,
+    });
+    if let Some(refresh_token) = grant.refresh_token {
+        token_response["refresh_token"] = refresh_token;
+    }
+
+    let mut fields = granted_fields(&token_response, oauth_config, callback_params)?;
+    // A declared type's hook finds the account the authorization is for,
+    // asking the provider with the tokens just granted.
+    let mut account = None;
+    if let Some(declared) = &declared
+        && declared
+            .declaration
+            .hooks
+            .as_ref()
+            .is_some_and(|hooks| hooks.after_authorization)
+    {
+        let mut presenting = params.clone();
+        if let Some(obj) = presenting.as_object_mut() {
+            obj.extend(fields.clone());
+        }
+        let output = hook
+            .run(
+                declared,
+                crate::hooks::HookPhase::Authorized,
+                &presenting,
+                claims.as_ref(),
+            )
+            .await?;
+        fields.extend(output.fields);
+        account = output.account;
+    }
+    Ok(Authorized {
+        fields,
+        account,
+        claims,
+    })
+}
+
+/// A flow's hooks, as one connection's.
+struct HookRun<'a> {
+    sealed: &'a Arc<crate::sealed::SealedCredentials>,
+    host_hooks: &'a Arc<dyn crate::config::ConnectionHostHooks>,
+    tenant_id: &'a str,
+    connection_id: &'a str,
+    callback_params: &'a std::collections::HashMap<String, String>,
+    confirmed_later: bool,
+}
+
+impl HookRun<'_> {
+    /// Runs `declared`'s hook in `phase` for a connection that holds
+    /// `params` (with the tokens just granted, once they are). Its requests
+    /// go through seal as that connection; what it hands back is held to
+    /// the declaration. A hook that says the authorization cannot be used,
+    /// or that could not be run, fails the flow as an account that could not
+    /// be found does.
+    async fn run(
+        &self,
+        declared: &crate::declared::DeclaredType,
+        phase: crate::hooks::HookPhase,
+        params: &Value,
+        claims: Option<&Value>,
+    ) -> Result<crate::hooks::HookOutput, OAuthError> {
+        use crate::hooks::{HookPhase, HookRefusal};
+        let connection_id = self.connection_id;
+        let declaration = declared.declaration;
+        let component = declared
+            .component
+            .clone()
+            .ok_or_else(|| OAuthError::Internal("the type's hooks ship no component".into()))?;
+        let input = crate::hooks::input(
+            declaration,
+            phase,
+            connection_id,
+            params,
+            self.callback_params,
+            claims,
+            self.confirmed_later,
+        );
+        let max_requests = match phase {
+            HookPhase::Callback => 0,
+            HookPhase::Authorized => declaration
+                .hooks
+                .as_ref()
+                .and_then(|hooks| hooks.max_requests)
+                .unwrap_or(runtara_dsl::declared_connection::DEFAULT_HOOK_REQUESTS),
+        };
+        let request = crate::hooks::HookRequest {
+            tenant_id: self.tenant_id.to_owned(),
+            connection_id: connection_id.to_owned(),
+            integration_id: declaration.integration_id.clone(),
+            component,
+            input: serde_json::to_vec(&input).map_err(|e| OAuthError::Internal(e.to_string()))?,
+            max_requests,
+        };
+        let http = Arc::new(crate::hooks::SealedHookHttp {
+            sealed: self.sealed.clone(),
+            tenant_id: self.tenant_id.to_owned(),
+            connection_id: connection_id.to_owned(),
+            integration_id: declaration.integration_id.clone(),
+            params: params.clone(),
+        });
+        let display = &declaration.display_name;
+        let bytes = self
+            .host_hooks
+            .run_connection_hook(request, http)
+            .await
+            .map_err(|error| {
+                let message = match error {
+                    crate::config::ConnectionHostError::NotFound(m)
+                    | crate::config::ConnectionHostError::Invalid(m)
+                    | crate::config::ConnectionHostError::Internal(m) => m,
+                };
+                tracing::warn!(connection_id, integration_id = %declaration.integration_id, ?phase, %message, "a connection hook did not run");
+                OAuthError::AccountUnresolved(format!(
+                    "{display}: the account could not be found right now; authorize again"
+                ))
+            })?;
+        crate::hooks::checked_output(declaration, phase, &bytes).map_err(|refusal| match refusal {
+            HookRefusal::Said(message) => OAuthError::AccountUnresolved(format!("{display}: {message}")),
+            HookRefusal::Invalid(problem) => {
+                tracing::warn!(connection_id, integration_id = %declaration.integration_id, ?phase, %problem, "a connection hook's output was refused");
+                OAuthError::AccountUnresolved(format!(
+                    "{display}: the account could not be found; authorize again"
+                ))
+            }
+        })
+    }
 }
 
 /// What a completed flow adds to a connection: the tokens, their expiry, the
