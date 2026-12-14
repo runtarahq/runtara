@@ -3759,11 +3759,15 @@ fn handle_update_step_config(
                     key: None,
                     correlation: BTreeMap::new(),
                     context: BTreeMap::new(),
+                    context_order: None,
                 });
                 act.key = Some(k);
             } else if let Some(act) = &mut w.action {
                 act.key = None;
-                if act.correlation.is_empty() && act.context.is_empty() {
+                if act.correlation.is_empty()
+                    && act.context.is_empty()
+                    && act.context_order.is_none()
+                {
                     w.action = None;
                 }
             }
@@ -3776,6 +3780,7 @@ fn handle_update_step_config(
                 key: None,
                 correlation: BTreeMap::new(),
                 context: BTreeMap::new(),
+                context_order: None,
             });
             act.correlation = corr;
         }
@@ -3787,6 +3792,7 @@ fn handle_update_step_config(
                 key: None,
                 correlation: BTreeMap::new(),
                 context: BTreeMap::new(),
+                context_order: None,
             });
             act.context = ctx;
         }

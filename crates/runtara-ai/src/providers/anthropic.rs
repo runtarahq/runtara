@@ -272,7 +272,19 @@ impl AnthropicCompletionModel {
             }
         });
 
-        Ok(CompletionResponse { choice, usage })
+        let model = resp
+            .get("model")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .map(str::to_string)
+            .or_else(|| Some(self.model.clone()));
+
+        Ok(CompletionResponse {
+            choice,
+            model,
+            usage,
+        })
     }
 }
 
@@ -464,5 +476,32 @@ mod tests {
             }))
             .unwrap();
         assert_eq!(answered.choice.len(), 1);
+    }
+
+    #[test]
+    fn model_is_captured_from_response_or_falls_back_to_requested() {
+        let client = Client::from_connection_id("conn-1");
+        let requested = client.completion_model(Some("claude-sonnet-4-6"));
+
+        let from_resp = requested
+            .parse_response(json!({
+                "model": "claude-sonnet-4-6-20260217",
+                "content": [{"type": "text", "text": "Yes."}],
+                "stop_reason": "end_turn",
+                "usage": {"input_tokens": 3, "output_tokens": 2}
+            }))
+            .unwrap();
+        assert_eq!(
+            from_resp.model.as_deref(),
+            Some("claude-sonnet-4-6-20260217")
+        );
+
+        let fallback = requested
+            .parse_response(json!({
+                "content": [{"type": "text", "text": "Yes."}],
+                "stop_reason": "end_turn"
+            }))
+            .unwrap();
+        assert_eq!(fallback.model.as_deref(), Some("claude-sonnet-4-6"));
     }
 }

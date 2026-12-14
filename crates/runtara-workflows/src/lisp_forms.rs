@@ -27,7 +27,7 @@
 //! record: a relaunch does not repeat an attempt that failed, and waits out
 //! only what is left of a delay.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use runtara_dsl::agent_meta::AgentCatalog;
 use runtara_lisp::pure_expr::PureExprOp;
@@ -305,6 +305,20 @@ impl RuntaraForms<'_> {
             GExpr::Effect(wait) => take_key(&mut wait.input, "on-timeout"),
             _ => None,
         };
+        // What the wait gives when nobody answered in time: written as
+        // itself, or as a function of nothing that gives it.
+        let on_timeout = match call.option("on-timeout") {
+            None => in_map,
+            Some(Arg::Function { params, body }) if params.is_empty() => Some(body.clone()),
+            Some(Arg::Value(value)) => Some(value.clone()),
+            Some(_) => return Err(refused("`:on-timeout` takes a value, or `(fn [] ...)`")),
+        };
+        if let GExpr::Effect(wait) = &mut waited {
+            if on_timeout.is_some() {
+                set_map_key(&mut wait.input, "__on_timeout", GExpr::string("fallback"));
+            }
+            preserve_action_context_order(&mut wait.input);
+        }
         let mut body = waited.clone();
         if let Some(on_wait) = call.option("on-wait") {
             let Arg::Function { params, body: told } = on_wait else {
@@ -339,14 +353,6 @@ impl RuntaraForms<'_> {
                 body: Box::new(body),
             };
         }
-        // What the wait gives when nobody answered in time: written as
-        // itself, or as a function of nothing that gives it.
-        let on_timeout = match call.option("on-timeout") {
-            None => in_map,
-            Some(Arg::Function { params, body }) if params.is_empty() => Some(body.clone()),
-            Some(Arg::Value(value)) => Some(value.clone()),
-            Some(_) => return Err(refused("`:on-timeout` takes a value, or `(fn [] ...)`")),
-        };
         let handler = on_timeout.map(|value| Handler {
             error: "__failure".to_string(),
             body: Box::new(when(
@@ -377,14 +383,108 @@ fn is_key(written: &GExpr, key: &str) -> bool {
     }
 }
 
-/// Whether `map` is a map written with `key`.
-fn has_key(map: &GExpr, key: &str) -> bool {
+fn static_key_name(written: &GExpr) -> Option<&str> {
+    match written {
+        GExpr::Kw { name } => Some(name.as_str()),
+        GExpr::Lit {
+            value: serde_json::Value::String(text),
+        } => Some(text.as_str()),
+        _ => None,
+    }
+}
+
+/// Set `key` on a map expression, mutating literal maps in place and wrapping
+/// dynamic expressions with `assoc`.
+fn set_map_key(map: &mut GExpr, key: &str, value: GExpr) {
     match map {
-        GExpr::Entries { entries } => entries.iter().any(|(written, _)| is_key(written, key)),
+        GExpr::Entries { entries } => {
+            if let Some((_, existing)) =
+                entries.iter_mut().find(|(written, _)| is_key(written, key))
+            {
+                *existing = value;
+            } else {
+                entries.push((GExpr::string(key), value));
+            }
+        }
         GExpr::Lit {
             value: serde_json::Value::Object(fields),
-        } => fields.contains_key(key),
-        _ => false,
+        } => {
+            if let GExpr::Lit { value: lit_value } = value {
+                fields.insert(key.to_string(), lit_value);
+            } else {
+                let mut entries: Vec<(GExpr, GExpr)> = fields
+                    .iter()
+                    .map(|(k, v)| (GExpr::string(k), lit(v.clone())))
+                    .collect();
+                if let Some((_, existing)) =
+                    entries.iter_mut().find(|(written, _)| is_key(written, key))
+                {
+                    *existing = value;
+                } else {
+                    entries.push((GExpr::string(key), value));
+                }
+                *map = GExpr::Entries { entries };
+            }
+        }
+        other => {
+            let taken = std::mem::replace(other, lit(serde_json::Value::Null));
+            *other = op(PureExprOp::Assoc, vec![taken, GExpr::string(key), value]);
+        }
+    }
+}
+
+/// Preserve the authored key order of `action.context` in `action.context-order`
+/// when both `action` and `action.context` are map literals and `context-order`
+/// was not explicitly provided.
+fn preserve_action_context_order(input: &mut GExpr) {
+    let GExpr::Entries { entries } = input else {
+        return;
+    };
+    let Some((_, action_expr)) = entries
+        .iter_mut()
+        .find(|(written, _)| is_key(written, "action"))
+    else {
+        return;
+    };
+    let GExpr::Entries {
+        entries: action_entries,
+    } = action_expr
+    else {
+        return;
+    };
+    if action_entries
+        .iter()
+        .any(|(written, _)| is_key(written, "context-order") || is_key(written, "context_order"))
+    {
+        return;
+    }
+    let Some((_, context_expr)) = action_entries
+        .iter()
+        .find(|(written, _)| is_key(written, "context"))
+    else {
+        return;
+    };
+    let GExpr::Entries {
+        entries: context_entries,
+    } = context_expr
+    else {
+        return;
+    };
+    let mut seen = HashSet::new();
+    let mut order = Vec::new();
+    for (written, _) in context_entries {
+        let Some(key) = static_key_name(written) else {
+            return;
+        };
+        if seen.insert(key.to_string()) {
+            order.push(serde_json::Value::String(key.to_string()));
+        }
+    }
+    if !order.is_empty() {
+        action_entries.push((
+            GExpr::string("context-order"),
+            lit(serde_json::Value::Array(order)),
+        ));
     }
 }
 
@@ -406,15 +506,7 @@ fn take_key(map: &mut GExpr, key: &str) -> Option<GExpr> {
 
 impl Forms for RuntaraForms<'_> {
     fn expand(&self, call: &FormCall<'_>) -> Option<Result<GExpr, LowerError>> {
-        if call.effect.namespace() == CORE_NAMESPACE
-            && call.effect.member() == "wait-for-signal"
-            && (WAIT_OPTIONS.iter().any(|name| call.option(name).is_some())
-                || call
-                    .args
-                    .first()
-                    .and_then(Arg::value)
-                    .is_some_and(|map| has_key(map, "on-timeout")))
-        {
+        if call.effect.namespace() == CORE_NAMESPACE && call.effect.member() == "wait-for-signal" {
             return Some(self.wait(call));
         }
         if let Some(id) = call
@@ -442,5 +534,262 @@ impl Forms for RuntaraForms<'_> {
             .capability(call.effect.namespace(), call.effect.member())
             .is_some_and(|capability| capability.rate_limited);
         Some(self.retried(call, rate_limited))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lisp_declarations::effect_declarations;
+
+    fn lower_source(source: &str) -> GExpr {
+        let catalog = AgentCatalog::default();
+        let declarations = effect_declarations(&catalog, false);
+        let children = HashMap::new();
+        let forms = RuntaraForms {
+            catalog: &catalog,
+            effects: &declarations,
+            children: &children,
+        };
+        let workflow = parse_workflow(source).expect("workflow parses");
+        lower_workflow_with(&workflow, &declarations, &forms).expect("workflow lowers")
+    }
+
+    fn wait_calls(expr: &GExpr) -> Vec<(String, GExpr)> {
+        let mut found = Vec::new();
+        expr.walk(&mut |node| {
+            if let GExpr::Effect(call) = node
+                && call.effect.namespace() == CORE_NAMESPACE
+                && matches!(call.effect.member(), "wait-for-signal" | "wait-request")
+            {
+                found.push((
+                    call.effect.member().to_string(),
+                    call.input.as_ref().clone(),
+                ));
+            }
+        });
+        found
+    }
+
+    fn entry_value<'a>(map: &'a GExpr, key: &str) -> Option<&'a GExpr> {
+        let GExpr::Entries { entries } = map else {
+            return None;
+        };
+        entries
+            .iter()
+            .find(|(written, _)| is_key(written, key))
+            .map(|(_, value)| value)
+    }
+
+    #[test]
+    fn wait_preserves_context_order_without_and_with_on_wait() {
+        let plain = lower_source(
+            r#"(ns demo.wait (:require [runtara.core :as wf]))
+(defn run [_]
+  (wf/wait-for-signal
+    {:timeout-ms 1000
+     :action {:key "review" :context {:z 1 :a 2 :m 3}}}))"#,
+        );
+        let calls = wait_calls(&plain);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "wait-for-signal");
+        assert!(entry_value(&calls[0].1, "__on_timeout").is_none());
+        let action = entry_value(&calls[0].1, "action").expect("action");
+        assert_eq!(
+            entry_value(action, "context-order"),
+            Some(&lit(json!(["z", "a", "m"])))
+        );
+
+        let with_handlers = lower_source(
+            r#"(ns demo.wait (:require [runtara.core :as wf]))
+(defn run [_]
+  (wf/wait-for-signal
+    {:timeout-ms 1000
+     :action {:key "review" :context {:z 1 :a 2 :m 3}}}
+    {:on-wait (fn [req] req)
+     :on-timeout (fn [] {:decision "nobody"})}))"#,
+        );
+        let calls = wait_calls(&with_handlers);
+        assert_eq!(calls.len(), 2);
+        for (member, input) in &calls {
+            assert!(
+                matches!(member.as_str(), "wait-request" | "wait-for-signal"),
+                "{member}"
+            );
+            assert_eq!(
+                entry_value(input, "__on_timeout"),
+                Some(&GExpr::string("fallback")),
+                "{member}"
+            );
+            let action = entry_value(input, "action").expect("action");
+            assert_eq!(
+                entry_value(action, "context-order"),
+                Some(&lit(json!(["z", "a", "m"]))),
+                "{member}"
+            );
+        }
+    }
+
+    #[test]
+    fn wait_keeps_explicit_context_order_and_skips_dynamic_context() {
+        let explicit = lower_source(
+            r#"(ns demo.wait (:require [runtara.core :as wf]))
+(defn run [_]
+  (wf/wait-for-signal
+    {:timeout-ms 1000
+     :action {:key "review"
+              :context {:z 1 :a 2 :m 3}
+              :context-order [:m :z]}}))"#,
+        );
+        let calls = wait_calls(&explicit);
+        let action = entry_value(&calls[0].1, "action").expect("action");
+        assert_eq!(
+            entry_value(action, "context-order"),
+            Some(&GExpr::Vector {
+                items: vec![
+                    GExpr::Kw {
+                        name: "m".to_string()
+                    },
+                    GExpr::Kw {
+                        name: "z".to_string()
+                    },
+                ]
+            })
+        );
+
+        let dynamic_ctx = lower_source(
+            r#"(ns demo.wait (:require [runtara.core :as wf]))
+(defn run [data]
+  (wf/wait-for-signal
+    {:timeout-ms 1000
+     :action {:key "review" :context data}}))"#,
+        );
+        let calls = wait_calls(&dynamic_ctx);
+        let action = entry_value(&calls[0].1, "action").expect("action");
+        assert!(entry_value(action, "context-order").is_none());
+
+        let dynamic_input = lower_source(
+            r#"(ns demo.wait (:require [runtara.core :as wf]))
+(defn run [data]
+  (wf/wait-for-signal
+    (assoc data :timeout-ms 1000)
+    {:on-timeout {:decision "auto"}}))"#,
+        );
+        let calls = wait_calls(&dynamic_input);
+        assert!(matches!(
+            &calls[0].1,
+            GExpr::Call {
+                op: PureExprOp::Assoc,
+                args
+            } if args.len() == 3
+                && args[1] == GExpr::string("__on_timeout")
+                && args[2] == GExpr::string("fallback")
+        ));
+    }
+
+    #[test]
+    fn wait_injects_on_timeout_fallback_for_in_map_spelling() {
+        let lowered = lower_source(
+            r#"(ns demo.wait (:require [runtara.core :as wf]))
+(defn run [_]
+  (wf/wait-for-signal
+    {:timeout-ms 1000
+     :on-timeout {:decision "auto"}}))"#,
+        );
+        let calls = wait_calls(&lowered);
+        assert_eq!(calls.len(), 1);
+        assert!(entry_value(&calls[0].1, "on-timeout").is_none());
+        assert_eq!(
+            entry_value(&calls[0].1, "__on_timeout"),
+            Some(&GExpr::string("fallback"))
+        );
+    }
+
+    #[test]
+    fn wait_edge_cases_dynamic_context_with_explicit_order_duplicate_keys_and_options_timeout() {
+        // 1. Dynamic :context with explicit :context-order preserves explicit order.
+        let dynamic_with_order = lower_source(
+            r#"(ns demo.wait (:require [runtara.core :as wf]))
+(defn run [data]
+  (wf/wait-for-signal
+    {:timeout-ms 1000
+     :action {:key "review"
+              :context data
+              :context-order [:b :a]}}))"#,
+        );
+        let calls = wait_calls(&dynamic_with_order);
+        let action = entry_value(&calls[0].1, "action").expect("action");
+        assert_eq!(
+            entry_value(action, "context-order"),
+            Some(&GExpr::Vector {
+                items: vec![
+                    GExpr::Kw {
+                        name: "b".to_string()
+                    },
+                    GExpr::Kw {
+                        name: "a".to_string()
+                    },
+                ]
+            })
+        );
+
+        // 2. Duplicate keys in :context are rejected at parse time (L012), while direct
+        //    `preserve_action_context_order` on lowered entries deduplicates in first-seen order.
+        let dup_err = parse_workflow(
+            r#"(ns demo.wait (:require [runtara.core :as wf]))
+(defn run [_]
+  (wf/wait-for-signal
+    {:timeout-ms 1000
+     :action {:key "review"
+              :context {:z 1 "a" 2 :a 3 :m 4}}}))"#,
+        )
+        .unwrap_err();
+        assert_eq!(dup_err.code, "L012");
+
+        let mut dup_input = GExpr::Entries {
+            entries: vec![(
+                GExpr::Kw {
+                    name: "action".to_string(),
+                },
+                GExpr::Entries {
+                    entries: vec![(
+                        GExpr::Kw {
+                            name: "context".to_string(),
+                        },
+                        GExpr::Entries {
+                            entries: vec![
+                                (GExpr::Kw { name: "z".into() }, lit(json!(1))),
+                                (GExpr::string("a"), lit(json!(2))),
+                                (GExpr::Kw { name: "a".into() }, lit(json!(3))),
+                                (GExpr::Kw { name: "m".into() }, lit(json!(4))),
+                                (GExpr::Kw { name: "z".into() }, lit(json!(5))),
+                            ],
+                        },
+                    )],
+                },
+            )],
+        };
+        preserve_action_context_order(&mut dup_input);
+        let action = entry_value(&dup_input, "action").expect("action");
+        assert_eq!(
+            entry_value(action, "context-order"),
+            Some(&lit(json!(["z", "a", "m"])))
+        );
+
+        // 3. :on-timeout inside wait options without :on-wait injects __on_timeout = "fallback".
+        let options_timeout = lower_source(
+            r#"(ns demo.wait (:require [runtara.core :as wf]))
+(defn run [_]
+  (wf/wait-for-signal
+    {:timeout-ms 1000}
+    {:on-timeout (fn [] {:decision "auto"})}))"#,
+        );
+        let calls = wait_calls(&options_timeout);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "wait-for-signal");
+        assert_eq!(
+            entry_value(&calls[0].1, "__on_timeout"),
+            Some(&GExpr::string("fallback"))
+        );
     }
 }

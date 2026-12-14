@@ -1273,6 +1273,172 @@ fn a_wait_for_a_signal_suspends_the_run_until_someone_answers() {
 }
 
 #[test]
+fn a_wait_for_a_signal_keeps_raw_payload_by_default_and_surfaces_meta_when_opted_in() {
+    use runtara_core::persistence::inputs::InputAcceptanceContext;
+
+    let harness = Harness::new();
+    let payload = json!({"decision": "approve"});
+    let user_ctx = InputAcceptanceContext::new(
+        "user",
+        "user-1",
+        &json!({
+            "tenantId": "secret-tenant",
+            "userId": "user-1",
+            "name": "Alice",
+            "email": "alice@example.com"
+        }),
+        &payload,
+    )
+    .unwrap();
+
+    // 1. Default wait without :include-meta returns raw payload unchanged even when metadata exists.
+    let built_default = harness.build(
+        r#"(ns demo.default-wait (:require [runtara.core :as wf]))
+(def config {:name "default wait"})
+(defn run [_data]
+  (let [answer (wf/wait-for-signal
+                 {:timeout-ms 86400000
+                  :response-schema {:decision {:type :string :required true}}}
+                 {:id "approval"})]
+    answer))"#,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let signal = match suspended(harness.launch(&built_default, &host, json!({}))).as_slice() {
+        [WorkflowWake::OnSignal(wait)] => wait.checkpoint_id.clone(),
+        other => panic!("{other:?}"),
+    };
+    host.accept_response_with_meta(
+        &signal,
+        &payload,
+        Some(&user_ctx),
+        Some("LGTM"),
+        Some("user-1".into()),
+    );
+    assert_eq!(
+        completed(harness.launch(&built_default, &host, json!({}))),
+        json!({"decision": "approve"})
+    );
+
+    // 2. Opt-in :include-meta true (both 1-map and 2-map) returns {value, note, answeredBy, acceptedAt}
+    //    and never leaks tenantId or raw acceptance_context.
+    for spell in [
+        r#"(wf/wait-for-signal {:timeout-ms 86400000 :include-meta true} {:id "approval"})"#,
+        r#"(wf/wait-for-signal {:timeout-ms 86400000} {:id "approval" :include-meta true})"#,
+    ] {
+        let built = harness.build(&format!(
+            "(ns demo.meta-wait (:require [runtara.core :as wf]))\n\
+             (def config {{:name \"meta wait\"}})\n\
+             (defn run [_data]\n  {spell})"
+        ));
+        let host = Arc::new(CheckpointingRuntimeHost::new());
+        let signal = match suspended(harness.launch(&built, &host, json!({}))).as_slice() {
+            [WorkflowWake::OnSignal(wait)] => wait.checkpoint_id.clone(),
+            other => panic!("{other:?}"),
+        };
+        host.accept_response_with_meta(
+            &signal,
+            &payload,
+            Some(&user_ctx),
+            Some("approved with note"),
+            None,
+        );
+        let output = completed(harness.launch(&built, &host, json!({})));
+        assert_eq!(output["value"], json!({"decision": "approve"}), "{spell}");
+        assert_eq!(output["note"], json!("approved with note"), "{spell}");
+        assert_eq!(
+            output["answeredBy"],
+            json!({
+                "id": "user-1",
+                "name": "Alice",
+                "email": "alice@example.com",
+            }),
+            "{spell}"
+        );
+        assert!(
+            output["acceptedAt"]
+                .as_str()
+                .is_some_and(|s| s.contains('T')),
+            "expected RFC3339 acceptedAt: {output:?}"
+        );
+        let serialized = output.to_string();
+        assert!(!serialized.contains("secret-tenant"), "{serialized}");
+        assert!(!serialized.contains("caller_payload"), "{serialized}");
+    }
+
+    // 3. inputs::close race path: answer arrives right before close after deadline.
+    let built_race = harness.build(
+        r#"(ns demo.meta-close-race (:require [runtara.core :as wf]))
+(def config {:name "meta close race"})
+(defn run [_data]
+  (wf/wait-for-signal {:timeout-ms 5000 :include-meta true} {:id "approval"}))"#,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let signal = match suspended(harness.launch(&built_race, &host, json!({}))).as_slice() {
+        [WorkflowWake::OnSignal(wait)] => wait.checkpoint_id.clone(),
+        other => panic!("{other:?}"),
+    };
+    *host.accept_on_close.lock().unwrap() = Some(PendingInputMeta {
+        signal,
+        payload: payload.clone(),
+        context: Some(user_ctx.clone()),
+        note: Some("just in time".into()),
+        answered_by: Some("user-1".into()),
+    });
+    *host.clock_offset_ms.lock().unwrap() = 10_000;
+    let output = completed(harness.launch(&built_race, &host, json!({})));
+    assert_eq!(output["value"], json!({"decision": "approve"}));
+    assert_eq!(output["note"], json!("just in time"));
+    assert_eq!(
+        output["answeredBy"],
+        json!({
+            "id": "user-1",
+            "name": "Alice",
+            "email": "alice@example.com",
+        })
+    );
+    assert!(output["acceptedAt"].as_str().is_some());
+
+    // 4. Non-user acceptance_context with answered_by exposes only id (name/email null).
+    let non_user_ctx = InputAcceptanceContext::new(
+        "control",
+        "svc-1",
+        &json!({
+            "tenantId": "secret-tenant",
+            "name": "Should Not Leak",
+            "email": "no@example.com"
+        }),
+        &payload,
+    )
+    .unwrap();
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let built_non_user = harness.build(
+        r#"(ns demo.meta-non-user (:require [runtara.core :as wf]))
+(def config {:name "meta non-user"})
+(defn run [_data]
+  (wf/wait-for-signal {:timeout-ms 86400000 :include-meta true} {:id "approval"}))"#,
+    );
+    let signal = match suspended(harness.launch(&built_non_user, &host, json!({}))).as_slice() {
+        [WorkflowWake::OnSignal(wait)] => wait.checkpoint_id.clone(),
+        other => panic!("{other:?}"),
+    };
+    host.accept_response_with_meta(
+        &signal,
+        &payload,
+        Some(&non_user_ctx),
+        None,
+        Some("svc-1".into()),
+    );
+    let output = completed(harness.launch(&built_non_user, &host, json!({})));
+    assert_eq!(output["value"], json!({"decision": "approve"}));
+    assert_eq!(output["note"], Value::Null);
+    assert_eq!(
+        output["answeredBy"],
+        json!({"id": "svc-1", "name": null, "email": null})
+    );
+    assert!(output["acceptedAt"].as_str().is_some());
+}
+
+#[test]
 fn a_wait_tells_someone_it_is_waiting_and_gives_its_timeout_s_value() {
     let harness = Harness::new();
     let built = harness.build(
@@ -1284,7 +1450,9 @@ fn a_wait_tells_someone_it_is_waiting_and_gives_its_timeout_s_value() {
                    {:id "approval"
                     :on-wait (fn [request]
                                (http/http-request {:url "https://service.test/tell" :method "POST"
-                                                   :body {:signal (:signalId request)}}
+                                                   :body {:signal (:signalId request)
+                                                          :decision (:decisionId request)
+                                                          :instance (:instanceId request)}}
                                                   {:id "tell"}))
                     :on-timeout (fn [] {:decision "nobody"})})]
     {:decision (:decision decision)}))"#,
@@ -1300,6 +1468,19 @@ fn a_wait_tells_someone_it_is_waiting_and_gives_its_timeout_s_value() {
     assert_eq!(told.len(), 1);
     let body: Value = serde_json::from_slice(told[0].body.as_deref().unwrap()).unwrap();
     assert_eq!(body["signal"], json!(signal));
+    let instance_id = body["instance"].as_str().expect("instanceId in :on-wait");
+    let decision_id = body["decision"].as_str().expect("decisionId in :on-wait");
+    assert_eq!(decision_id.len(), 64);
+    assert!(
+        decision_id
+            .chars()
+            .all(|c| matches!(c, '0'..='9' | 'a'..='f')),
+        "decisionId must be lowercase hex: {decision_id}"
+    );
+    assert_eq!(
+        decision_id,
+        runtara_core::persistence::inputs::request_id(instance_id, &signal)
+    );
 
     // Nobody answers before the wait ends: the timeout's value is the wait's.
     *host.clock_offset_ms.lock().unwrap() = 60_001;
@@ -4249,4 +4430,362 @@ fn effectful_if_truthiness_treats_only_false_and_nil_as_falsy() {
             "flag={flag}"
         );
     }
+}
+
+#[test]
+fn wait_descriptor_preserves_context_order_and_on_timeout_fallback() {
+    let harness = Harness::new();
+
+    // 1. Plain wait (no :on-wait) with :context and :on-timeout preserves fact order and fallback hint.
+    let plain = harness.build(
+        r#"(ns demo.wait-plain (:require [runtara.core :as wf]))
+(def config {:name "wait-plain"})
+(defn run [_]
+  (wf/wait-for-signal
+    {:timeout-ms 1000
+     :action {:key "review" :context {:z 1 :a 2 :m 3}}}
+    {:on-timeout (fn [] {:decision "auto"})}))"#,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    suspended(harness.launch(&plain, &host, json!({})));
+    {
+        let requests = host.input_descriptors.lock().unwrap();
+        let [descriptor] = requests.as_slice() else {
+            panic!("expected one descriptor, got {}", requests.len());
+        };
+        let descriptor: Value = serde_json::from_slice(descriptor).expect("descriptor JSON");
+        assert_eq!(descriptor["context_order"], json!(["z", "a", "m"]));
+        assert_eq!(descriptor["on_timeout"], json!("fallback"));
+    }
+    // Verify the wait still expires at deadline and evaluates :on-timeout fallback.
+    *host.clock_offset_ms.lock().unwrap() = 1_001;
+    assert_eq!(
+        completed(harness.launch(&plain, &host, json!({}))),
+        json!({"decision": "auto"})
+    );
+
+    // 2. Wait with :on-wait and explicit :context-order override (as keywords).
+    let with_override = harness.build(
+        r#"(ns demo.wait-override (:require [runtara.core :as wf] [http :as http]))
+(def config {:name "wait-override"})
+(defn run [_]
+  (wf/wait-for-signal
+    {:timeout-ms 1000
+     :action {:key "review"
+              :context {:z 1 :a 2 :m 3}
+              :context-order [:m :z]}}
+    {:on-wait (fn [request]
+                (http/http-request {:url "https://service.test/tell" :method "POST"
+                                    :body {:decision (:decisionId request)}}))
+     :on-timeout {:decision "fallback"}}))"#,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    suspended(harness.launch(&with_override, &host, json!({})));
+    {
+        let requests = host.input_descriptors.lock().unwrap();
+        let [descriptor] = requests.as_slice() else {
+            panic!("expected one descriptor, got {}", requests.len());
+        };
+        let descriptor: Value = serde_json::from_slice(descriptor).expect("descriptor JSON");
+        assert_eq!(descriptor["context_order"], json!(["m", "z"]));
+        assert_eq!(descriptor["on_timeout"], json!("fallback"));
+    }
+    *host.clock_offset_ms.lock().unwrap() = 1_001;
+    assert_eq!(
+        completed(harness.launch(&with_override, &host, json!({}))),
+        json!({"decision": "fallback"})
+    );
+
+    // 3. Wait without :on-timeout emits "fail" and still preserves auto-extracted context_order.
+    let no_timeout_handler = harness.build(
+        r#"(ns demo.wait-fail (:require [runtara.core :as wf]))
+(def config {:name "wait-fail"})
+(defn run [_]
+  (wf/wait-for-signal
+    {:timeout-ms 1000
+     :action {:key "review" :context {:z 1 :a 2 :m 3}}}))"#,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    suspended(harness.launch(&no_timeout_handler, &host, json!({})));
+    let requests = host.input_descriptors.lock().unwrap();
+    let [descriptor] = requests.as_slice() else {
+        panic!("expected one descriptor, got {}", requests.len());
+    };
+    let descriptor: Value = serde_json::from_slice(descriptor).expect("descriptor JSON");
+    assert_eq!(descriptor["context_order"], json!(["z", "a", "m"]));
+    assert_eq!(descriptor["on_timeout"], json!("fail"));
+}
+
+// ---------------------------------------------------------------------------
+// Step input capture (`step_debug_start.inputs`)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn step_debug_start_captures_inputs_and_connection_id() {
+    let harness = Harness::new();
+    let built = harness.build(
+        r#"(ns demo.step-inputs (:require [runtara.core :as wf] [http :as http]))
+(def config {:name "step-inputs"})
+(defn run [data]
+  (let [page (http/http-request
+               {:url "https://service.test/orders" :method "POST" :body {:order (:id data)}}
+               {:id "post-order" :connection "http:prod"})]
+    {:status (:status_code page)}))"#,
+    );
+    let description = description_of(&built);
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let output = completed(harness.launch(&built, &host, json!({"id": "ord-42"})));
+    assert_eq!(output, json!({"status": 200}));
+
+    let reported = reported(&host, &description);
+    assert_paired(&reported);
+
+    let starts = events_of(&host, "step_debug_start");
+    let step = starts
+        .iter()
+        .find(|e| e["step_id"] == "post-order")
+        .expect("step_debug_start for post-order");
+    assert_eq!(
+        step["inputs"],
+        json!({
+            "url": "https://service.test/orders",
+            "method": "POST",
+            "body": {"order": "ord-42"},
+            "connectionId": "http:prod",
+        })
+    );
+    assert!(step["inputs"].get("_connection").is_none());
+}
+
+#[test]
+fn step_debug_start_flushes_on_arg_eval_error_before_effect() {
+    let harness = Harness::new();
+    let built = harness.build(
+        r#"(ns demo.arg-error (:require [http :as http]))
+(def config {:name "arg-error"})
+(defn run [data]
+  (http/http-request
+    {:url (str "https://service.test/" (/ 1 (:by data)))}
+    {:id "bad-arg"}))"#,
+    );
+    let description = description_of(&built);
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let _ = failed(harness.launch(&built, &host, json!({"by": 0})));
+
+    let events = reported(&host, &description);
+    assert_paired(&events);
+    assert_eq!(
+        events,
+        [
+            ("start", "bad-arg".to_string(), None),
+            ("end", "bad-arg".to_string(), None),
+        ]
+    );
+
+    let starts = events_of(&host, "step_debug_start");
+    assert_eq!(starts.len(), 1);
+    assert!(
+        starts[0].get("inputs").is_none() || starts[0]["inputs"].is_null(),
+        "arg-eval error should flush step_debug_start with no inputs: {}",
+        starts[0]
+    );
+    let ends = events_of(&host, "step_debug_end");
+    assert_eq!(ends.len(), 1);
+    assert_eq!(ends[0]["outputs"]["_error"], true);
+
+    // A nested step evaluated while computing an outer step's arguments
+    // flushes the pending parent start first so parent start precedes child start.
+    let nested = harness.build(
+        r#"(ns demo.nested-arg (:require [http :as http]))
+(def config {:name "nested-arg"})
+(defn run [_]
+  (http/http-request
+    {:url (str "https://service.test/outer/"
+               (:status_code (http/http-request {:url "https://service.test/inner"} {:id "inner"})))}
+    {:id "outer"}))"#,
+    );
+    let nested_desc = description_of(&nested);
+    let nested_host = Arc::new(CheckpointingRuntimeHost::new());
+    let out = completed(harness.launch(&nested, &nested_host, json!({})));
+    assert_eq!(out["status_code"], 200);
+    let nested_reported = reported(&nested_host, &nested_desc);
+    assert_paired(&nested_reported);
+    assert_eq!(
+        nested_reported,
+        [
+            ("start", "outer".to_string(), None),
+            ("start", "inner".to_string(), Some("outer~0".to_string())),
+            ("end", "inner".to_string(), Some("outer~0".to_string())),
+            ("end", "outer".to_string(), None),
+        ]
+    );
+    let nested_starts = events_of(&nested_host, "step_debug_start");
+    assert_eq!(nested_starts[0]["step_id"], "outer");
+    assert!(nested_starts[0].get("inputs").is_none());
+    assert_eq!(nested_starts[1]["step_id"], "inner");
+    assert_eq!(
+        nested_starts[1]["inputs"],
+        json!({"url": "https://service.test/inner"})
+    );
+}
+
+#[test]
+fn step_debug_start_captures_per_iteration_and_wave_inputs() {
+    let harness = Harness::new();
+    let built = harness.build(
+        r#"(ns demo.nested-loops (:require [http :as http]))
+(def config {:name "nested-loops"})
+(defn run [data]
+  (let [rows ^{:id "rows"} (mapv (fn [row]
+                                   (loop [i 0 acc []]
+                                     (if (< i (:count row))
+                                       (let [resp (http/http-request
+                                                    {:url (str "https://service.test/" (:name row) "/" i)}
+                                                    {:id "fetch"})]
+                                         (recur (inc i) (conj acc (:status_code resp))))
+                                       acc)))
+                                 (:rows data))
+        wave ^{:parallelism 2 :id "wave"} (pmap (fn [item]
+                                                  (http/http-request
+                                                    {:url (str "https://service.test/wave/" item)}
+                                                    {:id "branch"}))
+                                                (:items data))
+        retried (http/http-request {:url "https://service.test/flaky"}
+                                   {:id "flaky" :max-retries 2 :retry-delay-ms 5})]
+    {:rows rows :waveCount (count wave) :retried (:status_code retried)}))"#,
+    );
+    let description = description_of(&built);
+    harness
+        .service
+        .answer_with(&[200, 200, 200, 200, 200, 503, 200]);
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let output = completed(harness.launch(
+        &built,
+        &host,
+        json!({
+            "rows": [{"name": "a", "count": 2}, {"name": "b", "count": 1}],
+            "items": [10, 20],
+        }),
+    ));
+    assert_eq!(
+        output,
+        json!({"rows": [[200, 200], [200]], "waveCount": 2, "retried": 200})
+    );
+
+    let reported = reported(&host, &description);
+    assert_paired(&reported);
+
+    let starts = events_of(&host, "step_debug_start");
+    let fetch_inputs: Vec<(Option<&str>, &str)> = starts
+        .iter()
+        .filter(|e| e["step_id"] == "fetch")
+        .map(|e| {
+            (
+                e["scope_id"].as_str(),
+                e["inputs"]["url"].as_str().expect("fetch inputs.url"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        fetch_inputs,
+        [
+            (Some("rows~0.while~0"), "https://service.test/a/0"),
+            (Some("rows~0.while~1"), "https://service.test/a/1"),
+            (Some("rows~1.while~0"), "https://service.test/b/0"),
+        ]
+    );
+
+    let mut branch_inputs: Vec<(Option<&str>, &str)> = starts
+        .iter()
+        .filter(|e| e["step_id"] == "branch")
+        .map(|e| {
+            (
+                e["scope_id"].as_str(),
+                e["inputs"]["url"].as_str().expect("branch inputs.url"),
+            )
+        })
+        .collect();
+    branch_inputs.sort();
+    assert_eq!(
+        branch_inputs,
+        [
+            (Some("wave~0"), "https://service.test/wave/10"),
+            (Some("wave~1"), "https://service.test/wave/20"),
+        ]
+    );
+
+    let flaky_starts: Vec<&Value> = starts.iter().filter(|e| e["step_id"] == "flaky").collect();
+    assert_eq!(flaky_starts.len(), 1);
+    assert_eq!(
+        flaky_starts[0]["inputs"]["url"],
+        "https://service.test/flaky"
+    );
+}
+
+#[test]
+fn step_debug_start_enforces_step_input_size_caps() {
+    let harness = Harness::new();
+
+    // 1. Per-string 4 KiB cap preserves scalar fields and UTF-8 preview.
+    let per_string = harness.build(
+        r#"(ns demo.cap-string (:require [http :as http]))
+(def config {:name "cap-string"})
+(defn run [data]
+  (http/http-request
+    {:url "https://service.test/ai"
+     :method "POST"
+     :model "gpt-4o"
+     :prompt (:prompt data)
+     :blob (:blob data)}
+    {:id "capped-str" :connection "openai:prod"}))"#,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let prompt = "🦀".repeat(1200); // 4800 UTF-8 bytes > 4 KiB
+    let blob = "B".repeat(10_000);
+    completed(harness.launch(&per_string, &host, json!({"prompt": prompt, "blob": blob})));
+    let starts = events_of(&host, "step_debug_start");
+    let step = starts
+        .iter()
+        .find(|e| e["step_id"] == "capped-str")
+        .expect("capped-str start");
+    assert_eq!(step["inputs"]["connectionId"], "openai:prod");
+    assert_eq!(step["inputs"]["model"], "gpt-4o");
+    assert_eq!(step["inputs"]["url"], "https://service.test/ai");
+    assert_eq!(step["inputs"]["method"], "POST");
+    assert_eq!(step["inputs"]["prompt"]["_truncated"], true);
+    assert_eq!(step["inputs"]["prompt"]["originalBytes"], 4800);
+    assert_eq!(step["inputs"]["prompt"]["preview"], "🦀".repeat(256));
+    assert_eq!(step["inputs"]["blob"]["_truncated"], true);
+    assert_eq!(step["inputs"]["blob"]["originalBytes"], 10_000);
+    assert_eq!(step["inputs"]["blob"]["preview"], "B".repeat(256));
+    assert!(serde_json::to_vec(&step["inputs"]).unwrap().len() <= 32 * 1024);
+
+    // 2. Total 32 KiB cap emits compact summary with keys and connectionId.
+    let total_cap = harness.build(
+        r#"(ns demo.cap-total (:require [http :as http]))
+(def config {:name "cap-total"})
+(defn run [data]
+  (http/http-request
+    {:url "https://service.test/big"
+     :f00 (:s data) :f01 (:s data) :f02 (:s data) :f03 (:s data)
+     :f04 (:s data) :f05 (:s data) :f06 (:s data) :f07 (:s data)
+     :f08 (:s data) :f09 (:s data) :f10 (:s data) :f11 (:s data)}
+    {:id "capped-total" :connection "http:big"}))"#,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let chunk = "x".repeat(3_000); // Under 4 KiB individually, > 32 KiB across 12 fields.
+    completed(harness.launch(&total_cap, &host, json!({"s": chunk})));
+    let starts = events_of(&host, "step_debug_start");
+    let step = starts
+        .iter()
+        .find(|e| e["step_id"] == "capped-total")
+        .expect("capped-total start");
+    assert_eq!(step["inputs"]["_truncated"], true);
+    assert!(step["inputs"]["originalBytes"].as_u64().unwrap() > 32 * 1024);
+    assert_eq!(step["inputs"]["connectionId"], "http:big");
+    let keys = step["inputs"]["keys"].as_array().expect("keys array");
+    assert!(keys.contains(&json!("f00")));
+    assert!(keys.contains(&json!("url")));
+    assert!(keys.contains(&json!("connectionId")));
+    assert!(serde_json::to_vec(&step["inputs"]).unwrap().len() <= 32 * 1024);
 }

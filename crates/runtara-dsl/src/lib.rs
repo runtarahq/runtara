@@ -43,6 +43,12 @@ pub mod input_validation;
 /// Execution label validation.
 pub mod run_label;
 
+/// Deterministic decision request ID helper.
+#[cfg(feature = "decision-id")]
+pub mod decision_id;
+#[cfg(feature = "decision-id")]
+pub use decision_id::decision_request_id;
+
 // Path utilities
 pub mod paths;
 

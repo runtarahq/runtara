@@ -17,7 +17,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use common::TestContext;
-use runtara_component_host::runtime_host::{RuntimeHost, RuntimeInputState};
+use runtara_component_host::runtime_host::{
+    AcceptedInput, InputActor, RuntimeHost, RuntimeInputState,
+};
 use runtara_dsl::LabelConcurrency;
 use runtara_environment::artifacts::ArtifactStore;
 use runtara_environment::launch_queue::{
@@ -1441,4 +1443,138 @@ async fn a_run_whose_runtime_replays_only_its_first_call_under_way_fails() {
     assert_eq!(check.verdict, Verdict::Fail, "{:?}", check.reasons);
     assert!(check.reasons[0].contains("2 calls"), "{:?}", check.reasons);
     assert!(check.decisions.is_empty());
+}
+
+#[tokio::test]
+async fn an_accepted_signal_carries_note_safe_actor_and_accepted_at_across_upgrade_check() {
+    use std::sync::Mutex;
+    struct InspectRunner {
+        mock: MockRunner,
+        seen: Arc<Mutex<Vec<RuntimeInputState>>>,
+    }
+    #[async_trait]
+    impl Runner for InspectRunner {
+        fn runner_type(&self) -> &'static str {
+            "inspect"
+        }
+        async fn shadow_elsewhere(&self, run: ShadowRun) -> Option<Result<ShadowEnd, String>> {
+            let state = run.host.poll_input("approve_w".into()).await.unwrap();
+            self.seen.lock().unwrap().push(state);
+            Some(Ok(ShadowEnd::Parked(vec![Wake::At(DUE)])))
+        }
+        async fn try_launch_detached(
+            &self,
+            options: &LaunchOptions,
+        ) -> runtara_environment::runner::Result<RunnerHandle> {
+            self.mock.try_launch_detached(options).await
+        }
+        async fn is_running(&self, handle: &RunnerHandle) -> bool {
+            self.mock.is_running(handle).await
+        }
+        async fn stop(&self, handle: &RunnerHandle) -> runtara_environment::runner::Result<()> {
+            self.mock.stop(handle).await
+        }
+        async fn schedule_abort(
+            &self,
+            handle: &RunnerHandle,
+            deadline: tokio::time::Instant,
+        ) -> runtara_environment::runner::Result<bool> {
+            self.mock.schedule_abort(handle, deadline).await
+        }
+        async fn collect_result(
+            &self,
+            handle: &RunnerHandle,
+        ) -> (Option<Value>, Option<String>, ContainerMetrics) {
+            self.mock.collect_result(handle).await
+        }
+    }
+
+    let context = TestContext::new().await.expect("context");
+    let tenant_id = format!("run-upgrade-meta-{}", Uuid::new_v4());
+    let workflow = format!("workflow-{}", Uuid::new_v4().simple());
+    let v1 = context
+        .create_test_image(&tenant_id, &format!("{workflow}:1"))
+        .await
+        .to_string();
+    let v2 = context
+        .create_test_image(&tenant_id, &format!("{workflow}:2"))
+        .await
+        .to_string();
+    let store = runtara_environment::image_registry::default_artifact_store(&context.data_dir);
+    let digest = store.put(b"meta-artifact").await.unwrap();
+    for image in [&v1, &v2] {
+        sqlx::query("UPDATE images SET binary_digest = $2, metadata = $3 WHERE image_id = $1")
+            .bind(image)
+            .bind(digest.as_str())
+            .bind(steps(json!([])))
+            .execute(&context.pool)
+            .await
+            .unwrap();
+    }
+    let instance_id = parked_run(&context.pool, &tenant_id, &workflow, &v1, &[]).await;
+    let acceptance_context = serde_json::to_vec(&json!({
+        "source": "user",
+        "principal": "user-42",
+        "scope": {
+            "tenantId": "secret-tenant",
+            "userId": "user-42",
+            "name": "Bob",
+            "email": "bob@example.com"
+        },
+        "caller_payload": {"secret": "do-not-leak"}
+    }))
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO instance_input_requests (
+            instance_id, tenant_id, request_id, signal_id, spec, state,
+            receipt_id, operation_id, accepted_payload, accepted_at,
+            note, answered_by, acceptance_context, wake_pending
+        ) VALUES (
+            $1, $2, repeat('b', 64), 'approve_w', '{}', 'accepted',
+            '11111111-1111-1111-1111-111111111111'::uuid, 'op-upgrade-meta-1',
+            $3, '2026-12-14T13:00:00Z'::timestamptz, 'LGTM', 'user-42', $4, FALSE
+        )",
+    )
+    .bind(&instance_id)
+    .bind(&tenant_id)
+    .bind(br#"{"decision":"approve"}"#.as_slice())
+    .bind(&acceptance_context)
+    .execute(&context.pool)
+    .await
+    .unwrap();
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let runner = InspectRunner {
+        mock: MockRunner::default(),
+        seen: seen.clone(),
+    };
+    let upgrades = RunUpgrades::new(context.pool.clone(), Arc::new(runner), Arc::new(store));
+    let check = upgrades
+        .check(CheckRequest {
+            tenant_id,
+            instance_id,
+            target_image_id: v2,
+            side_effects: side_effects(),
+            decisions: BTreeMap::new(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(check.verdict, Verdict::Pass, "{:?}", check.reasons);
+    let states = seen.lock().unwrap();
+    assert_eq!(states.len(), 2);
+    for state in states.iter() {
+        assert_eq!(
+            state,
+            &RuntimeInputState::Accepted(AcceptedInput {
+                payload: br#"{"decision":"approve"}"#.to_vec(),
+                note: Some("LGTM".into()),
+                answered_by: Some(InputActor {
+                    id: "user-42".into(),
+                    name: Some("Bob".into()),
+                    email: Some("bob@example.com".into()),
+                }),
+                accepted_at: Some("2026-12-14T13:00:00+00:00".into()),
+            })
+        );
+    }
 }

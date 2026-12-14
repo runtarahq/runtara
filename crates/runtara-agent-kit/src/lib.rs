@@ -856,6 +856,145 @@ mod tests {
                     .code,
                 "RICH_OUTCOME_UNKNOWN"
             );
+
+            for (status, seal_code, msg, expected_category) in [
+                (
+                    502,
+                    "SEAL_UPSTREAM_CONNECT",
+                    "Could not connect to upstream service",
+                    "transient",
+                ),
+                (
+                    502,
+                    "SEAL_UPSTREAM_TLS",
+                    "TLS handshake with upstream service failed",
+                    "transient",
+                ),
+                (
+                    504,
+                    "SEAL_UPSTREAM_TIMEOUT",
+                    "Upstream service timed out",
+                    "transient",
+                ),
+                (
+                    502,
+                    "SEAL_UPSTREAM_RESET",
+                    "Upstream service closed the connection unexpectedly",
+                    "transient",
+                ),
+                (
+                    429,
+                    "SEAL_LIMIT_EXCEEDED",
+                    "Connection request rate limit exceeded",
+                    "transient",
+                ),
+                (
+                    502,
+                    "SEAL_KEYS_UNAVAILABLE",
+                    "Could not open the connection's sealed credentials",
+                    "transient",
+                ),
+                (
+                    502,
+                    "SEAL_TRANSPORT",
+                    "Credential proxy failed to send the request",
+                    "transient",
+                ),
+                (
+                    403,
+                    "SEAL_POLICY_DENIED",
+                    "Request destination is not permitted by the connection's credential policy",
+                    "permanent",
+                ),
+                (
+                    403,
+                    "SEAL_DESTINATION_REFUSED",
+                    "Request destination is not permitted by the connection's credential policy",
+                    "permanent",
+                ),
+                (
+                    403,
+                    "SEAL_CALLER_DENIED",
+                    "Caller is not authorized to use the connection's credentials",
+                    "permanent",
+                ),
+                (
+                    502,
+                    "SEAL_OPEN_FAILED",
+                    "Could not open the connection's sealed credentials",
+                    "permanent",
+                ),
+                (
+                    400,
+                    "SEAL_BAD_REQUEST",
+                    "Outbound request was rejected before sending",
+                    "permanent",
+                ),
+                (
+                    413,
+                    "SEAL_BODY_TOO_LARGE",
+                    "Request body exceeds maximum allowed size",
+                    "permanent",
+                ),
+                (
+                    502,
+                    "SEAL_RESPONSE_TOO_LARGE",
+                    "Upstream response exceeds byte limit",
+                    "permanent",
+                ),
+                (
+                    502,
+                    "SEAL_RESPONSE_UNPARSEABLE",
+                    "Upstream returned an unparseable HTTP response",
+                    "permanent",
+                ),
+            ] {
+                let body = json!({
+                    "code": seal_code,
+                    "error": msg,
+                    "connection_id": "conn-1",
+                })
+                .to_string();
+                let resp = testing::response(status, &body, &[]);
+                let e = decode_proxy_error::<RichProtocol>(&resp, "/orders", "RICH", true, &HINTS)
+                    .unwrap_or_else(|| panic!("expected proxy error for {seal_code}"));
+                assert_eq!(e.code, format!("RICH_{seal_code}"));
+                assert_eq!(e.category, expected_category, "code={seal_code}");
+                assert_eq!(e.message, format!("RICH HTTP {status} at /orders: {msg}"));
+                assert!(!e.message.contains('{'), "raw JSON leaked: {}", e.message);
+            }
+
+            let two_xx_with_seal_keys = testing::response(
+                200,
+                r#"{"code":"SEAL_UPSTREAM_CONNECT","error":"echo"}"#,
+                &[],
+            );
+            assert!(
+                decode_proxy_error::<RichProtocol>(
+                    &two_xx_with_seal_keys,
+                    "/x",
+                    "RICH",
+                    true,
+                    &HINTS
+                )
+                .is_none()
+            );
+
+            let upstream_seal_shape_with_errors = testing::response(
+                502,
+                r#"{"code":"SEAL_UPSTREAM_CONNECT","error":"vendor","errors":[{"detail":"x"}]}"#,
+                &[],
+            );
+            assert!(
+                decode_proxy_error::<RichProtocol>(
+                    &upstream_seal_shape_with_errors,
+                    "/x",
+                    "RICH",
+                    true,
+                    &HINTS
+                )
+                .is_none()
+            );
         }
     }
 }

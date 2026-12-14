@@ -1,16 +1,60 @@
 //! Managed-input operations bound to trusted root or child execution authority.
 use super::*;
-use runtara_component_host::runtime_host::RuntimeInputState;
+use runtara_component_host::runtime_host::{AcceptedInput, InputActor, RuntimeInputState};
 use runtara_core::instance_handlers::ObservedInput;
 use runtara_core::persistence::inputs::{
     InputAuthority, InputClosure, InputRequest, InputRequestSpec, InputRequests, InputState,
     request_id,
 };
 
+fn extract_input_actor(
+    answered_by: Option<&str>,
+    acceptance_context: Option<&[u8]>,
+) -> Option<InputActor> {
+    if let Some(bytes) = acceptance_context
+        && let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(bytes)
+        && parsed.get("source").and_then(serde_json::Value::as_str) == Some("user")
+    {
+        let scope = parsed.get("scope");
+        let id = scope
+            .and_then(|s| s.get("userId"))
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| answered_by.filter(|s| !s.is_empty()).map(str::to_owned));
+        if let Some(id) = id {
+            let name = scope
+                .and_then(|s| s.get("name"))
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let email = scope
+                .and_then(|s| s.get("email"))
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            return Some(InputActor { id, name, email });
+        }
+    }
+    answered_by.filter(|s| !s.is_empty()).map(|id| InputActor {
+        id: id.to_owned(),
+        name: None,
+        email: None,
+    })
+}
+
 pub(super) fn state(value: InputState) -> RuntimeInputState {
     match value {
         InputState::Open => RuntimeInputState::Open,
-        InputState::Accepted { receipt } => RuntimeInputState::Accepted(receipt.payload),
+        InputState::Accepted { receipt } => RuntimeInputState::Accepted(AcceptedInput {
+            payload: receipt.payload,
+            note: receipt.note,
+            answered_by: extract_input_actor(
+                receipt.answered_by.as_deref(),
+                receipt.acceptance_context.as_deref(),
+            ),
+            accepted_at: Some(receipt.accepted_at.to_rfc3339()),
+        }),
         InputState::Closed { reason, .. } => RuntimeInputState::Closed(reason.as_str().into()),
     }
 }
@@ -104,7 +148,7 @@ impl PersistenceRuntimeHost {
         let owner = self.input_authority().await?;
         let request = self
             .inputs()?
-            .poll_input(&owner, &request_id(&signal))
+            .poll_input(&owner, &request_id(&self.instance_id, &signal))
             .await
             .map_err(Self::err)?;
         if request.spec.signal_id != signal {
@@ -121,7 +165,11 @@ impl PersistenceRuntimeHost {
         let owner = self.input_authority().await?;
         let request = self
             .inputs()?
-            .close_input(&owner, &request_id(&signal), InputClosure::Abandoned)
+            .close_input(
+                &owner,
+                &request_id(&self.instance_id, &signal),
+                InputClosure::Abandoned,
+            )
             .await
             .map_err(Self::err)?;
         if request.spec.signal_id != signal {
@@ -174,7 +222,7 @@ mod tests {
                 p.input_requests().unwrap(),
                 "input-tenant",
                 "input-root",
-                &request_id("wait-one"),
+                &request_id("input-root", "wait-one"),
                 "reply",
                 &json!({"answer":false})
             )
@@ -185,7 +233,7 @@ mod tests {
             p.input_requests().unwrap(),
             "input-tenant",
             "input-root",
-            &request_id("wait-one"),
+            &request_id("input-root", "wait-one"),
             "reply",
             &json!({"answer":"yes"}),
         )
@@ -194,17 +242,86 @@ mod tests {
         host.register_input(descriptor(), None).await.unwrap();
         assert_eq!(
             host.poll_input("wait-one".into()).await.unwrap(),
-            RuntimeInputState::Accepted(receipt.payload.clone())
+            RuntimeInputState::Accepted(AcceptedInput {
+                payload: receipt.payload.clone(),
+                note: None,
+                answered_by: None,
+                accepted_at: Some(receipt.accepted_at.to_rfc3339()),
+            })
         );
         assert_eq!(
             host.close_input("wait-one".into()).await.unwrap(),
-            RuntimeInputState::Accepted(receipt.payload.clone())
+            RuntimeInputState::Accepted(AcceptedInput {
+                payload: receipt.payload.clone(),
+                note: None,
+                answered_by: None,
+                accepted_at: Some(receipt.accepted_at.to_rfc3339()),
+            })
         );
         let replayed = PersistenceRuntimeHost::from_persistence(p, "input-root".into(), false);
         assert_eq!(
             replayed.poll_input("wait-one".into()).await.unwrap(),
-            RuntimeInputState::Accepted(receipt.payload)
+            RuntimeInputState::Accepted(AcceptedInput {
+                payload: receipt.payload,
+                note: None,
+                answered_by: None,
+                accepted_at: Some(receipt.accepted_at.to_rfc3339()),
+            })
         );
+    }
+
+    #[test]
+    fn extract_input_actor_only_reads_safe_user_fields() {
+        let user_ctx = serde_json::to_vec(&json!({
+            "source": "user",
+            "principal": "user-1",
+            "scope": {
+                "tenantId": "secret-tenant",
+                "userId": "user-1",
+                "name": "Alice",
+                "email": "alice@example.com"
+            },
+            "caller_payload": {"secret": "should-never-leak"}
+        }))
+        .unwrap();
+        assert_eq!(
+            extract_input_actor(Some("user-1"), Some(&user_ctx)),
+            Some(InputActor {
+                id: "user-1".into(),
+                name: Some("Alice".into()),
+                email: Some("alice@example.com".into()),
+            })
+        );
+
+        let non_user_ctx = serde_json::to_vec(&json!({
+            "source": "control",
+            "principal": "svc-1",
+            "scope": {
+                "tenantId": "secret-tenant",
+                "userId": "user-1",
+                "name": "Should Not Expose",
+                "email": "no@example.com"
+            }
+        }))
+        .unwrap();
+        assert_eq!(
+            extract_input_actor(Some("svc-1"), Some(&non_user_ctx)),
+            Some(InputActor {
+                id: "svc-1".into(),
+                name: None,
+                email: None,
+            })
+        );
+
+        assert_eq!(
+            extract_input_actor(Some("user-2"), None),
+            Some(InputActor {
+                id: "user-2".into(),
+                name: None,
+                email: None,
+            })
+        );
+        assert_eq!(extract_input_actor(None, None), None);
     }
 
     #[tokio::test]
@@ -224,7 +341,7 @@ mod tests {
                 p.input_requests().unwrap(),
                 "input-tenant",
                 "input-root",
-                &request_id("wait-one"),
+                &request_id("input-root", "wait-one"),
                 "late",
                 &json!({"answer":"yes"})
             )
@@ -281,7 +398,7 @@ mod tests {
             told(&recording),
             vec![format!(
                 "open input-tenant input-root {}",
-                request_id("wait-one")
+                request_id("input-root", "wait-one")
             )]
         );
     }
@@ -296,7 +413,7 @@ mod tests {
             told(&recording),
             vec![format!(
                 "closed input-tenant input-root {} expired",
-                request_id("wait-one")
+                request_id("input-root", "wait-one")
             )]
         );
     }
@@ -310,7 +427,7 @@ mod tests {
             told(&recording)[1..],
             [format!(
                 "closed input-tenant input-root {} abandoned",
-                request_id("wait-one")
+                request_id("input-root", "wait-one")
             )]
         );
     }
@@ -323,7 +440,7 @@ mod tests {
             p.input_requests().unwrap(),
             "input-tenant",
             "input-root",
-            &request_id("wait-one"),
+            &request_id("input-root", "wait-one"),
             "reply",
             &json!({"answer":"yes"}),
         )

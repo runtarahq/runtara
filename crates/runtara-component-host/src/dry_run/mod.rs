@@ -36,7 +36,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::runtime_host::{
-    CallWithNoRun, RuntimeCheckpointResult, RuntimeHost, RuntimeInputState, RuntimeSignalInfo,
+    AcceptedInput, CallWithNoRun, InputActor, RuntimeCheckpointResult, RuntimeHost,
+    RuntimeInputState, RuntimeSignalInfo,
 };
 
 /// How a dry run answers an effect the mock table has no entry for.
@@ -252,6 +253,62 @@ fn capability_input(mut input: Value) -> Value {
 /// A WaitForSignal response schema as the step declares it: a JSON Schema,
 /// or the DSL's map of field schemas, which is read as an object's
 /// properties.
+fn epoch_ms_to_rfc3339(ms: u64) -> String {
+    let total_secs = (ms / 1_000) as i64;
+    let sub_ms = ms % 1_000;
+    let days = total_secs.div_euclid(86_400);
+    let secs_of_day = total_secs.rem_euclid(86_400);
+    let hour = secs_of_day / 3_600;
+    let minute = (secs_of_day % 3_600) / 60;
+    let second = secs_of_day % 60;
+
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(month <= 2);
+
+    if sub_ms == 0 {
+        format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+    } else {
+        format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{sub_ms:03}Z")
+    }
+}
+
+fn unwrap_signal_mock(
+    raw: Value,
+    clock_ms: u64,
+) -> (Value, Option<String>, Option<InputActor>, Option<String>) {
+    let default_accepted_at = Some(epoch_ms_to_rfc3339(clock_ms));
+    if let Value::Object(ref map) = raw
+        && map.contains_key("__meta")
+        && map.contains_key("value")
+        && map.keys().all(|k| k == "__meta" || k == "value")
+    {
+        let value = map.get("value").cloned().unwrap_or(Value::Null);
+        let meta = map.get("__meta").and_then(Value::as_object);
+        let note = meta
+            .and_then(|m| m.get("note"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let answered_by = meta
+            .and_then(|m| m.get("answeredBy"))
+            .and_then(|v| serde_json::from_value::<InputActor>(v.clone()).ok());
+        let accepted_at = meta
+            .and_then(|m| m.get("acceptedAt"))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .or(default_accepted_at);
+        return (value, note, answered_by, accepted_at);
+    }
+    (raw, None, None, default_accepted_at)
+}
+
 fn response_json_schema(schema: &Value) -> Option<Value> {
     let object = schema.as_object()?;
     if object.is_empty() {
@@ -595,7 +652,7 @@ impl DryRunHost {
         if let Some(answer) = signal.answer {
             return Ok(Some(answer));
         }
-        let (value, mocked) = match self.setup.mocks.get(&signal.key).map(classify) {
+        let (raw_value, mocked) = match self.setup.mocks.get(&signal.key).map(classify) {
             Some(Mock::Value(value)) => (value.clone(), "value"),
             Some(Mock::Fn) => {
                 return Err(Self::fail(
@@ -657,14 +714,21 @@ impl DryRunHost {
                 ));
             }
         };
+        let (value, note, answered_by, accepted_at) = unwrap_signal_mock(raw_value, state.clock_ms);
         let output_check = signal
             .response_schema
             .as_ref()
             .map(|schema| schema::check(schema, &value))
             .unwrap_or_default();
         let bytes = serde_json::to_vec(&value).map_err(|error| error.to_string())?;
+        let accepted = AcceptedInput {
+            payload: bytes,
+            note,
+            answered_by,
+            accepted_at,
+        };
         if let Some(stored) = state.signals.get_mut(signal_id) {
-            stored.answer = Some(RuntimeInputState::Accepted(bytes.clone()));
+            stored.answer = Some(RuntimeInputState::Accepted(accepted.clone()));
         }
         state.trace.push(DryRunTraceEntry {
             key: signal.key,
@@ -676,7 +740,7 @@ impl DryRunHost {
             output_check,
             mocked: mocked.into(),
         });
-        Ok(Some(RuntimeInputState::Accepted(bytes)))
+        Ok(Some(RuntimeInputState::Accepted(accepted)))
     }
 }
 
@@ -1230,7 +1294,12 @@ mod tests {
         let read = host.poll_input("s-1".into()).await.unwrap();
         assert_eq!(
             read,
-            RuntimeInputState::Accepted(br#"{"ok":true}"#.to_vec())
+            RuntimeInputState::Accepted(AcceptedInput {
+                payload: br#"{"ok":true}"#.to_vec(),
+                note: None,
+                answered_by: None,
+                accepted_at: Some("1970-01-01T00:00:01Z".into()),
+            })
         );
         let entry = &host.trace()[0];
         assert_eq!(
@@ -1244,5 +1313,57 @@ mod tests {
         assert_eq!(host.now_ms().unwrap(), 1_500);
         host.advance_clock_to(1_200);
         assert_eq!(host.now_ms().unwrap(), 1_500);
+    }
+
+    #[tokio::test]
+    async fn a_signal_meta_envelope_is_stripped_before_schema_check() {
+        let meta_host = host(
+            json!({
+                "approve": {
+                    "__meta": {
+                        "note": "looks good",
+                        "answeredBy": {"id": "user-1", "name": "Alice", "email": "alice@example.com"}
+                    },
+                    "value": {"ok": true}
+                }
+            }),
+            UnmockedMode::Error,
+        );
+        start(
+            &meta_host,
+            "approve",
+            "WaitForSignal",
+            Value::Null,
+            json!([]),
+        )
+        .await;
+        let descriptor = json!({
+            "type": "external_input_requested",
+            "signal_id": "s-1",
+            "step_id": "approve",
+            "action_key": null,
+            "response_schema": {"ok": {"type": "boolean", "required": true}}
+        });
+        meta_host
+            .register_input(serde_json::to_vec(&descriptor).unwrap(), Some(5))
+            .await
+            .unwrap();
+        let read = meta_host.poll_input("s-1".into()).await.unwrap();
+        assert_eq!(
+            read,
+            RuntimeInputState::Accepted(AcceptedInput {
+                payload: br#"{"ok":true}"#.to_vec(),
+                note: Some("looks good".into()),
+                answered_by: Some(InputActor {
+                    id: "user-1".into(),
+                    name: Some("Alice".into()),
+                    email: Some("alice@example.com".into()),
+                }),
+                accepted_at: Some("1970-01-01T00:00:01Z".into()),
+            })
+        );
+        let meta_entry = &meta_host.trace()[0];
+        assert_eq!(meta_entry.output, Some(json!({"ok": true})));
+        assert!(meta_entry.output_check.is_empty());
     }
 }

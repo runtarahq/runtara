@@ -174,6 +174,7 @@ pub struct LispWaitForSignalAction<E = Expr> {
     pub key: Option<String>,
     pub correlation: BTreeMap<String, Spanned<E>>,
     pub context: BTreeMap<String, Spanned<E>>,
+    pub context_order: Option<Box<Spanned<E>>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -195,6 +196,9 @@ pub struct WaitForSignalExpr<E = Expr> {
     /// `:on-timeout`: what the wait gives when `:timeout-ms` passes with no answer, instead of
     /// failing with `WAIT_TIMEOUT`.
     pub on_timeout: Option<Box<Spanned<E>>>,
+    /// `:include-meta`: when `true`, wraps the accepted answer in
+    /// `{value, note, answeredBy, acceptedAt}`.
+    pub include_meta: Option<bool>,
     pub breakpoint: Option<bool>,
 }
 

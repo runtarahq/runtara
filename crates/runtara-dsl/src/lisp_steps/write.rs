@@ -369,6 +369,9 @@ fn action(original: Option<&Spanned<Expr>>, action: &LispWaitForSignalAction) ->
             expr_map(entry(original, "context"), &action.context),
         ));
     }
+    if let Some(context_order) = &action.context_order {
+        wanted.push(("context-order".to_string(), (**context_order).clone()));
+    }
     map_like(original, wanted)
 }
 
@@ -672,6 +675,7 @@ pub fn write_step(step: &StepNode<Expr>, original: &EffectCallExpr) -> Expr {
                 };
                 parts.put("on-timeout", written, false);
             }
+            parts.scalar("include-meta", wait.include_meta.map(Expr::Bool), false);
             parts.scalar("breakpoint", wait.breakpoint.map(Expr::Bool), false);
             let (namespace, alias) = core();
             parts.finish(namespace, "wait-for-signal", alias, Vec::new())
@@ -862,13 +866,14 @@ mod tests {
              {:timeout-ms 86400000
               :response-schema {:decision {:type :string :required true :enum ["approve" "reject"]}
                                 :amount {:type :number :min 1 :description "How much"}}
-              :action {:key "review" :correlation {:caseId (:caseId data)} :context {:n 1}}}
+              :action {:key "review" :correlation {:caseId (:caseId data)} :context {:n 1} :context-order [:n]}}
              {:id "approval"
               :name "Approval"
               :on-wait (fn [request] (http/notify {:id (:signalId request)}))
               :on-timeout (fn [] {:decision "nobody"})
+              :include-meta true
               :breakpoint true})"#,
-        r#"(wf/wait-for-signal {:id "approval" :timeout-ms 1000})"#,
+        r#"(wf/wait-for-signal {:id "approval" :timeout-ms 1000 :include-meta true})"#,
         "(wf/wait-for-signal)",
         r#"(wf/wait-for-instances (:ids data) {:id "all" :mode :any :deadline-ms 60000})"#,
         "(wf/wait-for-instances (:ids data))",

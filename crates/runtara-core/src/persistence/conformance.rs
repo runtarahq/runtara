@@ -3380,7 +3380,7 @@ pub async fn run_prune_pinned_sequence<P: Persistence>(backend: &P) {
     assert!(backend.get_pending_signal(&old).await.unwrap().is_none());
     assert_eq!(
         inputs
-            .get_input(tenant, &old, &abandoned.request_id())
+            .get_input(tenant, &old, &abandoned.request_id(&old))
             .await,
         Err(InputError::NotFound),
         "a closed input request is pruned"
@@ -3412,7 +3412,7 @@ pub async fn run_prune_pinned_sequence<P: Persistence>(backend: &P) {
     );
     assert!(matches!(
         inputs
-            .get_input(tenant, &old, &answered.request_id())
+            .get_input(tenant, &old, &answered.request_id(&old))
             .await
             .unwrap()
             .state,
@@ -3423,7 +3423,7 @@ pub async fn run_prune_pinned_sequence<P: Persistence>(backend: &P) {
             .replay_input(
                 tenant,
                 &old,
-                &answered.request_id(),
+                &answered.request_id(&old),
                 "operation-1",
                 response.replay_identity()
             )

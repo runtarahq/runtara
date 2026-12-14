@@ -97,7 +97,8 @@ async fn with_persistence_input_deadlines(
         if wait.deadline_ms.is_none() {
             continue;
         }
-        let request = runtara_core::persistence::inputs::request_id(&wait.checkpoint_id);
+        let request =
+            runtara_core::persistence::inputs::request_id(instance_id, &wait.checkpoint_id);
         if let Ok(record) = inputs.get_input(&tenant, instance_id, &request).await
             && record.spec.signal_id == wait.checkpoint_id
             && let Some(deadline) = record.spec.deadline

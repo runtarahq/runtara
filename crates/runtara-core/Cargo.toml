@@ -22,7 +22,7 @@ test-support = []
 
 [dependencies]
 runtara-durable-keys = { workspace = true }
-runtara-dsl = { path = "../runtara-dsl", default-features = false }
+runtara-dsl = { path = "../runtara-dsl", default-features = false, features = ["decision-id"] }
 # Async runtime
 tokio = { version = "1", features = ["full"] }
 

@@ -403,18 +403,20 @@ pub(super) fn wait_action<E: StepExpr>(
         key: None,
         correlation: BTreeMap::new(),
         context: BTreeMap::new(),
+        context_order: None,
     };
     for (key, entry) in entries {
         match key {
             "key" => action.key = Some(string_of(entry, ":key")?),
             "correlation" => action.correlation = expr_map(entry, "`:correlation`")?,
             "context" => action.context = expr_map(entry, "`:context`")?,
+            "context-order" => action.context_order = Some(boxed(entry)),
             other => {
                 return Err(unknown(
                     "`:action`",
                     other,
                     entry.span,
-                    &["key", "correlation", "context"],
+                    &["key", "correlation", "context", "context-order"],
                 ));
             }
         }
@@ -645,6 +647,7 @@ fn wait_for_signal<E: StepExpr>(
         action: None,
         on_wait: None,
         on_timeout: None,
+        include_meta: None,
         breakpoint: None,
     };
     for (key, value) in options.rest {
@@ -684,6 +687,7 @@ fn wait_for_signal<E: StepExpr>(
                     None => boxed(value),
                 });
             }
+            "include-meta" => wait.include_meta = Some(bool_of(value, ":include-meta")?),
             "breakpoint" => wait.breakpoint = Some(bool_of(value, ":breakpoint")?),
             other => {
                 return Err(unknown(
@@ -699,6 +703,7 @@ fn wait_for_signal<E: StepExpr>(
                         "action",
                         "on-wait",
                         "on-timeout",
+                        "include-meta",
                         "breakpoint",
                     ],
                 ));
@@ -1194,7 +1199,10 @@ mod tests {
             r#"(wf/wait-for-signal
                  {:timeout-ms 86400000
                   :response-schema {:decision {:type :string :required true :enum ["approve" "reject"]}}
-                  :action {:key "review" :correlation {:caseId (:caseId data)}}}
+                  :action {:key "review"
+                           :correlation {:caseId (:caseId data)}
+                           :context {:z 1 :a 2}
+                           :context-order [:z :a]}}
                  {:id "approval"
                   :on-wait (fn [request] (http/notify {:id (:signalId request)}))
                   :on-timeout (fn [] {:decision "nobody"})})"#,
@@ -1208,16 +1216,28 @@ mod tests {
         let action = wait.action.unwrap();
         assert_eq!(action.key.as_deref(), Some("review"));
         assert_eq!(action.correlation.keys().collect::<Vec<_>>(), ["caseId"]);
+        assert!(action.context_order.is_some());
         assert_eq!(wait.on_wait.unwrap().signal_var.node, "request");
         assert!(wait.on_timeout.is_some());
 
-        // Its id and its handlers may be written in the one map as well.
+        // Its id, :include-meta, and its handlers may be written in the one map as well.
         let StepNode::Await(Await::WaitForSignal(wait)) =
-            step(r#"(wf/wait-for-signal {:id "approval" :timeout-ms 1000})"#)
+            step(r#"(wf/wait-for-signal {:id "approval" :timeout-ms 1000 :include-meta true})"#)
         else {
             panic!()
         };
         assert_eq!(wait.id.as_deref(), Some("approval"));
+        assert_eq!(wait.include_meta, Some(true));
+        let StepNode::Await(Await::WaitForSignal(wait_opt)) =
+            step(r#"(wf/wait-for-signal {:timeout-ms 1000} {:include-meta false})"#)
+        else {
+            panic!()
+        };
+        assert_eq!(wait_opt.include_meta, Some(false));
+        assert_eq!(
+            refused("(wf/wait-for-signal {:timeout-ms 1} {:include-meta \"yes\"})").code,
+            "L023"
+        );
         assert_eq!(
             refused("(wf/wait-for-signal {:timeout-ms 1} {:on-wait 5})").code,
             "L023"

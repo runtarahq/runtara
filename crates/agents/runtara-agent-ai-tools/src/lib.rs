@@ -582,15 +582,17 @@ async fn text_completion_openai_structured(
     }
 
     let resp = openai_post(connection, "/v1/chat/completions", body, 120_000).await?;
-    let content = openai_extract_content(&resp)?;
-    let structured_output: Value = serde_json::from_str(&content).map_err(|e| {
-        AgentError::permanent(
-            "OPENAI_INVALID_RESPONSE",
-            format!("Failed to parse structured output: {e}"),
-        )
-    })?;
+    parse_openai_structured_output(&resp, schema)
+}
+
+fn parse_openai_structured_output(
+    resp: &Value,
+    schema: &Value,
+) -> Result<TextCompletionOutput, AgentError> {
+    let content = openai_extract_content(resp)?;
+    let structured_output = structured_response(&content, schema)?;
     let model_used = resp["model"].as_str().unwrap_or("unknown").to_string();
-    let usage = extract_openai_usage(&resp);
+    let usage = extract_openai_usage(resp);
     let text = serde_json::to_string(&structured_output).unwrap_or_default();
 
     Ok(TextCompletionOutput {
@@ -734,6 +736,13 @@ pub struct ChatCompletionOutput {
     pub choice: Value,
 
     #[field(
+        display_name = "Model",
+        description = "Model identifier reported by the provider (or the requested model)"
+    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+
+    #[field(
         display_name = "Usage",
         description = "Token usage statistics, when reported"
     )]
@@ -798,6 +807,13 @@ pub async fn chat_completion(
         .await
         .map_err(|e| completion_error("AI_CHAT_COMPLETION_FAILED", e))?;
 
+    build_chat_completion_output(response, input.output_schema.as_ref())
+}
+
+fn build_chat_completion_output(
+    response: runtara_ai::CompletionResponse,
+    output_schema: Option<&Value>,
+) -> Result<ChatCompletionOutput, AgentError> {
     let choice = serde_json::to_value(&response.choice).map_err(|e| {
         AgentError::permanent(
             "AI_CHAT_BAD_CHOICE",
@@ -814,7 +830,7 @@ pub async fn chat_completion(
     // so `ai-agent-output` can use it as the response value; a response that
     // isn't valid JSON, or that doesn't match the schema, fails the step rather
     // than degrading to the raw text.
-    let structured_output = match input.output_schema.as_ref() {
+    let structured_output = match output_schema {
         Some(schema) => {
             let final_text =
                 runtara_ai::message::assistant_text(response.choice.iter()).unwrap_or_default();
@@ -825,6 +841,7 @@ pub async fn chat_completion(
 
     Ok(ChatCompletionOutput {
         choice,
+        model: response.model,
         usage,
         structured_output,
     })
@@ -950,6 +967,18 @@ pub struct ChatTurnOutput {
     )]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub response: Option<Value>,
+    #[field(
+        display_name = "Model",
+        description = "Model identifier reported by the provider (or the requested model)"
+    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[field(
+        display_name = "Usage",
+        description = "Token usage statistics, when reported"
+    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Value>,
 }
 
 #[capability(
@@ -963,7 +992,7 @@ pub struct ChatTurnOutput {
 )]
 pub async fn chat_turn(input: ChatTurnInput) -> Result<ChatTurnOutput, AgentError> {
     use runtara_ai::OneOrMany;
-    use runtara_ai::message::{AssistantContent, Message, ToolResultContent, UserContent};
+    use runtara_ai::message::{Message, ToolResultContent, UserContent};
 
     let connection = require_connection(input._connection.as_ref())?;
     require_feature(connection, Feature::Chat, input.model.as_deref())?;
@@ -1043,7 +1072,33 @@ pub async fn chat_turn(input: ChatTurnInput) -> Result<ChatTurnOutput, AgentErro
         history.push(Message::user(&input.user_prompt));
     }
 
-    let mut tool_call_log = input.tool_call_log.clone();
+    build_chat_turn_output(
+        response,
+        history,
+        iterations,
+        input.tool_call_log,
+        &tool_names,
+        input.output_schema.as_ref(),
+    )
+}
+
+fn build_chat_turn_output(
+    response: runtara_ai::CompletionResponse,
+    mut history: Vec<runtara_ai::Message>,
+    iterations: u32,
+    mut tool_call_log: Vec<Value>,
+    tool_names: &[String],
+    output_schema: Option<&Value>,
+) -> Result<ChatTurnOutput, AgentError> {
+    use runtara_ai::OneOrMany;
+    use runtara_ai::message::{AssistantContent, Message};
+
+    let model = response.model.clone();
+    let usage = response
+        .usage
+        .as_ref()
+        .and_then(|u| serde_json::to_value(u).ok());
+
     let mut tool_calls: Vec<Value> = Vec::new();
     let mut assistant_contents: Vec<AssistantContent> = Vec::new();
     let mut final_text: Option<String> = None;
@@ -1091,7 +1146,7 @@ pub async fn chat_turn(input: ChatTurnInput) -> Result<ChatTurnOutput, AgentErro
         // final text must parse and validate against it — a non-conforming
         // response fails the turn instead of collapsing to a plain string.
         let text = final_text.unwrap_or_default();
-        let response_value = match input.output_schema.as_ref() {
+        let response_value = match output_schema {
             Some(schema) => structured_response(&text, schema)?,
             None => Value::String(text),
         };
@@ -1102,6 +1157,8 @@ pub async fn chat_turn(input: ChatTurnInput) -> Result<ChatTurnOutput, AgentErro
             tool_call_log,
             tool_calls: Vec::new(),
             response: Some(response_value),
+            model,
+            usage,
         })
     } else {
         Ok(ChatTurnOutput {
@@ -1111,6 +1168,8 @@ pub async fn chat_turn(input: ChatTurnInput) -> Result<ChatTurnOutput, AgentErro
             tool_call_log,
             tool_calls,
             response: None,
+            model,
+            usage,
         })
     }
 }
@@ -3899,6 +3958,94 @@ mod tests {
     }
 
     #[test]
+    fn structured_response_accepts_nullable_required_fields() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "sentiment": {"type": "string", "enum": ["positive", "negative"]},
+                "confidence": {"type": ["number", "null"]},
+                "note": {"type": "string", "nullable": true},
+                "tag": {"anyOf": [{"type": "string"}, {"type": "null"}]}
+            },
+            "required": ["sentiment", "confidence", "note", "tag"],
+            "additionalProperties": false
+        });
+
+        let value = structured_response(
+            r#"{"sentiment": "positive", "confidence": null, "note": null, "tag": null}"#,
+            &schema,
+        )
+        .expect("nullable required fields should accept null");
+        assert!(value["confidence"].is_null());
+        assert!(value["note"].is_null());
+        assert!(value["tag"].is_null());
+
+        let err = structured_response(
+            r#"{"sentiment": "positive", "confidence": "high", "note": null, "tag": null}"#,
+            &schema,
+        )
+        .expect_err("non-matching union type should fail validation");
+        assert_eq!(err.code, "AI_STRUCTURED_OUTPUT_SCHEMA_MISMATCH");
+        assert!(
+            err.message.contains("expected number | null, got string"),
+            "{}",
+            err.message
+        );
+    }
+
+    #[test]
+    fn openai_structured_output_uses_shared_schema_validation() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "sentiment": {"type": "string", "enum": ["positive", "negative"]},
+                "confidence": {"type": ["number", "null"]}
+            },
+            "required": ["sentiment", "confidence"],
+            "additionalProperties": false
+        });
+
+        let ok_resp = json!({
+            "model": "gpt-4o-mini",
+            "choices": [{
+                "message": {"content": r#"{"sentiment": "positive", "confidence": null}"#},
+                "finish_reason": "stop"
+            }],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+        });
+        let output = parse_openai_structured_output(&ok_resp, &schema)
+            .expect("nullable required field should pass OpenAI structured output");
+        assert_eq!(output.model, "gpt-4o-mini");
+        assert_eq!(output.usage.total_tokens, 15);
+        assert_eq!(
+            output.structured_output,
+            Some(json!({"sentiment": "positive", "confidence": null}))
+        );
+
+        let bad_json_resp = json!({
+            "model": "gpt-4o-mini",
+            "choices": [{
+                "message": {"content": "not json"},
+                "finish_reason": "stop"
+            }]
+        });
+        let err = parse_openai_structured_output(&bad_json_resp, &schema)
+            .expect_err("invalid JSON should use AI_STRUCTURED_OUTPUT_INVALID");
+        assert_eq!(err.code, "AI_STRUCTURED_OUTPUT_INVALID");
+
+        let mismatch_resp = json!({
+            "model": "gpt-4o-mini",
+            "choices": [{
+                "message": {"content": r#"{"sentiment": "positive", "confidence": "nope"}"#},
+                "finish_reason": "stop"
+            }]
+        });
+        let err = parse_openai_structured_output(&mismatch_resp, &schema)
+            .expect_err("schema mismatch should use AI_STRUCTURED_OUTPUT_SCHEMA_MISMATCH");
+        assert_eq!(err.code, "AI_STRUCTURED_OUTPUT_SCHEMA_MISMATCH");
+    }
+
+    #[test]
     fn structured_response_error_bounds_the_echoed_text() {
         let err = structured_response(&"x".repeat(5_000), &sentiment_schema())
             .expect_err("non-JSON response");
@@ -4110,5 +4257,85 @@ mod tests {
     fn vision_to_text_bedrock_default_model_clears_gate() {
         // The fallback default itself must be a catalog-present, gate-passing id.
         assert!(bedrock_vision(DEFAULT_BEDROCK_MODEL));
+    }
+
+    #[test]
+    fn chat_completion_output_forwards_model_and_usage() {
+        use runtara_ai::completion::Usage;
+        use runtara_ai::{AssistantContent, CompletionResponse, OneOrMany};
+
+        let response = CompletionResponse {
+            choice: OneOrMany::one(AssistantContent::text("Hello")),
+            model: Some("gpt-4o-2024-08-06".to_string()),
+            usage: Some(Usage {
+                prompt_tokens: 12,
+                completion_tokens: 4,
+                total_tokens: 16,
+            }),
+        };
+
+        let out = build_chat_completion_output(response, None).unwrap();
+        assert_eq!(out.model.as_deref(), Some("gpt-4o-2024-08-06"));
+        assert_eq!(
+            out.usage,
+            Some(json!({
+                "prompt_tokens": 12,
+                "completion_tokens": 4,
+                "total_tokens": 16
+            }))
+        );
+    }
+
+    #[test]
+    fn chat_turn_output_forwards_model_and_usage_for_complete_and_tools() {
+        use runtara_ai::completion::Usage;
+        use runtara_ai::{AssistantContent, CompletionResponse, OneOrMany};
+
+        let usage = Usage {
+            prompt_tokens: 10,
+            completion_tokens: 5,
+            total_tokens: 15,
+        };
+        let expected_usage = json!({
+            "prompt_tokens": 10,
+            "completion_tokens": 5,
+            "total_tokens": 15
+        });
+
+        let complete_resp = CompletionResponse {
+            choice: OneOrMany::one(AssistantContent::text("Done")),
+            model: Some("claude-sonnet-4-6-20260217".to_string()),
+            usage: Some(usage.clone()),
+        };
+        let complete_out =
+            build_chat_turn_output(complete_resp, Vec::new(), 1, Vec::new(), &[], None).unwrap();
+        assert_eq!(complete_out.action, "complete");
+        assert_eq!(
+            complete_out.model.as_deref(),
+            Some("claude-sonnet-4-6-20260217")
+        );
+        assert_eq!(complete_out.usage, Some(expected_usage.clone()));
+
+        let tools_resp = CompletionResponse {
+            choice: OneOrMany::one(AssistantContent::tool_call(
+                "call_1",
+                "lookup",
+                json!({"sku": "A1"}),
+            )),
+            model: Some("gemini-2.5-pro-002".to_string()),
+            usage: Some(usage),
+        };
+        let tools_out = build_chat_turn_output(
+            tools_resp,
+            Vec::new(),
+            1,
+            Vec::new(),
+            &["lookup".to_string()],
+            None,
+        )
+        .unwrap();
+        assert_eq!(tools_out.action, "tools");
+        assert_eq!(tools_out.model.as_deref(), Some("gemini-2.5-pro-002"));
+        assert_eq!(tools_out.usage, Some(expected_usage));
     }
 }

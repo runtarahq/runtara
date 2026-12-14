@@ -830,13 +830,17 @@ pub(crate) async fn publish_decision_by_id(
     runtime_client: Option<&RuntimeClient>,
     bus: &LiveEventBus,
     tenant_id: &str,
+    instance_id: &str,
     request_id: &str,
     answered: bool,
 ) {
     let Some(client) = runtime_client else {
         return;
     };
-    let Ok(Some(row)) = client.get_decision_source(tenant_id, request_id).await else {
+    let Ok(Some(row)) = client
+        .get_decision_source_for_instance(tenant_id, instance_id, request_id)
+        .await
+    else {
         return;
     };
     let proj_ctx = DecisionProjectionContext::load(pool, tenant_id, "").await;
@@ -855,9 +859,19 @@ pub(crate) async fn publish_opened_decision(
     runtime_client: Option<&RuntimeClient>,
     bus: &LiveEventBus,
     tenant_id: &str,
+    instance_id: &str,
     request_id: &str,
 ) {
-    publish_decision_by_id(pool, runtime_client, bus, tenant_id, request_id, false).await;
+    publish_decision_by_id(
+        pool,
+        runtime_client,
+        bus,
+        tenant_id,
+        instance_id,
+        request_id,
+        false,
+    )
+    .await;
     publish_waiting_count(pool, runtime_client, bus, tenant_id).await;
 }
 
@@ -868,12 +882,16 @@ pub(crate) async fn publish_closed_decision(
     runtime_client: Option<&RuntimeClient>,
     bus: &LiveEventBus,
     tenant_id: &str,
+    instance_id: &str,
     request_id: &str,
 ) {
     let Some(client) = runtime_client else {
         return;
     };
-    let Ok(Some(row)) = client.get_decision_source(tenant_id, request_id).await else {
+    let Ok(Some(row)) = client
+        .get_decision_source_for_instance(tenant_id, instance_id, request_id)
+        .await
+    else {
         return;
     };
     if row.state != "closed" {

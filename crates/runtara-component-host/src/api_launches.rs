@@ -1225,10 +1225,13 @@ fn input_read(state: crate::runtime_host::RuntimeInputState) -> InputRead {
     use crate::runtime_host::RuntimeInputState;
     match state {
         RuntimeInputState::Open => InputRead::Open,
-        RuntimeInputState::Accepted(value) => InputRead::Accepted {
-            value: serde_json::from_slice(&value).unwrap_or_else(|_| {
-                serde_json::Value::String(String::from_utf8_lossy(&value).into_owned())
+        RuntimeInputState::Accepted(accepted) => InputRead::Accepted {
+            value: serde_json::from_slice(&accepted.payload).unwrap_or_else(|_| {
+                serde_json::Value::String(String::from_utf8_lossy(&accepted.payload).into_owned())
             }),
+            note: accepted.note,
+            answered_by: accepted.answered_by,
+            accepted_at: accepted.accepted_at,
         },
         RuntimeInputState::Closed(reason) => InputRead::Closed { reason },
     }

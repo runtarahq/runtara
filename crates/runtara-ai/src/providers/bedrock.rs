@@ -446,7 +446,11 @@ impl BedrockCompletionModel {
                 }),
         });
 
-        Ok(CompletionResponse { choice, usage })
+        Ok(CompletionResponse {
+            choice,
+            model: Some(self.model.clone()),
+            usage,
+        })
     }
 }
 
@@ -665,6 +669,7 @@ mod tests {
         });
 
         let parsed = model.parse_response(response).unwrap();
+        assert_eq!(parsed.model.as_deref(), Some("amazon.nova-pro-v1:0"));
         assert_eq!(parsed.usage.unwrap().total_tokens, 15);
         match parsed.choice.first() {
             AssistantContent::ToolCall(call) => {

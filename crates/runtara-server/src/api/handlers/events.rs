@@ -271,6 +271,9 @@ pub async fn capture_http_event(
             };
         };
 
+        let run_label =
+            resolve_trigger_run_label(&trigger, &headers, &withheld, is_multipart, &parsed_body)?;
+
         // Build inputs from HTTP request
         let inputs = build_inputs_from_http_parsed(&method, &uri, &headers, &withheld, parsed_body);
 
@@ -318,7 +321,7 @@ pub async fn capture_http_event(
             let ran = runtara_store_postgres::tenant_scope::scoped(
                 tenant_id.clone(),
                 engine.run_sync(crate::workers::execution_engine::SyncRequest {
-                    run_label: None,
+                    run_label,
                     tenant_id: &tenant_id,
                     workflow_id: &workflow_id,
                     version: None,
@@ -358,6 +361,7 @@ pub async fn capture_http_event(
             method.to_string(),
             header_pairs,
             debug,
+            run_label,
         );
 
         match runtara_store_postgres::tenant_scope::scoped(
@@ -513,6 +517,64 @@ fn parse_body_as_json(body: &Bytes) -> Value {
 /// Headers a webhook's run is never handed: the caller's own credentials.
 /// A run's input is kept with the run and shown with it.
 const WITHHELD_HEADERS: &[&str] = &["authorization", "cookie", "proxy-authorization"];
+
+fn invalid_run_label_response(message: &str) -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(json!({
+            "success": false,
+            "error": "invalid_run_label",
+            "code": "invalid_run_label",
+            "message": message
+        })),
+    )
+}
+
+fn resolve_trigger_run_label(
+    trigger: &crate::api::dto::triggers::InvocationTrigger,
+    headers: &HeaderMap,
+    withheld: &[String],
+    is_multipart: bool,
+    parsed_body: &Value,
+) -> Result<Option<String>, (StatusCode, Json<Value>)> {
+    let Some(raw_template) = trigger
+        .configuration
+        .as_ref()
+        .and_then(|c| c.get("run_label_template"))
+        .filter(|v| !v.is_null())
+    else {
+        return Ok(None);
+    };
+    let Some(template) = raw_template.as_str() else {
+        return Err(invalid_run_label_response(
+            "Trigger's 'run_label_template' must be a string",
+        ));
+    };
+
+    let sanitized_headers = headers.iter().filter_map(|(name, value)| {
+        let name_str = name.as_str();
+        if WITHHELD_HEADERS
+            .iter()
+            .any(|w| w.eq_ignore_ascii_case(name_str))
+            || withheld.iter().any(|w| w.eq_ignore_ascii_case(name_str))
+        {
+            return None;
+        }
+        Some((name_str, value.to_str().ok()?))
+    });
+    let fields = if is_multipart {
+        parsed_body["fields"].clone()
+    } else {
+        parsed_body.clone()
+    };
+    let request =
+        runtara_connections::webhooks::Request::new(sanitized_headers, b"").with_fields(fields);
+
+    let rendered = runtara_connections::webhooks::render_label_template(template, &request)
+        .map_err(|err| invalid_run_label_response(&err))?;
+    runtara_dsl::run_label::normalize_run_label(Some(&rendered))
+        .map_err(|err| invalid_run_label_response(&err))
+}
 
 /// A webhook's headers as its run reads them (`data.headers`): by name in
 /// lower case, a repeated header's values joined with `, `, without the
@@ -694,6 +756,229 @@ mod tests {
             over_limit.status(),
             StatusCode::PAYLOAD_TOO_LARGE,
             "a body of LIMIT + 1 bytes must be rejected by the layer"
+        );
+    }
+
+    fn trigger_with_config(
+        configuration: Option<Value>,
+    ) -> crate::api::dto::triggers::InvocationTrigger {
+        let now = chrono::Utc::now();
+        crate::api::dto::triggers::InvocationTrigger {
+            id: "trig-1".to_string(),
+            tenant_id: Some("tenant-1".to_string()),
+            workflow_id: Some("wf-1".to_string()),
+            trigger_type: crate::api::dto::triggers::TriggerType::Http,
+            active: true,
+            configuration,
+            created_at: now,
+            last_run: None,
+            updated_at: now,
+            remote_tenant_id: None,
+            single_instance: false,
+            space_id: None,
+            tags: vec![],
+            name: None,
+            app: None,
+            start_source: None,
+            sample_status: None,
+            sample_payload: None,
+            received_via: None,
+            address: None,
+        }
+    }
+
+    #[test]
+    fn trigger_run_label_renders_json_multipart_and_sanitized_headers() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-event-id", "evt-42".parse().unwrap());
+        headers.insert("authorization", "Bearer secret".parse().unwrap());
+        headers.insert("cookie", "sid=secret".parse().unwrap());
+        headers.insert("proxy-authorization", "Basic secret".parse().unwrap());
+        headers.insert("x-webhook-token", "tok-secret".parse().unwrap());
+        let withheld = vec!["x-webhook-token".to_string()];
+
+        // Absent or null template yields None.
+        assert_eq!(
+            resolve_trigger_run_label(
+                &trigger_with_config(None),
+                &headers,
+                &withheld,
+                false,
+                &json!({})
+            )
+            .unwrap(),
+            None
+        );
+        assert_eq!(
+            resolve_trigger_run_label(
+                &trigger_with_config(Some(json!({"run_label_template": null}))),
+                &headers,
+                &withheld,
+                false,
+                &json!({}),
+            )
+            .unwrap(),
+            None
+        );
+
+        // JSON body + safe header.
+        let label = resolve_trigger_run_label(
+            &trigger_with_config(Some(json!({
+                "run_label_template": "order-{field:/order/id}-{header:x-event-id}"
+            }))),
+            &headers,
+            &withheld,
+            false,
+            &json!({"order": {"id": 9001}}),
+        )
+        .unwrap();
+        assert_eq!(label.as_deref(), Some("order-9001-evt-42"));
+
+        // Multipart form fields come from parsed_body["fields"].
+        let mp_label = resolve_trigger_run_label(
+            &trigger_with_config(Some(json!({
+                "run_label_template": "mp-{field:/customer_ref}"
+            }))),
+            &headers,
+            &withheld,
+            true,
+            &json!({"fields": {"customer_ref": "C-77"}, "files": {}}),
+        )
+        .unwrap();
+        assert_eq!(mp_label.as_deref(), Some("mp-C-77"));
+
+        // Withheld headers are invisible to {header:...} (case-insensitively) and fail with 400 invalid_run_label.
+        for blocked in [
+            "{header:authorization}",
+            "{header:AUTHORIZATION}",
+            "{header:cookie}",
+            "{header:Cookie}",
+            "{header:proxy-authorization}",
+            "{header:Proxy-Authorization}",
+            "{header:x-webhook-token}",
+            "{header:X-WEBHOOK-TOKEN}",
+        ] {
+            let (status, Json(body)) = resolve_trigger_run_label(
+                &trigger_with_config(Some(json!({"run_label_template": blocked}))),
+                &headers,
+                &withheld,
+                false,
+                &json!({}),
+            )
+            .expect_err(blocked);
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{blocked}");
+            assert_eq!(body["code"], "invalid_run_label", "{blocked}");
+        }
+
+        // Missing field, non-ASCII, control chars, whitespace-only, {body}, and non-string templates fail with 400.
+        for (cfg, body_json) in [
+            (json!({"run_label_template": "{field:/missing}"}), json!({})),
+            (
+                json!({"run_label_template": "{field:/name}"}),
+                json!({"name": "café"}),
+            ),
+            (
+                json!({"run_label_template": "{field:/ctrl}"}),
+                json!({"ctrl": "order\n1"}),
+            ),
+            (
+                json!({"run_label_template": "{field:/nul}"}),
+                json!({"nul": "order\u{0}1"}),
+            ),
+            (
+                json!({"run_label_template": "{field:/blank}"}),
+                json!({"blank": "   "}),
+            ),
+            (json!({"run_label_template": "{body}"}), json!({"id": 1})),
+            (json!({"run_label_template": 123}), json!({})),
+        ] {
+            let (status, Json(body)) = resolve_trigger_run_label(
+                &trigger_with_config(Some(cfg)),
+                &headers,
+                &withheld,
+                false,
+                &body_json,
+            )
+            .unwrap_err();
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert_eq!(body["code"], "invalid_run_label");
+        }
+    }
+
+    #[tokio::test]
+    async fn public_run_label_query_is_still_refused() {
+        use axum::{Router, extract::FromRef, routing::post};
+        use std::sync::Arc;
+        use tower::ServiceExt;
+
+        #[derive(Clone)]
+        struct TestState {
+            pool: PgPool,
+            check: Arc<dyn crate::api::services::webhook_verification::WebhookCheck>,
+            engine: Arc<dyn crate::engine::Engine>,
+        }
+
+        struct AllowCheck;
+        #[async_trait::async_trait]
+        impl crate::api::services::webhook_verification::WebhookCheck for AllowCheck {
+            async fn check(
+                &self,
+                _trigger: &crate::api::dto::triggers::InvocationTrigger,
+                _tenant_id: &str,
+                _received: crate::api::services::webhook_verification::Received<'_>,
+            ) -> Result<Vec<String>, String> {
+                Ok(Vec::new())
+            }
+        }
+
+        impl FromRef<TestState> for PgPool {
+            fn from_ref(s: &TestState) -> Self {
+                s.pool.clone()
+            }
+        }
+        impl FromRef<TestState> for Arc<dyn crate::api::services::webhook_verification::WebhookCheck> {
+            fn from_ref(s: &TestState) -> Self {
+                s.check.clone()
+            }
+        }
+        impl FromRef<TestState> for Arc<dyn crate::engine::Engine> {
+            fn from_ref(s: &TestState) -> Self {
+                s.engine.clone()
+            }
+        }
+
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://postgres@localhost/unused")
+            .expect("lazy pool");
+        let app = Router::new()
+            .route(
+                "/api/runtime/events/http/{trigger_id}/{action}",
+                post(capture_http_event),
+            )
+            .with_state(TestState {
+                pool,
+                check: Arc::new(AllowCheck),
+                engine: crate::engine::without_runtime(),
+            });
+
+        let response = app
+            .oneshot(
+                axum::http::Request::post("/api/runtime/events/http/trig-1/hook?runLabel=spoofed")
+                    .body(axum::body::Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["success"], false);
+        assert!(
+            body["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("public endpoints do not take a run label"))
         );
     }
 }

@@ -1063,6 +1063,7 @@ async fn managed_input_conformance() {
     inputs::paused_acceptance(&backend).await;
     inputs::wake_identity_and_claim(&backend).await;
     inputs::conditional_wake_retry(&backend).await;
+    inputs::distinct_request_ids_across_runs(&backend).await;
 }
 
 /// Inject a scheduler write failure and verify acceptance/park roll back as a
@@ -1126,12 +1127,12 @@ async fn managed_input_wake_transaction_and_recovery() {
         Err(InputError::Storage(_))
     ));
     let row = inputs
-        .get_input("wake-rollback", &id, &spec.request_id())
+        .get_input("wake-rollback", &id, &spec.request_id(&id))
         .await
         .unwrap();
     assert_eq!(row.state, InputState::Open);
     let retained_context: Option<Vec<u8>> = sqlx::query_scalar("SELECT acceptance_context FROM instance_input_requests WHERE instance_id=$1 AND request_id=$2")
-        .bind(&id).bind(spec.request_id()).fetch_one(&pool).await.unwrap();
+        .bind(&id).bind(spec.request_id(&id)).fetch_one(&pool).await.unwrap();
     assert!(
         retained_context.is_none(),
         "context must roll back with receipt and wake"
@@ -1337,7 +1338,7 @@ async fn managed_inputs_follow_external_terminal_transactions() {
         );
         assert!(
             inputs
-                .get_input("external-terminal", &id, &spec.request_id())
+                .get_input("external-terminal", &id, &spec.request_id(&id))
                 .await
                 .unwrap()
                 .wake_pending
@@ -1369,7 +1370,7 @@ async fn managed_inputs_follow_external_terminal_transactions() {
         ));
         assert!(
             !inputs
-                .get_input("external-terminal", &id, &spec.request_id())
+                .get_input("external-terminal", &id, &spec.request_id(&id))
                 .await
                 .unwrap()
                 .wake_pending
@@ -1842,4 +1843,118 @@ async fn the_unnamed_wake_reason_check_is_replaced() {
         "{refused}"
     );
     backend.delete_instances_batch(&[id]).await.unwrap();
+}
+
+#[tokio::test]
+async fn migration_062_rewrites_duplicate_request_ids_and_enforces_unique_index() {
+    use runtara_core::persistence::Persistence;
+    let (pool, _container) = postgres_test_pool().await;
+    let schema = format!("req_id_062_{}", uuid::Uuid::new_v4().simple());
+    sqlx::query(&format!("CREATE SCHEMA {schema}"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let options = (*pool.connect_options())
+        .clone()
+        .options([("search_path", format!("{schema},public"))]);
+    let scoped = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with(options)
+        .await
+        .unwrap();
+
+    for migration in runtara_store_postgres::migrations::POSTGRES
+        .iter()
+        .filter(|m| m.version < 62)
+    {
+        let mut tx = scoped.begin().await.unwrap();
+        sqlx::raw_sql(&migration.sql)
+            .execute(&mut *tx)
+            .await
+            .unwrap_or_else(|e| panic!("migration {} failed: {e}", migration.version));
+        tx.commit().await.unwrap();
+    }
+
+    let backend = PostgresPersistence::new(scoped.clone());
+    let tenant = "mig-062";
+    let inst_a = uuid::Uuid::new_v4().to_string();
+    let inst_b = uuid::Uuid::new_v4().to_string();
+    backend.register_instance(&inst_a, tenant).await.unwrap();
+    backend.register_instance(&inst_b, tenant).await.unwrap();
+
+    let shared_signal = "accept-web-order_w";
+    // Pre-062 rows used SHA-256(signal_id) so both runs shared one request_id.
+    let legacy_request_id: String =
+        sqlx::query_scalar("SELECT encode(sha256(convert_to($1, 'UTF8')), 'hex')")
+            .bind(shared_signal)
+            .fetch_one(&scoped)
+            .await
+            .unwrap();
+    for inst in [&inst_a, &inst_b] {
+        sqlx::query(
+            "INSERT INTO instance_input_requests \
+             (instance_id, tenant_id, request_id, signal_id, spec, state) \
+             VALUES ($1, $2, $3, $4, '{}', 'open')",
+        )
+        .bind(inst)
+        .bind(tenant)
+        .bind(&legacy_request_id)
+        .bind(shared_signal)
+        .execute(&scoped)
+        .await
+        .unwrap();
+    }
+
+    let mig_062 = runtara_store_postgres::migrations::POSTGRES
+        .iter()
+        .find(|m| m.version == 62)
+        .expect("migration 062 present");
+    let mut tx = scoped.begin().await.unwrap();
+    sqlx::raw_sql(&mig_062.sql)
+        .execute(&mut *tx)
+        .await
+        .expect("migration 062 must succeed with duplicate legacy request_ids");
+    tx.commit().await.unwrap();
+
+    for inst in [&inst_a, &inst_b] {
+        let actual: String = sqlx::query_scalar(
+            "SELECT request_id FROM instance_input_requests WHERE instance_id = $1 AND signal_id = $2",
+        )
+        .bind(inst)
+        .bind(shared_signal)
+        .fetch_one(&scoped)
+        .await
+        .unwrap();
+        assert_eq!(
+            actual,
+            runtara_core::persistence::inputs::request_id(inst, shared_signal)
+        );
+    }
+
+    // The new unique index rejects duplicate (tenant_id, request_id).
+    let expected_a = runtara_core::persistence::inputs::request_id(&inst_a, shared_signal);
+    let inst_c = uuid::Uuid::new_v4().to_string();
+    backend.register_instance(&inst_c, tenant).await.unwrap();
+    let dup = sqlx::query(
+        "INSERT INTO instance_input_requests \
+         (instance_id, tenant_id, request_id, signal_id, spec, state) \
+         VALUES ($1, $2, $3, 'other_w', '{}', 'open')",
+    )
+    .bind(&inst_c)
+    .bind(tenant)
+    .bind(&expected_a)
+    .execute(&scoped)
+    .await
+    .unwrap_err();
+    assert!(
+        dup.as_database_error()
+            .is_some_and(|e| e.is_unique_violation()),
+        "expected unique violation on idx_instance_input_requests_tenant_request, got: {dup}"
+    );
+
+    scoped.close().await;
+    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+        .execute(&pool)
+        .await
+        .unwrap();
 }

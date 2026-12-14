@@ -179,6 +179,117 @@ pub async fn run(pool: PgPool, me: Me, shutdown: ShutdownSignal) {
     }
 }
 
+struct WaitOptions {
+    max_wait: Duration,
+    poll_interval: Duration,
+    shutdown: ShutdownSignal,
+}
+
+async fn wait_to_join_with<ListPeers, ListFut, DoJoin, JoinFut, DoForget, ForgetFut>(
+    me: &Me,
+    sharing: Sharing,
+    options: WaitOptions,
+    mut list_peers: ListPeers,
+    mut do_join: DoJoin,
+    mut do_forget: DoForget,
+) -> Result<(), String>
+where
+    ListPeers: FnMut() -> ListFut,
+    ListFut: std::future::Future<Output = Result<Vec<Member>, String>>,
+    DoJoin: FnMut() -> JoinFut,
+    JoinFut: std::future::Future<Output = Result<(), String>>,
+    DoForget: FnMut() -> ForgetFut,
+    ForgetFut: std::future::Future<Output = Result<u64, String>>,
+{
+    let WaitOptions {
+        max_wait,
+        poll_interval,
+        shutdown,
+    } = options;
+    let deadline = tokio::time::Instant::now() + max_wait;
+    let poll_interval = poll_interval.max(Duration::from_millis(1));
+    let mut logged_wait = false;
+
+    loop {
+        if shutdown.is_shutting_down() {
+            return Err("shutdown requested while waiting to join".to_string());
+        }
+
+        match do_forget().await {
+            Ok(0) => {}
+            Ok(removed) => info!(removed, "forgot engines whose rows were not renewed"),
+            Err(error) => warn!(error = %error, "could not forget engines that died"),
+        }
+
+        let peers = list_peers().await?;
+        match may_join(me, &peers, sharing) {
+            Ok(()) => {
+                do_join().await?;
+                return Ok(());
+            }
+            Err(why) => {
+                let now = tokio::time::Instant::now();
+                if now >= deadline {
+                    return Err(why);
+                }
+                if !logged_wait {
+                    warn!(
+                        "waiting up to {}s for previous engine lease to expire: {why}",
+                        max_wait.as_secs()
+                    );
+                    logged_wait = true;
+                }
+                let wait_for = poll_interval.min(deadline.saturating_duration_since(now));
+                tokio::select! {
+                    biased;
+                    _ = shutdown.clone().wait() => {
+                        return Err("shutdown requested while waiting to join".to_string());
+                    }
+                    _ = tokio::time::sleep(wait_for) => {}
+                }
+            }
+        }
+    }
+}
+
+/// Waits up to `max_wait` for any conflicting peer lease in `engine_members`
+/// to leave or expire, then joins `me`'s row. Aborts promptly if `shutdown`
+/// fires.
+pub async fn wait_to_join(
+    pool: &PgPool,
+    me: &Me,
+    sharing: Sharing,
+    max_wait: Duration,
+    poll_interval: Duration,
+    shutdown: ShutdownSignal,
+) -> Result<(), String> {
+    wait_to_join_with(
+        me,
+        sharing,
+        WaitOptions {
+            max_wait,
+            poll_interval,
+            shutdown,
+        },
+        || async {
+            live_peers(pool, &me.id)
+                .await
+                .map_err(|error| format!("could not list live engines: {error}"))
+        },
+        || async {
+            join(pool, me)
+                .await
+                .map_err(|error| format!("could not join engine_members: {error}"))
+        },
+        || async {
+            forget_the_dead(pool)
+                .await
+                .map_err(|error| format!("could not forget engines that died: {error}"))
+        },
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -233,5 +344,143 @@ mod tests {
             ..SHARED
         };
         assert!(may_join(&me("2"), &[peer("1")], rolling).is_ok());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn wait_to_join_succeeds_when_conflicting_peer_expires_within_max_wait() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let polls = Arc::new(AtomicUsize::new(0));
+        let joins = Arc::new(AtomicUsize::new(0));
+        let forgets = Arc::new(AtomicUsize::new(0));
+        let shutdown = ShutdownSignal::new();
+        let local = Sharing {
+            artifacts_shared: false,
+            rolling_upgrade: false,
+        };
+
+        let res = wait_to_join_with(
+            &me("1"),
+            local,
+            WaitOptions {
+                max_wait: LEASE + Duration::from_secs(5),
+                poll_interval: Duration::from_secs(1),
+                shutdown,
+            },
+            || {
+                let polls = Arc::clone(&polls);
+                async move {
+                    let n = polls.fetch_add(1, Ordering::SeqCst);
+                    if n < 3 {
+                        Ok(vec![peer("1")])
+                    } else {
+                        Ok(vec![])
+                    }
+                }
+            },
+            || {
+                let joins = Arc::clone(&joins);
+                async move {
+                    joins.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                }
+            },
+            || {
+                let forgets = Arc::clone(&forgets);
+                async move {
+                    let n = forgets.fetch_add(1, Ordering::SeqCst);
+                    Ok(u64::from(n == 3))
+                }
+            },
+        )
+        .await;
+
+        assert!(res.is_ok(), "expected wait_to_join to succeed: {res:?}");
+        assert_eq!(polls.load(Ordering::SeqCst), 4);
+        assert_eq!(joins.load(Ordering::SeqCst), 1);
+        assert_eq!(forgets.load(Ordering::SeqCst), 4);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn wait_to_join_fails_after_max_wait_when_peer_keeps_renewing() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let joins = Arc::new(AtomicUsize::new(0));
+        let shutdown = ShutdownSignal::new();
+        let max_wait = LEASE + Duration::from_secs(5);
+        let started = tokio::time::Instant::now();
+
+        let err = wait_to_join_with(
+            &me("2"),
+            SHARED,
+            WaitOptions {
+                max_wait,
+                poll_interval: Duration::from_secs(1),
+                shutdown,
+            },
+            || async { Ok(vec![peer("1")]) },
+            || {
+                let joins = Arc::clone(&joins);
+                async move {
+                    joins.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                }
+            },
+            || async { Ok(0) },
+        )
+        .await
+        .unwrap_err();
+
+        assert!(err.contains("RUNTARA_ROLLING_UPGRADE"), "{err}");
+        assert_eq!(joins.load(Ordering::SeqCst), 0);
+        assert!(started.elapsed() >= max_wait);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn wait_to_join_aborts_immediately_on_shutdown() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let joins = Arc::new(AtomicUsize::new(0));
+        let shutdown = ShutdownSignal::new();
+        let trigger_shutdown = shutdown.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            trigger_shutdown.trigger();
+        });
+
+        let started = tokio::time::Instant::now();
+        let err = wait_to_join_with(
+            &me("2"),
+            SHARED,
+            WaitOptions {
+                max_wait: LEASE + Duration::from_secs(5),
+                poll_interval: Duration::from_secs(1),
+                shutdown,
+            },
+            || async { Ok(vec![peer("1")]) },
+            || {
+                let joins = Arc::clone(&joins);
+                async move {
+                    joins.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                }
+            },
+            || async { Ok(0) },
+        )
+        .await
+        .unwrap_err();
+
+        assert!(err.contains("shutdown"), "{err}");
+        assert_eq!(joins.load(Ordering::SeqCst), 0);
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 }

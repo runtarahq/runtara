@@ -538,44 +538,41 @@ fn finish_http_request(
     let success = (200..300).contains(&status_code);
     let response_headers: HashMap<String, String> = response.headers.clone().into_iter().collect();
 
-    if !success && input.fail_on_error {
-        let body_text = String::from_utf8_lossy(&response.body).to_string();
-        let (code, category, severity) = if status_code == 429 {
-            ("HTTP_429", "transient", "warning")
-        } else if (500..600).contains(&status_code) {
-            ("HTTP_5XX", "transient", "warning")
-        } else {
-            ("HTTP_4XX", "permanent", "error")
-        };
-        let mut err = AgentError {
-            code: code.into(),
-            message: format!("HTTP {status_code}: {}", truncate(&body_text, 512)),
-            category,
-            severity,
-            retry_after_ms: None,
-            attributes: HashMap::new(),
-        };
-        err = err
-            .with_attr("url", input.url.clone())
-            .with_attr("status_code", status_code.to_string())
-            .with_attr("body", truncate(&body_text, 512));
-        if status_code == 429 {
-            let retry_after_ms = response_headers
-                .iter()
-                .find(|(k, _)| k.eq_ignore_ascii_case("retry-after-ms"))
-                .and_then(|(_, v)| v.parse::<u64>().ok())
-                .or_else(|| {
-                    response_headers
-                        .iter()
-                        .find(|(k, _)| k.eq_ignore_ascii_case("retry-after"))
-                        .and_then(|(_, v)| v.parse::<u64>().ok())
-                        .map(|s| s * 1000)
-                });
-            if let Some(ms) = retry_after_ms {
+    if !success {
+        if let Some(proxy_err) =
+            unwrap_proxy_error(input, status_code, &response_headers, &response.body)
+        {
+            return Err(proxy_err);
+        }
+
+        if input.fail_on_error {
+            let body_text = String::from_utf8_lossy(&response.body).to_string();
+            let (code, category, severity) = if status_code == 429 {
+                ("HTTP_429", "transient", "warning")
+            } else if (500..600).contains(&status_code) {
+                ("HTTP_5XX", "transient", "warning")
+            } else {
+                ("HTTP_4XX", "permanent", "error")
+            };
+            let mut err = AgentError {
+                code: code.into(),
+                message: format!("HTTP {status_code}: {}", truncate(&body_text, 512)),
+                category,
+                severity,
+                retry_after_ms: None,
+                attributes: HashMap::new(),
+            };
+            err = err
+                .with_attr("url", input.url.clone())
+                .with_attr("status_code", status_code.to_string())
+                .with_attr("body", truncate(&body_text, 512));
+            if status_code == 429
+                && let Some(ms) = extract_retry_after_ms(&response_headers)
+            {
                 err = err.with_retry_after_ms(ms);
             }
+            return Err(err);
         }
-        return Err(err);
     }
 
     let body = match input.response_type {
@@ -608,6 +605,101 @@ fn finish_http_request(
 // ============================================================================
 // Helpers
 // ============================================================================
+
+fn extract_retry_after_ms(headers: &HashMap<String, String>) -> Option<u64> {
+    headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("retry-after-ms"))
+        .and_then(|(_, v)| v.parse::<u64>().ok())
+        .or_else(|| {
+            headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("retry-after"))
+                .and_then(|(_, v)| v.parse::<u64>().ok())
+                .map(|s| s.saturating_mul(1000))
+        })
+}
+
+fn is_transient_seal_code(code: &str) -> bool {
+    matches!(
+        code,
+        "SEAL_UPSTREAM_CONNECT"
+            | "SEAL_UPSTREAM_TLS"
+            | "SEAL_UPSTREAM_TIMEOUT"
+            | "SEAL_UPSTREAM_RESET"
+            | "SEAL_LIMIT_EXCEEDED"
+            | "SEAL_KEYS_UNAVAILABLE"
+            | "SEAL_TRANSPORT"
+    )
+}
+
+fn unwrap_proxy_error(
+    input: &HttpRequestInput,
+    status_code: u16,
+    response_headers: &HashMap<String, String>,
+    body: &[u8],
+) -> Option<AgentError> {
+    let parsed: Value = serde_json::from_slice(body).ok()?;
+    let code = parsed.get("code").and_then(Value::as_str)?;
+    let error_text = parsed.get("error").and_then(Value::as_str)?;
+
+    let is_seal = code
+        .strip_prefix("SEAL_")
+        .is_some_and(|rest| !rest.is_empty());
+    let is_known_proxy = matches!(
+        code,
+        "CREDENTIAL_RESOLUTION_FAILED" | "CONNECTION_NOT_FOUND" | "RESPONSE_TOO_LARGE"
+    );
+    if !is_seal && !is_known_proxy {
+        return None;
+    }
+
+    let trimmed = error_text.trim();
+    let message = if trimmed.is_empty() {
+        format!("Proxy request failed ({code})")
+    } else {
+        trimmed.to_owned()
+    };
+
+    let mut err = if is_seal {
+        if is_transient_seal_code(code) {
+            AgentError::transient(code, message)
+        } else {
+            AgentError::permanent(code, message)
+        }
+    } else {
+        match code {
+            "CREDENTIAL_RESOLUTION_FAILED" => {
+                if parsed
+                    .get("permanent")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true)
+                {
+                    AgentError::permanent(code, message)
+                } else {
+                    AgentError::transient(code, message)
+                }
+            }
+            "CONNECTION_NOT_FOUND" | "RESPONSE_TOO_LARGE" => AgentError::permanent(code, message),
+            _ => return None,
+        }
+    };
+
+    err = err
+        .with_attr("url", input.url.clone())
+        .with_attr("status_code", status_code.to_string());
+    if let Some(connection_id) = parsed.get("connection_id").and_then(Value::as_str) {
+        err = err.with_attr("connection_id", connection_id.to_owned());
+    }
+    if let Some(ms) = parsed
+        .get("retry_after_ms")
+        .and_then(Value::as_u64)
+        .or_else(|| extract_retry_after_ms(response_headers))
+    {
+        err = err.with_retry_after_ms(ms);
+    }
+    Some(err)
+}
 
 fn url_encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -1313,6 +1405,252 @@ mod tests {
 
         if let HttpResponseBody::Text(text) = response.body {
             assert_eq!(text, "not valid json");
+        }
+    }
+
+    #[test]
+    fn seal_upstream_connect_is_unwrapped_cleanly_even_when_fail_on_error_is_false() {
+        let raw_json = serde_json::json!({
+            "code": "SEAL_UPSTREAM_CONNECT",
+            "error": "Could not connect to upstream service",
+            "connection_id": "conn-123",
+        })
+        .to_string();
+
+        for fail_on_error in [true, false] {
+            let input = HttpRequestInput {
+                url: "https://api.example.com/v1/orders".into(),
+                fail_on_error,
+                ..Default::default()
+            };
+            let response = runtara_http::HttpResponse {
+                status: 502,
+                headers: HashMap::new(),
+                body: raw_json.as_bytes().to_vec(),
+            };
+            let err = finish_http_request(&input, Ok(response)).unwrap_err();
+            assert_eq!(err.code, "SEAL_UPSTREAM_CONNECT");
+            assert_eq!(err.category, "transient");
+            assert_eq!(err.message, "Could not connect to upstream service");
+            assert!(
+                !err.message.contains('{'),
+                "raw JSON leaked: {}",
+                err.message
+            );
+            assert!(!err.message.contains("HTTP 502"), "{}", err.message);
+            assert_eq!(
+                err.attributes.get("connection_id"),
+                Some(&serde_json::json!("conn-123"))
+            );
+        }
+    }
+
+    #[test]
+    fn seal_and_proxy_error_envelopes_classify_retryability_accurately() {
+        let input = HttpRequestInput {
+            url: "https://api.example.com/v1/orders".into(),
+            fail_on_error: true,
+            ..Default::default()
+        };
+
+        let transient_codes = [
+            (
+                502,
+                "SEAL_UPSTREAM_CONNECT",
+                "Could not connect to upstream service",
+            ),
+            (
+                502,
+                "SEAL_UPSTREAM_TLS",
+                "TLS handshake with upstream service failed",
+            ),
+            (504, "SEAL_UPSTREAM_TIMEOUT", "Upstream service timed out"),
+            (
+                502,
+                "SEAL_UPSTREAM_RESET",
+                "Upstream service closed the connection unexpectedly",
+            ),
+            (
+                429,
+                "SEAL_LIMIT_EXCEEDED",
+                "Connection request rate limit exceeded",
+            ),
+            (
+                502,
+                "SEAL_KEYS_UNAVAILABLE",
+                "Could not open the connection's sealed credentials",
+            ),
+            (
+                502,
+                "SEAL_TRANSPORT",
+                "Credential proxy failed to send the request",
+            ),
+        ];
+        for (status, code, msg) in transient_codes {
+            let body = serde_json::json!({
+                "code": code,
+                "error": msg,
+                "connection_id": "conn-1",
+            });
+            let err = finish_http_request(
+                &input,
+                Ok(runtara_http::HttpResponse {
+                    status,
+                    headers: HashMap::new(),
+                    body: serde_json::to_vec(&body).unwrap(),
+                }),
+            )
+            .unwrap_err();
+            assert_eq!(err.code, code);
+            assert_eq!(err.category, "transient", "code={code}");
+            assert_eq!(err.message, msg);
+        }
+
+        let permanent_codes = [
+            (
+                403,
+                "SEAL_POLICY_DENIED",
+                "Request destination is not permitted by the connection's credential policy",
+            ),
+            (
+                403,
+                "SEAL_DESTINATION_REFUSED",
+                "Request destination is not permitted by the connection's credential policy",
+            ),
+            (
+                403,
+                "SEAL_CALLER_DENIED",
+                "Caller is not authorized to use the connection's credentials",
+            ),
+            (
+                502,
+                "SEAL_OPEN_FAILED",
+                "Could not open the connection's sealed credentials",
+            ),
+            (
+                502,
+                "SEAL_KEYSET_UNKNOWN",
+                "Could not open the connection's sealed credentials",
+            ),
+            (
+                400,
+                "SEAL_BAD_REQUEST",
+                "Outbound request was rejected before sending",
+            ),
+            (
+                400,
+                "SEAL_CONFLICT",
+                "Outbound request was rejected before sending",
+            ),
+            (
+                413,
+                "SEAL_BODY_TOO_LARGE",
+                "Request body exceeds maximum allowed size",
+            ),
+            (
+                502,
+                "SEAL_RESPONSE_TOO_LARGE",
+                "Upstream response exceeds byte limit",
+            ),
+            (
+                502,
+                "SEAL_RESPONSE_UNPARSEABLE",
+                "Upstream returned an unparseable HTTP response",
+            ),
+            (
+                502,
+                "SEAL_INTERNAL",
+                "Credential proxy failed to send the request",
+            ),
+            (404, "CONNECTION_NOT_FOUND", "Connection 'conn-1' not found"),
+            (
+                413,
+                "RESPONSE_TOO_LARGE",
+                "Upstream response exceeds byte limit",
+            ),
+        ];
+        for (status, code, msg) in permanent_codes {
+            let body = serde_json::json!({
+                "code": code,
+                "error": msg,
+            });
+            let err = finish_http_request(
+                &input,
+                Ok(runtara_http::HttpResponse {
+                    status,
+                    headers: HashMap::new(),
+                    body: serde_json::to_vec(&body).unwrap(),
+                }),
+            )
+            .unwrap_err();
+            assert_eq!(err.code, code);
+            assert_eq!(err.category, "permanent", "code={code}");
+            assert_eq!(err.message, msg);
+        }
+
+        // CREDENTIAL_RESOLUTION_FAILED respects `permanent`
+        let cred_transient = finish_http_request(
+            &input,
+            Ok(runtara_http::HttpResponse {
+                status: 502,
+                headers: HashMap::new(),
+                body: serde_json::to_vec(&serde_json::json!({
+                    "code": "CREDENTIAL_RESOLUTION_FAILED",
+                    "error": "Credential resolution failed",
+                    "permanent": false,
+                }))
+                .unwrap(),
+            }),
+        )
+        .unwrap_err();
+        assert_eq!(cred_transient.code, "CREDENTIAL_RESOLUTION_FAILED");
+        assert_eq!(cred_transient.category, "transient");
+
+        let cred_permanent = finish_http_request(
+            &input,
+            Ok(runtara_http::HttpResponse {
+                status: 401,
+                headers: HashMap::new(),
+                body: serde_json::to_vec(&serde_json::json!({
+                    "code": "CREDENTIAL_RESOLUTION_FAILED",
+                    "error": "Credential resolution failed",
+                    "permanent": true,
+                }))
+                .unwrap(),
+            }),
+        )
+        .unwrap_err();
+        assert_eq!(cred_permanent.code, "CREDENTIAL_RESOLUTION_FAILED");
+        assert_eq!(cred_permanent.category, "permanent");
+    }
+
+    #[test]
+    fn two_xx_json_with_code_and_error_is_never_misclassified_as_proxy_error() {
+        let input = HttpRequestInput {
+            url: "https://api.example.com/v1/echo".into(),
+            response_type: ResponseType::Json,
+            ..Default::default()
+        };
+        let payload = serde_json::json!({
+            "code": "SEAL_UPSTREAM_CONNECT",
+            "error": "not a proxy error",
+            "ok": true,
+        });
+        let resp = finish_http_request(
+            &input,
+            Ok(runtara_http::HttpResponse {
+                status: 200,
+                headers: HashMap::new(),
+                body: serde_json::to_vec(&payload).unwrap(),
+            }),
+        )
+        .expect("2xx response must not be treated as proxy error");
+
+        assert!(resp.success);
+        assert_eq!(resp.status_code, 200);
+        match resp.body {
+            HttpResponseBody::Json(v) => assert_eq!(v, payload),
+            other => panic!("expected JSON body, got {other:?}"),
         }
     }
 }

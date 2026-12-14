@@ -36,7 +36,7 @@ pub use control::ControlCall;
 pub use error::{ApiError, ErrorCode};
 pub use keys::{IdempotencyKeyError, validate_idempotency_key, validate_key};
 pub use run::{ErrorInfo, OutcomeKind, PostedOutcome, RunInfo, Suspension};
-pub use signals::{CustomSignalNotice, Event, InputRead, LifecycleNotice};
+pub use signals::{CustomSignalNotice, Event, InputActor, InputRead, LifecycleNotice};
 pub use tasks::{TaskContext, TaskEntry, TaskOutcome, TaskStart, TaskStarted};
 pub use wake::{SignalWait, Wake};
 

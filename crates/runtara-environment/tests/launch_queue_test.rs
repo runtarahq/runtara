@@ -342,7 +342,7 @@ async fn expired_running_owner_cannot_renew_and_is_recovered_once() {
         inputs,
         &fixture.tenant_id,
         &fixture.instance_id,
-        &spec.request_id(),
+        &spec.request_id(&fixture.instance_id),
         "after-crash",
         &serde_json::json!({"value":42}),
     )

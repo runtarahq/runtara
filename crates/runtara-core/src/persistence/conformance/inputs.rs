@@ -75,7 +75,7 @@ pub async fn receipt_replay(p: &dyn Persistence) {
             .replay_input(
                 "input-tenant",
                 &id,
-                &spec.request_id(),
+                &spec.request_id(&id),
                 "operation-1",
                 response.replay_identity()
             )
@@ -92,7 +92,7 @@ pub async fn receipt_replay(p: &dyn Persistence) {
     );
     assert!(
         !inputs
-            .get_input("input-tenant", &id, &spec.request_id())
+            .get_input("input-tenant", &id, &spec.request_id(&id))
             .await
             .unwrap()
             .wake_pending
@@ -102,7 +102,7 @@ pub async fn receipt_replay(p: &dyn Persistence) {
             .replay_input(
                 "foreign",
                 &id,
-                &spec.request_id(),
+                &spec.request_id(&id),
                 "operation-1",
                 response.replay_identity()
             )
@@ -117,7 +117,7 @@ pub async fn receipt_replay(p: &dyn Persistence) {
             .replay_input(
                 "input-tenant",
                 &id,
-                &spec.request_id(),
+                &spec.request_id(&id),
                 "operation-1",
                 response.replay_identity()
             )
@@ -139,7 +139,7 @@ pub async fn spec_fidelity(p: &dyn Persistence) {
         registered
     );
     let stored = inputs
-        .get_input("input-tenant", &id, &spec.request_id())
+        .get_input("input-tenant", &id, &spec.request_id(&id))
         .await
         .unwrap();
     assert_eq!(stored.spec, spec);
@@ -199,7 +199,7 @@ pub async fn closure_and_deadline(p: &dyn Persistence) {
     spec.signal_id.push_str("/fresh");
     inputs.register_input(&owner, &spec).await.unwrap();
     let too_early = inputs
-        .close_input(&owner, &spec.request_id(), InputClosure::Expired)
+        .close_input(&owner, &spec.request_id(&id), InputClosure::Expired)
         .await
         .unwrap();
     assert_eq!(too_early.state, InputState::Open);
@@ -207,7 +207,7 @@ pub async fn closure_and_deadline(p: &dyn Persistence) {
         .await
         .unwrap();
     let terminal = inputs
-        .get_input("input-tenant", &id, &spec.request_id())
+        .get_input("input-tenant", &id, &spec.request_id(&id))
         .await
         .unwrap();
     assert!(matches!(
@@ -260,7 +260,7 @@ pub async fn raw_signal_boundary(p: &dyn Persistence) {
     );
     assert_eq!(
         inputs
-            .get_input("input-tenant", &id, &spec.request_id())
+            .get_input("input-tenant", &id, &spec.request_id(&id))
             .await
             .unwrap()
             .state,
@@ -297,7 +297,7 @@ pub async fn competing_operations(p: &dyn Persistence) {
     assert_ne!(a.is_ok(), b.is_ok());
     let receipt = a.or(b).unwrap();
     let closed = inputs
-        .close_input(&owner, &spec.request_id(), InputClosure::Abandoned)
+        .close_input(&owner, &spec.request_id(&id), InputClosure::Abandoned)
         .await
         .unwrap();
     assert_eq!(closed.state, InputState::Accepted { receipt });
@@ -305,7 +305,7 @@ pub async fn competing_operations(p: &dyn Persistence) {
     next.signal_id.push_str("/next");
     inputs.register_input(&owner, &next).await.unwrap();
     let answer = ValidatedInputResponse::new(&next, "c", &json!({"answer":"c"})).unwrap();
-    let request = next.request_id();
+    let request = next.request_id(&id);
     let (accepted, closed) = tokio::join!(
         inputs.accept_input("input-tenant", &id, &answer),
         inputs.close_input(&owner, &request, InputClosure::Abandoned)
@@ -360,7 +360,7 @@ pub async fn discovery(p: &dyn Persistence) {
         )
         .await
         .unwrap();
-    assert_eq!(accepted.request_id, spec.request_id());
+    assert_eq!(accepted.request_id, spec.request_id(&id));
     let instance = p.get_instance(&id).await.unwrap().unwrap();
     assert_eq!(instance.status, InstanceStatus::Suspended);
     assert!(instance.sleep_until.is_none());
@@ -407,7 +407,7 @@ pub async fn batched_discovery(p: &dyn Persistence) {
                     inputs,
                     "input-tenant",
                     &id,
-                    &spec.request_id(),
+                    &spec.request_id(&id),
                     "batch-reply",
                     &json!({"answer":"yes"}),
                 )
@@ -416,7 +416,7 @@ pub async fn batched_discovery(p: &dyn Persistence) {
             }
             "closed" => {
                 inputs
-                    .close_input(&owner, &spec.request_id(), InputClosure::Abandoned)
+                    .close_input(&owner, &spec.request_id(&id), InputClosure::Abandoned)
                     .await
                     .unwrap();
             }
@@ -498,7 +498,7 @@ pub async fn park_and_accept(p: &dyn Persistence) {
             );
             assert!(
                 inputs
-                    .get_input("input-tenant", &id, &spec.request_id())
+                    .get_input("input-tenant", &id, &spec.request_id(&id))
                     .await
                     .unwrap()
                     .wake_pending
@@ -533,7 +533,7 @@ pub async fn park_and_accept(p: &dyn Persistence) {
         assert_eq!(root.wake_reason, Some(WakeReason::CustomSignal));
         assert!(
             !inputs
-                .get_input("input-tenant", &id, &spec.request_id())
+                .get_input("input-tenant", &id, &spec.request_id(&id))
                 .await
                 .unwrap()
                 .wake_pending
@@ -684,7 +684,7 @@ pub async fn wake_identity_and_claim(p: &dyn Persistence) {
     );
     assert!(
         inputs
-            .get_input("input-tenant", &id, &spec.request_id())
+            .get_input("input-tenant", &id, &spec.request_id(&id))
             .await
             .unwrap()
             .wake_pending
@@ -694,7 +694,7 @@ pub async fn wake_identity_and_claim(p: &dyn Persistence) {
         .unwrap();
     assert!(
         !inputs
-            .get_input("input-tenant", &id, &spec.request_id())
+            .get_input("input-tenant", &id, &spec.request_id(&id))
             .await
             .unwrap()
             .wake_pending
@@ -734,7 +734,7 @@ pub async fn wake_identity_and_claim(p: &dyn Persistence) {
     assert_eq!(inputs.reconcile_input_wakes(10).await.unwrap(), 0);
     assert!(
         !inputs
-            .get_input("input-tenant", &id, &spec.request_id())
+            .get_input("input-tenant", &id, &spec.request_id(&id))
             .await
             .unwrap()
             .wake_pending
@@ -877,7 +877,7 @@ pub async fn contextual_receipt_replay(p: &dyn Persistence) {
             inputs,
             "input-tenant",
             &id,
-            &spec.request_id(),
+            &spec.request_id(&id),
             "context-op",
             &json!({"answer":false}),
             Some(&reordered)
@@ -904,7 +904,7 @@ pub async fn contextual_receipt_replay(p: &dyn Persistence) {
                 .replay_input(
                     "input-tenant",
                     &id,
-                    &spec.request_id(),
+                    &spec.request_id(&id),
                     "context-op",
                     InputReplayIdentity::Context(conflict.as_bytes())
                 )
@@ -917,7 +917,7 @@ pub async fn contextual_receipt_replay(p: &dyn Persistence) {
             inputs,
             "input-tenant",
             &id,
-            &spec.request_id(),
+            &spec.request_id(&id),
             "context-op",
             &payload
         )
@@ -929,7 +929,7 @@ pub async fn contextual_receipt_replay(p: &dyn Persistence) {
             .replay_input(
                 "foreign",
                 &id,
-                &spec.request_id(),
+                &spec.request_id(&id),
                 "context-op",
                 first.replay_identity()
             )
@@ -979,7 +979,7 @@ pub async fn contextual_receipt_replay(p: &dyn Persistence) {
             .replay_input(
                 "input-tenant",
                 &id,
-                &spec.request_id(),
+                &spec.request_id(&id),
                 "context-op",
                 first.replay_identity()
             )
@@ -988,10 +988,80 @@ pub async fn contextual_receipt_replay(p: &dyn Persistence) {
     );
 }
 
+/// Two concurrent runs reaching the same signal_id get distinct request_ids,
+/// both appear in queue discovery, and can be queried/answered independently.
+pub async fn distinct_request_ids_across_runs(p: &dyn Persistence) {
+    let inputs = p.input_requests().expect("managed inputs required");
+    let shared_signal = "accept-web-order_w".to_owned();
+    let mut instances = Vec::new();
+    let mut specs = Vec::new();
+    for _ in 0..2 {
+        let (id, owner, mut spec) = fixture(p).await;
+        spec.signal_id = shared_signal.clone();
+        let registered = inputs.register_input(&owner, &spec).await.unwrap();
+        assert_eq!(registered.request_id, spec.request_id(&id));
+        instances.push((id, owner, registered));
+        specs.push(spec);
+    }
+    assert_ne!(instances[0].2.request_id, instances[1].2.request_id);
+
+    let ids: Vec<String> = instances.iter().map(|(id, _, _)| id.clone()).collect();
+    let page = inputs
+        .list_inputs("input-tenant", &ids, 0, 10)
+        .await
+        .unwrap();
+    assert_eq!(page.total_count, 2);
+    assert_eq!(page.requests.len(), 2);
+
+    // Each request_id resolves uniquely via cross-instance lookup.
+    for (id, _, req) in &instances {
+        let found = inputs
+            .get_input_by_request_id("input-tenant", &req.request_id)
+            .await
+            .unwrap();
+        assert_eq!(found.instance_id, *id);
+        assert_eq!(found.request_id, req.request_id);
+    }
+
+    // Closing the older run's wait leaves the newer run's wait open.
+    let closed = inputs
+        .close_input(
+            &instances[0].1,
+            &instances[0].2.request_id,
+            InputClosure::Abandoned,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        closed.state,
+        InputState::Closed {
+            reason: InputClosure::Abandoned,
+            ..
+        }
+    ));
+    let older_lookup = inputs
+        .get_input_by_request_id("input-tenant", &instances[0].2.request_id)
+        .await
+        .unwrap();
+    assert!(matches!(older_lookup.state, InputState::Closed { .. }));
+    let newer_lookup = inputs
+        .get_input_by_request_id("input-tenant", &instances[1].2.request_id)
+        .await
+        .unwrap();
+    assert_eq!(newer_lookup.state, InputState::Open);
+
+    p.delete_instances_batch(&ids).await.unwrap();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::persistence::memory::InMemoryPersistence;
+
+    #[tokio::test]
+    async fn memory_distinct_request_ids_across_runs() {
+        distinct_request_ids_across_runs(&InMemoryPersistence::new()).await;
+    }
 
     #[tokio::test]
     async fn memory_contextual_receipt_replay() {

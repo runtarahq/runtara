@@ -34,11 +34,13 @@ pub enum LiveInstanceSignal {
     /// A request was registered open (`decision.created`).
     InputOpened {
         tenant_id: String,
+        instance_id: String,
         request_id: String,
     },
     /// A request closed without a response (`decision.closed`).
     InputClosed {
         tenant_id: String,
+        instance_id: String,
         request_id: String,
     },
     TerminalOrSuspended {
@@ -95,6 +97,7 @@ impl InstanceEventObserver for LiveInstanceObserver {
     fn on_input_registered(&self, input: &ObservedInput<'_>) {
         let _ = self.tx.send(LiveInstanceSignal::InputOpened {
             tenant_id: input.tenant_id.to_string(),
+            instance_id: input.instance_id.to_string(),
             request_id: input.request_id.to_string(),
         });
     }
@@ -107,6 +110,7 @@ impl InstanceEventObserver for LiveInstanceObserver {
         }
         let _ = self.tx.send(LiveInstanceSignal::InputClosed {
             tenant_id: input.tenant_id.to_string(),
+            instance_id: input.instance_id.to_string(),
             request_id: input.request_id.to_string(),
         });
     }
@@ -175,22 +179,32 @@ pub fn spawn_live_instance_consumer(
                         )
                         .await;
                     }
-                    LiveInstanceSignal::InputOpened { request_id, .. } => {
+                    LiveInstanceSignal::InputOpened {
+                        instance_id,
+                        request_id,
+                        ..
+                    } => {
                         live_events::publish_opened_decision(
                             &pool_c,
                             Some(&rt_c),
                             &bus_c,
                             &tenant_id,
+                            &instance_id,
                             &request_id,
                         )
                         .await;
                     }
-                    LiveInstanceSignal::InputClosed { request_id, .. } => {
+                    LiveInstanceSignal::InputClosed {
+                        instance_id,
+                        request_id,
+                        ..
+                    } => {
                         live_events::publish_closed_decision(
                             &pool_c,
                             Some(&rt_c),
                             &bus_c,
                             &tenant_id,
+                            &instance_id,
                             &request_id,
                         )
                         .await;
@@ -246,8 +260,16 @@ mod tests {
         match rx.try_recv().unwrap() {
             LiveInstanceSignal::InputOpened {
                 tenant_id,
+                instance_id,
                 request_id,
-            } => assert_eq!((tenant_id.as_str(), request_id.as_str()), ("t1", "req-1")),
+            } => assert_eq!(
+                (
+                    tenant_id.as_str(),
+                    instance_id.as_str(),
+                    request_id.as_str()
+                ),
+                ("t1", "inst-1", "req-1")
+            ),
             other => panic!("unexpected signal {other:?}"),
         }
         assert!(rx.try_recv().is_err());
@@ -263,10 +285,49 @@ mod tests {
         for _ in 0..2 {
             assert!(matches!(
                 rx.try_recv().unwrap(),
-                LiveInstanceSignal::InputClosed { ref tenant_id, ref request_id }
-                    if tenant_id == "t1" && request_id == "req-1"
+                LiveInstanceSignal::InputClosed { ref tenant_id, ref instance_id, ref request_id }
+                    if tenant_id == "t1" && instance_id == "inst-1" && request_id == "req-1"
             ));
         }
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn concurrent_runs_with_same_signal_emit_distinct_instance_scoped_signals() {
+        let (observer, mut rx) = LiveInstanceObserver::new(None);
+        let req_a = runtara_core::persistence::inputs::request_id("inst-a", "accept_w");
+        let req_b = runtara_core::persistence::inputs::request_id("inst-b", "accept_w");
+        assert_ne!(req_a, req_b);
+
+        let obs_a = ObservedInput {
+            tenant_id: "t1",
+            instance_id: "inst-a",
+            request_id: &req_a,
+        };
+        let obs_b = ObservedInput {
+            tenant_id: "t1",
+            instance_id: "inst-b",
+            request_id: &req_b,
+        };
+        observer.on_input_registered(&obs_a);
+        observer.on_input_registered(&obs_b);
+        observer.on_input_closed(&obs_a, InputClosure::Abandoned);
+
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            LiveInstanceSignal::InputOpened { instance_id, request_id, .. }
+                if instance_id == "inst-a" && request_id == req_a
+        ));
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            LiveInstanceSignal::InputOpened { instance_id, request_id, .. }
+                if instance_id == "inst-b" && request_id == req_b
+        ));
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            LiveInstanceSignal::InputClosed { instance_id, request_id, .. }
+                if instance_id == "inst-a" && request_id == req_a
+        ));
         assert!(rx.try_recv().is_err());
     }
 }

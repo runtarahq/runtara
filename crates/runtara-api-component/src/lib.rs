@@ -158,7 +158,21 @@ mod api {
     fn input_read(read: wire::InputRead) -> inputs::InputRead {
         match read {
             wire::InputRead::Open => inputs::InputRead::Open,
-            wire::InputRead::Accepted { value } => inputs::InputRead::Accepted(json_bytes(&value)),
+            wire::InputRead::Accepted {
+                value,
+                note,
+                answered_by,
+                accepted_at,
+            } => inputs::InputRead::Accepted(inputs::InputAccepted {
+                value: json_bytes(&value),
+                note,
+                answered_by: answered_by.map(|actor| inputs::InputActor {
+                    id: actor.id,
+                    name: actor.name,
+                    email: actor.email,
+                }),
+                accepted_at,
+            }),
             wire::InputRead::Closed { reason } => inputs::InputRead::Closed(reason),
         }
     }

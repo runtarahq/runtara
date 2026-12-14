@@ -30,6 +30,7 @@ use crate::authz::{self, Access, Permission};
 use crate::engine::Engine;
 use crate::middleware::live_cursor::{format_cursor, set_live_cursor};
 use crate::middleware::tenant_auth::OrgId;
+use crate::shutdown::ShutdownSignal;
 use crate::valkey::live_bus::{
     LiveBusError, LiveEventBus, ParsedTopic, parse_cursor, parse_topic,
     render_event_for_subscriber, scope_key,
@@ -245,9 +246,18 @@ pub async fn get_live_stream(
     Extension(auth): Extension<AuthContext>,
     State(pool): State<PgPool>,
     State(bus): State<Arc<LiveEventBus>>,
+    State(shutdown): State<ShutdownSignal>,
     headers: HeaderMap,
     Query(query): Query<LiveStreamQuery>,
 ) -> Response {
+    if shutdown.is_shutting_down() {
+        return live_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "server_shutting_down",
+            "Server is shutting down.",
+        );
+    }
+
     let client_id = query
         .client_id
         .as_deref()
@@ -350,10 +360,13 @@ pub async fn get_live_stream(
             }
         }
 
-        // 4. Stream live events until detached or dropped.
+        // 4. Stream live events until detached, shutting down, or dropped.
+        let shutdown_fut = shutdown.wait();
+        tokio::pin!(shutdown_fut);
         loop {
             tokio::select! {
                 biased;
+                _ = &mut shutdown_fut => break,
                 _ = &mut detach_rx => break,
                 recv = rx.recv() => {
                     match recv {
@@ -571,6 +584,7 @@ mod tests {
         pool: PgPool,
         engine: Arc<dyn Engine>,
         bus: Arc<LiveEventBus>,
+        shutdown: ShutdownSignal,
     }
 
     impl FromRef<TestLiveState> for PgPool {
@@ -588,8 +602,17 @@ mod tests {
             s.bus.clone()
         }
     }
+    impl FromRef<TestLiveState> for ShutdownSignal {
+        fn from_ref(s: &TestLiveState) -> Self {
+            s.shutdown.clone()
+        }
+    }
 
-    fn test_router_with_auth(bus: Arc<LiveEventBus>, auth: AuthContext) -> Router {
+    fn test_router_with_auth_and_shutdown(
+        bus: Arc<LiveEventBus>,
+        auth: AuthContext,
+        shutdown: ShutdownSignal,
+    ) -> Router {
         let pool = sqlx::postgres::PgPoolOptions::new()
             .connect_lazy("postgres://unused/unused")
             .expect("lazy pool");
@@ -597,6 +620,7 @@ mod tests {
             pool,
             engine: crate::engine::without_runtime(),
             bus: bus.clone(),
+            shutdown,
         };
         let tenant = auth.org_id.clone();
         let inject_auth = move |mut req: axum::extract::Request, next: Next| {
@@ -616,6 +640,24 @@ mod tests {
             .with_state(state)
             .route_layer(from_fn_with_state(bus, live_cursor_middleware_with_bus))
             .route_layer(from_fn(inject_auth))
+    }
+
+    fn test_router_with_auth(bus: Arc<LiveEventBus>, auth: AuthContext) -> Router {
+        test_router_with_auth_and_shutdown(bus, auth, ShutdownSignal::new())
+    }
+
+    fn test_router_with_shutdown(
+        bus: Arc<LiveEventBus>,
+        role: Role,
+        shutdown: ShutdownSignal,
+    ) -> Router {
+        let mut ctx = AuthContext::new(
+            "tenant-1".to_string(),
+            "user-1".to_string(),
+            AuthMethod::Jwt,
+        );
+        ctx.role = Some(role);
+        test_router_with_auth_and_shutdown(bus, ctx, shutdown)
     }
 
     fn test_router(bus: Arc<LiveEventBus>, role: Role) -> Router {
@@ -1641,5 +1683,103 @@ mod tests {
             );
             last_seq += count;
         }
+    }
+
+    #[tokio::test]
+    async fn sse_stream_returns_503_when_already_shutting_down() {
+        let bus = LiveEventBus::new(None);
+        let shutdown = ShutdownSignal::new();
+        shutdown.trigger();
+        let app = test_router_with_shutdown(bus, Role::Member, shutdown);
+
+        let res = app
+            .oneshot(
+                Request::get("/api/live/stream?clientId=tab-after-shutdown")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn sse_stream_closes_promptly_on_shutdown_and_cleans_up() {
+        let bus = LiveEventBus::new(None);
+        let shutdown = ShutdownSignal::new();
+        let app = test_router_with_shutdown(bus, Role::Member, shutdown.clone());
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::get("/api/live/stream?clientId=tab-shutdown")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        let mut stream = res.into_body().into_data_stream();
+        let mut buf = Vec::new();
+        while let Ok(Some(Ok(chunk))) =
+            tokio::time::timeout(Duration::from_secs(2), stream.next()).await
+        {
+            buf.extend_from_slice(&chunk);
+            if String::from_utf8_lossy(&buf).contains("event: ready") {
+                break;
+            }
+        }
+        assert!(
+            String::from_utf8_lossy(&buf).contains("event: ready"),
+            "stream never emitted ready event"
+        );
+
+        let put_open = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/api/live/clients/tab-shutdown/topics")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"topics":["onboarding:ai-tool"]}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(put_open.status(), StatusCode::OK);
+
+        let started = std::time::Instant::now();
+        shutdown.trigger();
+
+        let next = tokio::time::timeout(Duration::from_millis(200), stream.next())
+            .await
+            .expect("SSE stream did not close within 200ms after ShutdownSignal");
+        assert!(
+            next.is_none(),
+            "expected SSE stream to close with EOF after ShutdownSignal, got {next:?}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_millis(200),
+            "SSE stream took too long to close: {:?}",
+            started.elapsed()
+        );
+
+        let put_closed = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/api/live/clients/tab-shutdown/topics")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"topics":["onboarding:ai-tool"]}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            put_closed.status(),
+            StatusCode::NOT_FOUND,
+            "StreamDisconnectGuard should have removed the active stream on close"
+        );
     }
 }

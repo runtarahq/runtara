@@ -471,6 +471,13 @@ struct AppState {
     agent_catalog: Arc<runtara_dsl::agent_meta::AgentCatalog>,
     events: product_events::ProductEventSink,
     live_bus: Arc<crate::valkey::live_bus::LiveEventBus>,
+    shutdown: crate::shutdown::ShutdownSignal,
+}
+
+impl axum::extract::FromRef<AppState> for crate::shutdown::ShutdownSignal {
+    fn from_ref(state: &AppState) -> Self {
+        state.shutdown.clone()
+    }
 }
 
 impl axum::extract::FromRef<AppState> for Arc<crate::valkey::live_bus::LiveEventBus> {
@@ -767,6 +774,7 @@ struct ApiParts {
     mcp_session_store: Option<Arc<dyn SessionStore>>,
     tenant_id: String,
     live_bus: Arc<crate::valkey::live_bus::LiveEventBus>,
+    shutdown: crate::shutdown::ShutdownSignal,
 }
 
 /// Everything the public listener answers: the API's own routes, the routes
@@ -787,6 +795,7 @@ fn api_app(parts: ApiParts) -> Router {
         mcp_session_store,
         tenant_id,
         live_bus,
+        shutdown,
     } = parts;
 
     // CORS — configured via CORS_ALLOWED_ORIGINS env var.
@@ -1202,6 +1211,7 @@ fn api_app(parts: ApiParts) -> Router {
             agent_catalog: agent_catalog.clone(),
             events: product_event_sink.clone(),
             live_bus: live_bus.clone(),
+            shutdown: shutdown.clone(),
         })
         // Emit 12-digit zero-padded Live-Cursor on non-SSE 2xx GET responses inside
         // tenant scope (inside authenticate so tenant_scope::current() is active).
@@ -1262,6 +1272,7 @@ fn api_app(parts: ApiParts) -> Router {
             agent_catalog: agent_catalog.clone(),
             events: product_event_sink.clone(),
             live_bus: live_bus.clone(),
+            shutdown: shutdown.clone(),
         })
         .route_layer(from_fn_with_state(
             live_bus.clone(),
@@ -1290,6 +1301,7 @@ fn api_app(parts: ApiParts) -> Router {
             agent_catalog: agent_catalog.clone(),
             events: product_event_sink.clone(),
             live_bus: live_bus.clone(),
+            shutdown: shutdown.clone(),
         })
         .route_layer(from_fn_with_state(
             live_bus.clone(),
@@ -1407,6 +1419,7 @@ fn api_app(parts: ApiParts) -> Router {
             agent_catalog: agent_catalog.clone(),
             events: product_event_sink.clone(),
             live_bus: live_bus.clone(),
+            shutdown,
         })
         .route_layer(from_fn(crate::middleware::authorization::authorize()))
         .route_layer(from_fn_with_state(
@@ -2029,7 +2042,8 @@ async fn serve_public(
     // `shutdown_signal` (no new external intake). Running guests don't call
     // this listener: they reach the workflow API over the run channel, and
     // the embedded core stays up until the drain below finishes.
-    let public_shutdown = shutdown_signal;
+    const PUBLIC_HTTP_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+    let public_shutdown = shutdown_signal.clone();
     // A served tenant's path segment is stripped before routing (see
     // `middleware::tenant_path`), so it wraps the finished router. The tenant
     // it names scopes the request's database work, authenticated or not.
@@ -2042,14 +2056,35 @@ async fn serve_public(
         ),
         public_app,
     );
-    let public_server = axum::serve(
-        public_listener,
-        axum::ServiceExt::<axum::extract::Request>::into_make_service(public_app),
-    )
-    .with_graceful_shutdown(async move { public_shutdown.wait().await });
+    let public_server = std::future::IntoFuture::into_future(
+        axum::serve(
+            public_listener,
+            axum::ServiceExt::<axum::extract::Request>::into_make_service(public_app),
+        )
+        .with_graceful_shutdown(async move { public_shutdown.wait().await }),
+    );
+    tokio::pin!(public_server);
 
-    if let Err(e) = public_server.await {
-        tracing::error!(error = %e, "Public API server error");
+    tokio::select! {
+        res = &mut public_server => {
+            if let Err(e) = res {
+                tracing::error!(error = %e, "Public API server error");
+            }
+        }
+        _ = shutdown_signal.wait() => {
+            match tokio::time::timeout(PUBLIC_HTTP_DRAIN_TIMEOUT, public_server.as_mut()).await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    tracing::error!(error = %e, "Public API server error");
+                }
+                Err(_) => {
+                    tracing::warn!(
+                        timeout_secs = PUBLIC_HTTP_DRAIN_TIMEOUT.as_secs(),
+                        "Public API server did not finish draining HTTP connections within timeout; continuing shutdown"
+                    );
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -2614,6 +2649,7 @@ async fn start_as_api(pool: PgPool) -> Result<(), Box<dyn std::error::Error>> {
         mcp_session_store,
         tenant_id,
         live_bus,
+        shutdown: shutdown_signal.clone(),
     });
 
     workers.log_started();
@@ -3449,6 +3485,29 @@ async fn start_as_platform(
     ));
     let shutdown_signal = shutdown_coordinator.signal();
 
+    // Install SIGINT / SIGTERM handlers immediately so startup waits (such as
+    // waiting for an expiring engine lease) and the running server both exit
+    // cleanly on signal.
+    struct AbortOnDrop(tokio::task::JoinHandle<()>);
+    impl AbortOnDrop {
+        fn abort(&self) {
+            self.0.abort();
+        }
+    }
+    impl Drop for AbortOnDrop {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+    let signal_coordinator = shutdown_coordinator.clone();
+    let signal_task = AbortOnDrop(runtara_store_postgres::tenant_scope::spawn(async move {
+        if let Err(e) = wait_for_shutdown_signal().await {
+            tracing::error!(error = %e, "Signal handler failed");
+        }
+        tracing::info!("Shutdown signal received");
+        signal_coordinator.request_shutdown();
+    }));
+
     // The engines on this runtime database know each other
     // (docs/multiple-engines-plan.md). One that cannot share with a live
     // peer does not start beside it.
@@ -3459,17 +3518,33 @@ async fn start_as_platform(
         let runtime_pool = runtara.pool().clone();
         let me = crate::peers::members::Me::this_engine();
         let sharing = crate::peers::members::Sharing::from_env(artifacts_shared);
-        let peers = crate::peers::members::live_peers(&runtime_pool, &me.id).await?;
-        if let Err(why) = crate::peers::members::may_join(&me, &peers, sharing) {
+        let max_wait = crate::peers::members::LEASE + std::time::Duration::from_secs(5);
+        let poll_interval = std::time::Duration::from_secs(1);
+        if let Err(why) = crate::peers::members::wait_to_join(
+            &runtime_pool,
+            &me,
+            sharing,
+            max_wait,
+            poll_interval,
+            shutdown_signal.clone(),
+        )
+        .await
+        {
+            signal_task.abort();
+            if shutdown_signal.is_shutting_down() {
+                tracing::info!("Shutdown requested while waiting to join engine cluster; exiting");
+                if let Some(runtara) = embedded_runtara
+                    && let Err(e) = runtara.shutdown().await
+                {
+                    eprintln!("Error shutting down embedded Runtara: {}", e);
+                }
+                observability::shutdown_telemetry().await;
+                return Ok(());
+            }
             eprintln!("❌ This engine does not start: {why}");
             std::process::exit(1);
         }
-        crate::peers::members::join(&runtime_pool, &me).await?;
-        println!(
-            "✓ Engine {} joined ({} other engine(s) on this database)",
-            me.id,
-            peers.len()
-        );
+        println!("✓ Engine {} joined", me.id);
         // A workflow-agent published or removed through one engine is
         // staged or unstaged by every other.
         workflow_agents::install_notices(pool.clone());
@@ -4210,6 +4285,7 @@ async fn start_as_platform(
                 println!("✓ Engine listening for the API role on {address} (mutual TLS)");
             }
             Err(msg) => {
+                signal_task.abort();
                 eprintln!("❌ RUNTARA_ENGINE_LISTEN: {msg}");
                 std::process::exit(1);
             }
@@ -4241,23 +4317,12 @@ async fn start_as_platform(
             mcp_session_store,
             tenant_id: tenant_id.clone(),
             live_bus,
+            shutdown: shutdown_signal.clone(),
         })
     });
 
     // Which background work this process started, by role.
     workers.log_started();
-
-    // Install SIGINT / SIGTERM handlers that flip the shutdown flag. Runs
-    // concurrently with the server — exiting is driven by the flag, not by
-    // the server returning.
-    let signal_coordinator = shutdown_coordinator.clone();
-    let signal_task = runtara_store_postgres::tenant_scope::spawn(async move {
-        if let Err(e) = wait_for_shutdown_signal().await {
-            tracing::error!(error = %e, "Signal handler failed");
-        }
-        tracing::info!("Shutdown signal received");
-        signal_coordinator.request_shutdown();
-    });
 
     match public_app {
         Some(public_app) => serve_public(public_app, auth_kind, shutdown_signal.clone()).await?,
@@ -4818,6 +4883,7 @@ mod openapi_doc_tests {
             agent_catalog: Arc::new(runtara_dsl::agent_meta::AgentCatalog::new()),
             events: product_events::ProductEventSink::new(event_tx),
             live_bus: live_bus.clone(),
+            shutdown: crate::shutdown::ShutdownSignal::new(),
         };
 
         let inject_auth = |role: crate::authz::Role| {

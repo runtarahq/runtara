@@ -1052,7 +1052,7 @@ mod tests {
             inputs,
             "tenant",
             "waiting",
-            &spec.request_id(),
+            &spec.request_id("waiting"),
             "reply",
             &json!({}),
         )

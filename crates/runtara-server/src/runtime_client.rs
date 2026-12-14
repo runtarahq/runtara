@@ -476,6 +476,19 @@ impl RuntimeClient {
             .map_err(|e| RuntimeError::SdkError(e.to_string()))
     }
 
+    /// Look up a single cross-workflow decision source row scoped to `(instance_id, request_id)`.
+    pub async fn get_decision_source_for_instance(
+        &self,
+        tenant: &str,
+        instance_id: &str,
+        request_id: &str,
+    ) -> Result<Option<runtara_environment::operations::DecisionSourceRow>, RuntimeError> {
+        self.client
+            .get_decision_source_for_instance(tenant, instance_id, request_id)
+            .await
+            .map_err(|e| RuntimeError::SdkError(e.to_string()))
+    }
+
     /// List open (or open + answered) decision source rows across all workflows in `tenant`.
     pub async fn list_decision_sources(
         &self,

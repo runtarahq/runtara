@@ -21,20 +21,37 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// persisted in existing checkpoints, so it must not change.
 pub const DURABLE_SLEEP_CHECKPOINT_ID: &str = "__direct_workflow_runtime_durable_sleep";
 
-/// WIT mirror of the authoritative managed-input state.
-#[derive(
-    Debug, Clone, PartialEq, Eq, wasmtime::component::ComponentType, wasmtime::component::Lower,
-)]
-#[component(variant)]
+pub use runtara_workflow_api::InputActor;
+
+/// An accepted managed-input response with safe optional metadata.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcceptedInput {
+    pub payload: Vec<u8>,
+    pub note: Option<String>,
+    pub answered_by: Option<InputActor>,
+    pub accepted_at: Option<String>,
+}
+
+impl AcceptedInput {
+    /// Construct an accepted input carrying only payload bytes.
+    pub fn payload_only(payload: Vec<u8>) -> Self {
+        Self {
+            payload,
+            note: None,
+            answered_by: None,
+            accepted_at: None,
+        }
+    }
+}
+
+/// Authoritative managed-input state.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuntimeInputState {
     /// Awaiting input before the persistence deadline.
-    #[component(name = "open")]
     Open,
     /// Immutable accepted response, retained for replay.
-    #[component(name = "accepted")]
-    Accepted(Vec<u8>),
+    Accepted(AcceptedInput),
     /// Closed without a response; value is a machine-readable reason.
-    #[component(name = "closed")]
     Closed(String),
 }
 

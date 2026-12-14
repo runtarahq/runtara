@@ -210,6 +210,8 @@ pub struct CompletionRequest {
 pub struct CompletionResponse {
     /// The model's output (one or more text / tool-call items).
     pub choice: OneOrMany<AssistantContent>,
+    /// Model identifier reported by the provider (or the requested model).
+    pub model: Option<String>,
     /// Token usage (if the provider reports it).
     pub usage: Option<Usage>,
 }

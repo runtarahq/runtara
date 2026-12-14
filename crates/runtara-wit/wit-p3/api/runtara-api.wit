@@ -168,10 +168,24 @@ interface events {
 interface inputs {
     use types.{api-error};
 
+    record input-actor {
+        id: string,
+        name: option<string>,
+        email: option<string>,
+    }
+
+    record input-accepted {
+        /// The response that won (JSON).
+        value: list<u8>,
+        note: option<string>,
+        answered-by: option<input-actor>,
+        accepted-at: option<string>,
+    }
+
     variant input-read {
         open,
-        /// The response that won (JSON).
-        accepted(list<u8>),
+        /// The response that won (JSON) and optional acceptance metadata.
+        accepted(input-accepted),
         /// Closed without a response; machine-readable reason.
         closed(string),
     }

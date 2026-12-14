@@ -182,6 +182,7 @@ impl CompletionModel for OpenAICompletionModel {
 /// its index, and the usage the last event reports.
 #[derive(Default)]
 struct Gathered {
+    model: Option<String>,
     text: String,
     tool_calls: Vec<ApiToolCall>,
     usage: Option<ApiUsage>,
@@ -198,6 +199,14 @@ impl Gathered {
             return Err(CompletionError::ResponseError(format!(
                 "OpenAI API error while streaming: {error}"
             )));
+        }
+        if let Some(model) = event
+            .get("model")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|model| !model.is_empty())
+        {
+            self.model = Some(model.to_owned());
         }
         if let Some(usage) = event.get("usage").filter(|usage| !usage.is_null()) {
             self.usage = Some(serde_json::from_value(usage.clone())?);
@@ -243,6 +252,7 @@ impl Gathered {
 
     fn into_response(self) -> ApiCompletionResponse {
         ApiCompletionResponse {
+            model: self.model,
             choices: vec![ApiChoice {
                 message: ApiMessage {
                     content: (!self.text.is_empty()).then_some(self.text),
@@ -470,7 +480,17 @@ impl OpenAICompletionModel {
             total_tokens: u.total_tokens,
         });
 
-        Ok(CompletionResponse { choice, usage })
+        let model = resp
+            .model
+            .map(|m| m.trim().to_string())
+            .filter(|m| !m.is_empty())
+            .or_else(|| Some(self.model.clone()));
+
+        Ok(CompletionResponse {
+            choice,
+            model,
+            usage,
+        })
     }
 }
 
@@ -480,6 +500,8 @@ impl OpenAICompletionModel {
 
 #[derive(Debug, Deserialize)]
 struct ApiCompletionResponse {
+    #[serde(default)]
+    model: Option<String>,
     choices: Vec<ApiChoice>,
     usage: Option<ApiUsage>,
 }
@@ -875,5 +897,33 @@ mod tests {
         });
         assert_eq!(openai_tool["type"], "function");
         assert_eq!(openai_tool["function"]["name"], "my_tool");
+    }
+
+    #[test]
+    fn model_is_captured_from_response_streaming_or_requested_fallback() {
+        let model = Client::new("k").completion_model("gpt-4o");
+
+        let from_resp = model
+            .parse_json(json!({
+                "model": "gpt-4o-2024-08-06",
+                "choices": [{"message": {"role": "assistant", "content": "hi"}}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
+            }))
+            .unwrap();
+        assert_eq!(from_resp.model.as_deref(), Some("gpt-4o-2024-08-06"));
+
+        let fallback = model
+            .parse_json(json!({
+                "choices": [{"message": {"role": "assistant", "content": "hi"}}]
+            }))
+            .unwrap();
+        assert_eq!(fallback.model.as_deref(), Some("gpt-4o"));
+
+        let mut gathered = Gathered::default();
+        gathered
+            .take(r#"{"model":"gpt-4o-mini-2024-07-18","choices":[{"delta":{"content":"ok"}}]}"#)
+            .unwrap();
+        let streamed = model.parse_response(gathered.into_response()).unwrap();
+        assert_eq!(streamed.model.as_deref(), Some("gpt-4o-mini-2024-07-18"));
     }
 }

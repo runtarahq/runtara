@@ -924,10 +924,51 @@ fn input_reads_are_tagged_by_state() {
     );
     assert_eq!(
         serde_json::to_value(crate::InputRead::Accepted {
-            value: serde_json::json!({"ok": true})
+            value: serde_json::json!({"ok": true}),
+            note: None,
+            answered_by: None,
+            accepted_at: None,
         })
         .unwrap(),
         serde_json::json!({"state": "accepted", "value": {"ok": true}})
+    );
+    assert_eq!(
+        serde_json::to_value(crate::InputRead::Accepted {
+            value: serde_json::json!({"ok": true}),
+            note: Some("approved by lead".into()),
+            answered_by: Some(crate::InputActor {
+                id: "user-1".into(),
+                name: Some("Alice".into()),
+                email: Some("alice@example.com".into()),
+            }),
+            accepted_at: Some("2026-12-14T13:00:00Z".into()),
+        })
+        .unwrap(),
+        serde_json::json!({
+            "state": "accepted",
+            "value": {"ok": true},
+            "note": "approved by lead",
+            "answeredBy": {
+                "id": "user-1",
+                "name": "Alice",
+                "email": "alice@example.com",
+            },
+            "acceptedAt": "2026-12-14T13:00:00Z",
+        })
+    );
+    // Legacy payloads without optional metadata fields still deserialize.
+    assert_eq!(
+        serde_json::from_value::<crate::InputRead>(serde_json::json!({
+            "state": "accepted",
+            "value": {"ok": true}
+        }))
+        .unwrap(),
+        crate::InputRead::Accepted {
+            value: serde_json::json!({"ok": true}),
+            note: None,
+            answered_by: None,
+            accepted_at: None,
+        }
     );
     assert_eq!(
         serde_json::to_value(crate::InputRead::Closed {

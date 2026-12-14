@@ -201,9 +201,10 @@ impl TriggerEvent {
         method: String,
         headers: Vec<(String, String)>,
         debug: bool,
+        run_label: Option<String>,
     ) -> Self {
         Self {
-            run_label: None,
+            run_label,
             started_by_user: None,
             execution_timeout_ms: None,
             parent_instance_id: None,
@@ -497,5 +498,26 @@ mod tests {
                 original_instance_id
             } if original_instance_id == "original-instance-id"
         ));
+    }
+
+    #[test]
+    fn test_http_event_carries_run_label() {
+        let event = TriggerEvent::http_event(
+            "inst-1".to_string(),
+            "tenant-1".to_string(),
+            "wf-1".to_string(),
+            None,
+            json!({"data": {}, "variables": {}}),
+            "trig-1".to_string(),
+            "hook".to_string(),
+            "POST".to_string(),
+            vec![],
+            false,
+            Some("order-42".to_string()),
+        );
+        assert_eq!(event.run_label.as_deref(), Some("order-42"));
+        let parsed: TriggerEvent =
+            serde_json::from_str(&serde_json::to_string(&event).unwrap()).unwrap();
+        assert_eq!(parsed.run_label.as_deref(), Some("order-42"));
     }
 }

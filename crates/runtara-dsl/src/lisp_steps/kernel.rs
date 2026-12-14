@@ -245,6 +245,7 @@ impl KExpr {
                 if let Some(act) = &w.action {
                     out.extend(act.correlation.values());
                     out.extend(act.context.values());
+                    opt(&mut out, &act.context_order);
                 }
                 if let Some(ow) = &w.on_wait {
                     out.push(&ow.body);
@@ -822,6 +823,7 @@ fn expand_call(call: &EffectCallExpr, span: Span) -> KExpr {
                     body: exb(&o.body),
                 }),
                 on_timeout: None,
+                include_meta: w.include_meta,
                 breakpoint: w.breakpoint,
             }));
             match &w.on_timeout {
@@ -1039,6 +1041,7 @@ fn expand_action(a: &LispWaitForSignalAction) -> LispWaitForSignalAction<KExpr> 
         key: a.key.clone(),
         correlation: ex_map(&a.correlation),
         context: ex_map(&a.context),
+        context_order: ex_opt(&a.context_order),
     }
 }
 
