@@ -91,7 +91,7 @@ impl ManagedInputs {
             self.respond(signal, &payload).await?;
         }
         inputs
-            .poll_input(&self.authority(), &request_id(signal))
+            .poll_input(&self.authority(), &request_id(&self.instance, signal))
             .await
             .map(|request| state(request.state))
             .map_err(|e| e.to_string())
@@ -102,7 +102,7 @@ impl ManagedInputs {
         signal: &str,
         payload: &serde_json::Value,
     ) -> Result<(), String> {
-        let request = request_id(signal);
+        let request = request_id(&self.instance, signal);
         submit_input(
             self.persistence().await.input_requests().unwrap(),
             TENANT,
@@ -123,7 +123,7 @@ impl ManagedInputs {
             .unwrap()
             .close_input(
                 &self.authority(),
-                &request_id(signal),
+                &request_id(&self.instance, signal),
                 InputClosure::Abandoned,
             )
             .await
@@ -136,7 +136,7 @@ impl ManagedInputs {
             .await
             .input_requests()
             .unwrap()
-            .get_input(TENANT, &self.instance, &request_id(signal))
+            .get_input(TENANT, &self.instance, &request_id(&self.instance, signal))
             .await
             .unwrap()
     }

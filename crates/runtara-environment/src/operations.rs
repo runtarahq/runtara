@@ -318,6 +318,35 @@ impl InstanceRepository {
         Ok(row)
     }
 
+    /// Look up a single decision in `tenant` scoped to `(instance_id, request_id)`.
+    pub async fn get_decision_source_for_instance(
+        &self,
+        tenant: &str,
+        instance_id: &str,
+        request_id: &str,
+    ) -> crate::error::Result<Option<DecisionSourceRow>> {
+        let row = sqlx::query_as::<_, DecisionSourceRow>(
+            "SELECT r.tenant_id, r.instance_id, i.status::text AS instance_status, \
+                    COALESCE(img.name, '') AS image_name, \
+                    r.request_id, r.signal_id, r.action_key, r.spec, r.created_at, \
+                    r.deadline, r.on_timeout, r.reminded_at, r.state, \
+                    r.receipt_id, r.operation_id, r.accepted_payload, r.acceptance_context, \
+                    r.accepted_at, r.note, r.answered_by, r.closure_reason, r.closed_at, i.run_label \
+             FROM instance_input_requests r \
+             JOIN instances i ON i.instance_id = r.instance_id \
+             LEFT JOIN instance_images ii ON ii.instance_id = i.instance_id \
+             LEFT JOIN images img ON img.image_id = ii.image_id \
+             WHERE r.tenant_id = $1 AND i.tenant_id = $1 AND r.instance_id = $2 AND r.request_id = $3 \
+             LIMIT 1",
+        )
+        .bind(tenant)
+        .bind(instance_id)
+        .bind(request_id)
+        .fetch_optional(self.pool())
+        .await?;
+        Ok(row)
+    }
+
     /// List open (or open + answered) decisions across all workflows in `tenant`.
     pub async fn list_decision_sources(
         &self,

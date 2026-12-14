@@ -7,7 +7,6 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use super::invocations::InvocationLease;
 
@@ -158,8 +157,8 @@ impl InputRequestSpec {
     }
 
     /// Bounded index key. Stores also compare the full signal to detect collision.
-    pub fn request_id(&self) -> String {
-        request_id(&self.signal_id)
+    pub fn request_id(&self, instance_id: &str) -> String {
+        request_id(instance_id, &self.signal_id)
     }
 }
 
@@ -185,8 +184,8 @@ pub async fn persistence_deadline_ms(
 }
 
 /// Stable bounded key for a full wait identity, scoped to one instance.
-pub fn request_id(signal_id: &str) -> String {
-    format!("{:x}", Sha256::digest(signal_id.as_bytes()))
+pub fn request_id(instance_id: &str, signal_id: &str) -> String {
+    runtara_dsl::decision_request_id(instance_id, signal_id)
 }
 
 /// Why an unanswered request can no longer accept input.
@@ -954,5 +953,26 @@ mod tests {
             store.save_input_batch_receipt(&conflict).await,
             Err(InputError::OperationConflict)
         ));
+    }
+
+    #[test]
+    fn request_id_scopes_same_signal_distinctly_per_instance() {
+        let spec = InputRequestSpec {
+            signal_id: "accept-web-order_w".into(),
+            response_schema: None,
+            metadata: json!({}),
+            deadline: None,
+            on_timeout: Default::default(),
+        };
+        let a = spec.request_id("inst-a");
+        let b = spec.request_id("inst-b");
+        assert_eq!(a.len(), 64);
+        assert_eq!(b.len(), 64);
+        assert_ne!(a, b);
+        assert_eq!(a, request_id("inst-a", "accept-web-order_w"));
+        assert_eq!(
+            a,
+            runtara_dsl::decision_request_id("inst-a", "accept-web-order_w")
+        );
     }
 }

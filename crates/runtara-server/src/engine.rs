@@ -1554,6 +1554,7 @@ impl Engine for LocalEngine {
                     self.runtime.as_deref(),
                     bus,
                     &auth.org_id,
+                    instance_id,
                     request_id,
                     true,
                 )
@@ -1626,6 +1627,7 @@ impl Engine for LocalEngine {
                     self.runtime.as_deref(),
                     bus,
                     &auth.org_id,
+                    instance_id,
                     request_id,
                     true,
                 )

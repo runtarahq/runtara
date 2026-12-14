@@ -1364,9 +1364,12 @@ mod module {
     /// given this before the run suspends.
     fn open_wait(call: &Call) -> Answer {
         let (signal_id, deadline) = wait_request(call)?;
+        let instance_id = INSTANCE.with(|id| id.borrow().clone());
+        let decision_id = runtara_dsl::decision_request_id(&instance_id, &signal_id);
         Ok(json!({
+            "decisionId": decision_id,
             "signalId": signal_id,
-            "instanceId": INSTANCE.with(|id| id.borrow().clone()),
+            "instanceId": instance_id,
             "deadlineMs": deadline,
         }))
     }

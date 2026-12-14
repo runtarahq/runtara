@@ -482,7 +482,7 @@ pub async fn submit_authenticated_input_with_note(
     .await;
     let proj_ctx = DecisionProjectionContext::load(pool, &auth.org_id, &auth.user_id).await;
     let decision = match client
-        .get_decision_source(&auth.org_id, request_id)
+        .get_decision_source_for_instance(&auth.org_id, instance_id, request_id)
         .await
         .ok()
         .flatten()

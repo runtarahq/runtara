@@ -222,6 +222,19 @@ impl EnvironmentClient {
             .await?)
     }
 
+    /// Look up a single cross-workflow decision source row scoped to `(instance_id, request_id)`.
+    pub async fn get_decision_source_for_instance(
+        &self,
+        tenant: &str,
+        instance_id: &str,
+        request_id: &str,
+    ) -> Result<Option<runtara_environment::operations::DecisionSourceRow>> {
+        Ok(self
+            .instances()
+            .get_decision_source_for_instance(tenant, instance_id, request_id)
+            .await?)
+    }
+
     /// List open (or open + answered) decision source rows across all workflows in `tenant`.
     pub async fn list_decision_sources(
         &self,

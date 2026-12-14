@@ -104,7 +104,7 @@ impl PersistenceRuntimeHost {
         let owner = self.input_authority().await?;
         let request = self
             .inputs()?
-            .poll_input(&owner, &request_id(&signal))
+            .poll_input(&owner, &request_id(&self.instance_id, &signal))
             .await
             .map_err(Self::err)?;
         if request.spec.signal_id != signal {
@@ -121,7 +121,11 @@ impl PersistenceRuntimeHost {
         let owner = self.input_authority().await?;
         let request = self
             .inputs()?
-            .close_input(&owner, &request_id(&signal), InputClosure::Abandoned)
+            .close_input(
+                &owner,
+                &request_id(&self.instance_id, &signal),
+                InputClosure::Abandoned,
+            )
             .await
             .map_err(Self::err)?;
         if request.spec.signal_id != signal {
@@ -174,7 +178,7 @@ mod tests {
                 p.input_requests().unwrap(),
                 "input-tenant",
                 "input-root",
-                &request_id("wait-one"),
+                &request_id("input-root", "wait-one"),
                 "reply",
                 &json!({"answer":false})
             )
@@ -185,7 +189,7 @@ mod tests {
             p.input_requests().unwrap(),
             "input-tenant",
             "input-root",
-            &request_id("wait-one"),
+            &request_id("input-root", "wait-one"),
             "reply",
             &json!({"answer":"yes"}),
         )
@@ -224,7 +228,7 @@ mod tests {
                 p.input_requests().unwrap(),
                 "input-tenant",
                 "input-root",
-                &request_id("wait-one"),
+                &request_id("input-root", "wait-one"),
                 "late",
                 &json!({"answer":"yes"})
             )
@@ -281,7 +285,7 @@ mod tests {
             told(&recording),
             vec![format!(
                 "open input-tenant input-root {}",
-                request_id("wait-one")
+                request_id("input-root", "wait-one")
             )]
         );
     }
@@ -296,7 +300,7 @@ mod tests {
             told(&recording),
             vec![format!(
                 "closed input-tenant input-root {} expired",
-                request_id("wait-one")
+                request_id("input-root", "wait-one")
             )]
         );
     }
@@ -310,7 +314,7 @@ mod tests {
             told(&recording)[1..],
             [format!(
                 "closed input-tenant input-root {} abandoned",
-                request_id("wait-one")
+                request_id("input-root", "wait-one")
             )]
         );
     }
@@ -323,7 +327,7 @@ mod tests {
             p.input_requests().unwrap(),
             "input-tenant",
             "input-root",
-            &request_id("wait-one"),
+            &request_id("input-root", "wait-one"),
             "reply",
             &json!({"answer":"yes"}),
         )

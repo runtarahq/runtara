@@ -1284,7 +1284,9 @@ fn a_wait_tells_someone_it_is_waiting_and_gives_its_timeout_s_value() {
                    {:id "approval"
                     :on-wait (fn [request]
                                (http/http-request {:url "https://service.test/tell" :method "POST"
-                                                   :body {:signal (:signalId request)}}
+                                                   :body {:signal (:signalId request)
+                                                          :decision (:decisionId request)
+                                                          :instance (:instanceId request)}}
                                                   {:id "tell"}))
                     :on-timeout (fn [] {:decision "nobody"})})]
     {:decision (:decision decision)}))"#,
@@ -1300,6 +1302,19 @@ fn a_wait_tells_someone_it_is_waiting_and_gives_its_timeout_s_value() {
     assert_eq!(told.len(), 1);
     let body: Value = serde_json::from_slice(told[0].body.as_deref().unwrap()).unwrap();
     assert_eq!(body["signal"], json!(signal));
+    let instance_id = body["instance"].as_str().expect("instanceId in :on-wait");
+    let decision_id = body["decision"].as_str().expect("decisionId in :on-wait");
+    assert_eq!(decision_id.len(), 64);
+    assert!(
+        decision_id
+            .chars()
+            .all(|c| matches!(c, '0'..='9' | 'a'..='f')),
+        "decisionId must be lowercase hex: {decision_id}"
+    );
+    assert_eq!(
+        decision_id,
+        runtara_core::persistence::inputs::request_id(instance_id, &signal)
+    );
 
     // Nobody answers before the wait ends: the timeout's value is the wait's.
     *host.clock_offset_ms.lock().unwrap() = 60_001;

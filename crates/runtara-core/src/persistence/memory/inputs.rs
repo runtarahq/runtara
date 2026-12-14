@@ -157,7 +157,10 @@ impl InputRequests for InMemoryPersistence {
         spec.validate()?;
         let mut store = self.store.lock().unwrap();
         authority(&store, owner)?;
-        let key = (owner.instance_id().to_owned(), spec.request_id());
+        let key = (
+            owner.instance_id().to_owned(),
+            spec.request_id(owner.instance_id()),
+        );
         if let Some(existing) = store.input_requests.get_mut(&key) {
             if existing.spec.signal_id != spec.signal_id {
                 return Err(InputError::IdentityConflict);
@@ -289,7 +292,7 @@ impl InputRequests for InMemoryPersistence {
     ) -> InputResult<InputReceipt> {
         let mut store = self.store.lock().unwrap();
         let root = root(&store, tenant, instance)?;
-        let id = response.spec().request_id();
+        let id = response.spec().request_id(instance);
         if let Some(receipt) = replay(
             &store,
             instance,

@@ -326,7 +326,7 @@ impl InputRequests for PostgresPersistence {
         spec.validate()?;
         let mut tx = self.input_transaction().await?;
         authority(&mut tx, owner).await?;
-        let id = spec.request_id();
+        let id = spec.request_id(owner.instance_id());
         if let Some(existing) = load(&mut tx, owner.instance_id(), &id).await? {
             // Identity only: the first registration's metadata and deadline win.
             if existing.spec.signal_id != spec.signal_id {
@@ -531,7 +531,7 @@ impl InputRequests for PostgresPersistence {
     ) -> InputResult<InputReceipt> {
         let mut tx = self.input_transaction().await?;
         let status = root(&mut tx, tenant, instance).await?;
-        let id = response.spec().request_id();
+        let id = response.spec().request_id(instance);
         if let Some(receipt) = replay(
             &mut tx,
             tenant,

@@ -1225,7 +1225,8 @@ async fn public_submissions_refuse_the_control_prefix() {
         )),
         RuntimeClientConfig::new(Default::default()),
     );
-    let request = runtara_core::persistence::inputs::request_id(&format!("{target}/root/approve"));
+    let request =
+        runtara_core::persistence::inputs::request_id(&target, &format!("{target}/root/approve"));
     assert_eq!(
         runtime
             .submit_input_response(&fx.tenant, &target, &request, "control:forged", &json!({}),)
