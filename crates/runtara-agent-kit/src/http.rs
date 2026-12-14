@@ -333,8 +333,21 @@ pub fn network_error<P: Protocol>(
     }
 }
 
+fn is_transient_seal_code(code: &str) -> bool {
+    matches!(
+        code,
+        "SEAL_UPSTREAM_CONNECT"
+            | "SEAL_UPSTREAM_TLS"
+            | "SEAL_UPSTREAM_TIMEOUT"
+            | "SEAL_UPSTREAM_RESET"
+            | "SEAL_LIMIT_EXCEEDED"
+            | "SEAL_KEYS_UNAVAILABLE"
+            | "SEAL_TRANSPORT"
+    )
+}
+
 /// Decodes an error emitted by the host outbound HTTP proxy itself (rather
-/// than the upstream vendor): `CREDENTIAL_RESOLUTION_FAILED`,
+/// than the upstream vendor): `SEAL_*`, `CREDENTIAL_RESOLUTION_FAILED`,
 /// `CONNECTION_NOT_FOUND`, and `RESPONSE_TOO_LARGE`.
 pub fn decode_proxy_error<P: Protocol>(
     response: &runtara_http::HttpResponse,
@@ -343,6 +356,9 @@ pub fn decode_proxy_error<P: Protocol>(
     resendable: bool,
     hints: &ProxyErrorHints,
 ) -> Option<AgentError> {
+    if (200..300).contains(&response.status) {
+        return None;
+    }
     let body: Value = serde_json::from_slice(&response.body).ok()?;
     if hints.ignore_if_keys.iter().any(|k| body.get(*k).is_some())
         || !body.get("error").is_some_and(Value::is_string)
@@ -352,7 +368,7 @@ pub fn decode_proxy_error<P: Protocol>(
     let status = response.status;
     let said = body["error"].as_str().unwrap_or_default().trim();
     let message = format_http_message(prefix, status, path, said);
-    let err = match body.get("code")?.as_str()? {
+    let mut err = match body.get("code")?.as_str()? {
         "CREDENTIAL_RESOLUTION_FAILED" => {
             if body
                 .get("permanent")
@@ -382,8 +398,27 @@ pub fn decode_proxy_error<P: Protocol>(
             };
             AgentError::permanent(format!("{prefix}_RESPONSE_TOO_LARGE"), full)
         }
+        code if code
+            .strip_prefix("SEAL_")
+            .is_some_and(|rest| !rest.is_empty()) =>
+        {
+            let prefixed = format!("{prefix}_{code}");
+            if is_transient_seal_code(code) {
+                AgentError::transient(prefixed, message)
+            } else {
+                AgentError::permanent(prefixed, message)
+            }
+        }
         _ => return None,
     };
+    if err.category == "transient"
+        && let Some(ms) = body
+            .get("retry_after_ms")
+            .and_then(Value::as_u64)
+            .or_else(|| P::retry_after_ms(&response.headers))
+    {
+        err = err.with_retry_after_ms(ms);
+    }
     Some(
         err.with_attr("status_code", status.to_string())
             .with_attr("path", path),

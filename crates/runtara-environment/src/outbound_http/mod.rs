@@ -979,17 +979,43 @@ fn map_sealed_send_error(
                 detail = %error.detail,
                 "seal did not send the request"
             );
-            let status = match error.code {
-                // The destination is not one the credential may go to.
-                SealErrorCode::PolicyDenied | SealErrorCode::DestinationRefused => 403,
-                SealErrorCode::BadRequest | SealErrorCode::Conflict => 400,
-                SealErrorCode::BodyTooLarge => 413,
-                _ => 502,
+            let (status, message) = match error.code {
+                SealErrorCode::UpstreamConnect => (502, "Could not connect to upstream service"),
+                SealErrorCode::UpstreamTls => (502, "TLS handshake with upstream service failed"),
+                SealErrorCode::UpstreamTimeout => (504, "Upstream service timed out"),
+                SealErrorCode::UpstreamReset => {
+                    (502, "Upstream service closed the connection unexpectedly")
+                }
+                SealErrorCode::ResponseTooLarge => (502, "Upstream response exceeds byte limit"),
+                SealErrorCode::ResponseUnparseable => {
+                    (502, "Upstream returned an unparseable HTTP response")
+                }
+                SealErrorCode::BodyTooLarge => (413, "Request body exceeds maximum allowed size"),
+                SealErrorCode::LimitExceeded => (429, "Connection request rate limit exceeded"),
+                SealErrorCode::PolicyDenied | SealErrorCode::DestinationRefused => (
+                    403,
+                    "Request destination is not permitted by the connection's credential policy",
+                ),
+                SealErrorCode::OpenFailed
+                | SealErrorCode::KeysetUnknown
+                | SealErrorCode::KeysUnavailable => {
+                    (502, "Could not open the connection's sealed credentials")
+                }
+                SealErrorCode::CallerDenied => (
+                    403,
+                    "Caller is not authorized to use the connection's credentials",
+                ),
+                SealErrorCode::BadRequest | SealErrorCode::Conflict => {
+                    (400, "Outbound request was rejected before sending")
+                }
+                SealErrorCode::Transport | SealErrorCode::Internal | _ => {
+                    (502, "Credential proxy failed to send the request")
+                }
             };
             (
                 status,
                 json!({
-                    "error": "The request was not sent with the connection's credentials",
+                    "error": message,
                     "code": format!("SEAL_{}", error.code.as_str()),
                     "connection_id": connection_id,
                 }),
@@ -1804,5 +1830,139 @@ mod tests {
         )
         .unwrap();
         assert!(!elsewhere.contains("attacker.example"), "got {elsewhere}");
+    }
+
+    #[test]
+    fn sealed_send_error_maps_each_code_accurately_and_hides_detail() {
+        use runtara_connections::sealed::{SealError, SealErrorCode, SendError};
+
+        let cases = [
+            (
+                SealErrorCode::UpstreamConnect,
+                502,
+                "SEAL_UPSTREAM_CONNECT",
+                "Could not connect to upstream service",
+            ),
+            (
+                SealErrorCode::UpstreamTls,
+                502,
+                "SEAL_UPSTREAM_TLS",
+                "TLS handshake with upstream service failed",
+            ),
+            (
+                SealErrorCode::UpstreamTimeout,
+                504,
+                "SEAL_UPSTREAM_TIMEOUT",
+                "Upstream service timed out",
+            ),
+            (
+                SealErrorCode::UpstreamReset,
+                502,
+                "SEAL_UPSTREAM_RESET",
+                "Upstream service closed the connection unexpectedly",
+            ),
+            (
+                SealErrorCode::PolicyDenied,
+                403,
+                "SEAL_POLICY_DENIED",
+                "Request destination is not permitted by the connection's credential policy",
+            ),
+            (
+                SealErrorCode::DestinationRefused,
+                403,
+                "SEAL_DESTINATION_REFUSED",
+                "Request destination is not permitted by the connection's credential policy",
+            ),
+            (
+                SealErrorCode::OpenFailed,
+                502,
+                "SEAL_OPEN_FAILED",
+                "Could not open the connection's sealed credentials",
+            ),
+            (
+                SealErrorCode::KeysetUnknown,
+                502,
+                "SEAL_KEYSET_UNKNOWN",
+                "Could not open the connection's sealed credentials",
+            ),
+            (
+                SealErrorCode::KeysUnavailable,
+                502,
+                "SEAL_KEYS_UNAVAILABLE",
+                "Could not open the connection's sealed credentials",
+            ),
+            (
+                SealErrorCode::CallerDenied,
+                403,
+                "SEAL_CALLER_DENIED",
+                "Caller is not authorized to use the connection's credentials",
+            ),
+            (
+                SealErrorCode::LimitExceeded,
+                429,
+                "SEAL_LIMIT_EXCEEDED",
+                "Connection request rate limit exceeded",
+            ),
+            (
+                SealErrorCode::BodyTooLarge,
+                413,
+                "SEAL_BODY_TOO_LARGE",
+                "Request body exceeds maximum allowed size",
+            ),
+            (
+                SealErrorCode::ResponseTooLarge,
+                502,
+                "SEAL_RESPONSE_TOO_LARGE",
+                "Upstream response exceeds byte limit",
+            ),
+            (
+                SealErrorCode::ResponseUnparseable,
+                502,
+                "SEAL_RESPONSE_UNPARSEABLE",
+                "Upstream returned an unparseable HTTP response",
+            ),
+            (
+                SealErrorCode::BadRequest,
+                400,
+                "SEAL_BAD_REQUEST",
+                "Outbound request was rejected before sending",
+            ),
+            (
+                SealErrorCode::Conflict,
+                400,
+                "SEAL_CONFLICT",
+                "Outbound request was rejected before sending",
+            ),
+            (
+                SealErrorCode::Transport,
+                502,
+                "SEAL_TRANSPORT",
+                "Credential proxy failed to send the request",
+            ),
+            (
+                SealErrorCode::Internal,
+                502,
+                "SEAL_INTERNAL",
+                "Credential proxy failed to send the request",
+            ),
+        ];
+
+        for (code, expected_status, expected_code, expected_message) in cases {
+            let err = SendError::Seal(SealError {
+                code,
+                detail: "internal-host-detail-never-for-guests".to_owned(),
+            });
+            let (status, body) = map_sealed_send_error(&err, "conn-42");
+            assert_eq!(status, expected_status, "code={code:?}");
+            assert_eq!(body["code"], expected_code, "code={code:?}");
+            assert_eq!(body["error"], expected_message, "code={code:?}");
+            assert_eq!(body["connection_id"], "conn-42", "code={code:?}");
+            assert!(
+                !body
+                    .to_string()
+                    .contains("internal-host-detail-never-for-guests"),
+                "detail leaked for {code:?}: {body}"
+            );
+        }
     }
 }
