@@ -1378,9 +1378,6 @@ impl DeclaredConnectionType {
             };
             // A URL is presigned only for a blob, and only by a target that
             // names the methods it may be presigned for.
-            let presigns = |inject: &InjectSpec| {
-                matches!(inject, InjectSpec::AzureSharedKey { presign: true, .. })
-            };
             let check_presign = |inject: &InjectSpec, methods: Option<&[String]>| {
                 let InjectSpec::AzureSharedKey {
                     service,
@@ -1421,12 +1418,8 @@ impl DeclaredConnectionType {
                         ));
                     }
                     check_inject(&send.inject)?;
-                    if presigns(&send.inject) {
-                        return fail(format!(
-                            "secret `{}` presigns, and only a target with methods may",
-                            secret.field
-                        ));
-                    }
+                    // A secret sent anywhere names no methods: it cannot presign.
+                    check_presign(&send.inject, None)?;
                 }
                 SecretUsage::Targets(targets) => {
                     if targets.is_empty() {
@@ -2046,5 +2039,18 @@ mod tests {
                 .contains("no Azure service")
         );
         assert!(refusal(&|t| t.inject = azure("{nothing}", "blob", false)).contains("no value"));
+        // A secret sent anywhere names no methods, so it cannot presign.
+        let mut declared = blob_store();
+        declared.secrets[0].usage = SecretUsage::Send(SendTo {
+            url: None,
+            inject: azure("{account}", "blob", true),
+            any_path: false,
+        });
+        assert!(
+            declared
+                .validate()
+                .unwrap_err()
+                .contains("names its methods")
+        );
     }
 }
