@@ -403,18 +403,20 @@ pub(super) fn wait_action<E: StepExpr>(
         key: None,
         correlation: BTreeMap::new(),
         context: BTreeMap::new(),
+        context_order: None,
     };
     for (key, entry) in entries {
         match key {
             "key" => action.key = Some(string_of(entry, ":key")?),
             "correlation" => action.correlation = expr_map(entry, "`:correlation`")?,
             "context" => action.context = expr_map(entry, "`:context`")?,
+            "context-order" => action.context_order = Some(boxed(entry)),
             other => {
                 return Err(unknown(
                     "`:action`",
                     other,
                     entry.span,
-                    &["key", "correlation", "context"],
+                    &["key", "correlation", "context", "context-order"],
                 ));
             }
         }
@@ -1194,7 +1196,10 @@ mod tests {
             r#"(wf/wait-for-signal
                  {:timeout-ms 86400000
                   :response-schema {:decision {:type :string :required true :enum ["approve" "reject"]}}
-                  :action {:key "review" :correlation {:caseId (:caseId data)}}}
+                  :action {:key "review"
+                           :correlation {:caseId (:caseId data)}
+                           :context {:z 1 :a 2}
+                           :context-order [:z :a]}}
                  {:id "approval"
                   :on-wait (fn [request] (http/notify {:id (:signalId request)}))
                   :on-timeout (fn [] {:decision "nobody"})})"#,
@@ -1208,6 +1213,7 @@ mod tests {
         let action = wait.action.unwrap();
         assert_eq!(action.key.as_deref(), Some("review"));
         assert_eq!(action.correlation.keys().collect::<Vec<_>>(), ["caseId"]);
+        assert!(action.context_order.is_some());
         assert_eq!(wait.on_wait.unwrap().signal_var.node, "request");
         assert!(wait.on_timeout.is_some());
 

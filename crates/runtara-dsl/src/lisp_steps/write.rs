@@ -369,6 +369,9 @@ fn action(original: Option<&Spanned<Expr>>, action: &LispWaitForSignalAction) ->
             expr_map(entry(original, "context"), &action.context),
         ));
     }
+    if let Some(context_order) = &action.context_order {
+        wanted.push(("context-order".to_string(), (**context_order).clone()));
+    }
     map_like(original, wanted)
 }
 
@@ -862,7 +865,7 @@ mod tests {
              {:timeout-ms 86400000
               :response-schema {:decision {:type :string :required true :enum ["approve" "reject"]}
                                 :amount {:type :number :min 1 :description "How much"}}
-              :action {:key "review" :correlation {:caseId (:caseId data)} :context {:n 1}}}
+              :action {:key "review" :correlation {:caseId (:caseId data)} :context {:n 1} :context-order [:n]}}
              {:id "approval"
               :name "Approval"
               :on-wait (fn [request] (http/notify {:id (:signalId request)}))

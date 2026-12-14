@@ -1330,7 +1330,11 @@ mod module {
         let (deadline, first) = wait_deadline(call, &call.input["timeout-ms"])?;
         if first {
             let action = &call.input["action"];
-            let descriptor = json!({
+            let on_timeout = match call.input["__on_timeout"].as_str() {
+                Some("fallback") => "fallback",
+                _ => "fail",
+            };
+            let mut descriptor = json!({
                 "type": "external_input_requested",
                 "signal_id": signal_id,
                 "step_id": call.step_id("wait"),
@@ -1348,9 +1352,19 @@ mod module {
                 "context": action["context"],
                 "warning": Value::Null,
                 "assignee": Value::Null,
-                "on_timeout": "fail",
+                "on_timeout": on_timeout,
                 "timeout_ms": call.input["timeout-ms"],
             });
+            let context_order = action
+                .get("context-order")
+                .or_else(|| action.get("context_order"))
+                .filter(|value| value.is_array());
+            if let Some(order) = context_order {
+                descriptor
+                    .as_object_mut()
+                    .expect("descriptor is an object")
+                    .insert("context_order".to_string(), order.clone());
+            }
             // A wait begins here: its host knows the run's steps up to it.
             flush_events();
             inputs::register(descriptor.to_string().as_bytes(), deadline)

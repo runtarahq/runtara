@@ -4265,3 +4265,91 @@ fn effectful_if_truthiness_treats_only_false_and_nil_as_falsy() {
         );
     }
 }
+
+#[test]
+fn wait_descriptor_preserves_context_order_and_on_timeout_fallback() {
+    let harness = Harness::new();
+
+    // 1. Plain wait (no :on-wait) with :context and :on-timeout preserves fact order and fallback hint.
+    let plain = harness.build(
+        r#"(ns demo.wait-plain (:require [runtara.core :as wf]))
+(def config {:name "wait-plain"})
+(defn run [_]
+  (wf/wait-for-signal
+    {:timeout-ms 1000
+     :action {:key "review" :context {:z 1 :a 2 :m 3}}}
+    {:on-timeout (fn [] {:decision "auto"})}))"#,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    suspended(harness.launch(&plain, &host, json!({})));
+    {
+        let requests = host.input_descriptors.lock().unwrap();
+        let [descriptor] = requests.as_slice() else {
+            panic!("expected one descriptor, got {}", requests.len());
+        };
+        let descriptor: Value = serde_json::from_slice(descriptor).expect("descriptor JSON");
+        assert_eq!(descriptor["context_order"], json!(["z", "a", "m"]));
+        assert_eq!(descriptor["on_timeout"], json!("fallback"));
+    }
+    // Verify the wait still expires at deadline and evaluates :on-timeout fallback.
+    *host.clock_offset_ms.lock().unwrap() = 1_001;
+    assert_eq!(
+        completed(harness.launch(&plain, &host, json!({}))),
+        json!({"decision": "auto"})
+    );
+
+    // 2. Wait with :on-wait and explicit :context-order override (as keywords).
+    let with_override = harness.build(
+        r#"(ns demo.wait-override (:require [runtara.core :as wf] [http :as http]))
+(def config {:name "wait-override"})
+(defn run [_]
+  (wf/wait-for-signal
+    {:timeout-ms 1000
+     :action {:key "review"
+              :context {:z 1 :a 2 :m 3}
+              :context-order [:m :z]}}
+    {:on-wait (fn [request]
+                (http/http-request {:url "https://service.test/tell" :method "POST"
+                                    :body {:decision (:decisionId request)}}))
+     :on-timeout {:decision "fallback"}}))"#,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    suspended(harness.launch(&with_override, &host, json!({})));
+    {
+        let requests = host.input_descriptors.lock().unwrap();
+        let [descriptor] = requests.as_slice() else {
+            panic!("expected one descriptor, got {}", requests.len());
+        };
+        let descriptor: Value = serde_json::from_slice(descriptor).expect("descriptor JSON");
+        assert_eq!(descriptor["context_order"], json!(["m", "z"]));
+        assert_eq!(descriptor["on_timeout"], json!("fallback"));
+    }
+    *host.clock_offset_ms.lock().unwrap() = 1_001;
+    assert_eq!(
+        completed(harness.launch(&with_override, &host, json!({}))),
+        json!({"decision": "fallback"})
+    );
+
+    // 3. Wait without :on-timeout emits "fail" and still preserves auto-extracted context_order.
+    let no_timeout_handler = harness.build(
+        r#"(ns demo.wait-fail (:require [runtara.core :as wf]))
+(def config {:name "wait-fail"})
+(defn run [_]
+  (wf/wait-for-signal
+    {:timeout-ms 1000
+     :action {:key "review" :context {:z 1 :a 2 :m 3}}}))"#,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    suspended(harness.launch(&no_timeout_handler, &host, json!({})));
+    let requests = host.input_descriptors.lock().unwrap();
+    let [descriptor] = requests.as_slice() else {
+        panic!("expected one descriptor, got {}", requests.len());
+    };
+    let descriptor: Value = serde_json::from_slice(descriptor).expect("descriptor JSON");
+    assert_eq!(descriptor["context_order"], json!(["z", "a", "m"]));
+    assert_eq!(descriptor["on_timeout"], json!("fail"));
+}
+
+// ---------------------------------------------------------------------------
+// Step input capture (`step_debug_start.inputs`)
+// ---------------------------------------------------------------------------

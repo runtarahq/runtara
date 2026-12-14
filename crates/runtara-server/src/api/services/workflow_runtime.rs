@@ -201,6 +201,7 @@ pub enum DecisionAssigneeDto {
 #[serde(rename_all = "camelCase")]
 pub struct DecisionDeadlineDto {
     pub at: DateTime<Utc>,
+    /// What happens when the deadline passes without an answer: `"fail"`, `"remind"`, or `"fallback"`.
     pub on_timeout: String,
 }
 
@@ -932,12 +933,11 @@ fn project_decision_dto(
     let answer = answer_from_schema(spec.response_schema.as_ref());
     let bulk = matches!(answer, DecisionAnswerDto::Choice { .. });
 
-    let on_timeout = if on_timeout_str == "remind"
-        || metadata
-            .and_then(|m| m.get("on_timeout").and_then(Value::as_str))
-            .is_some_and(|v| v == "remind")
-    {
+    let meta_on_timeout = metadata.and_then(|m| m.get("on_timeout").and_then(Value::as_str));
+    let on_timeout = if on_timeout_str == "remind" || meta_on_timeout == Some("remind") {
         "remind".to_owned()
+    } else if meta_on_timeout == Some("fallback") {
+        "fallback".to_owned()
     } else {
         "fail".to_owned()
     };
@@ -1962,6 +1962,78 @@ mod tests {
         assert_eq!(
             mask_question_template("Approve [amount] for [vendor name]"),
             "Approve … for …"
+        );
+    }
+
+    #[test]
+    fn decision_deadline_projects_fallback_remind_and_fail_and_preserves_context_order() {
+        let now = Utc::now();
+        let project = |metadata: Value, on_timeout_col: &str| {
+            let spec = InputRequestSpec {
+                signal_id: "inst-1/root/wait".into(),
+                response_schema: None,
+                metadata,
+                deadline: Some(now),
+                on_timeout: Default::default(),
+            };
+            project_decision_dto(
+                &DecisionProjectionContext::default(),
+                "wf",
+                "inst-1",
+                "req_1",
+                None,
+                &spec,
+                now,
+                Some(now),
+                on_timeout_col,
+                "open",
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+
+        let fallback = project(
+            json!({
+                "on_timeout": "fallback",
+                "context": {"z": 1, "a": 2, "m": 3},
+                "context_order": ["z", "a", "m"]
+            }),
+            "fail",
+        );
+        assert_eq!(
+            fallback.deadline.as_ref().map(|d| d.on_timeout.as_str()),
+            Some("fallback")
+        );
+        assert_eq!(
+            fallback
+                .facts
+                .iter()
+                .map(|f| f.label.as_str())
+                .collect::<Vec<_>>(),
+            ["Z", "A", "M"]
+        );
+
+        let remind = project(json!({"on_timeout": "fallback"}), "remind");
+        assert_eq!(
+            remind.deadline.as_ref().map(|d| d.on_timeout.as_str()),
+            Some("remind")
+        );
+
+        let remind_from_meta = project(json!({"on_timeout": "remind"}), "fail");
+        assert_eq!(
+            remind_from_meta
+                .deadline
+                .as_ref()
+                .map(|d| d.on_timeout.as_str()),
+            Some("remind")
+        );
+
+        let fail = project(json!({}), "fail");
+        assert_eq!(
+            fail.deadline.as_ref().map(|d| d.on_timeout.as_str()),
+            Some("fail")
         );
     }
 }

@@ -174,6 +174,7 @@ pub struct LispWaitForSignalAction<E = Expr> {
     pub key: Option<String>,
     pub correlation: BTreeMap<String, Spanned<E>>,
     pub context: BTreeMap<String, Spanned<E>>,
+    pub context_order: Option<Box<Spanned<E>>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
