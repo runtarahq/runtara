@@ -31,6 +31,12 @@ browser's validator.
 
 ### Changed
 
+- **A guest's outbound request is the environment's, not the server's.**
+  `NativeOutboundHttp`, the connection resolver and the presign service move
+  from `runtara-server` to `runtara-environment` (`outbound_http`), with the
+  server's settings (`RUNTARA_STAND_IN_API_BASES`, `ADAPTIVE_RATE_LIMITING`)
+  handed to it: a test runner calls a provider with a sealed connection,
+  through seal, with no server (`runtara-test-runner`'s `sealed_outbound`).
 - **A declared connection type can have seal sign each request.** Its
   secret's injection may be `azureSharedKey` (`account`, `service`, and
   `presign` for a blob's shared access signature), as a compiled type's

@@ -14,7 +14,10 @@ scoped README files, examples.
 - `crates/runtara-core` owns durable execution state: instances, checkpoints,
   signals, events, and sleep.
 - `crates/runtara-environment` owns image and instance lifecycle, runners, and
-  wake scheduling. It is embedded by the server.
+  wake scheduling, and what a guest's connection request becomes on the host
+  (`outbound_http`: pinned to the connection's base URL, rate-limited, sent
+  by seal), so a test runner reaches a provider as the server does. It is
+  embedded by the server.
 - `crates/runtara-run`, `crates/runtara-executor` and
   `crates/runtara-runner-executor` run workflows outside the server, which
   runs none in its own process: one sandboxed process per

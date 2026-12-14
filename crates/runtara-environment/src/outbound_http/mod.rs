@@ -1,4 +1,9 @@
-//! Native outbound HTTP service shared by host invocations.
+//! Native outbound HTTP service shared by host invocations: what a guest's
+//! request through the workflow API becomes. A connection's request is
+//! pinned to its base URL (declared or compiled), rate-limited, and sent by
+//! seal with the secret attached or the request signed; a public one is
+//! guarded against private addresses. The server builds one for its runner,
+//! and a test runner can build its own (`NativeOutboundHttp::new`).
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use runtara_connections::{ConnectionsFacade, RateLimitEventType, ResolvedConnectionAuth};
 use serde_json::{Value, json};
@@ -6,14 +11,21 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::OnceLock;
 
-use crate::api::handlers::proxy_url::{self, ProxyReject};
+pub mod connection_resolver;
+pub mod presign;
+pub mod proxy_url;
+
+pub use connection_resolver::NativeConnectionResolver;
+pub use presign::PresignService;
+
+use proxy_url::ProxyReject;
 use runtara_component_host::outbound_http::{
     self, Destination, OutboundContext, OutboundError, OutboundHttpHost, RequestOptions, Response,
 };
 
 /// Rollout posture for the base-URL pin (`RUNTARA_PROXY_STRICT_BASE_URL`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ProxyStrictMode {
+pub enum ProxyStrictMode {
     /// Reject a request whose URL cannot be pinned to the connection base
     /// (default, fail-closed).
     Enforce,
@@ -24,7 +36,7 @@ pub(crate) enum ProxyStrictMode {
 }
 
 /// Read `RUNTARA_PROXY_STRICT_BASE_URL` once. Default = enforce (fail-closed).
-pub(crate) fn proxy_strict_mode() -> ProxyStrictMode {
+pub fn proxy_strict_mode() -> ProxyStrictMode {
     static MODE: OnceLock<ProxyStrictMode> = OnceLock::new();
     *MODE.get_or_init(|| {
         match std::env::var("RUNTARA_PROXY_STRICT_BASE_URL")
@@ -39,21 +51,21 @@ pub(crate) fn proxy_strict_mode() -> ProxyStrictMode {
     })
 }
 
-#[cfg(any(test, feature = "db-integration-tests"))]
+#[cfg(any(test, feature = "outbound-test-support"))]
 static TEST_ALLOW_PROXY_HTTP_LOOPBACK: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 /// Test-only escape hatch allowing `http://127.0.0.1` / `http://localhost`
 /// proxy base URLs without mutating `RUNTARA_PROXY_ALLOW_HTTP_HOSTS`.
-#[cfg(any(test, feature = "db-integration-tests"))]
+#[cfg(any(test, feature = "outbound-test-support"))]
 pub fn allow_proxy_http_loopback_for_tests() {
     TEST_ALLOW_PROXY_HTTP_LOOPBACK.store(true, std::sync::atomic::Ordering::Release);
 }
 
 /// Hosts allowed to use an `http://` (non-TLS) base URL
 /// (`RUNTARA_PROXY_ALLOW_HTTP_HOSTS`). Empty = https-only.
-pub(crate) fn proxy_allow_http_hosts() -> Vec<String> {
-    #[cfg(any(test, feature = "db-integration-tests"))]
+pub fn proxy_allow_http_hosts() -> Vec<String> {
+    #[cfg(any(test, feature = "outbound-test-support"))]
     if TEST_ALLOW_PROXY_HTTP_LOOPBACK.load(std::sync::atomic::Ordering::Acquire) {
         return vec!["127.0.0.1".to_string(), "localhost".to_string()];
     }
@@ -183,9 +195,34 @@ fn connection_pin_policy(
     (effective_mode, pin_opts)
 }
 
+/// The host's outbound HTTP for guests ([`OutboundHttpHost`]).
 pub struct NativeOutboundHttp {
+    /// The connections a request names, their secrets sealed.
     pub facade: Arc<ConnectionsFacade>,
+    /// What sends a public request; seal sends a connection's.
     pub client: reqwest::Client,
+    /// A stand-in for the API of a connection type whose API is otherwise
+    /// fixed, by type, for end-to-end tests (the server's
+    /// `RUNTARA_STAND_IN_API_BASES`): its requests go there. seal's policy
+    /// must name the same stand-in.
+    pub stand_in_api_bases: std::collections::BTreeMap<String, String>,
+    /// Whether a connection's token bucket is checked before each request
+    /// (the server's `ADAPTIVE_RATE_LIMITING`, on by default).
+    pub adaptive_rate_limiting: bool,
+}
+
+impl NativeOutboundHttp {
+    /// Requests through `facade`'s connections, sent by `client`
+    /// (`runtara_connections::net::build_hardened_client`), rate-limited,
+    /// with no stand-in APIs.
+    pub fn new(facade: Arc<ConnectionsFacade>, client: reqwest::Client) -> Self {
+        Self {
+            facade,
+            client,
+            stand_in_api_bases: Default::default(),
+            adaptive_rate_limiting: true,
+        }
+    }
 }
 
 // Flatten only inside the existing provider implementation. The guest contract
@@ -258,13 +295,7 @@ impl OutboundHttpHost for NativeOutboundHttp {
         let internal = Self::prepared(context, request)?;
         let answered = tokio::time::timeout(
             timeout,
-            execute_request(
-                &context.tenant_id,
-                &self.facade,
-                &self.client,
-                internal,
-                Reading::Whole,
-            ),
+            execute_request(&context.tenant_id, self, internal, Reading::Whole),
         )
         .await
         .map_err(|_| {
@@ -290,15 +321,9 @@ impl OutboundHttpHost for NativeOutboundHttp {
         request: RequestOptions,
     ) -> Result<outbound_http::StreamedResponse, OutboundError> {
         let internal = Self::prepared(context, request)?;
-        match execute_request(
-            &context.tenant_id,
-            &self.facade,
-            &self.client,
-            internal,
-            Reading::Streamed,
-        )
-        .await
-        .map_err(|(status, body)| service_error(status, body))?
+        match execute_request(&context.tenant_id, self, internal, Reading::Streamed)
+            .await
+            .map_err(|(status, body)| service_error(status, body))?
         {
             Answered::Whole(response) => Ok(response.into()),
             Answered::Streamed(response) => Ok(response),
@@ -501,11 +526,12 @@ fn with_content(
 /// Native outbound execution, shared by all injected component hosts.
 async fn execute_request(
     tenant_id: &str,
-    facade: &ConnectionsFacade,
-    client: &reqwest::Client,
+    host: &NativeOutboundHttp,
     request: OutboundRequest,
     reading: Reading,
 ) -> Result<Answered, (u16, Value)> {
+    let facade: &ConnectionsFacade = &host.facade;
+    let client = &host.client;
     // Mutable copies we'll enrich with connection data
     let response_limit = proxy_response_limit(request.max_response_bytes)?;
     let mut final_headers = request.headers.clone();
@@ -574,7 +600,7 @@ async fn execute_request(
 
         // A stand-in for the type's API, in end-to-end tests
         // (`RUNTARA_STAND_IN_API_BASES`): seal's policy names it too.
-        if let Some(base) = crate::stand_in_api_bases().get(integration_id) {
+        if let Some(base) = host.stand_in_api_bases.get(integration_id) {
             resolved.base_url = Some(base.clone());
         }
 
@@ -654,7 +680,7 @@ async fn execute_request(
         // dispatching upstream. When tokens are exhausted, return a synthetic
         // 429 with Retry-After so the agent's #[resilient] retry loop can use
         // durable_sleep() (suspendable/resumable) to wait.
-        if crate::config::adaptive_rate_limiting_enabled()
+        if host.adaptive_rate_limiting
             && let Err(retry_after_ms) = facade
                 .check_rate_limit(tenant_id, connection_id, &conn.rate_limit_config)
                 .await
@@ -824,7 +850,7 @@ async fn execute_request(
             status,
             retry_after(&headers),
         );
-        let pieces = futures::stream::unfold(Some(response), |response| async move {
+        let pieces = futures_util::stream::unfold(Some(response), |response| async move {
             let mut response = response?;
             match response.chunk().await {
                 Ok(Some(piece)) => Some((Ok(piece), Some(response))),
@@ -1422,7 +1448,7 @@ mod tests {
             .route(
                 "/chunked",
                 get(|| async {
-                    Body::from_stream(futures::stream::iter([
+                    Body::from_stream(futures_util::stream::iter([
                         Ok::<_, std::io::Error>("123"),
                         Ok("456"),
                     ]))

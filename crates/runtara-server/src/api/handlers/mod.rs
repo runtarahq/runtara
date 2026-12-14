@@ -13,7 +13,6 @@ pub mod oidc_discovery;
 pub mod onboarding;
 pub mod operators;
 pub mod people;
-pub mod proxy_url;
 pub mod repl;
 pub mod run_query;
 pub mod spaces;
