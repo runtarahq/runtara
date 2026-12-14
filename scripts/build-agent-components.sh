@@ -225,7 +225,8 @@ if [ "${RUNTARA_ONLY_WORKFLOW_COMPONENTS:-}" != "1" ]; then
     # runtara's integrations (runtara-integrations: the vendor agents and
     # connection types) are staged beside, from an extracted archive
     # (RUNTARA_INTEGRATIONS_DIR), or the one INTEGRATIONS pins
-    # (RUNTARA_INTEGRATIONS=fetch). Without either, the directory holds
+    # (RUNTARA_INTEGRATIONS=fetch; add RUNTARA_INTEGRATIONS_VERSION=latest
+    # for the newest dev build instead). Without either, the directory holds
     # runtara's own components only.
     integrations_args=()
     if [ -n "${RUNTARA_INTEGRATIONS_DIR:-}" ]; then
