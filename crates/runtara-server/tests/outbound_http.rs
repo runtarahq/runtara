@@ -38,6 +38,8 @@ async fn test_db() -> runtara_store_postgres::test_db::TestDatabase {
     runtara_server::test_db::server_db().await
 }
 
+/// A declared object store whose account key seal signs with (Shared Key).
+const BLOBS: &str = "server_blobs";
 fn allow_local_egress_for_this_test_binary() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
@@ -758,7 +760,9 @@ async fn native_outbound_refreshes_oauth_and_persists_rotation_before_reuse() ->
 }
 
 #[tokio::test]
-async fn native_outbound_signs_exact_binary_payload_for_aws_and_azure() -> anyhow::Result<()> {
+async fn native_outbound_signs_exact_binary_payload_for_aws_and_a_storage_account()
+-> anyhow::Result<()> {
+    runtara_connections::sealed::testing::register_blob_storage(BLOBS);
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     use sha2::{Digest, Sha256};
     use wiremock::matchers::{method, path};
@@ -788,10 +792,10 @@ async fn native_outbound_signs_exact_binary_payload_for_aws_and_azure() -> anyho
         }),
     )
     .await?;
-    let azure = synthetic_connection(&pool, &tenant, "azure_blob_storage", json!({
-        "endpoint_override":provider.uri(), "account_name":"fixture", "account_key":STANDARD.encode(b"synthetic-account-key")
+    let blobs = synthetic_connection(&pool, &tenant, BLOBS, json!({
+        "endpoint":format!("{}/fixture", provider.uri()), "account_name":"fixture", "account_key":STANDARD.encode(b"synthetic-account-key")
     })).await?;
-    for (connection, destination) in [(&aws, "/bucket/file.bin"), (&azure, "/container/file.bin")] {
+    for (connection, destination) in [(&aws, "/bucket/file.bin"), (&blobs, "/container/file.bin")] {
         let expected_path = if connection == &aws {
             destination.into()
         } else {
@@ -831,11 +835,11 @@ async fn native_outbound_signs_exact_binary_payload_for_aws_and_azure() -> anyho
     );
     assert!(aws_request.headers.get("x-amz-security-token").is_none());
     assert_ne!(aws_request.headers["x-amz-date"], "guest-forged");
-    let azure_request = &received[1];
-    assert_ne!(azure_request.headers["x-ms-date"], "guest-forged");
+    let blob_request = &received[1];
+    assert_ne!(blob_request.headers["x-ms-date"], "guest-forged");
     // Independently verify Shared Key against the actual bytes/headers on the wire.
     use hmac::{Hmac, Mac};
-    let mut ms_headers = azure_request
+    let mut ms_headers = blob_request
         .headers
         .iter()
         .filter(|(name, _)| name.as_str().starts_with("x-ms-"))
@@ -856,7 +860,7 @@ async fn native_outbound_signs_exact_binary_payload_for_aws_and_azure() -> anyho
         "SharedKey fixture:{}",
         STANDARD.encode(mac.finalize().into_bytes())
     );
-    assert!(azure_request.headers["authorization"] == expected);
+    assert!(blob_request.headers["authorization"] == expected);
     provider.verify().await;
     Ok(())
 }
@@ -1122,6 +1126,7 @@ async fn native_outbound_sends_a_sealed_connections_request_through_seal() -> an
 #[tokio::test]
 async fn native_outbound_has_seal_sign_a_sealed_storage_connections_request() -> anyhow::Result<()>
 {
+    runtara_connections::sealed::testing::register_blob_storage(BLOBS);
     use base64::Engine;
     use runtara_connections::sealed::keys::PgKeySource;
     use runtara_connections::sealed::{Allowances, SealedCredentials, is_sealed, testing};
@@ -1160,13 +1165,13 @@ async fn native_outbound_has_seal_sign_a_sealed_storage_connections_request() ->
     .create_connection_entering(
         CreateConnectionRequest {
             title: format!("Sealed storage {}", Uuid::new_v4()),
-            integration_id: Some("azure_blob_storage".into()),
+            integration_id: Some(BLOBS.into()),
             connection_subtype: None,
             // An endpoint addressed by path, as Azurite's is.
             connection_parameters: Some(json!({
                 "account_name": "devstore",
                 "account_key": account_key,
-                "endpoint_override": provider.uri(),
+                "endpoint": format!("{}/devstore", provider.uri()),
             })),
             rate_limit_config: None,
             valid_until: None,
@@ -1258,6 +1263,7 @@ async fn native_outbound_has_seal_sign_a_sealed_storage_connections_request() ->
 /// `PresignService` has seal presign the URL directly.
 #[tokio::test]
 async fn a_sealed_storage_connections_presigned_url_comes_from_seal() -> anyhow::Result<()> {
+    runtara_connections::sealed::testing::register_blob_storage(BLOBS);
     use base64::Engine;
     use runtara_component_host::{PresignErrorKind, PresignHost};
     use runtara_connections::sealed::keys::PgKeySource;
@@ -1287,7 +1293,7 @@ async fn a_sealed_storage_connections_presigned_url_comes_from_seal() -> anyhow:
     .create_connection_entering(
         CreateConnectionRequest {
             title: format!("Presign {}", Uuid::new_v4()),
-            integration_id: Some("azure_blob_storage".into()),
+            integration_id: Some(BLOBS.into()),
             connection_subtype: None,
             connection_parameters: Some(parameters),
             rate_limit_config: None,

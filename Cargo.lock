@@ -4697,28 +4697,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "runtara-agent-azure-blob-storage"
-version = "0.0.0"
-dependencies = [
- "base64 0.22.1",
- "runtara-agent-kit",
- "runtara-agent-macro",
- "runtara-dsl",
- "runtara-http",
- "runtara-workflow-api",
- "runtara-workflow-sdk",
- "serde",
- "serde_json",
- "wit-bindgen 0.58.0",
-]
-
-[[package]]
 name = "runtara-agent-bundle-emit"
 version = "0.0.0"
 dependencies = [
  "anyhow",
  "runtara-agent-ai-tools",
- "runtara-agent-azure-blob-storage",
  "runtara-agent-control",
  "runtara-agent-http",
  "runtara-agent-mcp",

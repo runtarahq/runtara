@@ -314,9 +314,11 @@ pub enum Step {
     Refuse(Vec<String>),
     /// A self-hosted store's address: `http(s)://host[:port][/path]`, the
     /// scheme and host lower-cased, a trailing `/` and a pasted `apiPath`
-    /// (and anything after it) dropped. See [`store_origin`].
+    /// (and anything after it) dropped; with no `apiPath`, the path kept
+    /// whole. See [`store_origin`].
     #[serde(rename_all = "camelCase")]
     StoreOrigin {
+        #[serde(default)]
         api_path: String,
     },
 }
@@ -425,6 +427,33 @@ pub enum InjectSpec {
     Companion,
     /// In the path: `prefix` with the secret for `{}`, before the request's.
     Path { prefix: String },
+    /// An Azure Storage account key: seal signs each request with it
+    /// (Shared Key). `account` is a template; `service` is one of
+    /// [`AZURE_SERVICES`]. With `presign`, a blob's URL may also be given a
+    /// shared access signature, for at most seven days: only on a target
+    /// that names its methods, each of `GET`, `HEAD`, `PUT`, `DELETE`.
+    #[serde(rename_all = "camelCase")]
+    AzureSharedKey {
+        account: String,
+        service: String,
+        #[serde(default)]
+        presign: bool,
+    },
+}
+
+/// The Azure Storage services seal signs for.
+pub const AZURE_SERVICES: &[&str] = &["blob", "queue", "file", "table"];
+
+/// The methods a URL may be presigned for.
+pub const PRESIGN_METHODS: &[&str] = &["GET", "HEAD", "PUT", "DELETE"];
+
+impl InjectSpec {
+    /// Whether seal signs each whole request with the secret, rather than
+    /// attaching it: the request's path is then what is signed, and the
+    /// URL is pinned to the base URL strictly.
+    pub fn signs_requests(&self) -> bool {
+        matches!(self, Self::AzureSharedKey { .. })
+    }
 }
 
 /// How a client-credentials token is got.
@@ -682,6 +711,18 @@ fn field_text(params: &Value, name: &str) -> Result<Option<String>, String> {
 }
 
 impl DeclaredConnectionType {
+    /// Whether seal signs each of the connection's requests with one of its
+    /// secrets ([`InjectSpec::signs_requests`]).
+    pub fn signs_requests(&self) -> bool {
+        self.secrets.iter().any(|secret| match &secret.usage {
+            SecretUsage::Send(send) => send.inject.signs_requests(),
+            SecretUsage::Targets(targets) => {
+                targets.iter().any(|target| target.inject.signs_requests())
+            }
+            _ => false,
+        })
+    }
+
     /// The connection's values: every string field that is not secret, then
     /// each named value in order. A value that cannot be computed is
     /// absent, and why is kept ([`Env::error`]).
@@ -972,9 +1013,9 @@ fn apply_step(step: &Step, value: &str) -> Option<String> {
 
 /// A self-hosted store's address as a base URL: `scheme://host[:port][/path]`
 /// with the scheme and host lower-cased (`http` or `https`), the port
-/// checked, any trailing `/` dropped, and `api_path` pasted after the
-/// address (and anything after it) dropped. `None` for what is no such
-/// address.
+/// checked, any trailing `/` dropped, and `api_path` (unless empty) pasted
+/// after the address (and anything after it) dropped. `None` for what is no
+/// such address.
 pub fn store_origin(store_url: &str, api_path: &str) -> Option<String> {
     let raw = store_url.trim();
     let (scheme, rest) = raw.split_once("://")?;
@@ -1006,10 +1047,12 @@ pub fn store_origin(store_url: &str, api_path: &str) -> Option<String> {
     });
     let mut path = path.trim_end_matches('/').to_string();
     // An API path pasted after the store's address: `/rest`, `/rest/V1/…`.
-    if let Some(at) = path.find(&format!("{api_path}/")).or_else(|| {
-        path.ends_with(api_path)
-            .then(|| path.len() - api_path.len())
-    }) {
+    if !api_path.is_empty()
+        && let Some(at) = path.find(&format!("{api_path}/")).or_else(|| {
+            path.ends_with(api_path)
+                .then(|| path.len() - api_path.len())
+        })
+    {
         path.truncate(at);
     }
     let path_ok = path
@@ -1317,7 +1360,54 @@ impl DeclaredConnectionType {
                             ))
                         }
                     }
+                    InjectSpec::AzureSharedKey {
+                        account, service, ..
+                    } => {
+                        check_text("an Azure account", account)?;
+                        if AZURE_SERVICES.contains(&service.as_str()) {
+                            Ok(())
+                        } else {
+                            Err(format!(
+                                "connection type `{id}`: `{service}` is no Azure service ({})",
+                                AZURE_SERVICES.join(", ")
+                            ))
+                        }
+                    }
                     InjectSpec::Bearer | InjectSpec::Companion => Ok(()),
+                }
+            };
+            // A URL is presigned only for a blob, and only by a target that
+            // names the methods it may be presigned for.
+            let presigns = |inject: &InjectSpec| {
+                matches!(inject, InjectSpec::AzureSharedKey { presign: true, .. })
+            };
+            let check_presign = |inject: &InjectSpec, methods: Option<&[String]>| {
+                let InjectSpec::AzureSharedKey {
+                    service,
+                    presign: true,
+                    ..
+                } = inject
+                else {
+                    return Ok(());
+                };
+                if service != "blob" {
+                    return Err(format!(
+                        "connection type `{id}`: only a blob's URL is presigned"
+                    ));
+                }
+                match methods {
+                    Some(methods)
+                        if !methods.is_empty()
+                            && methods.iter().all(|m| {
+                                PRESIGN_METHODS.contains(&m.to_ascii_uppercase().as_str())
+                            }) =>
+                    {
+                        Ok(())
+                    }
+                    _ => Err(format!(
+                        "connection type `{id}`: a target that presigns names its methods, of {}",
+                        PRESIGN_METHODS.join(", ")
+                    )),
                 }
             };
             match &secret.usage {
@@ -1331,6 +1421,12 @@ impl DeclaredConnectionType {
                         ));
                     }
                     check_inject(&send.inject)?;
+                    if presigns(&send.inject) {
+                        return fail(format!(
+                            "secret `{}` presigns, and only a target with methods may",
+                            secret.field
+                        ));
+                    }
                 }
                 SecretUsage::Targets(targets) => {
                     if targets.is_empty() {
@@ -1353,6 +1449,7 @@ impl DeclaredConnectionType {
                         check_methods(target.methods.as_deref())
                             .map_err(|e| format!("connection type `{id}`: {e}"))?;
                         check_inject(&target.inject)?;
+                        check_presign(&target.inject, target.methods.as_deref())?;
                     }
                 }
                 SecretUsage::ClientSecret => {
@@ -1871,5 +1968,83 @@ mod tests {
         assert!(!path_allowed(&allowed, "GET", "/api/v2/tickets/x"));
         assert!(!path_allowed(&allowed, "POST", "/api/v2/tickets/12"));
         assert!(!path_allowed(&allowed, "GET", "/api/v2/tickets/12/notes"));
+    }
+
+    fn blob_store() -> DeclaredConnectionType {
+        serde_json::from_value(json!({
+            "integrationId": "example_blobs",
+            "displayName": "Example Blobs",
+            "fields": [
+                {"name": "account_name", "trim": true},
+                {"name": "account_key", "secret": true, "trim": true},
+                {"name": "endpoint", "optional": true}
+            ],
+            "values": [
+                {"name": "account", "field": {
+                    "from": "account_name", "steps": ["trim"],
+                    "matches": "^[a-z0-9]{3,24}$", "required": true
+                }},
+                {"name": "endpoint_url", "field": {
+                    "from": "endpoint", "steps": [{"storeOrigin": {}}]
+                }},
+                {"name": "public_url", "template": "https://{account}.blob.core.windows.net"},
+                {"name": "blob_url", "firstOf": ["endpoint_url", "public_url"]}
+            ],
+            "baseUrl": "{blob_url}",
+            "secrets": [{"field": "account_key", "targets": [
+                {"inject": {"azureSharedKey": {"account": "{account}", "service": "blob", "presign": true}},
+                 "methods": ["GET", "HEAD", "PUT", "DELETE"]},
+                {"inject": {"azureSharedKey": {"account": "{account}", "service": "blob"}}}
+            ]}],
+            "rateLimitOptOut": "its limits are the account's"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_storage_account_key_signs_requests() {
+        let declared = blob_store();
+        declared.validate().unwrap();
+        assert!(declared.signs_requests());
+        assert!(!zendesk().signs_requests());
+        assert_eq!(
+            declared.base_url(&json!({"account_name": "acme"})).unwrap(),
+            "https://acme.blob.core.windows.net"
+        );
+        // An endpoint is taken whole, its path kept.
+        assert_eq!(
+            declared
+                .base_url(&json!({
+                    "account_name": "devstoreaccount1",
+                    "endpoint": "http://127.0.0.1:10000/devstoreaccount1/"
+                }))
+                .unwrap(),
+            "http://127.0.0.1:10000/devstoreaccount1"
+        );
+    }
+
+    #[test]
+    fn only_a_blob_target_with_methods_presigns() {
+        let refusal = |change: &dyn Fn(&mut TargetSpec)| {
+            let mut declared = blob_store();
+            let SecretUsage::Targets(targets) = &mut declared.secrets[0].usage else {
+                unreachable!()
+            };
+            change(&mut targets[0]);
+            declared.validate().unwrap_err()
+        };
+        let azure = |account: &str, service: &str, presign: bool| InjectSpec::AzureSharedKey {
+            account: account.into(),
+            service: service.into(),
+            presign,
+        };
+        assert!(refusal(&|t| t.methods = None).contains("names its methods"));
+        assert!(refusal(&|t| t.methods = Some(vec!["POST".into()])).contains("names its methods"));
+        assert!(refusal(&|t| t.inject = azure("{account}", "queue", true)).contains("only a blob"));
+        assert!(
+            refusal(&|t| t.inject = azure("{account}", "cosmos", false))
+                .contains("no Azure service")
+        );
+        assert!(refusal(&|t| t.inject = azure("{nothing}", "blob", false)).contains("no value"));
     }
 }

@@ -31,6 +31,14 @@ browser's validator.
 
 ### Changed
 
+- **A declared connection type can have seal sign each request.** Its
+  secret's injection may be `azureSharedKey` (`account`, `service`, and
+  `presign` for a blob's shared access signature), as a compiled type's
+  could, and a store address step may keep its whole path
+  (`{"storeOrigin": {}}`). `object_storage` is the connection types of every
+  agent with the storage capabilities (`OBJECT_STORAGE_CAPABILITIES`), not
+  a list of two, and a URL is presigned for any connection whose sealed
+  key may presign one.
 - **A compile placed on an executor names its agent catalog instead of
   carrying it.** The request held the whole catalog inline (about 6.8 MB
   of JSON with the bundled agents), which every compile sent and its
@@ -151,9 +159,19 @@ browser's validator.
   `as-byte-array` is gone too: the language has no bytes, and a file
   travels as base64. A workflow that calls one fails to compile.
 - **Agents in runtara.** `slack`, `mailgun`, `sqs`, `openai`, `crypto`,
-  `compression`, `csv`, `xlsx`, `xml`, `text` and `transform` are built in
-  runtara-integrations and staged from its archive, with their ids
-  unchanged.
+  `compression`, `csv`, `xlsx`, `xml`, `text`, `transform` and
+  `azure-blob-storage` are built in runtara-integrations and staged from its
+  archive, with their ids unchanged.
+- **Azure Blob Storage in the platform.** `azure_blob_storage` is a
+  connection type declared in runtara-integrations, not compiled here: the
+  server no longer rewrites an Azure copy source (the agent names it
+  whole), and runtara keeps no Azure signer of its own. Its
+  `endpoint_suffix` and `endpoint_override` fields are gone: a sovereign
+  cloud, Azure Stack or Azurite is the one `endpoint` field, the account's
+  blob endpoint whole (Azurite's with the account,
+  `http://127.0.0.1:10000/devstoreaccount1`). A connection that set either
+  old field is saved again with `endpoint`; one in the public cloud keeps
+  its sealed key as it is.
 - **The `wf/ai-agent` form.** An AI agent is an ordinary workflow
   (`docs/examples/ai-agent.rt`, `docs/ai-agent-workflow.md`), so the form,
   its step kind (`AiAgent` on the canvas, `updateAiAgentStep`, its
@@ -233,6 +251,9 @@ browser's validator.
 
 ### Fixed
 
+- **An S3-compatible connection's URLs are presigned.** The host's presign
+  service named the S3 type `s3_storage`, which is no connection type, and
+  refused every S3 connection; it now asks the connection's sealed policy.
 - **The AI Tools capabilities take their provider from the connection.**
   `text-completion`, `image-generation`, `vision-to-text`, `vision-to-image`
   and `embed-text` no longer need `provider`: a Mistral connection is served

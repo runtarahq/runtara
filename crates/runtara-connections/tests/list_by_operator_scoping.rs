@@ -208,7 +208,7 @@ async fn trusted_resolution_checks_tenant_and_exact_type() {
     let repo = ConnectionRepository::new(fixture.pool.clone());
     for (tenant, types) in [
         ("other-tenant", vec!["s3_compatible".to_owned()]),
-        (TENANT, vec!["azure_blob_storage".to_owned()]),
+        (TENANT, vec!["http_bearer".to_owned()]),
         (TENANT, vec!["aws_credentials".to_owned()]),
         (TENANT, vec!["object_storage".to_owned()]),
         (TENANT, vec!["*".to_owned()]),

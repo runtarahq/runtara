@@ -73,7 +73,9 @@ scoped README files, examples.
   `connections/<id>/connection.json` in
   [runtarahq/runtara-integrations](https://github.com/runtarahq/runtara-integrations)
   (`runtara-dsl`'s `declared_connection`, read by `runtara-connections`'
-  `declared`), with what only code can do as hooks in its component. Prove
+  `declared`), with what only code can do as hooks in its component, and
+  what seal does with a key (signing each request, `azureSharedKey`) as its
+  injection. Prove
   it with the conformance tool (`cargo run -p runtara-connections --features
   test-util --example connection_conformance -- check <dir>`). Only a
   platform type (the generic `http_*` types, AI providers, storage, chat

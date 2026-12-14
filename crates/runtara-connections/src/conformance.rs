@@ -168,7 +168,7 @@ fn describe_sample(integration_id: &str, params: &Value, probes: &[Probe]) -> Va
             json!({"method": probe.method, "path": probe.path, "allowed": allowed})
         })
         .collect();
-    json!({
+    let mut sample = json!({
         "params": params,
         "baseUrl": described.base_url,
         "headers": headers,
@@ -178,7 +178,13 @@ fn describe_sample(integration_id: &str, params: &Value, probes: &[Probe]) -> Va
         "policies": policies,
         "readable": crate::sealed::policy::readable_secrets(integration_id, params),
         "probes": probes,
-    })
+    });
+    // Only a type whose key signs each request says so: the documents of
+    // the others stay as they were.
+    if described.signs_requests {
+        sample["signsRequests"] = json!(true);
+    }
+    sample
 }
 
 /// `doc` with every string that is `id` replaced by `{id}`.

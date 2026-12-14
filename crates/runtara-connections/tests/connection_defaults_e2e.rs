@@ -92,16 +92,24 @@ async fn create_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
+/// A declared object store beside the compiled S3 type.
+const BLOBS: &str = "defaults_blobs";
+
 fn test_compatibility() -> Arc<IntegrationCompatibility> {
-    // Covers the agents exercised by these tests; the `object_storage`
-    // platform bucket is installed automatically by
-    // `IntegrationCompatibility::new`.
+    // Covers the agents exercised by these tests, and the object stores
+    // `object_storage` holds (an agent catalog gives it from their
+    // capabilities).
     let mut by_default_for: HashMap<String, Vec<String>> = HashMap::new();
     by_default_for.insert("database".to_string(), vec!["postgres".to_string()]);
+    by_default_for.insert(
+        "object_storage".to_string(),
+        vec!["s3_compatible".to_string(), BLOBS.to_string()],
+    );
     Arc::new(IntegrationCompatibility::new(by_default_for))
 }
 
 fn service(pool: PgPool) -> (Arc<ConnectionRepository>, ConnectionService) {
+    runtara_connections::sealed::testing::register_blob_storage(BLOBS);
     let repo = Arc::new(ConnectionRepository::new(pool));
     let service = ConnectionService::new(
         repo.clone(),
@@ -134,7 +142,7 @@ fn create_request(
             "secret_access_key": "fixture-secret",
             "region": "us-east-1"
         }),
-        "azure_blob_storage" => json!({
+        BLOBS => json!({
             "account_name": "fixtureaccount",
             "account_key": "Zml4dHVyZS1rZXk="
         }),
@@ -339,13 +347,9 @@ async fn object_storage_default_bridges_legacy_file_storage_flag() {
         .await
         .expect("create s3 default");
 
-    let azure_id = service
+    let blobs_id = service
         .create_connection_entering(
-            create_request(
-                "Azure Blob Storage",
-                "azure_blob_storage",
-                Some(vec!["object_storage"]),
-            ),
+            create_request("Blob Storage", BLOBS, Some(vec!["object_storage"])),
             tenant_id,
         )
         .await
@@ -355,15 +359,15 @@ async fn object_storage_default_bridges_legacy_file_storage_flag() {
         .get_connection(&s3_id, tenant_id)
         .await
         .expect("load old default");
-    let azure = service
-        .get_connection(&azure_id, tenant_id)
+    let blobs = service
+        .get_connection(&blobs_id, tenant_id)
         .await
         .expect("load new default");
 
     assert!(!s3.is_default_file_storage);
     assert!(s3.default_for.is_empty());
-    assert!(azure.is_default_file_storage);
-    assert_eq!(azure.default_for, vec!["object_storage".to_string()]);
+    assert!(blobs.is_default_file_storage);
+    assert_eq!(blobs.default_for, vec!["object_storage".to_string()]);
 }
 
 #[tokio::test]
@@ -384,10 +388,7 @@ async fn stale_update_cannot_move_default_assignments_or_file_storage_flag() {
         .await
         .expect("create initial default");
     let second_id = service
-        .create_connection_entering(
-            create_request("Candidate storage", "azure_blob_storage", None),
-            tenant_id,
-        )
+        .create_connection_entering(create_request("Candidate storage", BLOBS, None), tenant_id)
         .await
         .expect("create candidate");
     let opened_version = service
@@ -460,7 +461,7 @@ async fn failed_default_create_rolls_back_singleton_and_mapping_changes() {
 
     let duplicate = create_request(
         "Existing default storage",
-        "azure_blob_storage",
+        BLOBS,
         Some(vec!["object_storage"]),
     );
     assert!(

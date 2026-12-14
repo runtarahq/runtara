@@ -27,7 +27,6 @@ pub mod util;
 pub mod webhooks;
 
 pub use auth::aws_signing::AwsSigningParams;
-pub use auth::azure_signing::AzureSigningParams;
 pub use auth::provider_auth::{ResolvedConnectionAuth, resolve_connection_auth};
 pub use auth::token_cache::AuthResolutionError;
 pub use config::{

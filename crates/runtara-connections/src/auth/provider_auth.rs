@@ -7,7 +7,6 @@ use serde_json::Value;
 use std::collections::HashMap;
 
 use super::aws_signing::AwsSigningParams;
-use super::azure_signing::AzureSigningParams;
 use super::token_cache::{
     self, DEFAULT_CLIENT_CREDENTIALS_TTL_SECONDS, DeferredAuth, TokenRequestBody,
 };
@@ -15,7 +14,9 @@ use super::token_cache::{
 pub struct ResolvedConnectionAuth {
     pub base_url: Option<String>,
     pub aws_signing: Option<AwsSigningParams>,
-    pub azure_signing: Option<AzureSigningParams>,
+    /// Whether seal signs each request with the connection's secret (its
+    /// declaration's [`InjectSpec::signs_requests`](runtara_dsl::declared_connection::InjectSpec::signs_requests)).
+    pub signs_requests: bool,
     /// For a connection whose OAuth secrets are sealed: its parameters with
     /// the sealed access token a request presents. The token was got through
     /// seal and is never readable here.
@@ -32,7 +33,7 @@ pub struct ResolvedConnectionAuth {
 pub(crate) struct ConnectionAuthDescriptor {
     pub base_url: Option<String>,
     pub aws_signing: Option<AwsSigningParams>,
-    pub azure_signing: Option<AzureSigningParams>,
+    pub signs_requests: bool,
     pub deferred_auth: Option<DeferredAuth>,
 }
 
@@ -90,7 +91,7 @@ pub async fn resolve_connection_auth(
     Ok(ResolvedConnectionAuth {
         base_url: descriptor.base_url,
         aws_signing: descriptor.aws_signing,
-        azure_signing: descriptor.azure_signing,
+        signs_requests: descriptor.signs_requests,
         sealed_parameters,
         rotated_sealed,
         token_minted,
@@ -123,7 +124,7 @@ pub(crate) fn describe_connection_auth(
                 ConnectionAuthDescriptor {
                     base_url: None,
                     aws_signing: None,
-                    azure_signing: None,
+                    signs_requests: false,
                     deferred_auth: None,
                 }
             }
@@ -137,7 +138,7 @@ pub(crate) fn describe_connection_auth(
         return ConnectionAuthDescriptor {
             base_url,
             aws_signing: None,
-            azure_signing: None,
+            signs_requests: declared.declaration.signs_requests(),
             deferred_auth,
         };
     }
@@ -145,13 +146,13 @@ pub(crate) fn describe_connection_auth(
         "openai_api_key" => ConnectionAuthDescriptor {
             base_url: Some(openai_proxy_base_url(params)),
             aws_signing: None,
-            azure_signing: None,
+            signs_requests: false,
             deferred_auth: None,
         },
         "mistral_api_key" => ConnectionAuthDescriptor {
             base_url: Some(MISTRAL_API_BASE_URL.into()),
             aws_signing: None,
-            azure_signing: None,
+            signs_requests: false,
             deferred_auth: None,
         },
         // Any OpenAI-compatible API: its base URL is the connection's, and
@@ -159,13 +160,13 @@ pub(crate) fn describe_connection_auth(
         "openai_compatible" => ConnectionAuthDescriptor {
             base_url: openai_compatible_base_url(params),
             aws_signing: None,
-            azure_signing: None,
+            signs_requests: false,
             deferred_auth: None,
         },
         "microsoft_entra_client_credentials" => ConnectionAuthDescriptor {
             base_url: first_string_param(params, &["base_url"]),
             aws_signing: None,
-            azure_signing: None,
+            signs_requests: false,
             deferred_auth: describe_microsoft_entra_client_credentials_auth(connection_id, params),
         },
         // Generic bring-your-own-endpoint OAuth2 client-credentials (M2M): every
@@ -174,7 +175,7 @@ pub(crate) fn describe_connection_auth(
         "http_oauth2_client_credentials" => ConnectionAuthDescriptor {
             base_url: first_string_param(params, &["base_url"]),
             aws_signing: None,
-            azure_signing: None,
+            signs_requests: false,
             deferred_auth: describe_http_oauth2_client_credentials_auth(connection_id, params),
         },
         // The generic OAuth2 authorization-code type: its base URL is the
@@ -183,7 +184,7 @@ pub(crate) fn describe_connection_auth(
         "gemini_api_key" => ConnectionAuthDescriptor {
             base_url: Some(GEMINI_API_BASE_URL.into()),
             aws_signing: None,
-            azure_signing: None,
+            signs_requests: false,
             deferred_auth: None,
         },
         // A Bedrock API key: the Bedrock runtime of its region. The key is
@@ -191,7 +192,7 @@ pub(crate) fn describe_connection_auth(
         "bedrock_api_key" => ConnectionAuthDescriptor {
             base_url: bedrock_api_key_base_url(params),
             aws_signing: None,
-            azure_signing: None,
+            signs_requests: false,
             deferred_auth: None,
         },
         // Anthropic: one host, and every request names the Messages API
@@ -201,14 +202,14 @@ pub(crate) fn describe_connection_auth(
             ConnectionAuthDescriptor {
                 base_url: Some(ANTHROPIC_API_BASE_URL.into()),
                 aws_signing: None,
-                azure_signing: None,
+                signs_requests: false,
                 deferred_auth: None,
             }
         }
         "slack_bot" => ConnectionAuthDescriptor {
             base_url: Some("https://slack.com".into()),
             aws_signing: None,
-            azure_signing: None,
+            signs_requests: false,
             deferred_auth: None,
         },
         "mailgun" => {
@@ -220,7 +221,7 @@ pub(crate) fn describe_connection_auth(
             ConnectionAuthDescriptor {
                 base_url: Some(base),
                 aws_signing: None,
-                azure_signing: None,
+                signs_requests: false,
                 deferred_auth: None,
             }
         }
@@ -228,21 +229,21 @@ pub(crate) fn describe_connection_auth(
         "http_bearer" => ConnectionAuthDescriptor {
             base_url: params["base_url"].as_str().map(|u| u.to_string()),
             aws_signing: None,
-            azure_signing: None,
+            signs_requests: false,
             deferred_auth: None,
         },
         // ── HTTP Basic ──────────────────────────────────────────
         "http_basic" => ConnectionAuthDescriptor {
             base_url: params["base_url"].as_str().map(|u| u.to_string()),
             aws_signing: None,
-            azure_signing: None,
+            signs_requests: false,
             deferred_auth: None,
         },
         // ── HTTP API Key ────────────────────────────────────────
         "http_api_key" => ConnectionAuthDescriptor {
             base_url: params["base_url"].as_str().map(|u| u.to_string()),
             aws_signing: None,
-            azure_signing: None,
+            signs_requests: false,
             deferred_auth: None,
         },
         // ── HTTP mutual TLS ─────────────────────────────────────
@@ -252,7 +253,7 @@ pub(crate) fn describe_connection_auth(
         "http_mtls" => ConnectionAuthDescriptor {
             base_url: params["base_url"].as_str().map(ToString::to_string),
             aws_signing: None,
-            azure_signing: None,
+            signs_requests: false,
             deferred_auth: None,
         },
         // ── MCP (Model Context Protocol) ─────────────────────────
@@ -263,7 +264,7 @@ pub(crate) fn describe_connection_auth(
         "mcp" => ConnectionAuthDescriptor {
             base_url: params["url"].as_str().map(|u| u.to_string()),
             aws_signing: None,
-            azure_signing: None,
+            signs_requests: false,
             deferred_auth: None,
         },
         "aws_credentials" | "s3_compatible" => {
@@ -291,25 +292,14 @@ pub(crate) fn describe_connection_auth(
             ConnectionAuthDescriptor {
                 base_url,
                 aws_signing: Some(AwsSigningParams { region, service }),
-                azure_signing: None,
-                deferred_auth: None,
-            }
-        }
-        "azure_blob_storage" => {
-            let account_name = first_string_param(params, &["account_name"]).unwrap_or_default();
-            let base_url = resolve_azure_blob_base_url(params, &account_name);
-
-            ConnectionAuthDescriptor {
-                base_url,
-                aws_signing: None,
-                azure_signing: Some(AzureSigningParams { account_name }),
+                signs_requests: false,
                 deferred_auth: None,
             }
         }
         _ => ConnectionAuthDescriptor {
             base_url: params["base_url"].as_str().map(|u| u.to_string()),
             aws_signing: None,
-            azure_signing: None,
+            signs_requests: false,
             deferred_auth: None,
         },
     }
@@ -470,7 +460,7 @@ fn describe_oauth_authcode_auth(integration_id: &str, params: &Value) -> Connect
     ConnectionAuthDescriptor {
         base_url,
         aws_signing: None,
-        azure_signing: None,
+        signs_requests: false,
         deferred_auth: None,
     }
 }
@@ -767,35 +757,6 @@ pub(crate) fn normalize_endpoint(endpoint: &str) -> String {
 /// AWS service and the connection pinned no explicit endpoint.
 pub fn aws_default_endpoint(service: &str, region: &str) -> String {
     format!("https://{service}.{region}.amazonaws.com")
-}
-
-pub(crate) fn resolve_azure_blob_base_url(params: &Value, account_name: &str) -> Option<String> {
-    if let Some(raw) = first_string_param(params, &["endpoint_override", "endpoint"]) {
-        let trimmed = raw.trim_end_matches('/').to_string();
-        let normalized = normalize_endpoint(&trimmed);
-        // For path-style endpoints (Azurite/Azure Stack), append the account when
-        // it isn't already part of the configured URL.
-        if normalized.ends_with(&format!("/{}", account_name)) || account_name.is_empty() {
-            return Some(normalized);
-        }
-        return Some(format!(
-            "{}/{}",
-            normalized.trim_end_matches('/'),
-            account_name
-        ));
-    }
-
-    if account_name.is_empty() {
-        return None;
-    }
-
-    let suffix = first_string_param(params, &["endpoint_suffix"])
-        .unwrap_or_else(|| "core.windows.net".to_string());
-    Some(format!(
-        "https://{}.blob.{}",
-        account_name,
-        suffix.trim_start_matches('.').trim_end_matches('/')
-    ))
 }
 
 #[cfg(test)]

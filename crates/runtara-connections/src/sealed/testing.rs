@@ -136,39 +136,93 @@ pub fn check_sigv4(
 }
 
 /// Checks a received request's Azure Shared Key authorization against the
-/// account key (base64), with this crate's own signer.
+/// account key (base64), signing it again with seal's own signer at the
+/// date the request carries.
 pub fn check_shared_key(
     method: &str,
     url: &url::Url,
     headers: &[(String, String)],
-    body: &[u8],
+    _body: &[u8],
     account_name: &str,
     account_key: &str,
 ) -> Result<(), String> {
-    use base64::Engine;
     let sent = header(headers, "authorization").ok_or("no Authorization header")?;
-    header(headers, "x-ms-date").ok_or("no x-ms-date")?;
-    let mut signed: HashMap<String, String> = headers
-        .iter()
-        .filter(|(name, _)| !name.eq_ignore_ascii_case("authorization"))
-        .cloned()
-        .collect();
-    let key = base64::engine::general_purpose::STANDARD
-        .decode(account_key)
-        .map_err(|_| "the account key is not base64")?;
-    crate::auth::azure_signing::apply_shared_key_signature(
-        method,
-        url,
-        &mut signed,
-        body,
-        account_name,
-        &key,
-    )?;
-    if signed.get("Authorization").map(String::as_str) == Some(sent) {
+    let date = header(headers, "x-ms-date").ok_or("no x-ms-date")?;
+    let date = chrono::DateTime::parse_from_rfc2822(&date.replace("GMT", "+0000"))
+        .map_err(|e| format!("x-ms-date is no date: {e}"))?;
+    let mut signed = http::HeaderMap::new();
+    for (name, value) in headers {
+        if name.eq_ignore_ascii_case("authorization") {
+            continue;
+        }
+        signed.append(
+            http::HeaderName::from_bytes(name.as_bytes()).map_err(|e| e.to_string())?,
+            http::HeaderValue::from_str(value).map_err(|e| e.to_string())?,
+        );
+    }
+    let signer = seal_broker::inject::azure::Signer::new(
+        account_key.as_bytes(),
+        account_name.as_bytes(),
+        seal_format::policy::AzureService::Blob,
+        std::time::SystemTime::from(date),
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    signer
+        .sign(method, url.path(), url.query().unwrap_or(""), &mut signed)
+        .map_err(|e| format!("{e:?}"))?;
+    let expected = signed
+        .get(http::header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok());
+    if expected == Some(sent) {
         Ok(())
     } else {
         Err("the signature does not match".into())
     }
+}
+
+/// A declared connection type whose storage account key seal signs each
+/// request with (Shared Key), as an object store's is: its base URL the
+/// account's blob endpoint, or the `endpoint` given whole.
+pub fn blob_storage_declaration(
+    integration_id: &str,
+) -> runtara_dsl::declared_connection::DeclaredConnectionType {
+    serde_json::from_value(serde_json::json!({
+        "integrationId": integration_id,
+        "displayName": "Example blob storage",
+        "category": "file_storage",
+        "fields": [
+            {"name": "account_name", "trim": true},
+            {"name": "account_key", "secret": true, "trim": true, "access": "write"},
+            {"name": "endpoint", "optional": true}
+        ],
+        "values": [
+            {"name": "account", "field": {
+                "from": "account_name", "steps": ["trim"],
+                "matches": "^[a-z0-9]{3,24}$", "required": true
+            }},
+            {"name": "endpoint_url", "field": {
+                "from": "endpoint", "steps": [{"storeOrigin": {}}]
+            }},
+            {"name": "public_url", "template": "https://{account}.blob.core.windows.net"},
+            {"name": "blob_url", "firstOf": ["endpoint_url", "public_url"]}
+        ],
+        "baseUrl": "{blob_url}",
+        "secrets": [{"field": "account_key", "targets": [
+            {"inject": {"azureSharedKey": {"account": "{account}", "service": "blob", "presign": true}},
+             "methods": ["GET", "HEAD", "PUT", "DELETE"]},
+            {"inject": {"azureSharedKey": {"account": "{account}", "service": "blob"}}}
+        ]}],
+        "rateLimitOptOut": "a storage account's limits are its own",
+        "guestFields": ["account_name", "endpoint"]
+    }))
+    .expect("the blob storage declaration parses")
+}
+
+/// Registers [`blob_storage_declaration`] as `integration_id`, beside
+/// whatever is registered.
+pub fn register_blob_storage(integration_id: &str) {
+    crate::conformance::add_declared(blob_storage_declaration(integration_id))
+        .expect("the blob storage declaration registers");
 }
 
 /// A connection's parameters as a caller sends them: each readable secret

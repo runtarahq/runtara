@@ -1,8 +1,6 @@
 //! Native outbound HTTP service shared by host invocations.
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
-use runtara_connections::{
-    AzureSigningParams, ConnectionsFacade, RateLimitEventType, ResolvedConnectionAuth,
-};
+use runtara_connections::{ConnectionsFacade, RateLimitEventType, ResolvedConnectionAuth};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -166,10 +164,10 @@ fn map_proxy_reject(reject: &ProxyReject, connection_id: &str) -> (u16, Value) {
 fn connection_pin_policy(
     uses_mtls: bool,
     uses_aws_signing: bool,
-    uses_azure_signing: bool,
+    signs_requests: bool,
     relax_path: bool,
 ) -> (ProxyStrictMode, proxy_url::PinOptions) {
-    let effective_mode = if uses_mtls || uses_aws_signing || uses_azure_signing {
+    let effective_mode = if uses_mtls || uses_aws_signing || signs_requests {
         ProxyStrictMode::Enforce
     } else {
         proxy_strict_mode()
@@ -512,7 +510,6 @@ async fn execute_request(
     let response_limit = proxy_response_limit(request.max_response_bytes)?;
     let mut final_headers = request.headers.clone();
     let mut final_url = request.url.clone();
-    let mut azure_signing: Option<AzureSigningParams> = None;
     // A connection's type and parameters, where a request presents a
     // credential. Its secrets are markers, not values: seal attaches them
     // (a token, a signature, a client certificate) and sends the request.
@@ -605,13 +602,12 @@ async fn execute_request(
         // (object stores, MCP single endpoint, signed requests). Signed
         // integrations always enforce — warn mode would sign+send a request
         // bound to an unpinned URL.
-        let relax_path = integration_id == "mcp"
-            || resolved.aws_signing.is_some()
-            || resolved.azure_signing.is_some();
+        let relax_path =
+            integration_id == "mcp" || resolved.aws_signing.is_some() || resolved.signs_requests;
         let (effective_mode, pin_opts) = connection_pin_policy(
             uses_mtls,
             resolved.aws_signing.is_some(),
-            resolved.azure_signing.is_some(),
+            resolved.signs_requests,
             relax_path,
         );
         match proxy_url::pin_url_to_base(&final_url, resolved.base_url.as_deref(), true, &pin_opts)
@@ -636,7 +632,6 @@ async fn execute_request(
         }
 
         let aws_signing = resolved.aws_signing;
-        azure_signing = resolved.azure_signing;
         // What the request presents to seal: the connection's parameters,
         // with the access token got for it if its OAuth secrets are sealed.
         let mut presenting = resolved.sealed_parameters.unwrap_or_else(|| params.clone());
@@ -723,35 +718,6 @@ async fn execute_request(
 
     // A key that signs requests signs nothing here: seal signs the request
     // it sends, with the body's hash.
-    // ── Azure Storage: what a Shared Key signature covers ────────────────
-    if azure_signing.is_some() {
-        let parsed_url = url::Url::parse(&final_url).map_err(|e| {
-            (
-                400,
-                json!({"error": format!("Invalid URL for Azure signing: {}", e)}),
-            )
-        })?;
-
-        // Rewrite a relative x-ms-copy-source header to an absolute URL on the
-        // same storage account before signing, so the canonical resource and the
-        // header value stay in sync.
-        let copy_source_key = final_headers
-            .keys()
-            .find(|k| k.eq_ignore_ascii_case("x-ms-copy-source"))
-            .cloned();
-        if let Some(key) = copy_source_key
-            && let Some(value) = final_headers.get(&key).cloned()
-            && value.starts_with('/')
-        {
-            let scheme = parsed_url.scheme();
-            let host = parsed_url.host_str().unwrap_or("");
-            let absolute = match parsed_url.port() {
-                Some(port) => format!("{}://{}:{}{}", scheme, host, port, value),
-                None => format!("{}://{}{}", scheme, host, value),
-            };
-            final_headers.insert(key, absolute);
-        }
-    }
 
     // ── Sealed credentials: seal sends the request ───────────────────────
     // Everything above still applies: the URL is pinned to the connection's
@@ -1537,7 +1503,7 @@ mod tests {
                 region: region.into(),
                 service: service.into(),
             }),
-            azure_signing: None,
+            signs_requests: false,
             sealed_parameters: None,
             rotated_sealed: None,
             token_minted: false,
@@ -1600,7 +1566,7 @@ mod tests {
         let mut resolved = ResolvedConnectionAuth {
             base_url: Some("https://api.example.com".into()),
             aws_signing: None,
-            azure_signing: None,
+            signs_requests: false,
             sealed_parameters: None,
             rotated_sealed: None,
             token_minted: false,
@@ -1625,7 +1591,7 @@ mod tests {
         ResolvedConnectionAuth {
             base_url: Some(BOOKS_BASE.into()),
             aws_signing: None,
-            azure_signing: None,
+            signs_requests: false,
             sealed_parameters: None,
             rotated_sealed: None,
             token_minted: false,

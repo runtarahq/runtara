@@ -18,14 +18,10 @@ use runtara_dsl::agent_meta::AgentInfo;
 
 /// One entry per migrated agent. The wasm filename is derived from the agent
 /// id (with hyphens converted to underscores by cargo-component, e.g.
-/// `azure-blob-storage` → `runtara_agent_azure_blob_storage.wasm`).
+/// `s3-storage` → `runtara_agent_s3_storage.wasm`).
 fn agents() -> Vec<(&'static str, AgentInfo)> {
     vec![
         ("ai-tools", runtara_agent_ai_tools::agent_info()),
-        (
-            "azure-blob-storage",
-            runtara_agent_azure_blob_storage::agent_info(),
-        ),
         ("control", runtara_agent_control::agent_info()),
         ("http", runtara_agent_http::agent_info()),
         ("mcp", runtara_agent_mcp::agent_info()),

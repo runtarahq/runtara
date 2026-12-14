@@ -7,9 +7,6 @@ use runtara_workflow_api::{PresignRequest, PresignResponse};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// Storage integrations whose sealed credentials may presign object URLs.
-const PRESIGNABLE_INTEGRATIONS: &[&str] = &["s3_storage", "azure_blob_storage"];
-
 /// The longest a presigned URL lasts (7 days, matching S3 SigV4 / seal policy).
 const MAX_PRESIGN_SECONDS: u64 = 604_800;
 
@@ -68,13 +65,9 @@ impl PresignHost for PresignService {
         connection_id: &str,
         request: PresignRequest,
     ) -> Result<PresignResponse, PresignError> {
-        let allowed: Vec<String> = PRESIGNABLE_INTEGRATIONS
-            .iter()
-            .map(|id| (*id).to_string())
-            .collect();
         let conn = self
             .0
-            .get_with_parameters_for_types(connection_id, tenant_id, &allowed)
+            .get_with_parameters(connection_id, tenant_id)
             .await
             .map_err(|_| PresignError::unavailable("Cannot resolve connection"))?
             .ok_or_else(|| PresignError::denied("Connection is unavailable or incompatible"))?;
@@ -83,6 +76,10 @@ impl PresignHost for PresignService {
             .connection_parameters
             .as_ref()
             .ok_or_else(|| PresignError::unavailable("Missing connection parameters"))?;
+        // Only a connection whose sealed key may presign: what its policy
+        // says, which seal holds it to as well.
+        let presigning = runtara_connections::sealed::policy::presigning(integration, params)
+            .ok_or_else(|| PresignError::denied("Connection is unavailable or incompatible"))?;
         if !conn.sealed
             || runtara_connections::sealed::request_fields(integration, params).is_empty()
         {
@@ -115,7 +112,7 @@ impl PresignHost for PresignService {
         let expires = request.expires_in_seconds.clamp(1, MAX_PRESIGN_SECONDS);
         // A shared access signature can specify the response content type,
         // which is included in the signed query string.
-        if integration == "azure_blob_storage"
+        if presigning == runtara_connections::sealed::policy::Presigning::AzureSharedKey
             && let Some(content_type) = request
                 .content_type
                 .as_deref()
