@@ -1950,7 +1950,7 @@ fn a_run_reports_its_steps_as_its_artifact_and_the_canvas_name_them() {
     // Whether an ID was made from a name, or from what the step does.
     let named_ids: Vec<&str> = steps
         .iter()
-        .filter(|step| step.named)
+        .filter(|step| step.id_from_name)
         .map(|step| step.step_id.as_str())
         .collect();
     assert_eq!(named_ids, ["b", "rows", "note", "caught", "last"]);
