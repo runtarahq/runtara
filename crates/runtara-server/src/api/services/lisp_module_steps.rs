@@ -57,9 +57,10 @@ pub struct LispModuleStep {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<u32>,
     /// Whether the step ID was made from a name (an `:id`, or the name the
-    /// step is bound to), not numbered after the step's kind.
-    #[serde(default)]
-    pub named: bool,
+    /// step is bound to), not from what the step does. It says nothing of a
+    /// name to show, which is `name`. A record kept before says it as `named`.
+    #[serde(default, alias = "named")]
+    pub id_from_name: bool,
     /// The step this one continues, where it is a copy of another made to
     /// carry on its work. The compiler makes no such copy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -165,7 +166,7 @@ pub(crate) fn steps_of_description(description: &Value) -> Option<Vec<LispModule
                 path: step.path,
                 effect: step.effect,
                 parent: step.parent,
-                named: step.named,
+                id_from_name: step.id_from_name,
                 continuation_of: step.continuation_of,
                 result_used: step.result_used,
                 caught: step.caught,
@@ -288,7 +289,9 @@ pub(crate) fn ordered_module_steps(steps: &[LispModuleStep]) -> Vec<OrderedWorkf
             }
             let root_step_id = steps[root].step_id.clone();
             let explicit_name = step.name.clone().filter(|name| !name.trim().is_empty());
-            let named = step.named || explicit_name.is_some();
+            // The console shows a step's name where it has one an author gave:
+            // a `:name`, or an ID made from an `:id` or a binding.
+            let named = step.id_from_name || explicit_name.is_some();
             OrderedWorkflowStep {
                 step_id: step.step_id.clone(),
                 number: (at + 1) as i32,
@@ -391,8 +394,9 @@ mod tests {
         assert_eq!(steps[1].effect.as_deref(), Some("shopify/get-order"));
         assert_eq!(steps[3].effect.as_deref(), Some("runtara.core/log"));
         assert_eq!(steps[0].effect, None);
-        assert!(steps[1].named);
-        assert!(!steps[2].named);
+        // This description is one written before `idFrom`: `named` says it.
+        assert!(steps[1].id_from_name);
+        assert!(!steps[2].id_from_name);
         assert!(steps[1].result_used && !steps[2].result_used);
         assert!(steps[3].caught && !steps[1].caught);
 
@@ -691,7 +695,7 @@ mod tests {
                     "kind": "Agent",
                     "name": "Ask #order-desk",
                     "path": [],
-                    "named": false,
+                    "idFrom": "derived",
                     "effect": "slack/post-message",
                 },
                 {
@@ -699,7 +703,7 @@ mod tests {
                     "kind": "Agent",
                     "name": "   ",
                     "path": [],
-                    "named": false,
+                    "idFrom": "derived",
                     "effect": "http/http-request",
                 },
                 {
@@ -707,7 +711,7 @@ mod tests {
                     "kind": "Agent",
                     "name": "   ",
                     "path": [],
-                    "named": true,
+                    "idFrom": "name",
                     "effect": "http/http-request",
                 },
             ],
@@ -729,5 +733,17 @@ mod tests {
         assert_eq!(ordered[2].step_id, "explicit_id");
         assert_eq!(ordered[2].step_name, "explicit_id");
         assert!(ordered[2].named);
+    }
+
+    #[test]
+    fn a_step_kept_before_id_from_reads_its_named() {
+        let kept: LispModuleStep = serde_json::from_value(json!({
+            "stepId": "order", "kind": "Agent", "named": true,
+        }))
+        .unwrap();
+        assert!(kept.id_from_name);
+        let now = serde_json::to_value(&kept).unwrap();
+        assert_eq!(now["idFromName"], true);
+        assert!(now.get("named").is_none());
     }
 }

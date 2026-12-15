@@ -42,7 +42,7 @@ use runtara_dsl::step_context_rules::{
     step_context_rule,
 };
 use runtara_lisp::ast::{Expr, LispWorkflow, Parallelism};
-use runtara_lisp::node_ids::StepId;
+use runtara_lisp::node_ids::{IdFrom, StepId};
 use runtara_lisp::{Diagnostic, Span, Spanned};
 use serde_json::Value;
 
@@ -436,7 +436,7 @@ impl Rules<'_> {
         // Ask the compiler's own `node_ids::step_ids` whether this step has an
         // explicit/bound name rather than re-implementing naming rules here.
         let named = match self.compiler_steps.get(&(expr.span.start, expr.span.end)) {
-            Some(step) => step.named,
+            Some(step) => step.id_from == IdFrom::Name,
             None => expr.node.explicit_id().or(bound_as).is_some(),
         };
         self.marks.push(Mark {

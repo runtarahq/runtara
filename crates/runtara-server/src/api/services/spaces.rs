@@ -3717,8 +3717,10 @@ pub(crate) struct OrderedWorkflowStep {
     /// Enclosing `(step_type, step_id)` chain from outermost `Split`/`While` to
     /// innermost for subgraph steps; empty for root steps.
     pub loop_path: Vec<(String, String)>,
-    /// Whether the step ID was made from a name (an `:id`, the name the step
-    /// is bound to, a graph's step key), not numbered after the step's kind.
+    /// Whether the author gave the step a name to show: a `:name`, or an ID
+    /// made from a name (an `:id`, the name the step is bound to, a graph's
+    /// step key). The console shows `step_name` where it is, and words the
+    /// step by its kind where it is not.
     pub named: bool,
     /// The step this one continues, where it is a copy of another made to
     /// carry on its work; `None` for every step the compiler makes.

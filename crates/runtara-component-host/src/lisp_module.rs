@@ -29,8 +29,9 @@ pub struct ModuleStep {
     /// inside; `None` for a step no other is around.
     pub parent: Option<u32>,
     /// Whether the step ID was made from a name (an `:id`, or the name the
-    /// step is bound to), not numbered after the step's kind.
-    pub named: bool,
+    /// step is bound to), not from what the step does: the description's
+    /// `idFrom` is `name`. It says nothing of a name to show, which is `name`.
+    pub id_from_name: bool,
     /// The step this one continues, where it is a copy of another made to
     /// carry on its work. The compiler makes no such copy.
     pub continuation_of: Option<String>,
@@ -237,7 +238,11 @@ impl ModuleDescription {
                 name: step["name"].as_str().map(str::to_string),
                 path,
                 parent: step["parent"].as_u64().map(|parent| parent as u32),
-                named: step["named"].as_bool().unwrap_or(false),
+                // A description written before `idFrom` says it as `named`.
+                id_from_name: match step["idFrom"].as_str() {
+                    Some(from) => from == "name",
+                    None => step["named"].as_bool().unwrap_or(false),
+                },
                 continuation_of: step["continuationOf"].as_str().map(str::to_string),
                 effect: step["effect"].as_str().map(str::to_string),
                 // Fail closed for a description written before these were:
