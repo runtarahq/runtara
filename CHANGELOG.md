@@ -31,6 +31,15 @@ browser's validator.
 
 ### Changed
 
+- **runtara-compiler at `cdc28da`: a step's description says where its ID
+  came from.** The compiler's description says `idFrom` (`name` for an ID
+  made from an `:id` or a binding, `derived` for one made from what the
+  step does) in place of `named`, which read as "has a name to show"
+  (runtara-compiler#12). The component host's reader of a description and
+  the server's record of a module's steps read it, and a description or
+  record kept before still reads as `named` (`id_from_name`); W083 warns of a step whose
+  ID is derived. `RunStep.named` is unchanged: whether the author gave the
+  step a name to show.
 - **A stand-in for a type's API stands in for its provider.** In end-to-end
   tests (`RUNTARA_STAND_IN_API_BASES`, seal's `Allowances::api_bases`), a
   stand-in's origin also answers for the type's token and revocation

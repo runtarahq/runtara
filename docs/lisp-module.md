@@ -84,7 +84,7 @@ Each has a test in `crates/runtara-workflows/tests/lisp_module/mod.rs`.
 | `try` | Compiled code |
 | Loops and mapping forms | Compiled code; each pass has its own place in the run's record |
 | Futures and `pmap` | The calls are started ahead of their turn and overlap |
-| A wait for a signal | `runtara.core/wait-for-signal`: a managed input; the run suspends on it. `:on-wait (fn [request] ..)` and `:on-timeout (fn [] ..)` are a form: someone is told once the request is made, and the timeout's value is the wait's when nobody answered. `:message` (any expression) is what whoever answers is shown: the pending input's `message` |
+| A wait for a signal | `runtara.core/wait-for-signal`: a managed input; the run suspends on it. `:on-wait (fn [request] ..)` and `:on-timeout (fn [] ..)` are a form: someone is told once the request is made, and the timeout's value is the wait's when nobody answered. `:message` (any expression) is what whoever answers is shown: the pending input's `message`. The request `:on-wait` is given carries the run's `decisionId`, unique to the run and the wait. The facts of the wait's `:context` keep the order they are written in, or the order of the action's `:context-order`. A wait with `:on-timeout` is reported with the timeout `fallback`, so the decision page says the run carries on. With `:include-meta true` the wait returns `{value, note, answeredBy, acceptedAt}` in place of the payload |
 | A wait for other runs | `runtara.core/wait-for-instances`: the run suspends until the runs it names have ended, or any of them under `:mode :any`. The wait is reported beside the run's other wakes |
 | A child workflow | A form: the child's body in place, with the call's input as its input |
 | A pause | Seen where the run records an outcome; the run suspends until it is resumed |
@@ -217,7 +217,10 @@ setting that turns them off, in the compile or in the launch. A debugged
 launch is one where breakpoints stop the run; it reports the same events.
 The runtime module reports them from the plug around each step
 (`crates/runtara-lisp-component`), so a workflow's module carries nothing
-for them.
+for them. The start of a step that calls an effect is reported when the
+call's arguments are known, and carries them as the step's `inputs`: at
+most 32 KiB, a string over 4 KiB cut to a preview (`_truncated`). A step
+whose arguments fail before the call is made starts with no inputs.
 
 ### Calls that overlap, and a call cut short
 
@@ -439,9 +442,9 @@ it (`dry_run_placed::stored_artifact`); a version with none yet, and source
 given inline, is compiled for the dry run as a save compiles it.
 
 **Mocks are keyed by the compiler's step ids**, which are what such a run
-reports: the name a call is bound to, its `:id`, or the compiler's number
-for it (`call-2`). Steps are numbered apart from what is no step, so an
-edit of a pure expression renumbers no step. A child workflow's step is under the id of the call that
+reports: the name a call is bound to, its `:id`, or, for a call with
+neither, its effect's name (`set-state`). No step ID is a number, so an edit
+elsewhere in the workflow changes no step's ID. A child workflow's step is under the id of the call that
 runs the child, once for each such call (`first-page`), not under the
 child's id. Every such id is a step ID
 (`runtara_dsl::lisp_steps::inner_step_id`): lowercase letters, digits and
@@ -526,8 +529,8 @@ in:
 
 | Record | Key |
 |---|---|
-| A step's outcome | `rows~0.while-1~2.note` |
-| An effect's outcome, the step's fourth effect site | `rows~0.while-1~2.note_e3` |
+| A step's outcome | `rows~0.while~2.note` |
+| An effect's outcome, the step's fourth effect site | `rows~0.while~2.note_e3` |
 | An effect outside every step, the fourth such site | `_e3` |
 | When a delay is due | `<frames>_l` |
 | When a wait ends; a wait's request; a wait for other runs | `<frames>_w`: the wait's record, the signal id of its request and the key its wait is registered under |
@@ -631,9 +634,9 @@ such a run name them the same. They are not the ids of the way in use:
 
 | Source | The way in use | Compiled to a module |
 |---|---|---|
-| `(if c (wf/log :info "a") (wf/log :info "b"))` | `cond_2`, `log_3`, `log_4` | `call-2`, `call-3`; a conditional, a `try` and a `fail` are no steps |
-| `(wf/set-state {:x 1})` after them | `set_state_5` | `call-4` |
-| A loop with a `:name` and no `:id` | an id counted with the others | `while-2` |
+| `(if c (wf/log :info "a") (wf/log :info "b"))` | `cond_2`, `log_3`, `log_4` | Does not compile: both calls would be `log`. Each needs a name of its own, a binding or an `:id`. A conditional, a `try` and a `fail` are no steps |
+| `(wf/set-state {:x 1})` | `set_state_5` | `set-state`: a call with no name is named after its effect |
+| A loop with a `:name` and no `:id` | an id counted with the others | `while`; a mapping form is `split` |
 | `(wf/wait-for-signal {:id "approval" ..})` bound to `answer` | `approval` | `answer`: `:id` is an option of the call, not a key of the map |
 | A child workflow's step `page`, in the call `first` | not listed | `first-page` |
 
@@ -641,11 +644,19 @@ Every step ID is one of the rule's (`runtara_durable_keys::validate_step_id`):
 lowercase letters, digits and `-`, 1 to 64 characters. An explicit `:id`
 outside it does not compile (the compiler's `E153`); a name a step is bound
 to is made one (`order_total` is `order-total`). A graph's step id outside it
-is refused as `E154` (`runtara-workflows`' `validation.rs`). The description
-says of each step whether its ID was made from a name (`named`) and which
-step it continues (`continuationOf`, which the compiler never sets): the
-`/steps` view gives both (`RunStep.named`, `RunStep.continuationOf`), so the
-console reads them and guesses nothing from an ID's shape.
+is refused as `E154` (`runtara-workflows`' `validation.rs`). No step ID is a
+number or depends on where the step is: two steps that would have one ID do
+not compile, and an unnamed call to an effect named `start` or `finish` is
+named with its namespace too (`control-start`). The description
+says of each step where its ID came from (`idFrom`: `name` for an `:id` or a
+binding, `derived` for what the step does) and which step it continues
+(`continuationOf`, which the compiler never sets). A description an image
+kept from before `idFrom` says it as `named`, and is read so. W083 warns of a
+step whose ID is derived. The `/steps` view gives `RunStep.named`, which is
+whether the author gave the step a name to show: a `:name`, wherever its
+call stands, or an ID from `:id` or a binding (`lisp_module_steps.rs`); and
+`RunStep.continuationOf`. The console reads them and guesses nothing from an
+ID's shape.
 
 Nothing mirrors the compiler. The compiler's description names every step
 of the module, in order, with its kind, its name and the steps whose passes
@@ -655,7 +666,7 @@ it is inside (`path`), and that is what each reader takes its steps from:
 |---|---|
 | Which lowering compiled an artifact | Read from the artifact. When the engine registers an image it looks for the compiler's description in the artifact's bytes (`runtara_component_host::workflow_manifest::lisp_description`) and keeps the steps with the image, under `workflow.lispModule` (`api/services/lisp_module_steps.rs`). An image with that record was compiled to a module; one without it was compiled the way in use. It is per image, so a version compiled once each way has two, and each run is read by its own. Neither the switch nor the tag the image was asked for (`loweringMode`) is read for this: a compiler elsewhere that ignored the request leaves no description, and its artifact is read as what it is |
 | A run's steps (`api/handlers/step_summaries.rs`) | Asks the engine for the steps of the run's image (`Engine::lisp_module_steps`), and lists those where it would list the mirror's: every step, in the module's order, `not_run` for one the run did not reach. A loop is `While`, a mapping form `Split`, a child workflow `EmbedWorkflow`, as the views know them |
-| A step in a loop | A step is reported once a pass, in the pass's scope: `scope_id` is the frame path of the steps around it up to the innermost one on a pass (`rows~0.while-1~2`), and `parent_scope_id` is that with its innermost pass left out (`rows~0`). An entry no step counts (futures at the root) is in no scope. The store pairs a start with its end by step and scope, and the server matches a scope to a step's loops, as for the way in use; a step's passes are counted in `iterationStats` |
+| A step in a loop | A step is reported once a pass, in the pass's scope: `scope_id` is the frame path of the steps around it up to the innermost one on a pass (`rows~0.while~2`), and `parent_scope_id` is that with its innermost pass left out (`rows~0`). An entry no step counts (futures at the root) is in no scope. The store pairs a start with its end by step and scope, and the server matches a scope to a step's loops, as for the way in use; a step's passes are counted in `iterationStats` |
 | The failed step (`workers/execution_engine.rs`) | Found over the module's steps. A step that fails ends with its error, and so do the loop and the mapping form it is in; the failed step is the innermost |
 | The canvas (`runtara_dsl::lisp_steps::flow_projection`) | A node's `runtimeStepId` is the node's own id for a call, a mapping form and a loop, wherever it stands (the whole of a handler too), and absent for a conditional, a `try`, a `fail` and the output: the compiler names a step as the canvas names its node, so nothing is mirrored. A `fail` is no step: `(fail error)` raises `error`, and the run reports that value, `:id` and `:name` included; its card is called by the error's `:name`. `source_map::step_source_map` and `step_notes` follow it |
 | A retry from a step | The run's records are cleared by their keys' frame paths, named from the image's record of the module's steps, and the run is launched again. See "A retry from a step" |
@@ -730,15 +741,10 @@ run: a retry through a server's API over a real database.
 
 ### What a run's views still lack
 
-
-- **A step's inputs.** The plug is told a group began before the call in
-  it is made, so a start event has no inputs. A step's duration is there:
-  the store takes it from the times of its two events.
-- **A step's connection.** `:connection` is an option of the call, which
-  the description does not carry: a step is listed with no connection.
-- **A call inside a literal** (`{:id (wf/random-uuid)}`) is a step with no
-  node on the canvas: the construct ids do not reach inside a literal. The
-  run lists it; the canvas does not draw it.
+- **A step's connection before it runs.** `:connection` is an option of
+  the call, which the description does not carry. A step that has run
+  shows its connection, read from its recorded inputs; one that has not
+  shows none.
 - **Scope events.** `scope_enter` and `scope_exit` are not emitted; a
   scope's id carries what they would say.
 - **A step's kind in its events** is the compiler's (`Loop`, `Each`,
@@ -779,8 +785,6 @@ run: a retry through a server's API over a real database.
   rate-limit budget, the label settings and the time limits are not.
 - **A workflow that is not durable still records its steps**: only its
   delays and its state differ.
-- **Step events lack a step's inputs.** Its duration is taken from the
-  times of its two events.
 - **A retry's attempts are not audited** (`record-retry-attempt`), and the
   rate-limit wait budget is not kept.
 - **The compiler is taken at one revision** of `runtarahq/runtara-compiler`

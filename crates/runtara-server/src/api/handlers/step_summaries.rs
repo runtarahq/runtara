@@ -349,9 +349,10 @@ fn merge_scoped_archived_attempts(
     by_attempt.into_values().collect()
 }
 
-/// What a run step says of its own ID: whether it was made from a name, and
-/// the step it continues, if it is a copy of one. The console reads these and
-/// guesses nothing from an ID's shape.
+/// What a run step says of its own name and ID: whether the author gave it a
+/// name to show (`OrderedWorkflowStep::named`), and the step it continues, if
+/// it is a copy of one. The console reads these and guesses nothing from an
+/// ID's shape.
 #[derive(Debug, Clone, Default)]
 struct StepIdentity {
     named: bool,

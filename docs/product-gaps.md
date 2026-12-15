@@ -1,6 +1,25 @@
 # Product Gaps Fix Plan (P0 & P1)
 
-Status: proposed. Written against `main` at `c5aa36e3f`.
+Status: done. All 11 items landed in `runtara` in `b7a57f3c2` (#568, 2026-12-14),
+as one PR rather than the 10 planned below, and the console's part in
+`runtarahq/runtara-frontend` `7bcd6f17` (#36, 2026-12-14). Two cross-repo follow-ups
+are still open: see "Release & Cross-Repo Checklist". The plan was written against
+`main` at `c5aa36e3f`; the problems and designs below are kept as the record of what
+was changed and why, and their line numbers refer to that revision.
+
+| Item | Gaps | Status |
+|---|---|---|
+| 1 | 1, 25, 3 | Fixed in `b7a57f3c2` (#568) |
+| 2 | 6, 20 (part 1), 27 | Fixed in `b7a57f3c2` (#568) |
+| 3 | 26 | Fixed in `b7a57f3c2` (#568) |
+| 4 | 28 | Fixed in `b7a57f3c2` (#568) |
+| 5 | 15 | Fixed in `b7a57f3c2` (#568) |
+| 6 | 14 | Fixed in `b7a57f3c2` (#568) |
+| 7 | 5 | Fixed in `b7a57f3c2` (#568) |
+| 8 | 7 | Fixed in `b7a57f3c2` (#568); console copy in frontend #36 |
+| 9 | 8 | Fixed in `b7a57f3c2` (#568) |
+| 10 | 9 | Fixed in `b7a57f3c2` (#568) |
+| 11 | 19 (part 2), 21 | Fixed in `b7a57f3c2` (#568); step inputs and AI step view in frontend #36 |
 
 This plan covers the 11 P0 and P1 items from `runtara-mock-data/docs/runtara-gaps.md`
 that belong in `runtara` (plus the exact contract boundaries for follow-up UI work in
@@ -950,24 +969,30 @@ block step-input inspection and an AI step view:
 
 ## Release & Cross-Repo Checklist
 
-After landing the PRs above:
+State on 2026-12-15: item 3 is done; items 4 and 5 are open. Items 1 and 2 are build
+steps, not tracked here.
 
 1. **Component artifacts:** Run `scripts/build-agent-components.sh` for PRs 3, 4, 5, 7,
    8, and 10, followed by `runtara-test-runner` and `runtara-workflows` integration
-   suites.
+   suites. (A checkout built before `b7a57f3c2` still needs this before its execution
+   tests see the fixes.)
 2. **Validation WASM:** Run `wasm-pack build crates/runtara-validation-wasm --target web`
    for PRs 4, 7, and 8.
-3. **OpenAPI & Console (`runtarahq/runtara-frontend`):** Regenerate `openapi.json` via
+3. **Done** in `runtarahq/runtara-frontend` `7bcd6f17` (#36): AI step view, fallback
+   timeout copy, fact links, collapsed not-run steps, trigger run labels.
+   **OpenAPI & Console (`runtarahq/runtara-frontend`):** Regenerate `openapi.json` via
    `dump_openapi` (or CI's `frontend-inputs.yml`) and land follow-up console PRs for:
    - Gap 7: fallback timeout copy for `deadline.onTimeout === "fallback"`.
    - Gap 19 & 21: step `inputs` viewer and AI step view (`effect`, `connection`, `model`,
      `usage`, prompt).
    - (Optional) Verify Gap 1 & 25 fixes work automatically once `decisionId` is unique
      per `(instance_id, signal_id)`.
-4. **Integrations (`runtarahq/runtara-integrations`):** For Gap 10 (WooCommerce), add
-   `webhook_secret` (`SecretUsage::Verify`) + `"webhook"` (`hmacSha256`, `base64`,
-   `{body}`, `{header:x-wc-webhook-signature}`) to `connections/woocommerce/connection.json`,
-   validate with `connection_conformance`, and bump `INTEGRATIONS`.
-5. **Update `runtara-mock-data/docs/runtara-gaps.md`:** Mark each fixed gap with
+4. **Open.** **Integrations (`runtarahq/runtara-integrations`):** For Gap 10
+   (WooCommerce), add `webhook_secret` (`SecretUsage::Verify`) + `"webhook"`
+   (`hmacSha256`, `base64`, `{body}`, `{header:x-wc-webhook-signature}`) to
+   `connections/woocommerce_api_key/connection.json` (the connection type's directory is
+   `woocommerce_api_key`; it has no webhook block yet), validate with
+   `connection_conformance`, and bump `INTEGRATIONS`.
+5. **Open.** **Update `runtara-mock-data/docs/runtara-gaps.md`:** Mark each fixed gap with
    `**Fixed in** <commit> (#<pr>)` (including already-fixed Gaps 17 create-validation
    and 19 `~m` outputs).
