@@ -29,8 +29,12 @@ pub struct HostServices {
     pub presign: Option<std::sync::Arc<dyn runtara_component_host::PresignHost>>,
     /// Safe connection metadata and resource resolution.
     pub connections: Option<std::sync::Arc<dyn runtara_component_host::ConnectionResolverHost>>,
+    /// Evaluates space/tag connection permission rules for runs.
+    pub connection_scope: Option<std::sync::Arc<dyn runtara_component_host::ConnectionScopeHost>>,
     /// Native SQL execution against connection-owned databases.
     pub database: Option<std::sync::Arc<dyn runtara_component_host::DatabaseHost>>,
+    /// Native SFTP operations and streaming transfers via seal.
+    pub sftp: Option<std::sync::Arc<dyn runtara_component_host::SftpHost>>,
     /// Credential-aware outbound HTTP.
     pub outbound_http: Option<std::sync::Arc<dyn runtara_component_host::OutboundHttpHost>>,
     /// Streamed outbound HTTP timeout override (defaults to `StreamLimits::from_env()`).

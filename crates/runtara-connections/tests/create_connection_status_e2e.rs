@@ -571,9 +571,9 @@ async fn legacy_sftp_connection_remains_redacted_listable_and_deletable() {
         }),
     )
     .await;
-    // Simulate a row retained across the upgrade; public creation no longer
-    // accepts this descriptor. Never restore an SFTP schema just to read it.
-    sqlx::query("UPDATE connection_data_entity SET integration_id = 'sftp', connection_parameters = $1 WHERE id = $2")
+    // Simulate a row retained across an upgrade; public creation no longer
+    // accepts this descriptor. Never restore an unknown schema just to read it.
+    sqlx::query("UPDATE connection_data_entity SET integration_id = 'removed_legacy_integration', connection_parameters = $1 WHERE id = $2")
         .bind(json!({"password": "legacy-secret-sentinel"}))
         .bind(&id)
         .execute(&fx.pool).await.unwrap();

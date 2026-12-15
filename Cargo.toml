@@ -25,6 +25,9 @@ members = [
     # Object model storage
     "crates/runtara-database-contract",
     "crates/runtara-database",
+    # Host-mediated SFTP over sealed SSH connections
+    "crates/runtara-sftp-contract",
+    "crates/runtara-sftp",
     # Every runtara WIT contract, and the per-agent package generator
     "crates/runtara-wit",
     # Typed agent suspension: caps, layout and guest types

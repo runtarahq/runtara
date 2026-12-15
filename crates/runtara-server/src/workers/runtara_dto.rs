@@ -360,6 +360,7 @@ pub fn runtara_instance_to_dto_with_info(
         failed_step: None,
         retried_at: inst.retried_at.map(|t| t.to_rfc3339()),
         retried_from_step: inst.retried_from_step,
+        permissions: None,
     }
 }
 
@@ -470,6 +471,7 @@ pub fn runtara_info_to_dto(info: InstanceInfo) -> WorkflowInstanceDto {
         failed_step: None,
         retried_at: info.retried_at.map(|t| t.to_rfc3339()),
         retried_from_step: info.retried_from_step,
+        permissions: None,
     }
 }
 
@@ -515,6 +517,14 @@ pub fn request_instance_dto(
         &request.trigger_event,
         request.parent_instance_id.as_deref(),
     );
+    let permissions = request
+        .trigger_event
+        .get("permissions")
+        .filter(|v| !v.is_null())
+        .and_then(|v| {
+            serde_json::from_value::<runtara_dsl::run_permissions::RunPermissions>(v.clone()).ok()
+        })
+        .filter(|p| !p.is_unrestricted());
     Some(WorkflowInstanceDto {
         error_summary: None,
         state: None,
@@ -558,6 +568,7 @@ pub fn request_instance_dto(
         failed_step: None,
         retried_at: None,
         retried_from_step: None,
+        permissions,
     })
 }
 
@@ -643,6 +654,7 @@ pub fn runtara_info_to_execution_with_metadata(
         failed_step: None,
         retried_at: info.retried_at.map(|t| t.to_rfc3339()),
         retried_from_step: info.retried_from_step,
+        permissions: None,
     };
 
     ExecutionWithMetadata {
@@ -1418,5 +1430,59 @@ mod tests {
             instance_display_status(RuntaraInstanceStatus::Running, None, None, None),
             RunStatus::Running
         );
+    }
+
+    #[test]
+    fn request_instance_dto_exposes_only_narrowed_permissions() {
+        let now = Utc::now();
+        let narrowed = crate::workers::execution_outbox::InstanceRequest {
+            workflow_id: "wf-1".into(),
+            workflow_version: Some(2),
+            run_label: None,
+            parent_instance_id: Some("parent-1".into()),
+            state: "queued".into(),
+            terminal_reason: None,
+            last_error: None,
+            trigger_event: json!({
+                "inputs": { "data": {}, "variables": {} },
+                "permissions": {
+                    "publicHttp": "none",
+                    "reads": "lineage"
+                }
+            }),
+            created_at: now,
+            updated_at: now,
+        };
+        let dto = request_instance_dto("inst-1", narrowed).expect("queued request maps");
+        let serialized = serde_json::to_value(&dto).unwrap();
+        assert_eq!(serialized["permissions"]["publicHttp"], "none");
+        assert_eq!(serialized["permissions"]["reads"], "lineage");
+
+        let unrestricted = crate::workers::execution_outbox::InstanceRequest {
+            workflow_id: "wf-1".into(),
+            workflow_version: Some(2),
+            run_label: None,
+            parent_instance_id: None,
+            state: "queued".into(),
+            terminal_reason: None,
+            last_error: None,
+            trigger_event: json!({
+                "inputs": { "data": {}, "variables": {} },
+                "permissions": {
+                    "start": "any",
+                    "signal": "any",
+                    "control": "children",
+                    "connections": "any",
+                    "publicHttp": "any",
+                    "reads": "tenant"
+                }
+            }),
+            created_at: now,
+            updated_at: now,
+        };
+        let dto = request_instance_dto("inst-2", unrestricted).expect("queued request maps");
+        assert!(dto.permissions.is_none());
+        let serialized = serde_json::to_value(&dto).unwrap();
+        assert!(serialized.get("permissions").is_none());
     }
 }

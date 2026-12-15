@@ -345,6 +345,17 @@ pub trait WorkflowApiBackend: Send + Sync + 'static {
         let _ = (binding, connection_id, operation, request);
         Err(unsupported_service("SQL"))
     }
+    /// Run an SFTP operation (JSON `runtara-sftp-contract` request) on
+    /// `connection_id`; the result is JSON.
+    async fn sftp(
+        &self,
+        binding: &Binding,
+        connection_id: &str,
+        request: Vec<u8>,
+    ) -> Result<Vec<u8>, ApiError> {
+        let _ = (binding, connection_id, request);
+        Err(unsupported_service("SFTP"))
+    }
     /// Send an outbound HTTP call. The outer error is the API's own; the inner
     /// one is the call's failure, with whatever upstream body was received.
     async fn http(
@@ -813,6 +824,10 @@ pub fn router(state: WorkflowApiState) -> Router {
         .route(
             "/v1/connections/{connection_id}/sql/{operation}",
             post(connections::post_sql).route_layer(paced()),
+        )
+        .route(
+            "/v1/connections/{connection_id}/sftp",
+            post(connections::post_sftp).route_layer(paced()),
         )
         .route(
             "/v1/connections/{connection_id}/presign",

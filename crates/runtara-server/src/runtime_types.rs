@@ -396,6 +396,9 @@ pub struct StartInstanceOptions {
     pub max_lifetime_seconds: Option<u64>,
     /// Custom environment variables (override system vars).
     pub env: std::collections::HashMap<String, String>,
+    /// Optional within-tenant permission set persisted immutably on the instance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<runtara_dsl::run_permissions::RunPermissions>,
 }
 
 impl StartInstanceOptions {
@@ -441,6 +444,15 @@ impl StartInstanceOptions {
     /// Add a single environment variable.
     pub fn with_env_var(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.env.insert(key.into(), value.into());
+        self
+    }
+
+    /// Attach a within-tenant permission set.
+    pub fn with_permissions(
+        mut self,
+        permissions: Option<runtara_dsl::run_permissions::RunPermissions>,
+    ) -> Self {
+        self.permissions = permissions.and_then(|p| p.into_narrowed());
         self
     }
 }

@@ -198,12 +198,23 @@ macro_rules! operations {
                                     Some(caller) => operation.of_caller(caller),
                                 }
                                 let asker = caller.map(|caller| caller.user_id.clone());
+                                let caller_scope = caller.map(|caller| caller.api_key_scope);
                                 scoped(tenant, async {
-                                    match asker {
-                                        Some(asker) => {
-                                            approvals::asked_by(asker, operation.ask(engine)).await
+                                    let answered = async {
+                                        match asker {
+                                            Some(asker) => {
+                                                approvals::asked_by(asker, operation.ask(engine))
+                                                    .await
+                                            }
+                                            None => operation.ask(engine).await,
                                         }
-                                        None => operation.ask(engine).await,
+                                    };
+                                    match caller_scope {
+                                        Some(scope) => {
+                                            crate::authz::scope::with_caller_scope(scope, answered)
+                                                .await
+                                        }
+                                        None => answered.await,
                                     }
                                 })
                                 .await
@@ -243,6 +254,7 @@ operations! {
         idempotency_key: Option<String>,
         trigger_source: TriggerSource,
         instance_id: Option<Uuid>,
+        permissions: Option<runtara_dsl::run_permissions::RunPermissions>,
     } -> Result<QueuedExecution, ExecutionError>,
     needs [WorkflowExecute],
     |engine, op| for Some(&op.tenant_id) => engine.queue(QueueRequest {
@@ -256,6 +268,7 @@ operations! {
         idempotency_key: op.idempotency_key,
         trigger_source: op.trigger_source,
         instance_id: op.instance_id,
+        permissions: op.permissions,
     }).await;
 
     RunSync {
@@ -264,6 +277,7 @@ operations! {
         workflow_id: String,
         version: Option<i32>,
         inputs: Value,
+        permissions: Option<runtara_dsl::run_permissions::RunPermissions>,
     } -> Result<SyncExecution, ExecutionError>,
     needs [WorkflowExecute],
     |engine, op| for Some(&op.tenant_id) => engine.run_sync(SyncRequest {
@@ -272,6 +286,7 @@ operations! {
         workflow_id: &op.workflow_id,
         version: op.version,
         inputs: op.inputs,
+        permissions: op.permissions,
     }).await;
 
     // Finish an OAuth flow a provider sent a user back from: what the
@@ -294,6 +309,7 @@ operations! {
         tenant_id: String,
         workflow_id: String,
         inputs: Value,
+        permissions: Option<runtara_dsl::run_permissions::RunPermissions>,
     } -> Result<SyncExecution, ExecutionError>,
     needs [],
     |engine, op| for Some(&op.tenant_id) => engine.run_sync(SyncRequest {
@@ -302,6 +318,7 @@ operations! {
         workflow_id: &op.workflow_id,
         version: None,
         inputs: op.inputs,
+        permissions: op.permissions,
     }).await;
 
     EnqueueTriggerEvent { tenant_id: String, event: TriggerEvent, idempotency_key: String }
@@ -908,6 +925,7 @@ operations! {
         capability_id: String,
         input: Value,
         connection_id: Option<String>,
+        permissions: Option<runtara_dsl::run_permissions::RunPermissions>,
     } -> Result<TestResult, AgentTestError>,
     needs [WorkflowExecute],
     |engine, op| for Some(&op.tenant_id) => engine
@@ -917,6 +935,7 @@ operations! {
             &op.capability_id,
             op.input,
             op.connection_id,
+            op.permissions,
         )
         .await;
 

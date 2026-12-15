@@ -298,8 +298,14 @@ impl ProviderRunner {
         if let Some(database) = services.database {
             let _ = launches.set_database(database);
         }
+        if let Some(sftp) = services.sftp {
+            let _ = launches.set_sftp(sftp);
+        }
         if let Some(resolver) = services.connections {
             let _ = launches.set_connection_resolver(resolver);
+        }
+        if let Some(scope) = services.connection_scope {
+            let _ = launches.set_connection_scope_host(scope);
         }
         if let Some(host) = services.control_host {
             let _ = launches.set_control_host(host);
@@ -467,6 +473,8 @@ struct Placement {
     /// The launch's workflow, and where its runner may read it from.
     workflow: runtara_artifact_store::Digest,
     workflows: Option<Arc<LaunchWorkflows>>,
+    /// Immutable within-tenant permission set loaded from the instance row.
+    permissions: Option<runtara_dsl::run_permissions::RunPermissions>,
 }
 
 fn lost_result(started: Instant) -> InvokeRunResult {
@@ -504,6 +512,7 @@ async fn run_placed(placement: Placement, mut slot: SlotPermit) -> InvokeRunResu
         channel,
         workflow,
         workflows,
+        permissions,
     } = placement;
     let started = Instant::now();
     let failed = |reason: String| InvokeRunResult {
@@ -545,12 +554,13 @@ async fn run_placed(placement: Placement, mut slot: SlotPermit) -> InvokeRunResu
         })
     };
     let runtime: Arc<dyn RuntimeHost> = host.clone();
-    if let Err(error) = launches.begin(
+    if let Err(error) = launches.begin_with_permissions(
         binding.clone(),
         info,
         input,
         Arc::downgrade(&runtime),
         WorkflowApiControls::remote(shorten),
+        permissions,
     ) {
         return failed(error);
     }
@@ -719,12 +729,13 @@ async fn place_hosted(
         api_version: runtara_workflow_api::api_version(),
         capability_id: None,
     };
-    if let Err(error) = launches.begin(
+    if let Err(error) = launches.begin_with_permissions(
         binding.clone(),
         info,
         run.input,
         Arc::downgrade(&run.runtime),
         WorkflowApiControls::remote(Arc::new(|_| {})),
+        run.permissions,
     ) {
         return failed(error);
     }
@@ -1308,6 +1319,7 @@ async fn place_test(
             test.input,
             test.initial_state,
             test.timeout,
+            test.permissions,
         )
         .await;
     }
@@ -1319,11 +1331,12 @@ async fn place_test(
         ),
     );
     let runtime: Arc<dyn RuntimeHost> = call_runtime.clone();
-    launches.begin_test(
+    launches.begin_test_with_permissions(
         binding.clone(),
         test.input,
         control,
         Arc::downgrade(&runtime),
+        test.permissions,
     )?;
     let placed = place_guest(
         provider,
@@ -1385,6 +1398,7 @@ async fn place_dry_run(
     input: Vec<u8>,
     initial_state: Option<serde_json::Map<String, Value>>,
     timeout: Duration,
+    permissions: Option<runtara_dsl::run_permissions::RunPermissions>,
 ) -> std::result::Result<TestedElsewhere, String> {
     let host = Arc::new(runtara_component_host::dry_run::DryRunHost::new(
         setup,
@@ -1396,11 +1410,12 @@ async fn place_dry_run(
     let mut binding = first_binding;
     loop {
         let spec = spec.clone();
-        launches.begin_test(
+        launches.begin_test_with_permissions(
             binding.clone(),
             input.clone(),
             control,
             Arc::downgrade(&runtime),
+            permissions.clone(),
         )?;
         let placed = place_guest(
             provider.clone(),
@@ -1775,6 +1790,7 @@ impl Runner for ProviderRunner {
             channel: self.run_channel.clone(),
             workflow: options.workflow_digest.clone(),
             workflows: self.workflows.clone(),
+            permissions: options.permissions.clone(),
         };
         let (tasks, metrics_for_task, id) =
             (self.tasks.clone(), metrics.clone(), handle_id.clone());

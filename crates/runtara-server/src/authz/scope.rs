@@ -228,6 +228,112 @@ impl ApiKeyScope {
     pub const fn is_narrowing(self) -> bool {
         !matches!(self, ApiKeyScope::Full)
     }
+
+    /// Automatic within-tenant [`runtara_dsl::run_permissions::RunPermissions`]
+    /// ceiling for a run or standalone launch started by a caller holding this
+    /// API key scope (see `docs/run-permissions.md`).
+    ///
+    /// Guarantees that starting a run, agent test, or REPL evaluation under a
+    /// restricted API key cannot escalate past the key's own permission set:
+    ///
+    /// - `Full` → unrestricted (default).
+    /// - `Restricted(set)`:
+    ///   - lacks `InvocationHistoryRead` → `reads = lineage`
+    ///   - lacks `WorkflowExecute` → denies `start`, `signal`, `control`,
+    ///     `connections`, and `publicHttp`
+    /// - `ReadOnly` → denies `start`, `signal`, `control`, `connections`, and
+    ///   `publicHttp`, keeping `reads = tenant`.
+    /// - `Unrecognized` → fails closed on everything (`reads = lineage`, all
+    ///   other domains denied).
+    pub fn run_permissions_ceiling(self) -> runtara_dsl::run_permissions::RunPermissions {
+        use runtara_dsl::run_permissions::{
+            ConnectionsPermission, ControlPermission, PublicHttpPermission, ReadsPermission,
+            RunPermissions, ScopeRule, SignalPermission, StartPermission,
+        };
+        let deny_all_start = || StartPermission::Rules(vec![ScopeRule::default()]);
+        let deny_all_connections = || ConnectionsPermission::Rules(vec![ScopeRule::default()]);
+        match self {
+            ApiKeyScope::Full => RunPermissions::unrestricted(),
+            ApiKeyScope::ReadOnly => RunPermissions {
+                start: deny_all_start(),
+                signal: SignalPermission::None,
+                control: ControlPermission::None,
+                connections: deny_all_connections(),
+                public_http: PublicHttpPermission::None,
+                reads: ReadsPermission::Tenant,
+            },
+            ApiKeyScope::Unrecognized => RunPermissions {
+                start: deny_all_start(),
+                signal: SignalPermission::None,
+                control: ControlPermission::None,
+                connections: deny_all_connections(),
+                public_http: PublicHttpPermission::None,
+                reads: ReadsPermission::Lineage,
+            },
+            ApiKeyScope::Restricted(set) => {
+                let can_execute = set.contains(Permission::WorkflowExecute);
+                let can_read_history = set.contains(Permission::InvocationHistoryRead);
+                RunPermissions {
+                    start: if can_execute {
+                        StartPermission::Any
+                    } else {
+                        deny_all_start()
+                    },
+                    signal: if can_execute {
+                        SignalPermission::Any
+                    } else {
+                        SignalPermission::None
+                    },
+                    control: if can_execute {
+                        ControlPermission::Children
+                    } else {
+                        ControlPermission::None
+                    },
+                    connections: if can_execute {
+                        ConnectionsPermission::Any
+                    } else {
+                        deny_all_connections()
+                    },
+                    public_http: if can_execute {
+                        PublicHttpPermission::Any
+                    } else {
+                        PublicHttpPermission::None
+                    },
+                    reads: if can_read_history {
+                        ReadsPermission::Tenant
+                    } else {
+                        ReadsPermission::Lineage
+                    },
+                }
+            }
+        }
+    }
+}
+
+tokio::task_local! {
+    static CALLER_SCOPE: ApiKeyScope;
+}
+
+/// Runs `work` under the verified caller's [`ApiKeyScope`], so the engine
+/// enforces the automatic [`runtara_dsl::run_permissions::RunPermissions`]
+/// ceiling for restricted API keys in both single-process and split-process
+/// modes.
+pub async fn with_caller_scope<F: std::future::Future>(scope: ApiKeyScope, work: F) -> F::Output {
+    CALLER_SCOPE.scope(scope, work).await
+}
+
+/// The verified caller's [`ApiKeyScope`] for the current task, if any.
+pub fn current_caller_scope() -> Option<ApiKeyScope> {
+    CALLER_SCOPE.try_with(|scope| *scope).ok()
+}
+
+/// Effective automatic [`runtara_dsl::run_permissions::RunPermissions`] ceiling
+/// for the current verified caller, or unrestricted when no narrowed API key
+/// scope is active.
+pub fn current_run_permissions_ceiling() -> runtara_dsl::run_permissions::RunPermissions {
+    current_caller_scope()
+        .map(ApiKeyScope::run_permissions_ceiling)
+        .unwrap_or_default()
 }
 
 // Custom serde so the wire form is a preset keyword string *or* a JSON array of permission
@@ -517,5 +623,73 @@ mod tests {
         assert!(!clamped.contains(Permission::WorkflowFolderRename));
         let dropped: Vec<_> = requested.difference(allowed).collect();
         assert_eq!(dropped, vec![Permission::WorkflowFolderRename]);
+    }
+
+    #[test]
+    fn api_key_scope_ceilings_cap_restricted_and_readonly_keys() {
+        use runtara_dsl::run_permissions::{
+            ControlPermission, PublicHttpPermission, ReadsPermission, SignalPermission,
+        };
+
+        assert!(
+            ApiKeyScope::Full
+                .run_permissions_ceiling()
+                .is_unrestricted()
+        );
+
+        // Restricted key with WorkflowExecute but without InvocationHistoryRead
+        // is automatically capped to lineage-only reads.
+        let exec_only = ApiKeyScope::Restricted(PermissionSet::from_permissions([
+            Permission::WorkflowExecute,
+        ]));
+        let ceiling = exec_only.run_permissions_ceiling();
+        assert_eq!(ceiling.reads, ReadsPermission::Lineage);
+        assert_eq!(ceiling.control, ControlPermission::Children);
+        assert_eq!(ceiling.signal, SignalPermission::Any);
+        assert_eq!(ceiling.public_http, PublicHttpPermission::Any);
+
+        // Restricted key with both WorkflowExecute and InvocationHistoryRead
+        // keeps tenant-wide reads.
+        let exec_and_read = ApiKeyScope::Restricted(PermissionSet::from_permissions([
+            Permission::WorkflowExecute,
+            Permission::InvocationHistoryRead,
+        ]));
+        assert!(exec_and_read.run_permissions_ceiling().is_unrestricted());
+
+        // Restricted key without WorkflowExecute denies execution domains.
+        let read_workflows =
+            ApiKeyScope::Restricted(PermissionSet::from_permissions([Permission::WorkflowRead]));
+        let rw_ceiling = read_workflows.run_permissions_ceiling();
+        assert_eq!(rw_ceiling.reads, ReadsPermission::Lineage);
+        assert_eq!(rw_ceiling.control, ControlPermission::None);
+        assert_eq!(rw_ceiling.signal, SignalPermission::None);
+        assert_eq!(rw_ceiling.public_http, PublicHttpPermission::None);
+        assert_eq!(rw_ceiling.connections.fast_check_id("conn-1"), Some(false));
+
+        // ReadOnly & Unrecognized fail closed on execution domains.
+        let ro = ApiKeyScope::ReadOnly.run_permissions_ceiling();
+        assert_eq!(ro.reads, ReadsPermission::Tenant);
+        assert_eq!(ro.control, ControlPermission::None);
+        assert_eq!(ro.connections.fast_check_id("conn-1"), Some(false));
+
+        let unk = ApiKeyScope::Unrecognized.run_permissions_ceiling();
+        assert_eq!(unk.reads, ReadsPermission::Lineage);
+        assert_eq!(unk.control, ControlPermission::None);
+        assert_eq!(unk.connections.fast_check_id("conn-1"), Some(false));
+    }
+
+    #[tokio::test]
+    async fn caller_scope_task_local_propagates_ceiling() {
+        use runtara_dsl::run_permissions::ReadsPermission;
+
+        assert!(current_caller_scope().is_none());
+        assert!(current_run_permissions_ceiling().is_unrestricted());
+
+        let scope = ApiKeyScope::Restricted(PermissionSet::from_permissions([
+            Permission::WorkflowExecute,
+        ]));
+        let ceiling = with_caller_scope(scope, async { current_run_permissions_ceiling() }).await;
+        assert_eq!(ceiling.reads, ReadsPermission::Lineage);
+        assert!(current_caller_scope().is_none());
     }
 }

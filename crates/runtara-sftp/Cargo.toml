@@ -1,0 +1,23 @@
+[package]
+name = "runtara-sftp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Host SFTP executor, SSH host-key scanner, and streaming SFTP-storage transfers over seal"
+
+[dependencies]
+async-trait = "0.1"
+base64.workspace = true
+chrono = { version = "0.4", features = ["serde"] }
+russh = { version = "0.65", default-features = false, features = ["aws-lc-rs", "rsa"] }
+russh-sftp = "4"
+runtara-sftp-contract = { path = "../runtara-sftp-contract" }
+seal-format = { git = "https://github.com/runtarahq/seal", rev = "1b2402b5effa8664db62cc56bb35d614abf1ac3e" }
+sha2 = "0.10"
+tokio = { version = "1", features = ["io-util", "net", "sync", "time"] }
+tracing = "0.1"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

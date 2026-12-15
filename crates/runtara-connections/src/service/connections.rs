@@ -2077,19 +2077,22 @@ mod tests {
     }
 
     #[test]
-    fn removed_sftp_connections_cannot_be_created_or_patched() {
-        assert!(crate::registry::find_connection_type("sftp").is_none());
-        let error = validate_create_connection_parameters("sftp", Some(&json!({})))
+    fn removed_legacy_connections_cannot_be_created_or_patched() {
+        assert!(crate::registry::find_connection_type("removed_legacy_type").is_none());
+        let error = validate_create_connection_parameters("removed_legacy_type", Some(&json!({})))
             .expect_err("removed connection type must reject creation");
         assert!(
             matches!(error, ServiceError::UnknownType(message) if message.contains("Unknown connection type"))
         );
-        let projection =
-            build_edit_projection("sftp", Some(&json!({"password": "legacy"})), "v1".into());
+        let projection = build_edit_projection(
+            "removed_legacy_type",
+            Some(&json!({"password": "legacy"})),
+            "v1".into(),
+        );
         assert_eq!(projection.values, json!({}));
         assert!(projection.secret_state.is_empty());
         let patch = serde_json::from_value(json!({"set": {"host": "example.com"}})).unwrap();
-        let error = apply_connection_parameter_patch("sftp", &json!({}), &patch)
+        let error = apply_connection_parameter_patch("removed_legacy_type", &json!({}), &patch)
             .expect_err("removed type must reject parameter patches");
         assert!(
             matches!(error, ServiceError::ValidationError(message) if message.contains("Unknown connection type"))

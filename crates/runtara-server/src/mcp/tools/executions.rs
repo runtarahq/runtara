@@ -138,6 +138,11 @@ pub struct ExecuteWorkflowWaitParams {
         description = "Also return when the run is suspended (waiting for a signal, a person or a child run), not only when it finishes: for a run that may stop for an answer"
     )]
     pub return_when_waiting: Option<bool>,
+    #[schemars(
+        description = "Optional within-tenant permission set narrowing what this run (and any children it starts) may reach (fields: start, signal, control, connections, publicHttp, reads)"
+    )]
+    #[schemars(schema_with = "crate::mcp::tools::internal_api::optional_json_object_schema")]
+    pub permissions: Option<serde_json::Value>,
 }
 
 /// Whether a run in `status` is where the waiter stops: a terminal state, or,
@@ -481,10 +486,13 @@ pub async fn execute_workflow_wait(
         Some(inputs) => normalize_json_arg(inputs, "inputs")?,
         None => serde_json::json!({"data": {}, "variables": {}}),
     };
-    let body = serde_json::json!({
+    let mut body = serde_json::json!({
         "inputs": inputs,
         "runLabel": params.run_label,
     });
+    if let Some(permissions) = params.permissions {
+        body["permissions"] = normalize_json_arg(permissions, "permissions")?;
+    }
     let exec_result = api_post(
         server,
         &format!(

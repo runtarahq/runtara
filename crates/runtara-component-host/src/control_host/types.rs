@@ -179,6 +179,9 @@ pub struct StartRequest {
     /// lower of it and the workflow's own limit applies. Time the child
     /// spends parked does not count.
     pub execution_timeout_ms: Option<u64>,
+    /// Optional permission narrowing for the child run (intersected with the
+    /// parent's permission set by the engine; never widens).
+    pub permissions: Option<runtara_dsl::run_permissions::RunPermissions>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -404,6 +404,9 @@ pub fn permission_for(method: &Method, path: &str) -> Option<Permission> {
         ("POST", "/api/runtime/connections/offer") | ("POST", "/connections/offer") => {
             ConnectionCreate
         }
+        ("POST", "/api/runtime/connections/ssh-keyscan") | ("POST", "/connections/ssh-keyscan") => {
+            ConnectionCreate
+        }
         ("POST", "/api/runtime/connections/{id}/offer") | ("POST", "/connections/{id}/offer") => {
             ConnectionUpdate
         }
@@ -1020,6 +1023,11 @@ mod tests {
             (
                 Method::POST,
                 "/api/runtime/connections",
+                Permission::ConnectionCreate,
+            ),
+            (
+                Method::POST,
+                "/api/runtime/connections/ssh-keyscan",
                 Permission::ConnectionCreate,
             ),
             (

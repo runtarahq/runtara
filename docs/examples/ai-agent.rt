@@ -102,6 +102,19 @@
 (defn- kept [messages n]
   (if (> (count messages) n) (vec (drop (- (count messages) n) messages)) (vec messages)))
 
+;; Least-privilege permission set passed to every child workflow tool:
+;; children stay inside the agent's :scope at any depth, use only the
+;; connections statically declared in their own definitions (never the
+;; agent's :llm or :memory connections), make no unauthenticated public
+;; HTTP calls, and stay within their own lineage for signals and reads.
+(defn- tool-permissions [data]
+  {:start (:scope data)
+   :connections "declared"
+   :publicHttp "none"
+   :signal "lineage"
+   :control "children"
+   :reads "lineage"})
+
 (defn run [data]
   (let [servers (or (:mcp data) [])
         memory (:memory data)
@@ -174,7 +187,8 @@
                                                                       :inputs {:data args :variables {}}
                                                                       :runLabel (str "turn-" turns "-" (:tool_call_id call))
                                                                       :parentClosePolicy "cancel"
-                                                                      :executionTimeoutMs tool-active}
+                                                                      :executionTimeoutMs tool-active
+                                                                      :permissions (tool-permissions data)}
                                                                      {:id "tool-start" :max-retries 5}))
                                                (fn [failure] {:failed failure}))}
                                 :else

@@ -411,6 +411,9 @@ pub struct InitialLaunchRequest {
     /// share, read from the artifact's manifests; persisted on the instance so
     /// that collapsing a result keeps those namespaces. Unknown keeps them all.
     pub shared_child_steps: runtara_core::persistence::checkpoint_scope::SharedChildSteps,
+    /// Optional within-tenant permission set persisted immutably on the
+    /// instance (`None` = full tenant authority).
+    pub permissions: Option<runtara_dsl::run_permissions::RunPermissions>,
 }
 
 /// What a run that waits for its run label waits for.
@@ -863,12 +866,23 @@ impl LaunchRepository {
         }
         // A child is written only while a run of its own tenant holds the
         // parent id; the check and the claim are one statement.
+        let permissions_json: Option<serde_json::Value> = request
+            .permissions
+            .as_ref()
+            .filter(|perms| !perms.is_unrestricted())
+            .map(serde_json::to_value)
+            .transpose()
+            .map_err(|error| {
+                LaunchQueueError::Database(sqlx::Error::Protocol(format!(
+                    "serialize instance permissions: {error}"
+                )))
+            })?;
         let claimed: Option<String> = sqlx::query_scalar(
             r#"
             INSERT INTO instances
                 (instance_id, tenant_id, definition_version, status, created_at, input, run_label,
-                 parent_instance_id, parent_close_policy, admitted_at, shared_child_steps)
-            SELECT $1, $2, 1, 'pending', NOW(), $3, $4, $5, $6, $7, $8
+                 parent_instance_id, parent_close_policy, admitted_at, shared_child_steps, permissions)
+            SELECT $1, $2, 1, 'pending', NOW(), $3, $4, $5, $6, $7, $8, $9
             WHERE $5::TEXT IS NULL OR EXISTS (
                 SELECT 1 FROM instances AS parent
                 WHERE parent.instance_id = $5 AND parent.tenant_id = $2
@@ -890,6 +904,7 @@ impl LaunchRepository {
                 .steps()
                 .map(|steps| steps.iter().cloned().collect::<Vec<_>>()),
         )
+        .bind(permissions_json)
         .fetch_optional(&mut *tx)
         .await?;
 
@@ -3133,6 +3148,7 @@ mod tests {
                 timeout_seconds: None,
                 lifetime_seconds: None,
                 shared_child_steps: shared,
+                permissions: None,
             };
             assert!(matches!(
                 repo.claim_initial(request).await.unwrap(),
@@ -3186,6 +3202,7 @@ mod tests {
             timeout_seconds: None,
             lifetime_seconds: None,
             shared_child_steps: Default::default(),
+            permissions: None,
         };
         assert!(matches!(
             repo.claim_initial(request.clone()).await.unwrap(),
@@ -3270,6 +3287,7 @@ mod tests {
                 timeout_seconds: None,
                 lifetime_seconds: None,
                 shared_child_steps: Default::default(),
+                permissions: None,
             })
             .await
             .unwrap();

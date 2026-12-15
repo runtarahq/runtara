@@ -81,6 +81,8 @@ required-features = ["valkey-integration-tests"]
 [dependencies]
 runtara-durable-keys = { workspace = true }
 runtara-database-contract = { path = "../runtara-database-contract" }
+runtara-sftp-contract = { path = "../runtara-sftp-contract" }
+runtara-sftp = { path = "../runtara-sftp" }
 # Runtara crates
 runtara-workflows = { path = "../runtara-workflows" }
 runtara-dsl = { path = "../runtara-dsl", features = ["utoipa"] }

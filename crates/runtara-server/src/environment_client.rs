@@ -815,6 +815,14 @@ impl EnvironmentClient {
         })
     }
 
+    /// Read the immutable permission set persisted on `instance_id` (`None` = unrestricted).
+    pub(crate) async fn get_instance_permissions(
+        &self,
+        instance_id: &str,
+    ) -> Result<Option<runtara_dsl::run_permissions::RunPermissions>> {
+        Ok(self.state.instances().get_permissions(instance_id).await?)
+    }
+
     /// Start a new instance.
     #[instrument(skip(self, options), fields(image_id = %options.image_id, tenant_id = %options.tenant_id))]
     pub(crate) async fn start_instance(
@@ -835,6 +843,7 @@ impl EnvironmentClient {
                 timeout_seconds: options.timeout_seconds.map(u64::from),
                 max_lifetime_seconds: options.max_lifetime_seconds,
                 env: options.env,
+                permissions: options.permissions,
             },
         )
         .await?;

@@ -276,6 +276,10 @@ pub struct QueueRequest<'a> {
     /// deduplicates starts by instance ID, so retries can safely republish the
     /// trigger without creating a second execution history entry.
     pub instance_id: Option<Uuid>,
+    /// Optional within-tenant permission set narrowing what this run (and any
+    /// children it starts) may reach. Intersected with any automatic API-key
+    /// scope ceiling for the verified caller.
+    pub permissions: Option<runtara_dsl::run_permissions::RunPermissions>,
 }
 
 /// Result of queuing an execution.
@@ -314,6 +318,10 @@ pub struct SyncRequest<'a> {
     pub workflow_id: &'a str,
     pub version: Option<i32>,
     pub inputs: Value,
+    /// Optional within-tenant permission set narrowing what this run (and any
+    /// children it starts) may reach. Intersected with any automatic API-key
+    /// scope ceiling for the verified caller.
+    pub permissions: Option<runtara_dsl::run_permissions::RunPermissions>,
 }
 
 /// Metrics reported for a synchronous execution.
@@ -912,11 +920,24 @@ impl ExecutionEngine {
     async fn enqueue_trigger_event_inner(
         &self,
         tenant_id: &str,
-        event: TriggerEvent,
+        mut event: TriggerEvent,
         idempotency_key: String,
     ) -> Result<EnqueuedExecution, ExecutionError> {
         runtara_dsl::run_label::normalize_run_label(event.run_label.as_deref())
             .map_err(ExecutionError::ValidationError)?;
+        if let Some(permissions) = &event.permissions {
+            permissions
+                .validate()
+                .map_err(ExecutionError::ValidationError)?;
+        }
+        // Apply any automatic caller-scope ceiling for restricted API keys so a
+        // queued run can never escalate past the verified caller's own scope.
+        let ceiling = crate::authz::scope::current_run_permissions_ceiling();
+        let effective = match event.permissions.take() {
+            Some(requested) => ceiling.narrow(&requested),
+            None => ceiling,
+        };
+        event.permissions = (!effective.is_unrestricted()).then_some(effective);
         if let Some(existing) = self
             .outbox
             .find_by_idempotency(tenant_id, &idempotency_key, event.run_label.as_deref())
@@ -1068,6 +1089,11 @@ impl ExecutionEngine {
     pub async fn queue(&self, req: QueueRequest<'_>) -> Result<QueuedExecution, ExecutionError> {
         let run_label = runtara_dsl::run_label::normalize_run_label(req.run_label.as_deref())
             .map_err(ExecutionError::ValidationError)?;
+        if let Some(permissions) = &req.permissions {
+            permissions
+                .validate()
+                .map_err(ExecutionError::ValidationError)?;
+        }
         // 1. Resolve version
         let version = self
             .resolve_version(req.tenant_id, req.workflow_id, req.version)
@@ -1174,6 +1200,7 @@ impl ExecutionEngine {
 
         event.run_label = run_label;
         event.started_by_user = crate::engine::approvals::asker();
+        event.permissions = req.permissions;
 
         // 6. Atomically reserve admission + record the source request + write
         // its relay outbox row. A Valkey outage now leaves a durable pending
@@ -1289,6 +1316,7 @@ impl ExecutionEngine {
                 idempotency_key: None,
                 trigger_source: TriggerSource::HttpApi,
                 instance_id: Some(Uuid::new_v4()),
+                permissions: req.permissions,
             })
             .await?;
         let instance_id = queued.instance_id.to_string();
@@ -1583,6 +1611,33 @@ impl ExecutionEngine {
         // from the API layer - inject _workflow_id for cache key isolation
         let workflow_input = inject_workflow_id(event.inputs.clone(), &event.workflow_id);
 
+        // Resolve `connections: "declared"` against the concrete workflow
+        // version's statically referenced connection IDs before persisting on
+        // the instance row.
+        let effective_permissions = match event.permissions.as_ref() {
+            Some(perms)
+                if perms.connections
+                    == runtara_dsl::run_permissions::ConnectionsPermission::Declared =>
+            {
+                let wf = self
+                    .workflow_repo
+                    .get_by_id(&event.tenant_id, &event.workflow_id, Some(version))
+                    .await
+                    .map_err(|e| {
+                        ExecutionError::RuntimeError(format!(
+                            "failed to load workflow version for declared connections: {e}"
+                        ))
+                    })?;
+                let resolved = control_start::resolve_declared_connections(
+                    wf.as_ref().and_then(|w| w.lisp_source.as_deref()),
+                    perms,
+                );
+                resolved.into_narrowed()
+            }
+            Some(perms) => perms.clone().into_narrowed(),
+            None => None,
+        };
+
         // Start instance (non-blocking)
         let start = match runtime_client
             .start_instance(
@@ -1597,6 +1652,7 @@ impl ExecutionEngine {
                 event.debug,
                 single_instance,
                 label_policy,
+                effective_permissions,
             )
             .await
         {
@@ -1834,6 +1890,18 @@ impl ExecutionEngine {
                 .await
             {
                 instance.decision_id = decisions.remove(&instance.id);
+            }
+            match client.get_instance_permissions(&instance.id).await {
+                Ok(permissions) => {
+                    instance.permissions = permissions.filter(|p| !p.is_unrestricted());
+                }
+                Err(error) => {
+                    warn!(
+                        instance_id = %instance.id,
+                        %error,
+                        "a run's permissions could not be read"
+                    );
+                }
             }
             if matches!(
                 instance.status,
@@ -2224,6 +2292,15 @@ impl ExecutionEngine {
         })?;
         let validated_inputs = validate_workflow_inputs(original_inputs)
             .map_err(|e| ExecutionError::ValidationError(e.message))?;
+        let original_permissions = client
+            .get_instance_permissions(original_instance_id)
+            .await
+            .map_err(|e| {
+                ExecutionError::DatabaseError(format!(
+                    "Failed to load permissions for original instance '{}': {}",
+                    original_instance_id, e
+                ))
+            })?;
 
         self.queue(QueueRequest {
             run_label: info.run_label,
@@ -2238,6 +2315,7 @@ impl ExecutionEngine {
                 original_instance_id: original_instance_id.to_string(),
             },
             instance_id: None,
+            permissions: original_permissions,
         })
         .await
     }
@@ -2364,6 +2442,14 @@ impl ExecutionEngine {
             Ok(upgrades) => result.instance.upgrades = upgrades,
             Err(error) => {
                 warn!(instance_id = %instance_id, %error, "a run's upgrades could not be read")
+            }
+        }
+        match client.get_instance_permissions(instance_id).await {
+            Ok(permissions) => {
+                result.instance.permissions = permissions.filter(|p| !p.is_unrestricted());
+            }
+            Err(error) => {
+                warn!(instance_id = %instance_id, %error, "a run's permissions could not be read")
             }
         }
 

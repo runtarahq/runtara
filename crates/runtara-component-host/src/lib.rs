@@ -35,11 +35,13 @@ pub mod lisp_module;
 pub mod operation_scope_host;
 pub mod presign_host;
 pub mod runtime_host;
+pub mod sftp_host;
 pub mod upgrade_check;
 pub use presign_host::{PresignError, PresignErrorKind, PresignHost};
+pub use sftp_host::SftpHost;
 pub mod workflow_manifest;
 
-pub use connection_resolver_host::ConnectionResolverHost;
+pub use connection_resolver_host::{ConnectionResolverHost, ConnectionScopeHost};
 pub use invoke::{InvokeExit, InvokeRunResult, RemoteGuestExit, remote_invoke_result};
 
 /// Agent metadata loaded from a sidecar `<agent>.meta.json` next to the

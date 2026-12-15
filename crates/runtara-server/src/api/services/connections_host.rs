@@ -199,3 +199,61 @@ impl ConnectionHostHooks for ServerConnectionHostHooks {
         })
     }
 }
+
+/// Evaluates space/tag [`ConnectionsPermission`](runtara_dsl::run_permissions::ConnectionsPermission)
+/// rules against a tenant's `SpaceTree` and connection metadata.
+pub struct ServerConnectionScopeHost {
+    pool: PgPool,
+    connections: Arc<runtara_connections::ConnectionsFacade>,
+}
+
+impl ServerConnectionScopeHost {
+    pub fn new(pool: PgPool, connections: Arc<runtara_connections::ConnectionsFacade>) -> Self {
+        Self { pool, connections }
+    }
+}
+
+#[async_trait::async_trait]
+impl runtara_component_host::ConnectionScopeHost for ServerConnectionScopeHost {
+    async fn allows_connection(
+        &self,
+        tenant: &str,
+        connection_id: &str,
+        permissions: &runtara_dsl::run_permissions::ConnectionsPermission,
+    ) -> Result<bool, String> {
+        let pool = self.pool.clone();
+        let connections = Arc::clone(&self.connections);
+        let tenant_owned = tenant.to_owned();
+        let connection_id_owned = connection_id.to_owned();
+        let permissions = permissions.clone();
+        runtara_store_postgres::tenant_scope::scoped(tenant_owned.clone(), async move {
+            let Some(conn) = connections
+                .get_connection(&connection_id_owned, &tenant_owned)
+                .await
+                .map_err(|e| format!("connection lookup failed: {e}"))?
+            else {
+                return Ok(false);
+            };
+            let spaces = SpaceService::new(SpaceRepository::new(pool));
+            let tree = spaces
+                .load_tree(&tenant_owned)
+                .await
+                .map_err(|e| format!("space tree load failed: {e:?}"))?;
+            let effective_space = conn
+                .space_id
+                .as_deref()
+                .filter(|s| tree.get(s).is_some())
+                .unwrap_or(&tree.top.id);
+            Ok(permissions.admits_with(&connection_id_owned, |part| {
+                part.spaces
+                    .iter()
+                    .any(|space| tree.belongs(effective_space, &conn.tags, space))
+                    || part
+                        .tags
+                        .iter()
+                        .any(|tag| conn.tags.iter().any(|own| tree.within(own, tag)))
+            }))
+        })
+        .await
+    }
+}

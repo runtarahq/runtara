@@ -17,7 +17,7 @@
 //! The rule is curation, not a boundary: a run holds its tenant's authority
 //! (`docs/run-permissions.md`), and what it may start is not narrowed here.
 
-use serde::Deserialize;
+use runtara_dsl::run_permissions::{ScopePart, ScopeRule, StartPermission};
 use serde_json::{Value, json};
 
 use super::ExecutionEngine;
@@ -27,54 +27,51 @@ use crate::api::services::spaces::{SpaceService, SpaceTree};
 /// At most this many workflows are answered; the rest are counted.
 pub(crate) const MAX_WORKFLOW_TOOLS: usize = 100;
 
-/// One side of a scope rule.
-#[derive(Debug, Default, Clone, Deserialize, PartialEq)]
-#[serde(default, deny_unknown_fields)]
-pub(crate) struct ScopePart {
-    pub spaces: Vec<String>,
-    pub tags: Vec<String>,
-    pub ids: Vec<String>,
+/// Alias for the shared space/tag/id scope rule used by `control/list-workflows`.
+pub(crate) type ToolScope = ScopeRule;
+
+pub(crate) fn part_matches_workflow(
+    part: &ScopePart,
+    tree: &SpaceTree,
+    workflow_id: &str,
+    space_id: &str,
+    tags: &[String],
+) -> bool {
+    part.ids.iter().any(|id| id == workflow_id)
+        || part
+            .spaces
+            .iter()
+            .any(|space| tree.belongs(space_id, tags, space))
+        || part
+            .tags
+            .iter()
+            .any(|tag| tags.iter().any(|own| tree.within(own, tag)))
 }
 
-/// Which workflows a run may offer as tools.
-#[derive(Debug, Default, Clone, Deserialize, PartialEq)]
-#[serde(default, deny_unknown_fields)]
-pub(crate) struct ToolScope {
-    pub allow: ScopePart,
-    pub deny: ScopePart,
+pub(crate) fn rule_admits_workflow(
+    rule: &ScopeRule,
+    tree: &SpaceTree,
+    workflow_id: &str,
+    space_id: &str,
+    tags: &[String],
+) -> bool {
+    rule.admits_with(workflow_id, |part| {
+        part_matches_workflow(part, tree, workflow_id, space_id, tags)
+    })
 }
 
-impl ScopePart {
-    fn matches(
-        &self,
-        tree: &SpaceTree,
-        workflow_id: &str,
-        space_id: &str,
-        tags: &[String],
-    ) -> bool {
-        self.ids.iter().any(|id| id == workflow_id)
-            || self
-                .spaces
-                .iter()
-                .any(|space| tree.belongs(space_id, tags, space))
-            || self
-                .tags
-                .iter()
-                .any(|tag| tags.iter().any(|own| tree.within(own, tag)))
-    }
-}
-
-impl ToolScope {
-    pub(crate) fn admits(
-        &self,
-        tree: &SpaceTree,
-        workflow_id: &str,
-        space_id: &str,
-        tags: &[String],
-    ) -> bool {
-        self.allow.matches(tree, workflow_id, space_id, tags)
-            && !self.deny.matches(tree, workflow_id, space_id, tags)
-    }
+/// Whether `start` (a conjunction of scope rules; `Any` admits everything)
+/// allows a run to start `workflow_id` with `space_id` and `tags`.
+pub(crate) fn start_admits_workflow(
+    start: &StartPermission,
+    tree: &SpaceTree,
+    workflow_id: &str,
+    space_id: &str,
+    tags: &[String],
+) -> bool {
+    start.admits_with(workflow_id, |part| {
+        part_matches_workflow(part, tree, workflow_id, space_id, tags)
+    })
 }
 
 /// A list that could not be answered.
@@ -87,16 +84,21 @@ pub(crate) enum WorkflowToolsError {
 }
 
 impl ExecutionEngine {
-    /// The tenant's workflows `scope` admits, with what a tool is offered by:
-    /// `{workflows: [{workflowId, name, description, version, inputSchema,
-    /// outputSchema}], total, truncated}`, by name.
+    /// The tenant's workflows admitted by BOTH `scope` and `caller_start`,
+    /// with what a tool is offered by: `{workflows: [{workflowId, name,
+    /// description, version, inputSchema, outputSchema}], total, truncated}`,
+    /// by name.
     pub(crate) async fn workflow_tools(
         &self,
         tenant_id: &str,
         scope: Value,
+        caller_start: &StartPermission,
     ) -> Result<Value, WorkflowToolsError> {
         let scope: ToolScope = serde_json::from_value(scope)
             .map_err(|error| WorkflowToolsError::Invalid(format!("not a scope rule: {error}")))?;
+        scope
+            .validate("scope")
+            .map_err(|error| WorkflowToolsError::Invalid(format!("invalid scope rule: {error}")))?;
         let spaces = SpaceService::new(SpaceRepository::new(self.pool.clone()));
         let data = spaces
             .load_run_scope_data(tenant_id)
@@ -107,7 +109,14 @@ impl ExecutionEngine {
             .workflows
             .values()
             .filter(|workflow| {
-                scope.admits(
+                rule_admits_workflow(
+                    &scope,
+                    &data.tree,
+                    &workflow.workflow_id,
+                    &workflow.effective_space_id,
+                    &workflow.tags,
+                ) && start_admits_workflow(
+                    caller_start,
                     &data.tree,
                     &workflow.workflow_id,
                     &workflow.effective_space_id,
@@ -221,27 +230,57 @@ mod tests {
     #[test]
     fn an_empty_rule_admits_nothing() {
         let tree = tree();
-        assert!(!ToolScope::default().admits(&tree, "wf", "support", &tags(&["ai-tool"])));
+        assert!(!rule_admits_workflow(
+            &ToolScope::default(),
+            &tree,
+            "wf",
+            "support",
+            &tags(&["ai-tool"])
+        ));
     }
 
     #[test]
     fn a_space_admits_what_is_placed_or_tagged_in_it_or_below() {
         let tree = tree();
         let support = rule(json!({"allow": {"spaces": ["support"]}}));
-        assert!(support.admits(&tree, "a", "support", &[]));
-        assert!(support.admits(&tree, "b", "billing", &[]), "below it");
-        assert!(!support.admits(&tree, "c", "ops", &[]));
+        assert!(rule_admits_workflow(&support, &tree, "a", "support", &[]));
+        assert!(
+            rule_admits_workflow(&support, &tree, "b", "billing", &[]),
+            "below it"
+        );
+        assert!(!rule_admits_workflow(&support, &tree, "c", "ops", &[]));
         let tagged = rule(json!({"allow": {"spaces": ["ai-tool"]}}));
-        assert!(tagged.admits(&tree, "d", "ops", &tags(&["ai-read-only"])));
+        assert!(rule_admits_workflow(
+            &tagged,
+            &tree,
+            "d",
+            "ops",
+            &tags(&["ai-read-only"])
+        ));
     }
 
     #[test]
     fn a_tag_admits_only_what_is_tagged_with_it_or_below() {
         let tree = tree();
         let ai = rule(json!({"allow": {"tags": ["ai-tool"]}}));
-        assert!(ai.admits(&tree, "a", "ops", &tags(&["ai-tool"])));
-        assert!(ai.admits(&tree, "b", "support", &tags(&["ai-read-only"])));
-        assert!(!ai.admits(&tree, "c", "support", &[]), "untagged");
+        assert!(rule_admits_workflow(
+            &ai,
+            &tree,
+            "a",
+            "ops",
+            &tags(&["ai-tool"])
+        ));
+        assert!(rule_admits_workflow(
+            &ai,
+            &tree,
+            "b",
+            "support",
+            &tags(&["ai-read-only"])
+        ));
+        assert!(
+            !rule_admits_workflow(&ai, &tree, "c", "support", &[]),
+            "untagged"
+        );
     }
 
     #[test]
@@ -251,16 +290,74 @@ mod tests {
             "allow": {"tags": ["ai-tool"]},
             "deny": {"ids": ["refund-over-limit"], "spaces": ["billing"]}
         }));
-        assert!(scope.admits(&tree, "lookup", "support", &tags(&["ai-tool"])));
-        assert!(!scope.admits(&tree, "refund-over-limit", "support", &tags(&["ai-tool"])));
-        assert!(!scope.admits(&tree, "invoice", "billing", &tags(&["ai-tool"])));
+        assert!(rule_admits_workflow(
+            &scope,
+            &tree,
+            "lookup",
+            "support",
+            &tags(&["ai-tool"])
+        ));
+        assert!(!rule_admits_workflow(
+            &scope,
+            &tree,
+            "refund-over-limit",
+            "support",
+            &tags(&["ai-tool"])
+        ));
+        assert!(!rule_admits_workflow(
+            &scope,
+            &tree,
+            "invoice",
+            "billing",
+            &tags(&["ai-tool"])
+        ));
+    }
+
+    #[test]
+    fn stacked_start_permissions_require_every_rule_in_the_chain() {
+        let tree = tree();
+        let parent = StartPermission::rule(rule(json!({
+            "allow": {"spaces": ["support"]},
+            "deny": {"spaces": ["billing"]}
+        })));
+        let child = parent.narrow(&StartPermission::rule(rule(json!({
+            "allow": {"tags": ["ai-tool"]}
+        }))));
+        assert!(start_admits_workflow(
+            &child,
+            &tree,
+            "ok",
+            "support",
+            &tags(&["ai-tool"])
+        ));
+        assert!(!start_admits_workflow(
+            &child,
+            &tree,
+            "in-billing",
+            "billing",
+            &tags(&["ai-tool"])
+        ));
+        assert!(!start_admits_workflow(
+            &child,
+            &tree,
+            "in-ops",
+            "ops",
+            &tags(&["ai-tool"])
+        ));
+        assert!(!start_admits_workflow(
+            &child,
+            &tree,
+            "untagged",
+            "support",
+            &[]
+        ));
     }
 
     #[test]
     fn ids_admit_exactly_those_workflows() {
         let tree = tree();
         let scope = rule(json!({"allow": {"ids": ["wf-1"]}}));
-        assert!(scope.admits(&tree, "wf-1", "ops", &[]));
-        assert!(!scope.admits(&tree, "wf-2", "ops", &[]));
+        assert!(rule_admits_workflow(&scope, &tree, "wf-1", "ops", &[]));
+        assert!(!rule_admits_workflow(&scope, &tree, "wf-2", "ops", &[]));
     }
 }

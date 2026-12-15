@@ -18,6 +18,7 @@ pub static CONNECTION_TYPES: &[&ConnectionTypeMeta] = &[
     &crate::extractors::connection_types::__CONNECTION_META_HttpOAuth2AuthorizationCodeParams,
     &crate::extractors::connection_types::__CONNECTION_META_MailgunParams,
     &crate::extractors::connection_types::__CONNECTION_META_PostgresDatabaseParams,
+    &crate::extractors::connection_types::__CONNECTION_META_SftpConnectionParams,
     &crate::extractors::connection_types::__CONNECTION_META_S3CompatibleParams,
     &crate::extractors::connection_types::__CONNECTION_META_GeminiApiKeyParams,
     &crate::extractors::connection_types::__CONNECTION_META_AnthropicApiKeyParams,

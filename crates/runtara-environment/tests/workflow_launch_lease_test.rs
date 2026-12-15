@@ -59,6 +59,7 @@ fn initial_request(
         timeout_seconds: None,
         lifetime_seconds: None,
         shared_child_steps: Default::default(),
+        permissions: None,
     }
 }
 

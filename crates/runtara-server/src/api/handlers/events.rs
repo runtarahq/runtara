@@ -308,6 +308,29 @@ pub async fn capture_http_event(
                 )
             });
 
+        // Parse optional run permissions stored on the trigger; fail closed if
+        // the trigger's stored permission set is invalid.
+        let permissions = match crate::api::services::triggers::trigger_permissions(
+            trigger.configuration.as_ref(),
+        ) {
+            Ok(permissions) => permissions,
+            Err(error) => {
+                tracing::error!(
+                    trigger_id = %trigger_id,
+                    error = %error,
+                    "Refusing trigger firing with invalid stored permissions"
+                );
+                return Err((
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({
+                        "success": false,
+                        "error": "INVALID_TRIGGER_PERMISSIONS",
+                        "message": error,
+                    })),
+                ));
+            }
+        };
+
         // A synchronous trigger runs its workflow and waits, and is answered
         // with what the workflow answers (`httpResponse`), for a platform that
         // needs an answer of its own at once.
@@ -326,6 +349,7 @@ pub async fn capture_http_event(
                     workflow_id: &workflow_id,
                     version: None,
                     inputs,
+                    permissions,
                 }),
             )
             .await;
@@ -362,7 +386,8 @@ pub async fn capture_http_event(
             header_pairs,
             debug,
             run_label,
-        );
+        )
+        .with_permissions(permissions);
 
         match runtara_store_postgres::tenant_scope::scoped(
             tenant_id.clone(),

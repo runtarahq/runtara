@@ -179,6 +179,7 @@ mod tests {
         // rate_limit_config could not be enforced even if set.
         assert!(get_default_rate_limit_config("unknown-integration").is_none());
         assert!(get_default_rate_limit_config("postgres").is_none());
+        assert!(get_default_rate_limit_config("sftp").is_none());
     }
 
     #[test]

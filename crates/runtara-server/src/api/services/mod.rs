@@ -25,5 +25,6 @@ pub mod workflows;
 pub mod control;
 pub mod database;
 pub mod database_guard;
+pub mod sftp_host;
 
 pub mod operations;

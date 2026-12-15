@@ -443,6 +443,29 @@ pub async fn eval_lisp_repl(
         )
     };
 
+    if let Some(permissions) = &req.permissions {
+        permissions
+            .validate()
+            .map_err(ReplEvalError::InvalidInput)?;
+    }
+    let ceiling = crate::authz::scope::current_run_permissions_ceiling();
+    let effective = match req.permissions.as_ref() {
+        Some(requested) => ceiling.narrow(requested),
+        None => ceiling,
+    };
+    let mut declared_connections: Vec<String> =
+        crate::api::utils::connection_validation::extract_lisp_connection_ids(&parsed_root)
+            .into_iter()
+            .collect();
+    for cwf in &parsed_children {
+        declared_connections
+            .extend(crate::api::utils::connection_validation::extract_lisp_connection_ids(cwf));
+    }
+    declared_connections.sort();
+    declared_connections.dedup();
+    let effective = effective.resolve_declared_connections(declared_connections);
+    let effective_permissions = (!effective.is_unrestricted()).then_some(effective);
+
     // 9. Execute inside the workflow runner with tight REPL memory & timeout limits.
     let exec_start = Instant::now();
     let tested = placement
@@ -456,6 +479,7 @@ pub async fn eval_lisp_repl(
             timeout: repl_timeout(req.timeout_secs),
             initial_state,
             dry_run: None,
+            permissions: effective_permissions,
         })
         .await
         .ok_or_else(|| {

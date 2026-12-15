@@ -753,6 +753,12 @@ pub struct StartInput {
     )]
     #[serde(default)]
     pub execution_timeout_ms: Option<u64>,
+    #[field(
+        display_name = "Permissions",
+        description = "Optional within-tenant permission narrowing for the child run (intersected with the parent's permissions by the engine; a child can never widen what its parent holds)"
+    )]
+    #[serde(default)]
+    pub permissions: Option<Value>,
 }
 
 #[derive(Debug, Serialize, Deserialize, CapabilityOutput, PartialEq)]
@@ -1757,6 +1763,7 @@ mod host {
             "input": start_input,
             "runLabel": input.run_label,
             "executionTimeoutMs": input.execution_timeout_ms,
+            "permissions": input.permissions,
             "parentClosePolicy": match args.policy {
                 ParentClosePolicy::Cancel => "cancel",
                 ParentClosePolicy::LeaveRunning => "leaveRunning",

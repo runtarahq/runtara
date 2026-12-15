@@ -299,6 +299,8 @@ pub struct StartInstanceRequest {
     pub max_lifetime_seconds: Option<u64>,
     /// Custom environment variables (override system vars).
     pub env: std::collections::HashMap<String, String>,
+    /// Optional within-tenant permission set stored immutably on the instance.
+    pub permissions: Option<runtara_dsl::run_permissions::RunPermissions>,
 }
 
 /// Response from starting an instance.
@@ -812,6 +814,13 @@ pub async fn handle_start_instance(
     .with_label_policy(label_concurrency, label_required)
     .with_keep_latest(keep_latest)
     .with_carry_state(carry_state);
+    if let Some(permissions) = request.permissions.as_ref()
+        && let Err(error) = permissions.validate()
+    {
+        return Ok(StartInstanceResponse::rejected(
+            StartRejection::InvalidRequest(format!("invalid run permissions: {error}")),
+        ));
+    }
     let initial = InitialLaunchRequest {
         run_label: run_label.clone(),
         parent: request.parent,
@@ -826,6 +835,7 @@ pub async fn handle_start_instance(
             .max_lifetime_seconds
             .map(|secs| i64::try_from(secs).unwrap_or(i64::MAX)),
         shared_child_steps,
+        permissions: request.permissions,
     };
 
     match repository.claim_initial(initial).await {

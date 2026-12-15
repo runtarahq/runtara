@@ -14,6 +14,7 @@ runtara-durable-keys = { workspace = true }
 runtara-tenant-scope = { path = "../runtara-tenant-scope" }
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 runtara-database-contract = { path = "../runtara-database-contract" }
+runtara-sftp-contract = { path = "../runtara-sftp-contract" }
 runtara-artifact-store = { path = "../runtara-artifact-store" }
 runtara-agent-suspension = { path = "../runtara-agent-suspension" }
 runtara-control-contract = { path = "../runtara-control-contract" }
@@ -54,6 +55,7 @@ tracing = "0.1"
 serde = { workspace = true }
 serde_json = { workspace = true }
 http = "1"
+url = "2"
 # Fast, non-instantiating inspection of a workflow component's top-level
 # export shape before an Environment launch takes a runner permit.
 wasmparser = "0.247"

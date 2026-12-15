@@ -108,6 +108,12 @@
     "fnv1a64": "e14014babfd945a5"
   },
   {
+    "integrationId": "sftp",
+    "fieldCount": 8,
+    "serializedBytes": 3663,
+    "fnv1a64": "857c31f0b95c841c"
+  },
+  {
     "integrationId": "slack_bot",
     "fieldCount": 2,
     "serializedBytes": 906,

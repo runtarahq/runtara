@@ -43,6 +43,9 @@ pub mod input_validation;
 /// Execution label validation.
 pub mod run_label;
 
+/// Within-tenant run permission sets and monotonic narrowing.
+pub mod run_permissions;
+
 /// Deterministic decision request ID helper.
 #[cfg(feature = "decision-id")]
 pub mod decision_id;

@@ -157,9 +157,13 @@ async fn authenticate_with(
 ) -> Response {
     if let Some(ctx) = request.extensions().get::<AuthContext>().cloned() {
         let span = auth_span(&ctx);
-        return crate::engine::approvals::asked_by(
-            ctx.user_id.clone(),
-            as_tenant(enforce_membership_here, &ctx.org_id, next.run(request)),
+        let scope = ctx.api_key_scope;
+        return crate::authz::scope::with_caller_scope(
+            scope,
+            crate::engine::approvals::asked_by(
+                ctx.user_id.clone(),
+                as_tenant(enforce_membership_here, &ctx.org_id, next.run(request)),
+            ),
         )
         .instrument(span)
         .await;
@@ -197,6 +201,7 @@ async fn authenticate_with(
     let span = auth_span(&auth_context);
     let tenant = auth_context.org_id.clone();
     let asker = auth_context.user_id.clone();
+    let scope = auth_context.api_key_scope;
     crate::middleware::http_metrics::note_tenant(request.extensions(), &tenant);
     request.extensions_mut().insert(auth_context);
     if mcp {
@@ -210,10 +215,13 @@ async fn authenticate_with(
     crate::auth::presented::presenting(
         presented,
         // What the caller asks to have compiled or run, the engine in this
-        // process approves as theirs.
-        crate::engine::approvals::asked_by(
-            asker,
-            as_tenant(enforce_membership_here, &tenant, next.run(request)),
+        // process approves as theirs and caps to their API-key scope ceiling.
+        crate::authz::scope::with_caller_scope(
+            scope,
+            crate::engine::approvals::asked_by(
+                asker,
+                as_tenant(enforce_membership_here, &tenant, next.run(request)),
+            ),
         ),
     )
     .instrument(span)

@@ -648,7 +648,11 @@ fn unwrap_proxy_error(
         .is_some_and(|rest| !rest.is_empty());
     let is_known_proxy = matches!(
         code,
-        "CREDENTIAL_RESOLUTION_FAILED" | "CONNECTION_NOT_FOUND" | "RESPONSE_TOO_LARGE"
+        "CREDENTIAL_RESOLUTION_FAILED"
+            | "CONNECTION_NOT_FOUND"
+            | "CONNECTION_DENIED"
+            | "HTTP_DESTINATION_DENIED"
+            | "RESPONSE_TOO_LARGE"
     );
     if !is_seal && !is_known_proxy {
         return None;
@@ -680,7 +684,10 @@ fn unwrap_proxy_error(
                     AgentError::transient(code, message)
                 }
             }
-            "CONNECTION_NOT_FOUND" | "RESPONSE_TOO_LARGE" => AgentError::permanent(code, message),
+            "CONNECTION_NOT_FOUND"
+            | "CONNECTION_DENIED"
+            | "HTTP_DESTINATION_DENIED"
+            | "RESPONSE_TOO_LARGE" => AgentError::permanent(code, message),
             _ => return None,
         }
     };

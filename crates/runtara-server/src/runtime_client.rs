@@ -660,6 +660,17 @@ impl RuntimeClient {
             .map_err(|error| RuntimeError::InvalidExecutionTimeout(error.to_string()))
     }
 
+    /// Read the immutable permission set persisted on `instance_id` (`None` = unrestricted).
+    pub(crate) async fn get_instance_permissions(
+        &self,
+        instance_id: &str,
+    ) -> Result<Option<runtara_dsl::run_permissions::RunPermissions>, RuntimeError> {
+        self.client
+            .get_instance_permissions(instance_id)
+            .await
+            .map_err(|e| RuntimeError::SdkError(e.to_string()))
+    }
+
     /// Start a workflow instance
     ///
     /// # Arguments
@@ -687,12 +698,14 @@ impl RuntimeClient {
         debug: bool,
         single_instance: bool,
         label_policy: crate::api::repositories::workflows::LabelPolicy,
+        permissions: Option<runtara_dsl::run_permissions::RunPermissions>,
     ) -> Result<StartInstanceOutcome, RuntimeError> {
         let sdk = &self.client;
 
         let mut options = StartInstanceOptions::new(image_id, tenant_id);
         options.run_label = run_label;
         options.parent = parent;
+        options.permissions = permissions.and_then(|p| p.into_narrowed());
 
         // Store instance_id for later use in env vars
         let actual_instance_id = if let Some(ref id) = instance_id {

@@ -67,6 +67,7 @@ async fn start(
         env: None,
         timeout_seconds: None,
         shared_child_steps: Default::default(),
+        permissions: None,
     };
     let outcome = repository.claim_initial(request).await.expect("claim runs");
     (id, outcome)

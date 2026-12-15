@@ -135,6 +135,173 @@ impl Allowances {
     }
 }
 
+/// Secret field holding an unencrypted OpenSSH private key for an `sftp` connection.
+pub const SFTP_PRIVATE_KEY_FIELD: &str = "private_key";
+/// Secret field holding a login password for an `sftp` connection.
+pub const SFTP_PASSWORD_FIELD: &str = "password";
+
+/// Authentication method configured on an `sftp` connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SshAuthKind {
+    PrivateKey,
+    Password,
+}
+
+impl SshAuthKind {
+    /// The secret field name this auth method presents to seal.
+    pub const fn field_name(self) -> &'static str {
+        match self {
+            Self::PrivateKey => SFTP_PRIVATE_KEY_FIELD,
+            Self::Password => SFTP_PASSWORD_FIELD,
+        }
+    }
+}
+
+/// Validated SSH/SFTP target extracted from an `sftp` connection's parameters.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SshTarget {
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    pub host_keys: Vec<String>,
+    pub base_path: Option<String>,
+    pub auth_method: SshAuthKind,
+}
+
+/// Parse and validate the SSH destination parameters of an `sftp` connection.
+pub fn sftp_target(params: &Value) -> Result<SshTarget, String> {
+    let raw_host = params
+        .get("host")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "`host` is required".to_owned())?;
+    if raw_host.contains("://")
+        || raw_host.contains('/')
+        || raw_host
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(
+            "`host` must be a bare hostname or IP address without scheme or path".to_owned(),
+        );
+    }
+    let host = raw_host.to_ascii_lowercase();
+
+    let port = match params.get("port") {
+        None | Some(Value::Null) => 22u16,
+        Some(v) => {
+            let p = v
+                .as_u64()
+                .ok_or_else(|| "`port` must be an integer between 1 and 65535".to_owned())?;
+            if p == 0 || p > u16::MAX as u64 {
+                return Err("`port` must be between 1 and 65535".to_owned());
+            }
+            p as u16
+        }
+    };
+
+    let user = params
+        .get("username")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "`username` is required".to_owned())?;
+    if user.chars().any(char::is_control) {
+        return Err("`username` must not contain control characters".to_owned());
+    }
+
+    let raw_keys = params
+        .get("host_keys")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            "`host_keys` must be a non-empty list of pinned OpenSSH host keys".to_owned()
+        })?;
+    if raw_keys.is_empty() {
+        return Err("`host_keys` must contain at least one pinned SSH host key".to_owned());
+    }
+    let mut host_keys = Vec::with_capacity(raw_keys.len());
+    let mut seen = std::collections::HashSet::with_capacity(raw_keys.len());
+    for entry in raw_keys {
+        let line = entry
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                "every entry in `host_keys` must be a non-empty OpenSSH public key string"
+                    .to_owned()
+            })?;
+        // Strip any trailing comment beyond `<alg> <base64>` if pasted from ssh-keyscan,
+        // while keeping strict validation via `seal_format::policy::SshHostKey`.
+        let normalized = {
+            let mut parts = line.split_whitespace();
+            match (parts.next(), parts.next()) {
+                (Some(alg), Some(blob)) => format!("{alg} {blob}"),
+                _ => line.to_owned(),
+            }
+        };
+        let parsed = seal_format::policy::SshHostKey::new(&normalized)
+            .map_err(|e| format!("invalid SSH host key: {e}"))?;
+        let canonical = parsed.as_str().to_owned();
+        if !seen.insert(canonical.clone()) {
+            return Err("`host_keys` must not contain duplicate host keys".to_owned());
+        }
+        host_keys.push(canonical);
+    }
+
+    let auth_method = match params
+        .get("auth_method")
+        .and_then(Value::as_str)
+        .unwrap_or("private_key")
+    {
+        "private_key" => SshAuthKind::PrivateKey,
+        "password" => SshAuthKind::Password,
+        other => {
+            return Err(format!(
+                "`auth_method` must be `private_key` or `password` (got `{other}`)"
+            ));
+        }
+    };
+
+    let base_path = match params.get("base_path") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let raw = v
+                .as_str()
+                .ok_or_else(|| "`base_path` must be a string".to_owned())?
+                .trim();
+            if raw.is_empty() {
+                None
+            } else {
+                if !raw.starts_with('/') {
+                    return Err("`base_path` must be an absolute path starting with `/`".to_owned());
+                }
+                if raw.contains('\0') {
+                    return Err("`base_path` must not contain NUL bytes".to_owned());
+                }
+                if raw.split('/').any(|seg| seg == "..") {
+                    return Err("`base_path` must not contain `..` path segments".to_owned());
+                }
+                let normalized = raw.trim_end_matches('/');
+                Some(if normalized.is_empty() {
+                    "/".to_owned()
+                } else {
+                    normalized.to_owned()
+                })
+            }
+        }
+    };
+
+    Ok(SshTarget {
+        host,
+        port,
+        user: user.to_owned(),
+        host_keys,
+        base_path,
+        auth_method,
+    })
+}
+
 /// Telegram's Bot API.
 pub const TELEGRAM_API_BASE: &str = "https://api.telegram.org";
 
@@ -225,6 +392,13 @@ enum Usage {
     AuthorizedClient(AuthorizedTokens, Inject),
     /// A database password: seal logs in with it, and relays the session.
     Postgres(PgTarget),
+    /// An SSH login credential for an SFTP connection: seal verifies the
+    /// pinned host key, logs in, and relays the SFTP channel.
+    Ssh {
+        target: SshTarget,
+        auth: SshAuthKind,
+        presented: bool,
+    },
     /// Never sent: checks that a message came from the provider.
     Verify(HmacHash),
     /// Never sent: checks that a token a message came with is this one.
@@ -1658,6 +1832,27 @@ fn secrets_for(
             field: PG_URL_FIELD,
             usage: Usage::Postgres(postgres_target(params)?),
         }]),
+        "sftp" => {
+            let target = sftp_target(params).ok()?;
+            Some(vec![
+                Secret {
+                    field: SFTP_PRIVATE_KEY_FIELD,
+                    usage: Usage::Ssh {
+                        target: target.clone(),
+                        auth: SshAuthKind::PrivateKey,
+                        presented: target.auth_method == SshAuthKind::PrivateKey,
+                    },
+                },
+                Secret {
+                    field: SFTP_PASSWORD_FIELD,
+                    usage: Usage::Ssh {
+                        target: target.clone(),
+                        auth: SshAuthKind::Password,
+                        presented: target.auth_method == SshAuthKind::Password,
+                    },
+                },
+            ])
+        }
         _ if authorized_tokens(integration_id, params).is_some() => {
             let tokens = authorized_tokens(integration_id, params)?;
             let mut secrets = vec![
@@ -1766,6 +1961,10 @@ pub fn request_fields(integration_id: &str, params: &Value) -> Vec<String> {
                 } | Usage::Targets(_)
                     | Usage::Token(TokenRole::Access, _)
                     | Usage::Postgres(_)
+                    | Usage::Ssh {
+                        presented: true,
+                        ..
+                    }
             )
         })
         .map(|secret| secret.field.to_owned())
@@ -2033,6 +2232,11 @@ pub fn why_unsealable(integration_id: &str, params: &Value, allowances: &Allowan
     if integration_id == "postgres" {
         return postgres_url_rules();
     }
+    if integration_id == "sftp"
+        && let Err(problem) = sftp_target(params)
+    {
+        return problem;
+    }
     if integration_id == "http_api_key"
         && let Err(problem) = runtara_dsl::derived_connection::header_value_format(params)
     {
@@ -2118,6 +2322,7 @@ pub const SEALABLE_TYPES: &[&str] = &[
     "http_oauth2_client_credentials",
     "http_oauth2_authorization_code",
     "postgres",
+    "sftp",
     "http_bearer",
     "http_basic",
     "http_api_key",
@@ -2249,6 +2454,30 @@ pub fn policies(
                 // private addresses lets seal reach them too.
                 rule.allow_private_destination = allowances.private_databases
                     || allowances.allows_private(&target.host, Some(target.port));
+                Policy {
+                    rules: vec![rule],
+                    definitions: BTreeMap::new(),
+                    shared: false,
+                    verify: None,
+                    intake: None,
+                }
+            }
+            Usage::Ssh { target, auth, .. } => {
+                let destination: Destination = serde_json::from_value(json!({
+                    "scheme": "ssh",
+                    "host": target.host,
+                    "port": target.port,
+                    "user": {"literal": target.user},
+                    "host_keys": target.host_keys,
+                }))
+                .ok()?;
+                let inject = match auth {
+                    SshAuthKind::PrivateKey => Inject::SshKey {},
+                    SshAuthKind::Password => Inject::SshPassword {},
+                };
+                let mut rule = Rule::new(destination, inject);
+                rule.allow_private_destination =
+                    allowances.allows_private(&target.host, Some(target.port));
                 Policy {
                     rules: vec![rule],
                     definitions: BTreeMap::new(),
@@ -2461,7 +2690,7 @@ mod tests {
             );
             assert!(is_sealable_type(integration_id));
         }
-        assert!(!is_sealable_type("sftp"));
+        assert!(!is_sealable_type("unknown_type"));
     }
 
     #[test]
@@ -2504,6 +2733,10 @@ mod tests {
             "tenant_id": "tenant", "scope": "read", "subdomain": "acme",
             "token_url": "https://auth.example.com/token",
             "database_target": "postgres://app@db.example.com:5432/orders",
+            "host": "sftp.example.com",
+            "host_keys": ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"],
+            "auth_method": "private_key",
+            "private_key": "s",
         });
         for integration_id in SEALABLE_TYPES {
             if !this_seal_can_seal(integration_id) {
@@ -3629,7 +3862,7 @@ mod tests {
 
     #[test]
     fn a_type_seal_does_not_handle_yet_is_not_sealed() {
-        for integration_id in ["sftp", "nope"] {
+        for integration_id in ["unknown_type", "nope"] {
             let params = json!({"api_key": "s", "base_url": "https://api.example.com"});
             assert_eq!(
                 policies(integration_id, &params, &Allowances::default()),
@@ -4009,5 +4242,103 @@ mod tests {
             canonical(&shared)["definitions"]["api"]["rules"],
             expected_rules
         );
+    }
+
+    #[test]
+    fn sftp_policies_pin_host_port_user_host_keys_and_select_active_auth_secret() {
+        const ED25519: &str =
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBWvL3pH6xOwvBt7xdxGzMbq0bTjrix85cxIWAIUkAdU";
+
+        let key_params = json!({
+            "host": "SFTP.Example.com",
+            "port": 2222,
+            "username": "ingest",
+            "host_keys": [format!("{ED25519} root@partner")],
+            "auth_method": "private_key",
+            "base_path": "/incoming/"
+        });
+        let target = sftp_target(&key_params).expect("valid sftp target");
+        assert_eq!(target.host, "sftp.example.com");
+        assert_eq!(target.port, 2222);
+        assert_eq!(target.host_keys, vec![ED25519]);
+        assert_eq!(target.base_path.as_deref(), Some("/incoming"));
+        assert_eq!(request_fields("sftp", &key_params), vec!["private_key"]);
+
+        let built = policies("sftp", &key_params, &Allowances::default()).expect("sftp policies");
+        assert_eq!(
+            canonical(&built["private_key"])["rules"],
+            json!([{
+                "destination": {
+                    "scheme": "ssh",
+                    "host": "sftp.example.com",
+                    "port": 2222,
+                    "user": {"literal": "ingest"},
+                    "host_keys": [ED25519]
+                },
+                "inject": {"ssh_key": {}}
+            }])
+        );
+        assert_eq!(
+            canonical(&built["password"])["rules"][0]["inject"],
+            json!({"ssh_password": {}})
+        );
+
+        let pw_params = json!({
+            "host": "sftp.example.com",
+            "username": "ingest",
+            "host_keys": [ED25519],
+            "auth_method": "password"
+        });
+        assert_eq!(request_fields("sftp", &pw_params), vec!["password"]);
+
+        // Invalid inputs fail closed with clear reasons.
+        assert!(
+            sftp_target(&json!({
+                "host": "sftp.example.com",
+                "username": "ingest",
+                "host_keys": []
+            }))
+            .is_err()
+        );
+        assert!(
+            sftp_target(&json!({
+                "host": "sftp.example.com",
+                "username": "ingest",
+                "host_keys": [ED25519, ED25519]
+            }))
+            .is_err()
+        );
+        assert!(
+            sftp_target(&json!({
+                "host": "sftp.example.com",
+                "username": "ingest",
+                "host_keys": [ED25519],
+                "base_path": "/incoming/../secret"
+            }))
+            .is_err()
+        );
+        assert!(
+            sftp_target(&json!({
+                "host": "sftp://sftp.example.com",
+                "username": "ingest",
+                "host_keys": [ED25519]
+            }))
+            .is_err()
+        );
+
+        // Private host allowance propagates into `allow_private_destination`.
+        let allowances = Allowances {
+            private_hosts: vec!["127.0.0.1:2222".into()],
+            ..Allowances::default()
+        };
+        let local = json!({
+            "host": "127.0.0.1",
+            "port": 2222,
+            "username": "ingest",
+            "host_keys": [ED25519],
+            "auth_method": "private_key"
+        });
+        let local_policies = policies("sftp", &local, &allowances).expect("local policy");
+        assert!(local_policies["private_key"].rules[0].allow_private_destination);
     }
 }

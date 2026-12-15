@@ -1201,6 +1201,11 @@ impl LaunchDispatcher {
             .ok_or_else(|| "durable instance has no persisted input envelope".to_string())?;
         let input = serde_json::from_slice(input_bytes)
             .map_err(|error| format!("invalid persisted instance input: {error}"))?;
+        let permissions = self
+            .instances
+            .get_permissions(&launch.instance_id)
+            .await
+            .map_err(|error| format!("failed to read instance permissions: {error}"))?;
 
         Ok(LaunchOptions {
             launch_id: launch.launch_id.clone(),
@@ -1219,6 +1224,7 @@ impl LaunchDispatcher {
             launch_kind: launch.kind,
             start_gate: None,
             memory_limit_bytes,
+            permissions,
         })
     }
 
