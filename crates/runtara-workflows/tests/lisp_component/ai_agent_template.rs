@@ -244,6 +244,20 @@ fn the_template_offers_its_tools_parks_on_its_workflows_and_keeps_its_memory() {
             .iter()
             .all(|start| start.execution_timeout_ms == Some(3_600_000))
     );
+    assert!(
+        started.iter().all(|start| {
+            let Some(perms) = &start.permissions else {
+                return false;
+            };
+            perms.public_http == runtara_dsl::run_permissions::PublicHttpPermission::None
+                && perms.connections
+                    == runtara_dsl::run_permissions::ConnectionsPermission::Declared
+                && perms.signal == runtara_dsl::run_permissions::SignalPermission::Lineage
+                && perms.reads == runtara_dsl::run_permissions::ReadsPermission::Lineage
+                && !perms.start.is_any()
+        }),
+        "workflow tools must inherit narrowed run permissions from the agent template: {started:?}"
+    );
     assert_eq!(started[0].run_label.as_deref(), Some("turn-0-c2"));
     assert_eq!(t.harness.children.input_of(0)["data"], json!({"sku": "A"}));
 

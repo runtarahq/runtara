@@ -21,6 +21,21 @@ pub trait ConnectionResolverHost: Send + Sync {
     async fn describe(&self, tenant: &str, connection_id: String) -> Result<Vec<u8>, String>;
 }
 
+/// Evaluates space/tag [`ConnectionsPermission`](runtara_dsl::run_permissions::ConnectionsPermission)
+/// rules for a tenant when a run's permission set references `spaces` or `tags`.
+///
+/// Implementations must fail closed (`Ok(false)` or `Err(_)`) if the connection
+/// does not exist or its space/tag membership cannot be loaded.
+#[async_trait::async_trait]
+pub trait ConnectionScopeHost: Send + Sync {
+    async fn allows_connection(
+        &self,
+        tenant: &str,
+        connection_id: &str,
+        permissions: &runtara_dsl::run_permissions::ConnectionsPermission,
+    ) -> Result<bool, String>;
+}
+
 /// Cache and tenant authority belong to one invocation, never to guest env vars.
 pub struct RunConnectionResolver {
     backend: Arc<dyn ConnectionResolverHost>,

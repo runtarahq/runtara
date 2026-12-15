@@ -109,6 +109,7 @@ async fn run(pool: PgPool, runs: usize, workers: usize, policy: LabelConcurrency
                     timeout_seconds: None,
                     lifetime_seconds: None,
                     shared_child_steps: Default::default(),
+                    permissions: None,
                 };
                 let t = Instant::now();
                 let outcome = repository.claim_initial(request).await.unwrap();

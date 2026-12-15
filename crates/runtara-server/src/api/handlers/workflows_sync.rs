@@ -171,6 +171,7 @@ async fn run_sync_for(
             workflow_id: &workflow_id,
             version: None,
             inputs,
+            permissions: None,
         }),
     )
     .await

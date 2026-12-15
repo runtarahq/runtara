@@ -1,0 +1,11 @@
+[package]
+name = "runtara-sftp-contract"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Host/guest SFTP operation contract shared by runtara-sftp, workflow API, and runtara-agent-sftp"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

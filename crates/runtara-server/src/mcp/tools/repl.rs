@@ -69,6 +69,11 @@ pub struct EvalReplParams {
     pub trace: Option<bool>,
     #[schemars(description = "Optional timeout in seconds (clamped to server REPL ceiling)")]
     pub timeout_secs: Option<u64>,
+    #[schemars(
+        description = "Optional within-tenant permission set narrowing what this REPL launch may reach (fields: start, signal, control, connections, publicHttp, reads)"
+    )]
+    #[schemars(schema_with = "crate::mcp::tools::internal_api::optional_json_object_schema")]
+    pub permissions: Option<Value>,
 }
 
 pub async fn eval_repl(
@@ -154,6 +159,12 @@ pub async fn eval_repl(
     }
     if let Some(timeout_secs) = params.timeout_secs {
         body.insert("timeoutSecs".to_string(), json!(timeout_secs));
+    }
+    if let Some(permissions) = params.permissions {
+        body.insert(
+            "permissions".to_string(),
+            normalize_json_arg(permissions, "permissions")?,
+        );
     }
 
     let result = api_post(server, "/api/runtime/repl/eval", Some(Value::Object(body))).await?;

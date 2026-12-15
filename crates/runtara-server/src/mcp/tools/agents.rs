@@ -81,6 +81,11 @@ pub struct TestCapabilityParams {
         description = "Connection ID (required for agents that need credentials, e.g. shopify, openai). Use list_connections to find available connections."
     )]
     pub connection_id: Option<String>,
+    #[schemars(
+        description = "Optional within-tenant permission set narrowing what this agent test launch may reach (fields: start, signal, control, connections, publicHttp, reads)"
+    )]
+    #[schemars(schema_with = "crate::mcp::tools::internal_api::optional_json_object_schema")]
+    pub permissions: Option<serde_json::Value>,
 }
 
 // ===== Tool Implementations =====
@@ -225,6 +230,9 @@ pub async fn test_capability(
     });
     if let Some(conn_id) = &params.connection_id {
         body["connectionId"] = serde_json::json!(conn_id);
+    }
+    if let Some(permissions) = params.permissions {
+        body["permissions"] = normalize_json_arg(permissions, "permissions")?;
     }
     let result = api_post(
         server,

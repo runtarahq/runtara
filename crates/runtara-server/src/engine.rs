@@ -733,6 +733,7 @@ pub trait Engine: Send + Sync {
         capability_id: &str,
         input: Value,
         connection_id: Option<String>,
+        permissions: Option<runtara_dsl::run_permissions::RunPermissions>,
     ) -> Result<TestResult, AgentTestError>;
 
     /// Evaluates one Runtara Lisp REPL snippet / inline workflow inside an
@@ -2281,12 +2282,20 @@ impl Engine for LocalEngine {
         capability_id: &str,
         input: Value,
         connection_id: Option<String>,
+        permissions: Option<runtara_dsl::run_permissions::RunPermissions>,
     ) -> Result<TestResult, AgentTestError> {
         let Some(service) = &self.agent_testing else {
             return Err(AgentTestError::NotEnabled);
         };
         service
-            .test_agent(tenant_id, agent_name, capability_id, input, connection_id)
+            .test_agent(
+                tenant_id,
+                agent_name,
+                capability_id,
+                input,
+                connection_id,
+                permissions,
+            )
             .await
     }
 
@@ -2368,10 +2377,10 @@ impl Engine for LocalEngine {
         // every other call is. The scope is entered here, on the engine's
         // side, and not taken from whatever task handed it over.
         let tenant = tenant_of(part, &request, crate::config::is_served_tenant);
-        let request_asker = request
+        let request_caller = request
             .extensions()
             .get::<crate::auth::AuthContext>()
-            .map(|caller| caller.user_id.clone());
+            .map(|caller| (caller.user_id.clone(), caller.api_key_scope));
         let Some(router) = router else {
             return axum::http::StatusCode::NOT_FOUND.into_response();
         };
@@ -2381,11 +2390,17 @@ impl Engine for LocalEngine {
                 Err(never) => match never {},
             }
         };
-        // What a caller asks of a part the engine serves, it asks as itself.
-        let asker = request_asker;
+        // What a caller asks of a part the engine serves, it asks as itself
+        // and under its verified API-key scope ceiling.
         let answered = async move {
-            match asker {
-                Some(asker) => approvals::asked_by(asker, answered).await,
+            match request_caller {
+                Some((asker, scope)) => {
+                    crate::authz::scope::with_caller_scope(
+                        scope,
+                        approvals::asked_by(asker, answered),
+                    )
+                    .await
+                }
                 None => answered.await,
             }
         };

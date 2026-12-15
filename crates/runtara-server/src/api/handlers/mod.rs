@@ -16,6 +16,7 @@ pub mod people;
 pub mod repl;
 pub mod run_query;
 pub mod spaces;
+pub mod ssh_keyscan;
 pub mod step_events;
 pub mod step_summaries;
 pub mod triggers;

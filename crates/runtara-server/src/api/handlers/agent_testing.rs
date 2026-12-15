@@ -75,6 +75,7 @@ pub async fn test_agent_handler(
             &capability_id,
             request.input,
             request.connection_id,
+            request.permissions,
         )
         .await
     {

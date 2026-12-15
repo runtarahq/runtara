@@ -84,6 +84,12 @@ pub struct TriggerEvent {
         rename = "executionTimeoutMs"
     )]
     pub execution_timeout_ms: Option<u64>,
+
+    /// Optional within-tenant permission set attached to this run
+    /// (`docs/run-permissions.md`). Copied immutably onto the instance row at
+    /// launch. `None` means full tenant authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<runtara_dsl::run_permissions::RunPermissions>,
 }
 
 /// Source/type of trigger that initiated the execution
@@ -174,6 +180,7 @@ impl TriggerEvent {
             run_label: None,
             started_by_user: None,
             execution_timeout_ms: None,
+            permissions: None,
             parent_instance_id: None,
             parent_close_policy: None,
             request_id: None,
@@ -207,6 +214,7 @@ impl TriggerEvent {
             run_label,
             started_by_user: None,
             execution_timeout_ms: None,
+            permissions: None,
             parent_instance_id: None,
             parent_close_policy: None,
             request_id: None,
@@ -273,6 +281,7 @@ impl TriggerEvent {
             run_label: None,
             started_by_user: None,
             execution_timeout_ms: None,
+            permissions: None,
             parent_instance_id: None,
             parent_close_policy: None,
             request_id: None,
@@ -342,6 +351,7 @@ impl TriggerEvent {
             run_label,
             started_by_user: None,
             execution_timeout_ms: None,
+            permissions: None,
             parent_instance_id: Some(parent_instance_id),
             parent_close_policy: Some(parent_close_policy),
             request_id: None,
@@ -359,6 +369,15 @@ impl TriggerEvent {
     /// The event with a child's own execution limit.
     pub fn with_execution_timeout_ms(mut self, execution_timeout_ms: Option<u64>) -> Self {
         self.execution_timeout_ms = execution_timeout_ms;
+        self
+    }
+
+    /// The event with a within-tenant permission set.
+    pub fn with_permissions(
+        mut self,
+        permissions: Option<runtara_dsl::run_permissions::RunPermissions>,
+    ) -> Self {
+        self.permissions = permissions.and_then(|p| p.into_narrowed());
         self
     }
 
@@ -387,6 +406,7 @@ impl TriggerEvent {
             run_label: None,
             started_by_user: None,
             execution_timeout_ms: None,
+            permissions: None,
             parent_instance_id: None,
             parent_close_policy: None,
             request_id: None,
@@ -416,6 +436,7 @@ impl TriggerEvent {
             run_label: None,
             started_by_user: None,
             execution_timeout_ms: None,
+            permissions: None,
             parent_instance_id: None,
             parent_close_policy: None,
             request_id: None,

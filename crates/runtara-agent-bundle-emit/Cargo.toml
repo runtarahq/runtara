@@ -21,6 +21,7 @@ runtara-agent-http = { path = "../agents/runtara-agent-http" }
 runtara-agent-mcp = { path = "../agents/runtara-agent-mcp" }
 runtara-agent-postgres = { path = "../agents/runtara-agent-postgres" }
 runtara-agent-s3-storage = { path = "../agents/runtara-agent-s3-storage" }
+runtara-agent-sftp = { path = "../agents/runtara-agent-sftp" }
 runtara-agent-utils = { path = "../agents/runtara-agent-utils" }
 # Test-only: its meta.json is written beside its wasm for tests; never staged.
 runtara-agent-testkit = { path = "../runtara-agent-testkit" }

@@ -14,13 +14,17 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::ExecutionEngine;
+use super::workflow_tools::start_admits_workflow;
 use crate::api::dto::trigger_event::TriggerEvent;
+use crate::api::repositories::spaces::SpaceRepository;
 use crate::api::repositories::workflows::CompilationStatus;
+use crate::api::services::spaces::SpaceService;
 use crate::workers::execution_outbox::{
     ChildAdmission, ControlChildRequest, ExecutionOutbox, ExecutionOutboxError,
     source_idempotency_key,
 };
 use runtara_control_contract as contract;
+use runtara_dsl::run_permissions::{ConnectionsPermission, RunPermissions};
 use runtara_workflows::input_validation::validate_workflow_start_inputs;
 
 /// Longest workflow id `start` accepts.
@@ -44,9 +48,33 @@ pub struct ChildStart {
     /// The child's own execution limit in milliseconds of active time, when
     /// the start names one: the lower of it and the workflow's own applies.
     pub execution_timeout_ms: Option<u64>,
+    /// Optional permission narrowing requested for the child; intersected with
+    /// the parent's permission set at admission.
+    pub permissions: Option<RunPermissions>,
 }
 
 impl ChildStart {
+    /// Recompute `self.fingerprint` whenever optional fields are attached.
+    fn recompute_fingerprint(&mut self) {
+        let mut obj = serde_json::Map::new();
+        obj.insert("workflowId".into(), json!(self.workflow_id));
+        obj.insert("version".into(), json!(self.version));
+        obj.insert("inputs".into(), self.inputs.clone());
+        obj.insert("runLabel".into(), json!(self.run_label));
+        obj.insert("parentClosePolicy".into(), json!(self.parent_close_policy));
+        if let Some(ms) = self.execution_timeout_ms {
+            obj.insert("executionTimeoutMs".into(), json!(ms));
+        }
+        if let Some(perms) = self.permissions.as_ref().filter(|p| !p.is_unrestricted()) {
+            obj.insert(
+                "permissions".into(),
+                serde_json::to_value(perms).expect("RunPermissions serializes"),
+            );
+        }
+        let canonical = runtara_core::persistence::inputs::canonical_payload(&Value::Object(obj));
+        self.fingerprint = format!("{START_FINGERPRINT_PREFIX}{:x}", Sha256::digest(canonical));
+    }
+
     /// The start with its own execution limit. A limit of 0 or over the
     /// server's maximum is invalid. The fingerprint covers the limit when
     /// there is one, so a replay naming another is a conflict; a start with
@@ -65,16 +93,26 @@ impl ChildStart {
                 "executionTimeoutMs must be 1-{maximum_ms}"
             )));
         }
-        let canonical = runtara_core::persistence::inputs::canonical_payload(&json!({
-            "workflowId": self.workflow_id,
-            "version": self.version,
-            "inputs": self.inputs,
-            "runLabel": self.run_label,
-            "parentClosePolicy": self.parent_close_policy,
-            "executionTimeoutMs": ms,
-        }));
-        self.fingerprint = format!("{START_FINGERPRINT_PREFIX}{:x}", Sha256::digest(canonical));
         self.execution_timeout_ms = Some(ms);
+        self.recompute_fingerprint();
+        Ok(self)
+    }
+
+    /// Attach an optional permission narrowing for the child run. Covered by
+    /// the fingerprint when narrowed, so a replay naming different permissions
+    /// is a conflict; unrestricted / `None` preserves the existing fingerprint.
+    pub fn with_permissions(
+        mut self,
+        permissions: Option<RunPermissions>,
+    ) -> Result<Self, StartChildError> {
+        let Some(perms) = permissions.and_then(|p| p.into_narrowed()) else {
+            return Ok(self);
+        };
+        perms
+            .validate()
+            .map_err(|e| StartChildError::Invalid(format!("permissions: {e}")))?;
+        self.permissions = Some(perms);
+        self.recompute_fingerprint();
         Ok(self)
     }
 }
@@ -174,6 +212,7 @@ pub fn normalize_start(
         parent_close_policy,
         fingerprint: format!("{START_FINGERPRINT_PREFIX}{:x}", Sha256::digest(canonical)),
         execution_timeout_ms: None,
+        permissions: None,
     })
 }
 
@@ -258,14 +297,34 @@ fn unavailable(error: impl std::fmt::Display) -> StartChildError {
     StartChildError::Unavailable(error.to_string())
 }
 
+/// Resolve `connections: "declared"` against a workflow version's statically
+/// referenced connection IDs. Non-`Declared` rules pass through unchanged; an
+/// unparseable or missing Lisp source resolves to an empty set (fail closed).
+pub(crate) fn resolve_declared_connections(
+    lisp_source: Option<&str>,
+    permissions: &RunPermissions,
+) -> RunPermissions {
+    if permissions.connections != ConnectionsPermission::Declared {
+        return permissions.clone();
+    }
+    let declared_ids = lisp_source
+        .and_then(|src| runtara_lisp::parse_workflow(src).ok())
+        .map(|wf| crate::api::utils::connection_validation::extract_lisp_connection_ids(&wf))
+        .unwrap_or_default();
+    permissions.resolve_declared_connections(declared_ids)
+}
+
 impl ExecutionEngine {
-    /// Durably admit `start` as a child of `parent` (decisions D5-D7).
+    /// Durably admit `start` as a child of `parent` (decisions D5-D7),
+    /// enforcing `parent_permissions.start` and intersecting `parent_permissions`
+    /// with any child narrowing.
     pub async fn start_child(
         &self,
         tenant_id: &str,
         parent: &str,
         operation: &str,
         start: &ChildStart,
+        parent_permissions: &RunPermissions,
     ) -> Result<StartedChild, StartChildError> {
         let key = control_start_key(parent, operation);
         if let Some(row) = self
@@ -275,6 +334,41 @@ impl ExecutionEngine {
             .map_err(unavailable)?
         {
             return replay(row, &start.fingerprint);
+        }
+        // Enforce `start` permission before revealing workflow existence,
+        // labels, or compilation status.
+        if !parent_permissions.start.is_any() {
+            let spaces = SpaceService::new(SpaceRepository::new(self.pool.clone()));
+            let scope_data = spaces
+                .load_run_scope_data(tenant_id)
+                .await
+                .map_err(|e| unavailable(format!("load run scope data: {e:?}")))?;
+            let admitted = scope_data
+                .workflows
+                .get(&start.workflow_id)
+                .is_some_and(|wf| {
+                    start_admits_workflow(
+                        &parent_permissions.start,
+                        &scope_data.tree,
+                        &wf.workflow_id,
+                        &wf.effective_space_id,
+                        &wf.tags,
+                    )
+                });
+            if !admitted {
+                tracing::warn!(
+                    target: "runtara::run_permissions",
+                    tenant_id,
+                    parent_instance_id = parent,
+                    target_workflow_id = %start.workflow_id,
+                    operation = "start_child",
+                    "run permission denied child workflow start"
+                );
+                return Err(StartChildError::Denied(format!(
+                    "run permissions do not allow starting workflow '{}'",
+                    start.workflow_id
+                )));
+            }
         }
         if let Some(label) = start.run_label.as_deref()
             && self
@@ -360,6 +454,15 @@ impl ExecutionEngine {
             });
         }
 
+        let requested_child_permissions = start.permissions.clone().unwrap_or_default();
+        let resolved_child_permissions = resolve_declared_connections(
+            workflow.lisp_source.as_deref(),
+            &requested_child_permissions,
+        );
+        let child_permissions = parent_permissions
+            .narrow(&resolved_child_permissions)
+            .into_narrowed();
+
         let instance_id = Uuid::new_v4().to_string();
         let event = TriggerEvent::control(
             instance_id.clone(),
@@ -373,7 +476,8 @@ impl ExecutionEngine {
             start.run_label.clone(),
             chrono::Utc::now().timestamp_millis(),
         )
-        .with_execution_timeout_ms(start.execution_timeout_ms);
+        .with_execution_timeout_ms(start.execution_timeout_ms)
+        .with_permissions(child_permissions);
         let admission = ChildAdmission {
             parent_instance_id: parent,
             parent_close_policy: &start.parent_close_policy,
@@ -470,6 +574,56 @@ mod tests {
         assert_ne!(limited.fingerprint, plain.fingerprint);
         assert!(plain.clone().with_execution_timeout(Some(0)).is_err());
         assert!(plain.with_execution_timeout(Some(u64::MAX)).is_err());
+    }
+
+    #[test]
+    fn child_permissions_are_validated_and_fingerprinted() {
+        use runtara_dsl::run_permissions::{
+            ControlPermission, PublicHttpPermission, RunPermissions,
+        };
+
+        let plain = start(r#"{"data": {}}"#).unwrap();
+        let unchanged = plain
+            .clone()
+            .with_permissions(Some(RunPermissions::unrestricted()))
+            .unwrap();
+        assert_eq!(
+            unchanged.fingerprint, plain.fingerprint,
+            "unrestricted permissions keep the legacy fingerprint"
+        );
+        let narrowed = plain
+            .clone()
+            .with_permissions(Some(RunPermissions {
+                control: ControlPermission::None,
+                public_http: PublicHttpPermission::None,
+                ..Default::default()
+            }))
+            .unwrap();
+        assert!(narrowed.permissions.is_some());
+        assert_ne!(narrowed.fingerprint, plain.fingerprint);
+
+        // `resolve_declared_connections` extracts static `:connection` IDs from Lisp source.
+        let src = r#"
+(ns workflow.demo
+  (:require [http :as http]))
+(defn run [data]
+  (http/request {:url "/a"} {:connection "conn-1"})
+  (http/request {:url "/b"} {:connection "conn-2"}))
+"#;
+        let declared = RunPermissions {
+            connections: ConnectionsPermission::Declared,
+            ..Default::default()
+        };
+        let resolved = resolve_declared_connections(Some(src), &declared);
+        assert_eq!(resolved.connections.fast_check_id("conn-1"), Some(true));
+        assert_eq!(resolved.connections.fast_check_id("conn-2"), Some(true));
+        assert_eq!(
+            resolved.connections.fast_check_id("conn-other"),
+            Some(false)
+        );
+        // Missing source fails closed.
+        let empty = resolve_declared_connections(None, &declared);
+        assert_eq!(empty.connections.fast_check_id("conn-1"), Some(false));
     }
 
     #[test]

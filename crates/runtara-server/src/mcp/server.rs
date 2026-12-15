@@ -98,12 +98,16 @@ impl SmoMcpServer {
         };
 
         let asker = verified.user_id.clone();
+        let scope = verified.api_key_scope;
         let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
         let call = crate::auth::presented::presenting(presented, self.tool_router.call(tcc));
         let answered = runtara_store_postgres::tenant_scope::scoped(workspace_id.clone(), async {
-            let answered = crate::engine::approvals::asked_by(
-                asker,
-                tools::internal_api::with_caller_auth(verified, call),
+            let answered = crate::authz::scope::with_caller_scope(
+                scope,
+                crate::engine::approvals::asked_by(
+                    asker,
+                    tools::internal_api::with_caller_auth(verified, call),
+                ),
             )
             .await;
             if answered
@@ -849,11 +853,15 @@ impl ServerHandler for SmoMcpServer {
             // database reads see only the caller's tenant.
             Some(auth) => {
                 let tenant = auth.org_id.clone();
+                let scope = auth.api_key_scope;
                 runtara_store_postgres::tenant_scope::scoped(
                     tenant,
-                    crate::engine::approvals::asked_by(
-                        auth.user_id.clone(),
-                        tools::internal_api::with_caller_auth(auth, call),
+                    crate::authz::scope::with_caller_scope(
+                        scope,
+                        crate::engine::approvals::asked_by(
+                            auth.user_id.clone(),
+                            tools::internal_api::with_caller_auth(auth, call),
+                        ),
                     ),
                 )
                 .await

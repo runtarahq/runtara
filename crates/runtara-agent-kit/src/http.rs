@@ -390,6 +390,12 @@ pub fn decode_proxy_error<P: Protocol>(
             format!("{prefix}_MISSING_CONNECTION"),
             format!("{message}. The step's connection does not exist"),
         ),
+        "CONNECTION_DENIED" => {
+            AgentError::permanent(format!("{prefix}_CONNECTION_DENIED"), message)
+        }
+        "HTTP_DESTINATION_DENIED" => {
+            AgentError::permanent(format!("{prefix}_DESTINATION_DENIED"), message)
+        }
         "RESPONSE_TOO_LARGE" if !resendable => outcome_unknown::<P>(prefix, message),
         "RESPONSE_TOO_LARGE" => {
             let full = match P::RESPONSE_TOO_LARGE_HINT {

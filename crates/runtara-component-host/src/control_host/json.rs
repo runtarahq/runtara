@@ -115,6 +115,17 @@ pub fn start_request(body: &Value) -> Result<StartRequest, Invalid> {
         Some("leaveRunning") => ParentClosePolicy::LeaveRunning,
         _ => return Err("`parentClosePolicy` must be `cancel` or `leaveRunning`".into()),
     };
+    let permissions = match map.get("permissions") {
+        None | Some(Value::Null) => None,
+        Some(value) => {
+            let parsed: runtara_dsl::run_permissions::RunPermissions =
+                serde_json::from_value(value.clone()).map_err(|e| format!("`permissions`: {e}"))?;
+            parsed
+                .validate()
+                .map_err(|e| format!("`permissions`: {e}"))?;
+            Some(parsed)
+        }
+    };
     Ok(StartRequest {
         workflow_id: string(map, "workflowId")?,
         version: opt_u32(map, "version")?,
@@ -125,6 +136,7 @@ pub fn start_request(body: &Value) -> Result<StartRequest, Invalid> {
         run_label: opt_string(map, "runLabel")?,
         parent_close_policy: policy,
         execution_timeout_ms: opt_u64(map, "executionTimeoutMs")?,
+        permissions,
     })
 }
 
@@ -460,6 +472,31 @@ mod tests {
             json!({"data": {"x": 1}, "variables": {}})
         );
         assert!(start_request(&json!({"workflowId": "wf-1"})).is_err());
+
+        let narrowed = start_request(&json!({
+            "workflowId": "wf-2",
+            "parentClosePolicy": "cancel",
+            "permissions": {
+                "start": { "allow": { "tags": ["ai-tool"] } },
+                "connections": "declared",
+                "publicHttp": "none",
+                "signal": "lineage",
+                "control": "none",
+                "reads": "lineage"
+            }
+        }))
+        .unwrap();
+        let perms = narrowed.permissions.expect("permissions parsed");
+        assert!(!perms.is_unrestricted());
+
+        let invalid = start_request(&json!({
+            "workflowId": "wf-2",
+            "parentClosePolicy": "cancel",
+            "permissions": {
+                "publicHttp": { "allowHosts": ["https://bad-url/path"] }
+            }
+        }));
+        assert!(invalid.is_err());
     }
 
     #[test]
@@ -536,6 +573,7 @@ mod tests {
             tenant: "tenant-1".into(),
             caller: Some("run-1".into()),
             operation: None,
+            permissions: Default::default(),
         };
         let call = ControlCall::ListWorkflows(json!({"scope": {"allow": {"tags": ["ai-tool"]}}}));
         assert!(!call.is_mutation(), "a read needs no operation");

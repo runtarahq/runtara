@@ -33,7 +33,7 @@ use sha2::{Digest, Sha256};
 
 pub use oauth::{RotatedSealed, SealedGrant};
 pub use policy::Allowances;
-pub use seal_client::{ErrorCode as SealErrorCode, SealError};
+pub use seal_client::{ErrorCode as SealErrorCode, SealError, SshChannel};
 
 /// The key of a sealed value's marker.
 pub const SEALED_MARKER: &str = "$sealed";
@@ -1007,6 +1007,35 @@ impl SealedCredentials {
                 plain: BTreeMap::new(),
                 host: target.host,
                 port: target.port,
+            })
+            .await
+    }
+
+    /// Opens an authenticated SSH channel (e.g. `SshChannel::Sftp`) for a
+    /// sealed `sftp` connection. seal verifies the server's pinned host key,
+    /// authenticates with the sealed private key or password, opens the
+    /// requested subsystem, and relays raw channel bytes.
+    pub async fn connect_ssh(
+        &self,
+        tenant_id: &str,
+        connection_id: &str,
+        parameters: &Value,
+        channel: seal_client::SshChannel,
+    ) -> Result<seal_client::SshStream, SealError> {
+        let target = policy::sftp_target(parameters)
+            .map_err(|msg| invalid_request(&format!("invalid SFTP connection target: {msg}")))?;
+        let secret_field = target.auth_method.field_name();
+        let (field, value) = presented(parameters, secret_field)?;
+        self.client
+            .connect_ssh(seal_client::SshConnectRequest {
+                keyset: keys::keyset_for_tenant(tenant_id),
+                item: ItemId::new(connection_id)
+                    .map_err(|_| invalid_request("the connection's id is not an item id"))?,
+                sealed: BTreeMap::from([(field, value)]),
+                plain: BTreeMap::new(),
+                host: target.host,
+                port: target.port,
+                channel,
             })
             .await
     }

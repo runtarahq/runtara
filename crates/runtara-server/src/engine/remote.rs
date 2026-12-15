@@ -425,6 +425,7 @@ impl RemoteEngine {
                 tenant_id: request.tenant_id.to_owned(),
                 workflow_id: request.workflow_id.to_owned(),
                 inputs: request.inputs,
+                permissions: request.permissions,
             },
             HELD,
         )
@@ -684,6 +685,7 @@ impl Engine for RemoteEngine {
             idempotency_key: request.idempotency_key,
             trigger_source: request.trigger_source,
             instance_id: request.instance_id,
+            permissions: request.permissions,
         })
         .await
     }
@@ -696,6 +698,7 @@ impl Engine for RemoteEngine {
                 workflow_id: request.workflow_id.to_owned(),
                 version: request.version,
                 inputs: request.inputs,
+                permissions: request.permissions,
             },
             HELD,
         )
@@ -1698,6 +1701,7 @@ impl Engine for RemoteEngine {
         capability_id: &str,
         input: Value,
         connection_id: Option<String>,
+        permissions: Option<runtara_dsl::run_permissions::RunPermissions>,
     ) -> Result<TestResult, AgentTestError> {
         self.ask_within(
             wire::TestAgent {
@@ -1706,6 +1710,7 @@ impl Engine for RemoteEngine {
                 capability_id: capability_id.to_owned(),
                 input,
                 connection_id,
+                permissions,
             },
             HELD,
         )

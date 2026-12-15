@@ -546,6 +546,124 @@ pub struct PostgresDatabaseParams {
 }
 
 // ============================================================================
+// SFTP Connection Type (sealed SSH credentials + pinned host keys)
+// ============================================================================
+
+/// Parameters for an SFTP server connection over SSH.
+///
+/// Always opens `SshChannel::Sftp` through seal — never `SshChannel::Exec`.
+/// Credentials (an unencrypted OpenSSH private key or a password) are sealed
+/// against the pinned `host`, `port`, `username`, and `host_keys`.
+#[derive(Debug, Deserialize, ConnectionParams)]
+#[connection(
+    integration_id = "sftp",
+    display_name = "SFTP Server",
+    description = "Connect to an SFTP server over SSH with pinned host keys and sealed credentials",
+    category = "storage"
+)]
+pub struct SftpConnectionParams {
+    /// SFTP server hostname or IP address (lowercase, no scheme or port)
+    #[field(
+        display_name = "Host",
+        description = "SFTP server hostname or IP address (no scheme or port)",
+        placeholder = "sftp.example.com",
+        trim
+    )]
+    pub host: String,
+
+    /// SSH port (default: 22)
+    #[serde(default = "default_sftp_port")]
+    #[field(
+        display_name = "Port",
+        description = "SSH port (default: 22)",
+        default = "22"
+    )]
+    pub port: u16,
+
+    /// SSH login username
+    #[field(
+        display_name = "Username",
+        description = "SSH login username",
+        placeholder = "ingest",
+        trim
+    )]
+    pub username: String,
+
+    /// Pinned SSH server public keys in OpenSSH format (e.g. `ssh-ed25519 AAAA...`)
+    #[field(
+        display_name = "Host Keys",
+        description = "Pinned SSH server public keys (OpenSSH format, e.g. ssh-ed25519 AAAA...). Use Fetch host key to inspect the server fingerprint before trusting.",
+        placeholder = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA..."
+    )]
+    pub host_keys: Vec<String>,
+
+    /// Authentication method: `private_key` or `password`
+    #[serde(default = "default_sftp_auth_method")]
+    #[field(
+        display_name = "Auth Method",
+        description = "Authentication method: private_key (unencrypted OpenSSH private key) or password.",
+        default = "private_key",
+        enum_values = "private_key,password"
+    )]
+    pub auth_method: String,
+
+    /// Unencrypted OpenSSH private key (ed25519, ecdsa, or rsa)
+    #[serde(default)]
+    #[field(
+        display_name = "Private Key",
+        description = "Unencrypted OpenSSH private key (ed25519, ecdsa, or rsa). seal encrypts the key under the workspace KMS; passphrase-locked keys are not accepted.",
+        secret,
+        clearable,
+        visible = sftp_auth_is_private_key,
+        required = sftp_auth_is_private_key
+    )]
+    pub private_key: Option<String>,
+
+    /// SSH login password (when auth_method = "password")
+    #[serde(default)]
+    #[field(
+        display_name = "Password",
+        description = "SSH login password (when auth_method = \"password\").",
+        secret,
+        clearable,
+        visible = sftp_auth_is_password,
+        required = sftp_auth_is_password
+    )]
+    pub password: Option<String>,
+
+    /// Optional remote root directory confining all SFTP operations
+    #[serde(default)]
+    #[field(
+        display_name = "Base Path",
+        description = "Optional remote root directory (e.g. /incoming). When set, all SFTP operations are confined under this directory.",
+        placeholder = "/incoming",
+        trim,
+        section = "advanced",
+        section_label = "Advanced settings",
+        section_description = "Optional remote path confinement.",
+        section_order = 200,
+        section_advanced = true
+    )]
+    pub base_path: Option<String>,
+}
+
+fn default_sftp_port() -> u16 {
+    22
+}
+
+fn default_sftp_auth_method() -> String {
+    "private_key".to_string()
+}
+
+fn sftp_auth_is_private_key() -> runtara_dsl::ConditionExpression {
+    runtara_dsl::form::field_equals("auth_method", "private_key")
+}
+
+fn sftp_auth_is_password() -> runtara_dsl::ConditionExpression {
+    runtara_dsl::form::field_equals("auth_method", "password")
+}
+
+// ============================================================================
 // S3-Compatible Storage Connection Type
 // ============================================================================
 
@@ -1044,5 +1162,54 @@ mod form_condition_tests {
                 "token_auth",
             ]
         );
+    }
+
+    #[test]
+    fn sftp_generated_form_uses_auth_method_conditions() {
+        let definition = connection_form_definition(&__CONNECTION_META_SftpConnectionParams);
+
+        let key_missing = analyze_form(
+            &definition,
+            &json!({
+                "host": "sftp.example.com",
+                "port": 22,
+                "username": "ingest",
+                "host_keys": ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockKey"],
+                "auth_method": "private_key"
+            }),
+        );
+        assert!(key_missing.fields["private_key"].visible);
+        assert!(key_missing.fields["private_key"].required);
+        assert!(!key_missing.fields["password"].visible);
+        assert!(!key_missing.valid);
+
+        let key_ok = analyze_form(
+            &definition,
+            &json!({
+                "host": "sftp.example.com",
+                "port": 22,
+                "username": "ingest",
+                "host_keys": ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockKey"],
+                "auth_method": "private_key",
+                "private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\n...\n-----END OPENSSH PRIVATE KEY-----"
+            }),
+        );
+        assert!(key_ok.valid);
+
+        let password_ok = analyze_form(
+            &definition,
+            &json!({
+                "host": "sftp.example.com",
+                "port": 22,
+                "username": "ingest",
+                "host_keys": ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockKey"],
+                "auth_method": "password",
+                "password": "secret"
+            }),
+        );
+        assert!(!password_ok.fields["private_key"].visible);
+        assert!(password_ok.fields["password"].visible);
+        assert!(password_ok.fields["password"].required);
+        assert!(password_ok.valid);
     }
 }

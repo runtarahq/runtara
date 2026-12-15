@@ -406,6 +406,7 @@ pub async fn dry_run(
             timeout: crate::repl_placed::repl_timeout(request.timeout_secs),
             initial_state,
             dry_run: Some(setup),
+            permissions: None,
         })
         .await
         .ok_or_else(|| {

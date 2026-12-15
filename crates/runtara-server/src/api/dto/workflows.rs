@@ -537,6 +537,12 @@ pub struct WorkflowInstanceDto {
     /// 1-based step number requested on the most recent manual retry-from-step, if any.
     #[serde(default, rename = "retriedFromStep")]
     pub retried_from_step: Option<i32>,
+    /// Effective within-tenant permission set narrowing what this run (and any
+    /// children it starts) may reach. Absent when the run holds unrestricted
+    /// tenant authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<Object>)]
+    pub permissions: Option<runtara_dsl::run_permissions::RunPermissions>,
 }
 
 /// Request body for `POST /api/runtime/workflows/instances/{instanceId}/retry`.
@@ -789,6 +795,9 @@ pub struct LegacyWorkflowInstanceDto {
         rename = "guestOutput"
     )]
     pub guest_output: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<Object>)]
+    pub permissions: Option<runtara_dsl::run_permissions::RunPermissions>,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
@@ -867,6 +876,12 @@ pub struct ExecuteWorkflowRequest {
     /// Use the resume endpoint to continue execution to the next breakpoint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub debug: Option<bool>,
+
+    /// Optional within-tenant permission set narrowing what this run (and any
+    /// children it starts) may reach.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<Object>)]
+    pub permissions: Option<runtara_dsl::run_permissions::RunPermissions>,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]

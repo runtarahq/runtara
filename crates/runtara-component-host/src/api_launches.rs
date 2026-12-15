@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 
 use crate::connection_resolver_host::{
-    ConnectionResolverHost, RunConnectionResolver, resolver_for_run,
+    ConnectionResolverHost, ConnectionScopeHost, RunConnectionResolver, resolver_for_run,
 };
 use crate::control_host::{self, ControlAuthority, ControlHost};
 use crate::database_host::{Operation, database_for_run};
@@ -29,8 +29,10 @@ use crate::run_state_host::{
     state_operation_id,
 };
 use crate::runtime_host::{RuntimeHost, WorkflowApiControls};
+use crate::sftp_host::sftp_for_run;
 use crate::{
     DatabaseHost, InstanceWaitHost, OutboundHttpHost, PresignError, PresignErrorKind, PresignHost,
+    SftpHost,
 };
 use async_trait::async_trait;
 use axum::body::to_bytes;
@@ -90,6 +92,12 @@ pub struct LaunchSlot {
     lease_checked: Mutex<Option<std::time::Instant>>,
     /// What this launch may still append through `POST /v1/events`.
     events: Mutex<crate::event_budget::EventBudget>,
+    /// Immutable within-tenant permission set attached to this launch.
+    permissions: Arc<runtara_dsl::run_permissions::RunPermissions>,
+    /// Per-launch cache of space/tag connection scope evaluations, keyed by
+    /// `connection_id`. Only used when `permissions.connections` references
+    /// `spaces` or `tags`.
+    connection_scope_cache: Mutex<HashMap<String, bool>>,
     /// Woken when the launch posts its outcome: its runner waits on this
     /// rather than polling for the outcome.
     posted: tokio::sync::Notify,
@@ -170,7 +178,9 @@ pub struct ApiLaunches {
     /// [`crate::outbound_http::StreamLimits::from_env`] when unset).
     stream_limits: std::sync::OnceLock<crate::outbound_http::StreamLimits>,
     pub(crate) database: std::sync::OnceLock<Arc<dyn DatabaseHost>>,
+    pub(crate) sftp: std::sync::OnceLock<Arc<dyn SftpHost>>,
     pub(crate) connection_resolver: std::sync::OnceLock<Arc<dyn ConnectionResolverHost>>,
+    pub(crate) connection_scope: std::sync::OnceLock<Arc<dyn ConnectionScopeHost>>,
     /// The control service the runner gives the old ABI as well.
     pub(crate) control: std::sync::OnceLock<Arc<dyn ControlHost>>,
     /// Host-side presigned URL service backed by seal.
@@ -194,7 +204,9 @@ impl Default for ApiLaunches {
             stream_limits: std::sync::OnceLock::new(),
             limiter: std::sync::OnceLock::new(),
             database: std::sync::OnceLock::new(),
+            sftp: std::sync::OnceLock::new(),
             connection_resolver: std::sync::OnceLock::new(),
+            connection_scope: std::sync::OnceLock::new(),
             control: std::sync::OnceLock::new(),
             presign: std::sync::OnceLock::new(),
             compiles: Default::default(),
@@ -246,6 +258,20 @@ impl ApiLaunches {
         runtime: Weak<dyn RuntimeHost>,
         controls: WorkflowApiControls,
     ) -> Result<(), String> {
+        self.begin_with_permissions(binding, info, input, runtime, controls, None)
+    }
+
+    /// Start serving `binding`'s launch with an immutable within-tenant
+    /// permission set (`None` = unrestricted tenant authority).
+    pub fn begin_with_permissions(
+        &self,
+        binding: Binding,
+        info: RunInfo,
+        input: Vec<u8>,
+        runtime: Weak<dyn RuntimeHost>,
+        controls: WorkflowApiControls,
+        permissions: Option<runtara_dsl::run_permissions::RunPermissions>,
+    ) -> Result<(), String> {
         let mut slots = self.slots.lock().expect("workflow API launches poisoned");
         if slots.contains_key(&binding.launch_id) {
             return Err(format!(
@@ -258,6 +284,7 @@ impl ApiLaunches {
         let shadow = upgraded.as_ref().is_some_and(|r| r.is_shadow());
         let had_runtime = upgraded.is_some();
         drop(upgraded);
+        let permissions = Arc::new(permissions.unwrap_or_default());
         slots.insert(
             binding.launch_id.clone(),
             Arc::new(LaunchSlot {
@@ -281,6 +308,8 @@ impl ApiLaunches {
                 events: Mutex::new(crate::event_budget::EventBudget::new(
                     std::time::Instant::now(),
                 )),
+                permissions,
+                connection_scope_cache: Mutex::default(),
                 posted: tokio::sync::Notify::new(),
             }),
         );
@@ -353,6 +382,8 @@ impl ApiLaunches {
                 events: Mutex::new(crate::event_budget::EventBudget::new(
                     std::time::Instant::now(),
                 )),
+                permissions: Arc::new(runtara_dsl::run_permissions::RunPermissions::unrestricted()),
+                connection_scope_cache: Mutex::default(),
                 posted: tokio::sync::Notify::new(),
             }),
         );
@@ -399,6 +430,19 @@ impl ApiLaunches {
         control: StandaloneControl,
         runtime: Weak<dyn RuntimeHost>,
     ) -> Result<(), String> {
+        self.begin_test_with_permissions(binding, input, control, runtime, None)
+    }
+
+    /// [`Self::begin_test`] with an immutable within-tenant permission ceiling
+    /// (for restricted API keys or explicit caller narrowing).
+    pub fn begin_test_with_permissions(
+        &self,
+        binding: Binding,
+        input: Vec<u8>,
+        control: StandaloneControl,
+        runtime: Weak<dyn RuntimeHost>,
+        permissions: Option<runtara_dsl::run_permissions::RunPermissions>,
+    ) -> Result<(), String> {
         let launch_id = binding.launch_id.clone();
         self.begin_standalone(binding, control)?;
         let mut slots = self.slots.lock().expect("workflow API launches poisoned");
@@ -417,6 +461,9 @@ impl ApiLaunches {
         slot.had_runtime = upgraded.is_some();
         drop(upgraded);
         slot.runtime = runtime;
+        if let Some(permissions) = permissions {
+            slot.permissions = Arc::new(permissions);
+        }
         Ok(())
     }
 
@@ -602,6 +649,13 @@ impl ApiLaunches {
             .map_err(|_| "database already configured for the workflow API".to_string())
     }
 
+    /// Serve SFTP operations with `sftp`.
+    pub fn set_sftp(&self, sftp: Arc<dyn SftpHost>) -> Result<(), String> {
+        self.sftp
+            .set(sftp)
+            .map_err(|_| "sftp already configured for the workflow API".to_string())
+    }
+
     /// Serve connection descriptors and resources with `resolver`.
     pub fn set_connection_resolver(
         &self,
@@ -610,6 +664,16 @@ impl ApiLaunches {
         self.connection_resolver
             .set(resolver)
             .map_err(|_| "connection resolver already configured for the workflow API".to_string())
+    }
+
+    /// Evaluate space/tag connection permission rules with `host`.
+    pub fn set_connection_scope_host(
+        &self,
+        host: Arc<dyn ConnectionScopeHost>,
+    ) -> Result<(), String> {
+        self.connection_scope.set(host).map_err(|_| {
+            "connection scope host already configured for the workflow API".to_string()
+        })
     }
 
     /// Serve `/v1/instances` with `host`, the control service of the old ABI.
@@ -631,6 +695,131 @@ impl ApiLaunches {
         self.instance_waits
             .set(host)
             .map_err(|_| "instance wait host already configured".to_string())
+    }
+
+    /// Enforce `slot.permissions.connections` for `connection_id` before any
+    /// connection-bearing endpoint dispatches to a backend.
+    ///
+    /// Fast path: `any` and `ids`-only rules decide in memory with no database
+    /// round-trip. Space/tag rules consult [`ConnectionScopeHost`] and cache
+    /// the boolean decision per `connection_id` for the lifetime of the launch.
+    /// Missing hosts or evaluation errors fail closed.
+    async fn check_connection_permission(
+        &self,
+        binding: &Binding,
+        slot: &LaunchSlot,
+        operation: &str,
+        connection_id: &str,
+    ) -> Result<(), String> {
+        let audit_denied = |reason: &str| {
+            tracing::warn!(
+                target: "runtara::run_permissions",
+                tenant_id = %binding.tenant_id,
+                instance_id = %binding.instance_id,
+                launch_id = %binding.launch_id,
+                operation,
+                connection_id,
+                reason,
+                "run permission denied connection access"
+            );
+        };
+        if let Some(allowed) = slot.permissions.connections.fast_check_id(connection_id) {
+            if allowed {
+                return Ok(());
+            }
+            audit_denied("connection_scope_denied");
+            return Err(format!(
+                "Run permissions do not allow access to connection '{connection_id}'"
+            ));
+        }
+        if let Some(cached) = slot
+            .connection_scope_cache
+            .lock()
+            .expect("connection scope cache poisoned")
+            .get(connection_id)
+            .copied()
+        {
+            if cached {
+                return Ok(());
+            }
+            audit_denied("connection_scope_denied_cached");
+            return Err(format!(
+                "Run permissions do not allow access to connection '{connection_id}'"
+            ));
+        }
+        let Some(evaluator) = self.connection_scope.get() else {
+            audit_denied("connection_scope_host_missing");
+            return Err(format!(
+                "Run permissions cannot verify access to connection '{connection_id}'"
+            ));
+        };
+        match evaluator
+            .allows_connection(
+                &binding.tenant_id,
+                connection_id,
+                &slot.permissions.connections,
+            )
+            .await
+        {
+            Ok(allowed) => {
+                slot.connection_scope_cache
+                    .lock()
+                    .expect("connection scope cache poisoned")
+                    .insert(connection_id.to_owned(), allowed);
+                if allowed {
+                    Ok(())
+                } else {
+                    audit_denied("connection_scope_denied");
+                    Err(format!(
+                        "Run permissions do not allow access to connection '{connection_id}'"
+                    ))
+                }
+            }
+            Err(_) => {
+                audit_denied("connection_scope_eval_failed");
+                Err(format!(
+                    "Run permissions could not verify access to connection '{connection_id}'"
+                ))
+            }
+        }
+    }
+
+    /// Enforce `slot.permissions.public_http` for an unauthenticated public
+    /// HTTP URL before dispatching to [`OutboundHttpHost`].
+    fn check_public_http_permission(
+        binding: &Binding,
+        slot: &LaunchSlot,
+        raw_url: &str,
+    ) -> Result<(), String> {
+        if slot.permissions.public_http.is_any() {
+            return Ok(());
+        }
+        let host = url::Url::parse(raw_url)
+            .ok()
+            .and_then(|parsed| parsed.host_str().map(str::to_owned));
+        let allowed = host
+            .as_deref()
+            .is_some_and(|h| slot.permissions.public_http.allows_host(h));
+        if allowed {
+            return Ok(());
+        }
+        tracing::warn!(
+            target: "runtara::run_permissions",
+            tenant_id = %binding.tenant_id,
+            instance_id = %binding.instance_id,
+            launch_id = %binding.launch_id,
+            operation = "public_http",
+            host = host.as_deref().unwrap_or("<invalid>"),
+            "run permission denied public HTTP access"
+        );
+        Err(match host {
+            Some(h) => {
+                format!("Run permissions do not allow unauthenticated HTTP requests to host '{h}'")
+            }
+            None => {
+                "Run permissions do not allow unauthenticated HTTP requests to this URL".to_owned()
+            }
+        })
     }
 
     /// Stop serving `launch_id`, dropping any outcome it posted. Idempotent.
@@ -1081,6 +1270,7 @@ impl Backend {
                 tenant: binding.tenant_id.clone(),
                 caller: Some(binding.instance_id.clone()),
                 operation,
+                permissions: (*slot.permissions).clone(),
             },
         ))
     }
@@ -1116,6 +1306,7 @@ impl Backend {
                     run_label: None,
                     parent_close_policy: control_host::ParentClosePolicy::Cancel,
                     execution_timeout_ms: None,
+                    permissions: None,
                 },
             )
             .await
@@ -1242,6 +1433,57 @@ fn connection_error(error: String) -> ApiError {
     ApiError::domain("connection-error", ErrorCode::Invalid, error)
 }
 
+/// A connection refusal from `RunPermissions`: permanent and non-retryable.
+fn connection_denied_error(message: String) -> ApiError {
+    let payload = serde_json::json!({
+        "code": "CONNECTION_DENIED",
+        "message": message,
+    })
+    .to_string();
+    ApiError::domain("connection-error", ErrorCode::Denied, payload)
+}
+
+/// A SQL refusal from `RunPermissions`: serialized as a permanent
+/// `DatabaseError` (`Outcome::NotStarted`, `retryable: false`).
+fn database_denied_error(message: String) -> ApiError {
+    let err = runtara_database_contract::DatabaseError {
+        code: "CONNECTION_DENIED".into(),
+        message,
+        outcome: runtara_database_contract::Outcome::NotStarted,
+        retryable: false,
+        sqlstate: None,
+        statement_index: None,
+    };
+    let details = serde_json::to_value(&err).expect("DatabaseError serializes");
+    ApiError::domain("database-error", ErrorCode::Denied, err.message).with_details(details)
+}
+
+/// An outbound HTTP refusal from `RunPermissions` (`CONNECTION_DENIED` or
+/// `HTTP_DESTINATION_DENIED`), carrying a 403 JSON envelope matching the
+/// outbound proxy's error contract.
+fn outbound_permission_denied(
+    code: &str,
+    message: &str,
+    connection_id: Option<&str>,
+) -> (OutboundFailure, Vec<u8>) {
+    let mut body = serde_json::json!({
+        "error": message,
+        "code": code,
+    });
+    if let Some(id) = connection_id {
+        body["connection_id"] = serde_json::Value::String(id.to_owned());
+    }
+    (
+        OutboundFailure {
+            code: code.to_owned(),
+            message: message.to_owned(),
+            status: Some(403),
+            retry_after_ms: None,
+        },
+        serde_json::to_vec(&body).expect("JSON error body serializes"),
+    )
+}
+
 /// A database failure: the serialized `DatabaseError` goes in `details`.
 fn database_error(error: String) -> ApiError {
     match serde_json::from_str::<serde_json::Value>(&error) {
@@ -1254,6 +1496,32 @@ fn database_error(error: String) -> ApiError {
             ApiError::domain("database-error", ErrorCode::Invalid, message).with_details(details)
         }
         Err(_) => ApiError::domain("database-error", ErrorCode::Invalid, error),
+    }
+}
+
+/// An SFTP refusal from `RunPermissions`: serialized as a permanent
+/// `SftpError` (`ConnectionDenied`).
+fn sftp_denied_error(message: String) -> ApiError {
+    let err = runtara_sftp_contract::SftpError::new(
+        runtara_sftp_contract::SftpErrorCode::ConnectionDenied,
+        message,
+    );
+    let details = serde_json::to_value(&err).expect("SftpError serializes");
+    ApiError::domain("sftp-error", ErrorCode::Denied, err.message).with_details(details)
+}
+
+/// An SFTP failure: the serialized `SftpError` goes in `details`.
+fn sftp_error(error: String) -> ApiError {
+    match serde_json::from_str::<serde_json::Value>(&error) {
+        Ok(details) => {
+            let message = details
+                .get("message")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("SFTP error")
+                .to_string();
+            ApiError::domain("sftp-error", ErrorCode::Invalid, message).with_details(details)
+        }
+        Err(_) => ApiError::domain("sftp-error", ErrorCode::Invalid, error),
     }
 }
 
@@ -2090,6 +2358,13 @@ impl WorkflowApiBackend for Backend {
                 "an upgrade check is served only the run's own calls",
             ));
         }
+        if let Err(message) = self
+            .0
+            .check_connection_permission(binding, &slot, "describe_connection", connection_id)
+            .await
+        {
+            return Err(connection_denied_error(message));
+        }
         self.resolver(binding)?
             .describe(connection_id.to_string())
             .await
@@ -2110,6 +2385,13 @@ impl WorkflowApiBackend for Backend {
                 "an upgrade check is served only the run's own calls",
             ));
         }
+        if let Err(message) = self
+            .0
+            .check_connection_permission(binding, &slot, "sql", connection_id)
+            .await
+        {
+            return Err(database_denied_error(message));
+        }
         let database = database_for_run(self.0.database.get(), Some(&binding.tenant_id))
             .map_err(|e| ApiError::new(ErrorCode::Unavailable, e))?;
         let operation = match operation {
@@ -2121,6 +2403,49 @@ impl WorkflowApiBackend for Backend {
             .call(operation, connection_id.to_string(), request)
             .await
             .map_err(database_error)
+    }
+
+    async fn sftp(
+        &self,
+        binding: &Binding,
+        connection_id: &str,
+        request: Vec<u8>,
+    ) -> Result<Vec<u8>, ApiError> {
+        let slot = self.0.slot(binding).ok_or_else(not_serving)?;
+        if slot.shadow {
+            return Err(ApiError::new(
+                ErrorCode::Denied,
+                "an upgrade check is served only the run's own calls",
+            ));
+        }
+        if let Err(message) = self
+            .0
+            .check_connection_permission(binding, &slot, "sftp", connection_id)
+            .await
+        {
+            return Err(sftp_denied_error(message));
+        }
+        let decoded: runtara_sftp_contract::SftpRequest = serde_json::from_slice(&request)
+            .map_err(|e| {
+                let wire = serde_json::to_string(&runtara_sftp_contract::SftpError::invalid(
+                    format!("invalid SFTP request: {e}"),
+                ))
+                .expect("SftpError serializes");
+                sftp_error(wire)
+            })?;
+        // Option B transfers touch a second connection (storage); authorize it
+        // against the same RunPermissions before invoking the host backend.
+        if let Some(secondary_id) = decoded.secondary_connection_id()
+            && let Err(message) = self
+                .0
+                .check_connection_permission(binding, &slot, "sftp_transfer_storage", secondary_id)
+                .await
+        {
+            return Err(sftp_denied_error(message));
+        }
+        let sftp = sftp_for_run(self.0.sftp.get(), Some(&binding.tenant_id))
+            .map_err(|e| ApiError::new(ErrorCode::Unavailable, e))?;
+        sftp.call(connection_id, decoded).await.map_err(sftp_error)
     }
 
     async fn http(
@@ -2154,6 +2479,31 @@ impl WorkflowApiBackend for Backend {
                 ));
             }
             return Ok(hook.http.send(meta, body).await);
+        }
+        match &meta.destination {
+            OutboundDestination::Connection(target) => {
+                if let Err(message) = self
+                    .0
+                    .check_connection_permission(binding, &slot, "http", &target.connection_id)
+                    .await
+                {
+                    return Ok(Err(outbound_permission_denied(
+                        "CONNECTION_DENIED",
+                        &message,
+                        Some(&target.connection_id),
+                    )));
+                }
+            }
+            OutboundDestination::Public(url) => {
+                if let Err(message) = ApiLaunches::check_public_http_permission(binding, &slot, url)
+                {
+                    return Ok(Err(outbound_permission_denied(
+                        "HTTP_DESTINATION_DENIED",
+                        &message,
+                        None,
+                    )));
+                }
+            }
         }
         // A launch outside any run has no instance.
         let host = crate::outbound_http::for_run(
@@ -2221,6 +2571,36 @@ impl WorkflowApiBackend for Backend {
                 ErrorCode::Denied,
                 "a connection hook's requests are answered whole",
             ));
+        }
+        match &meta.destination {
+            OutboundDestination::Connection(target) => {
+                if let Err(message) = self
+                    .0
+                    .check_connection_permission(
+                        binding,
+                        &slot,
+                        "http_streamed",
+                        &target.connection_id,
+                    )
+                    .await
+                {
+                    return Ok(Err(outbound_permission_denied(
+                        "CONNECTION_DENIED",
+                        &message,
+                        Some(&target.connection_id),
+                    )));
+                }
+            }
+            OutboundDestination::Public(url) => {
+                if let Err(message) = ApiLaunches::check_public_http_permission(binding, &slot, url)
+                {
+                    return Ok(Err(outbound_permission_denied(
+                        "HTTP_DESTINATION_DENIED",
+                        &message,
+                        None,
+                    )));
+                }
+            }
         }
         // A launch outside any run has no instance.
         let host = crate::outbound_http::for_run(
@@ -2397,6 +2777,7 @@ impl WorkflowApiBackend for Backend {
             tenant: binding.tenant_id.clone(),
             caller,
             operation,
+            permissions: (*slot.permissions).clone(),
         };
         control_host::json::dispatch(host.as_ref(), &authority, call)
             .await
@@ -2415,6 +2796,13 @@ impl WorkflowApiBackend for Backend {
                 ErrorCode::Denied,
                 "an upgrade check is served only the run's own calls",
             ));
+        }
+        if let Err(message) = self
+            .0
+            .check_connection_permission(binding, &slot, "presign", connection_id)
+            .await
+        {
+            return Err(presign_error(PresignError::denied(message)));
         }
         let host = self.0.presign.get().cloned().ok_or_else(|| {
             ApiError::new(
@@ -3970,5 +4358,509 @@ mod tests {
                 "after drop: {method} {uri}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn run_permissions_enforce_all_five_connection_endpoints_and_public_http() {
+        use runtara_dsl::run_permissions::{
+            ConnectionsPermission, PublicHttpPermission, RunPermissions, ScopePart, ScopeRule,
+        };
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingResolver(AtomicUsize);
+        #[async_trait]
+        impl ConnectionResolverHost for CountingResolver {
+            async fn describe(
+                &self,
+                _tenant: &str,
+                connection_id: String,
+            ) -> Result<Vec<u8>, String> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(
+                    serde_json::to_vec(&serde_json::json!({"connection_id": connection_id}))
+                        .unwrap(),
+                )
+            }
+        }
+
+        struct CountingDb(AtomicUsize);
+        #[async_trait]
+        impl DatabaseHost for CountingDb {
+            async fn query(
+                &self,
+                _tenant: &str,
+                _connection_id: &str,
+                _request: runtara_database_contract::QueryRequest,
+            ) -> Result<runtara_database_contract::RowSet, runtara_database_contract::DatabaseError>
+            {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(runtara_database_contract::RowSet {
+                    columns: vec![],
+                    rows: vec![],
+                })
+            }
+            async fn execute(
+                &self,
+                _tenant: &str,
+                _connection_id: &str,
+                _request: runtara_database_contract::Statement,
+            ) -> Result<
+                runtara_database_contract::ExecutionResult,
+                runtara_database_contract::DatabaseError,
+            > {
+                unreachable!()
+            }
+            async fn execute_batch(
+                &self,
+                _tenant: &str,
+                _connection_id: &str,
+                _request: runtara_database_contract::BatchRequest,
+            ) -> Result<
+                runtara_database_contract::BatchResult,
+                runtara_database_contract::DatabaseError,
+            > {
+                unreachable!()
+            }
+        }
+
+        struct CountingHttp(AtomicUsize);
+        #[async_trait]
+        impl OutboundHttpHost for CountingHttp {
+            async fn request(
+                &self,
+                _context: &crate::outbound_http::OutboundContext,
+                _request: RequestOptions,
+            ) -> Result<crate::outbound_http::Response, crate::outbound_http::OutboundError>
+            {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(crate::outbound_http::Response {
+                    status: 200,
+                    headers: vec![],
+                    body: b"ok".to_vec(),
+                })
+            }
+        }
+
+        struct CountingPresign(AtomicUsize);
+        #[async_trait]
+        impl PresignHost for CountingPresign {
+            async fn presign(
+                &self,
+                _tenant_id: &str,
+                _connection_id: &str,
+                _request: runtara_workflow_api::PresignRequest,
+            ) -> Result<runtara_workflow_api::PresignResponse, PresignError> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(runtara_workflow_api::PresignResponse {
+                    url: "https://storage.example/signed".into(),
+                    expires_in_seconds: 60,
+                })
+            }
+        }
+
+        struct CountingScope {
+            calls: AtomicUsize,
+            allowed_id: String,
+        }
+        #[async_trait]
+        impl ConnectionScopeHost for CountingScope {
+            async fn allows_connection(
+                &self,
+                _tenant: &str,
+                connection_id: &str,
+                _permissions: &ConnectionsPermission,
+            ) -> Result<bool, String> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                Ok(connection_id == self.allowed_id)
+            }
+        }
+
+        let launches = Arc::new(ApiLaunches::default());
+        let resolver = Arc::new(CountingResolver(AtomicUsize::new(0)));
+        let db = Arc::new(CountingDb(AtomicUsize::new(0)));
+        let http = Arc::new(CountingHttp(AtomicUsize::new(0)));
+        let presign = Arc::new(CountingPresign(AtomicUsize::new(0)));
+        launches.set_connection_resolver(resolver.clone()).unwrap();
+        launches.set_database(db.clone()).unwrap();
+        launches.set_outbound_http(http.clone()).unwrap();
+        launches.set_presign_host(presign.clone()).unwrap();
+
+        let runtime: Arc<dyn RuntimeHost> = Arc::new(
+            crate::runtime_host::CallWithNoRun::for_ephemeral(None, StandaloneControl::Denied),
+        );
+        let b = Binding {
+            tenant_id: "tenant-a".into(),
+            instance_id: "inst-perm".into(),
+            launch_id: "launch-perm-1".into(),
+            root_lease_epoch: 1,
+        };
+        let perms = RunPermissions {
+            connections: ConnectionsPermission::only_ids(["conn-ok".into()]),
+            public_http: PublicHttpPermission::AllowHosts(vec!["allowed.example.com".into()]),
+            ..Default::default()
+        };
+        launches
+            .begin_with_permissions(
+                b.clone(),
+                RunInfo {
+                    instance_id: b.instance_id.clone(),
+                    tenant_id: b.tenant_id.clone(),
+                    workflow_id: None,
+                    version: None,
+                    attempt: None,
+                    launch_kind: "start".into(),
+                    debug: false,
+                    dry_run: false,
+                    deadline_ms: None,
+                    api_version: runtara_workflow_api::api_version(),
+                    capability_id: None,
+                },
+                b"{}".to_vec(),
+                Arc::downgrade(&runtime),
+                WorkflowApiControls::remote(Arc::new(|_| {})),
+                Some(perms),
+            )
+            .unwrap();
+        let backend = launches.backend();
+
+        let sql_req = serde_json::to_vec(&runtara_database_contract::QueryRequest {
+            sql: "SELECT 1".into(),
+            params: vec![],
+            result_schema: Default::default(),
+        })
+        .unwrap();
+        let conn_http_meta = |id: &str| OutboundMeta {
+            method: "GET".into(),
+            destination: OutboundDestination::Connection(runtara_workflow_api::ConnectionTarget {
+                connection_id: id.into(),
+                url: "/items".into(),
+                endpoint: None,
+                ai_provider: None,
+                aws_service: None,
+            }),
+            headers: vec![],
+            timeout_ms: Some(1_000),
+            max_response_bytes: None,
+            has_body: false,
+            stream: false,
+        };
+        let presign_req = runtara_workflow_api::PresignRequest {
+            method: "GET".into(),
+            path: "/bucket/key".into(),
+            expires_in_seconds: 60,
+            content_type: None,
+        };
+
+        // Disallowed connection is blocked on ALL FIVE endpoints without touching any backend.
+        let err = backend
+            .describe_connection(&b, "conn-bad")
+            .await
+            .unwrap_err();
+        assert_eq!(err.code.http_status(), 403);
+        assert!(err.message.contains("CONNECTION_DENIED"));
+
+        let err = backend
+            .sql(&b, "conn-bad", SqlOperation::Query, sql_req.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code.http_status(), 403);
+        assert_eq!(
+            err.details.as_ref().and_then(|d| d["code"].as_str()),
+            Some("CONNECTION_DENIED")
+        );
+
+        let (failure, _) = backend
+            .http(&b, conn_http_meta("conn-bad"), None)
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(failure.code, "CONNECTION_DENIED");
+        assert_eq!(failure.status, Some(403));
+
+        let Err((failure, _)) = backend
+            .http_streamed(&b, conn_http_meta("conn-bad"), None)
+            .await
+            .unwrap()
+        else {
+            panic!("expected CONNECTION_DENIED on http_streamed");
+        };
+        assert_eq!(failure.code, "CONNECTION_DENIED");
+
+        let err = backend
+            .presign(&b, "conn-bad", presign_req.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Denied);
+
+        // Public HTTP blocked for disallowed host and malformed URL.
+        for blocked_url in ["https://evil.example.com/exfil", "not a url"] {
+            let meta = OutboundMeta {
+                method: "POST".into(),
+                destination: OutboundDestination::Public(blocked_url.into()),
+                headers: vec![],
+                timeout_ms: Some(1_000),
+                max_response_bytes: None,
+                has_body: false,
+                stream: false,
+            };
+            let (failure, _) = backend
+                .http(&b, meta.clone(), None)
+                .await
+                .unwrap()
+                .unwrap_err();
+            assert_eq!(failure.code, "HTTP_DESTINATION_DENIED", "{blocked_url}");
+            let Err((failure, _)) = backend.http_streamed(&b, meta, None).await.unwrap() else {
+                panic!("expected HTTP_DESTINATION_DENIED on http_streamed for {blocked_url}");
+            };
+            assert_eq!(failure.code, "HTTP_DESTINATION_DENIED", "{blocked_url}");
+        }
+
+        // Zero backend invocations happened for any denied call.
+        assert_eq!(resolver.0.load(Ordering::SeqCst), 0);
+        assert_eq!(db.0.load(Ordering::SeqCst), 0);
+        assert_eq!(http.0.load(Ordering::SeqCst), 0);
+        assert_eq!(presign.0.load(Ordering::SeqCst), 0);
+
+        // Allowed connection succeeds on all five endpoints, and allowed public host succeeds.
+        backend.describe_connection(&b, "conn-ok").await.unwrap();
+        backend
+            .sql(&b, "conn-ok", SqlOperation::Query, sql_req)
+            .await
+            .unwrap();
+        backend
+            .http(&b, conn_http_meta("conn-ok"), None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            backend
+                .http_streamed(&b, conn_http_meta("conn-ok"), None)
+                .await
+                .unwrap()
+                .is_ok()
+        );
+        backend.presign(&b, "conn-ok", presign_req).await.unwrap();
+        let allowed_public = OutboundMeta {
+            method: "GET".into(),
+            destination: OutboundDestination::Public("https://ALLOWED.EXAMPLE.COM/v1".into()),
+            headers: vec![],
+            timeout_ms: Some(1_000),
+            max_response_bytes: None,
+            has_body: false,
+            stream: false,
+        };
+        backend
+            .http(&b, allowed_public, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(resolver.0.load(Ordering::SeqCst), 1);
+        assert_eq!(db.0.load(Ordering::SeqCst), 1);
+        assert_eq!(http.0.load(Ordering::SeqCst), 3);
+        assert_eq!(presign.0.load(Ordering::SeqCst), 1);
+
+        // Space/tag rules fail closed without ConnectionScopeHost, then evaluate and cache once installed.
+        let b_space = Binding {
+            tenant_id: "tenant-a".into(),
+            instance_id: String::new(),
+            launch_id: "test-space-perm".into(),
+            root_lease_epoch: 0,
+        };
+        let space_perms = RunPermissions {
+            connections: ConnectionsPermission::rule(ScopeRule {
+                allow: ScopePart {
+                    spaces: vec!["support".into()],
+                    ..Default::default()
+                },
+                deny: ScopePart::default(),
+            }),
+            public_http: PublicHttpPermission::None,
+            ..Default::default()
+        };
+        launches
+            .begin_test_with_permissions(
+                b_space.clone(),
+                b"{}".to_vec(),
+                StandaloneControl::Denied,
+                Arc::downgrade(&runtime),
+                Some(space_perms),
+            )
+            .unwrap();
+        // Fails closed with no ConnectionScopeHost installed.
+        assert_eq!(
+            backend
+                .describe_connection(&b_space, "conn-support")
+                .await
+                .unwrap_err()
+                .code
+                .http_status(),
+            403
+        );
+        // Install ConnectionScopeHost: allowed connection is evaluated once and cached.
+        let scope_host = Arc::new(CountingScope {
+            calls: AtomicUsize::new(0),
+            allowed_id: "conn-support".into(),
+        });
+        launches
+            .set_connection_scope_host(scope_host.clone())
+            .unwrap();
+        backend
+            .describe_connection(&b_space, "conn-support")
+            .await
+            .unwrap();
+        backend
+            .http(&b_space, conn_http_meta("conn-support"), None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            scope_host.calls.load(Ordering::SeqCst),
+            1,
+            "space/tag decision must be cached per connection_id on the launch"
+        );
+        assert_eq!(
+            backend
+                .describe_connection(&b_space, "conn-billing")
+                .await
+                .unwrap_err()
+                .code
+                .http_status(),
+            403
+        );
+    }
+
+    #[tokio::test]
+    async fn sftp_enforces_run_permissions_on_primary_and_option_b_storage_connections() {
+        use runtara_dsl::run_permissions::{ConnectionsPermission, RunPermissions};
+        use runtara_sftp_contract::{
+            ListRequest, ListResponse, SftpError, SftpRequest, SftpResponse,
+            TransferToStorageRequest, TransferToStorageResponse,
+        };
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingSftp(AtomicUsize);
+        #[async_trait::async_trait]
+        impl SftpHost for CountingSftp {
+            async fn call(
+                &self,
+                _tenant: &str,
+                _connection_id: &str,
+                request: SftpRequest,
+            ) -> Result<SftpResponse, SftpError> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                match request {
+                    SftpRequest::List(r) => Ok(SftpResponse::List(ListResponse {
+                        path: r.path,
+                        entries: vec![],
+                        truncated: false,
+                    })),
+                    SftpRequest::TransferToStorage(r) => {
+                        Ok(SftpResponse::TransferToStorage(TransferToStorageResponse {
+                            source_path: r.source_path,
+                            bucket: r.bucket,
+                            key: r.key,
+                            bytes_transferred: 0,
+                            sha256:
+                                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                                    .into(),
+                            etag: None,
+                        }))
+                    }
+                    _ => unreachable!(),
+                }
+            }
+        }
+
+        let launches = Arc::new(ApiLaunches::default());
+        let sftp = Arc::new(CountingSftp(AtomicUsize::new(0)));
+        launches.set_sftp(sftp.clone()).unwrap();
+
+        let runtime: Arc<dyn RuntimeHost> = Arc::new(
+            crate::runtime_host::CallWithNoRun::for_ephemeral(None, StandaloneControl::Denied),
+        );
+        let b = Binding {
+            tenant_id: "tenant-a".into(),
+            instance_id: "inst-sftp-perm".into(),
+            launch_id: "launch-sftp-perm-1".into(),
+            root_lease_epoch: 1,
+        };
+        let perms = RunPermissions {
+            connections: ConnectionsPermission::only_ids(["sftp-ok".into(), "storage-ok".into()]),
+            ..Default::default()
+        };
+        launches
+            .begin_with_permissions(
+                b.clone(),
+                RunInfo {
+                    instance_id: b.instance_id.clone(),
+                    tenant_id: b.tenant_id.clone(),
+                    workflow_id: None,
+                    version: None,
+                    attempt: None,
+                    launch_kind: "start".into(),
+                    debug: false,
+                    dry_run: false,
+                    deadline_ms: None,
+                    api_version: runtara_workflow_api::api_version(),
+                    capability_id: None,
+                },
+                b"{}".to_vec(),
+                Arc::downgrade(&runtime),
+                WorkflowApiControls::remote(Arc::new(|_| {})),
+                Some(perms),
+            )
+            .unwrap();
+        let backend = launches.backend();
+
+        let list_req = serde_json::to_vec(&SftpRequest::List(ListRequest {
+            path: "/".into(),
+            max_entries: None,
+        }))
+        .unwrap();
+
+        // Disallowed primary SFTP connection is denied before reaching host.
+        let err = backend
+            .sftp(&b, "sftp-bad", list_req.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code.http_status(), 403);
+        assert_eq!(
+            err.details.as_ref().and_then(|d| d["code"].as_str()),
+            Some("CONNECTION_DENIED")
+        );
+
+        // Allowed primary SFTP + disallowed secondary storage connection is denied.
+        let transfer_bad =
+            serde_json::to_vec(&SftpRequest::TransferToStorage(TransferToStorageRequest {
+                source_path: "/exports/a.csv".into(),
+                storage_connection_id: "storage-bad".into(),
+                bucket: "exports".into(),
+                key: "a.csv".into(),
+                content_type: None,
+                max_bytes: None,
+            }))
+            .unwrap();
+        let err = backend.sftp(&b, "sftp-ok", transfer_bad).await.unwrap_err();
+        assert_eq!(err.code.http_status(), 403);
+        assert_eq!(
+            err.details.as_ref().and_then(|d| d["code"].as_str()),
+            Some("CONNECTION_DENIED")
+        );
+        assert_eq!(sftp.0.load(Ordering::SeqCst), 0);
+
+        // Allowed primary + allowed secondary reaches host.
+        let transfer_ok =
+            serde_json::to_vec(&SftpRequest::TransferToStorage(TransferToStorageRequest {
+                source_path: "/exports/a.csv".into(),
+                storage_connection_id: "storage-ok".into(),
+                bucket: "exports".into(),
+                key: "a.csv".into(),
+                content_type: None,
+                max_bytes: None,
+            }))
+            .unwrap();
+        backend.sftp(&b, "sftp-ok", list_req).await.unwrap();
+        backend.sftp(&b, "sftp-ok", transfer_ok).await.unwrap();
+        assert_eq!(sftp.0.load(Ordering::SeqCst), 2);
     }
 }

@@ -68,6 +68,7 @@ async fn start(repository: &LaunchRepository, fixture: &Fixture, label: Option<&
         env: None,
         timeout_seconds: None,
         shared_child_steps: Default::default(),
+        permissions: None,
     };
     let outcome = repository.claim_initial(request).await.expect("claim runs");
     assert!(matches!(outcome, InitialLaunchOutcome::Enqueued(_)));
@@ -276,6 +277,7 @@ async fn a_first_start_must_name_its_image() {
         env: None,
         timeout_seconds: None,
         shared_child_steps: Default::default(),
+        permissions: None,
     };
     let refused = launches.claim_initial(request).await;
     assert!(

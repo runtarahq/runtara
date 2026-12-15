@@ -196,6 +196,7 @@ impl TestRunner {
                 launch_kind: "start".to_owned(),
                 memory_bytes: 256 * 1024 * 1024,
                 timeout,
+                permissions: None,
             })
             .await
             .expect("the executor runner places hosted runs")

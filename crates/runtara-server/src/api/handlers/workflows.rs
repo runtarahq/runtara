@@ -2062,6 +2062,7 @@ pub async fn execute_workflow_handler(
             idempotency_key,
             trigger_source: TriggerSource::HttpApi,
             instance_id: None,
+            permissions: request.permissions,
         })
         .await
     {

@@ -171,6 +171,7 @@ impl TestRunner {
                 timeout: Duration::from_secs(120),
                 initial_state: None,
                 dry_run: None,
+                permissions: None,
             })
             .await
             .expect("the runner places tests")

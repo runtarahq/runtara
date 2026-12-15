@@ -135,6 +135,15 @@
     ]
   },
   {
+    "integrationId": "sftp",
+    "trimmedByTheServer": [
+      "host",
+      "username",
+      "base_path"
+    ],
+    "trimmedFields": []
+  },
+  {
     "integrationId": "slack_bot",
     "trimmedByTheServer": [],
     "trimmedFields": [

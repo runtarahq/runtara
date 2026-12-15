@@ -135,6 +135,33 @@ pub fn decide(
     }
 }
 
+/// Enforce `RunPermissions::signal` on top of [`decide`] for `send-signal`.
+///
+/// Pure so it can be verified exhaustively in unit tests.
+pub fn decide_signal_permission(
+    permission: &runtara_dsl::run_permissions::SignalPermission,
+    relation: Relation,
+    target_action_key: Option<&str>,
+) -> Result<(), ControlErrorCode> {
+    match relation {
+        Relation::SelfCall => Err(ControlErrorCode::Invalid),
+        Relation::Child | Relation::Ancestor => {
+            if permission.allows_lineage() {
+                Ok(())
+            } else {
+                Err(ControlErrorCode::Denied)
+            }
+        }
+        Relation::Other => {
+            if target_action_key.is_some_and(|key| permission.allows_action_key(key)) {
+                Ok(())
+            } else {
+                Err(ControlErrorCode::Denied)
+            }
+        }
+    }
+}
+
 /// Resolves how a target relates to the caller.
 #[async_trait::async_trait]
 pub trait RelationResolver: Send + Sync {
@@ -612,6 +639,7 @@ impl NativeControl {
                 tenant,
                 caller,
                 operation,
+                &authority.permissions,
                 mutation,
                 &instance_id,
                 arguments,
@@ -639,11 +667,29 @@ impl NativeControl {
         tenant: &str,
         caller: &str,
         operation: &str,
+        permissions: &runtara_dsl::run_permissions::RunPermissions,
         mutation: Mutation,
         instance_id: &str,
         arguments: Value,
         cancel: Option<(u64, String)>,
     ) -> Result<CommandResult, ControlError> {
+        if !permissions.control.allows_children() {
+            tracing::warn!(
+                target: "runtara::run_permissions",
+                tenant_id = tenant,
+                caller_instance_id = caller,
+                target_instance_id = instance_id,
+                operation = mutation.as_str(),
+                "run permission denied lifecycle control command"
+            );
+            return Err(ControlError::new(
+                ControlErrorCode::Denied,
+                format!(
+                    "run permissions do not allow '{}' on child runs",
+                    mutation.as_str()
+                ),
+            ));
+        }
         let runtime = self.runtime().await?;
         let relation = self.relation(tenant, caller, instance_id).await?;
         decide(mutation, relation, false).map_err(|code| refused(code, mutation))?;
@@ -772,6 +818,7 @@ impl NativeControl {
         tenant: &str,
         caller: &str,
         operation: &str,
+        permissions: &runtara_dsl::run_permissions::RunPermissions,
         request: SendSignalRequest,
         payload: Value,
     ) -> Result<SendSignalResult, ControlError> {
@@ -830,6 +877,13 @@ impl NativeControl {
                     relation,
                     opted_in(&target, request.action_key.as_deref()),
                 )
+                .and_then(|()| {
+                    decide_signal_permission(
+                        &permissions.signal,
+                        relation,
+                        request_action_key(&target),
+                    )
+                })
                 .map_err(|code| refused(code, Mutation::SendSignal))?;
                 request_id
             }
@@ -840,6 +894,13 @@ impl NativeControl {
                     relation,
                     opted_in(&target, request.action_key.as_deref()),
                 )
+                .and_then(|()| {
+                    decide_signal_permission(
+                        &permissions.signal,
+                        relation,
+                        request_action_key(&target),
+                    )
+                })
                 .map_err(|code| refused(code, Mutation::SendSignal))?;
                 let intent = ControlIntent {
                     detail: json!({ "requestId": target.request_id }),
@@ -1692,6 +1753,19 @@ impl ControlHost for NativeControl {
                 )
             })?
             .to_owned();
+        if !authority.permissions.reads.allows_tenant_reads() {
+            tracing::warn!(
+                target: "runtara::run_permissions",
+                tenant_id = %tenant,
+                caller_instance_id = %caller,
+                operation = "query-workflow-runs",
+                "run permission denied tenant-wide workflow run read"
+            );
+            return Err(ControlError::new(
+                ControlErrorCode::Denied,
+                "run permissions restrict control reads to this run's lineage",
+            ));
+        }
         let workflow = runs_workflow(&request)?;
         let query: runtara_environment::run_query::RunQuery = serde_json::from_value(
             request
@@ -1739,10 +1813,26 @@ impl ControlHost for NativeControl {
                 )
             })?
             .to_owned();
+        if !authority.permissions.reads.allows_tenant_reads()
+            && authority.permissions.start.is_any()
+        {
+            tracing::warn!(
+                target: "runtara::run_permissions",
+                tenant_id = %tenant,
+                caller_instance_id = %caller,
+                operation = "list-workflows",
+                "run permission denied tenant-wide workflow listing"
+            );
+            return Err(ControlError::new(
+                ControlErrorCode::Denied,
+                "run permissions restrict control reads to this run's lineage",
+            ));
+        }
         let scope = request
             .get("scope")
             .cloned()
             .ok_or_else(|| invalid("list-workflows is asked with a scope rule"))?;
+        let caller_start = authority.permissions.start.clone();
         let engine = self.engine().await?;
         runtara_store_postgres::tenant_scope::scoped(tenant.clone(), async move {
             tracing::info!(
@@ -1752,7 +1842,7 @@ impl ControlHost for NativeControl {
                 "control read of workflows in scope"
             );
             engine
-                .workflow_tools(&tenant, scope)
+                .workflow_tools(&tenant, scope, &caller_start)
                 .await
                 .map_err(|error| match error {
                     WorkflowToolsError::Invalid(message) => invalid(message),
@@ -1781,6 +1871,19 @@ impl ControlHost for NativeControl {
                 )
             })?
             .to_owned();
+        if !authority.permissions.reads.allows_tenant_reads() {
+            tracing::warn!(
+                target: "runtara::run_permissions",
+                tenant_id = %tenant,
+                caller_instance_id = %caller,
+                operation = "get-latest-run",
+                "run permission denied tenant-wide latest run read"
+            );
+            return Err(ControlError::new(
+                ControlErrorCode::Denied,
+                "run permissions restrict control reads to this run's lineage",
+            ));
+        }
         let workflow = runs_workflow(&request)?;
         let raw_label = request
             .get("label")
@@ -1835,10 +1938,11 @@ impl ControlHost for NativeControl {
             wit_policy(request.parent_close_policy),
         )
         .and_then(|start| start.with_execution_timeout(request.execution_timeout_ms))
+        .and_then(|start| start.with_permissions(request.permissions))
         .map_err(start_error)?;
         let result = match self.engine().await {
             Ok(engine) => engine
-                .start_child(tenant, caller, operation, &start)
+                .start_child(tenant, caller, operation, &start, &authority.permissions)
                 .await
                 .map_err(start_error),
             Err(error) => Err(error),
@@ -2248,7 +2352,14 @@ impl ControlHost for NativeControl {
             .map_err(|_| invalid("payload must be JSON"))?;
         let target = request.instance_id.clone();
         let result = self
-            .run_send_signal(tenant, caller, operation, request, payload)
+            .run_send_signal(
+                tenant,
+                caller,
+                operation,
+                &authority.permissions,
+                request,
+                payload,
+            )
             .await;
         self.audit(
             tenant,
@@ -2330,6 +2441,7 @@ mod tests {
             tenant: "tenant".into(),
             caller: caller.map(str::to_owned),
             operation: None,
+            permissions: Default::default(),
         }
     }
 
@@ -2338,6 +2450,7 @@ mod tests {
             tenant: "tenant".into(),
             caller: caller.map(str::to_owned),
             operation: operation.map(str::to_owned),
+            permissions: Default::default(),
         }
     }
 
@@ -2357,6 +2470,133 @@ mod tests {
         assert_eq!(
             mutation_identity(&scoped(Some("parent"), Some("op")), "cancel").unwrap(),
             ("parent", "op")
+        );
+    }
+
+    #[test]
+    fn signal_permission_matrix_blocks_disallowed_lineage_and_action_keys() {
+        use runtara_dsl::run_permissions::SignalPermission;
+
+        // `any`: lineage + any opted-in action key.
+        assert_eq!(
+            decide_signal_permission(&SignalPermission::Any, Relation::Child, None),
+            Ok(())
+        );
+        assert_eq!(
+            decide_signal_permission(&SignalPermission::Any, Relation::Other, Some("k1")),
+            Ok(())
+        );
+        // `lineage`: allows child/ancestor, denies cross-run action key.
+        assert_eq!(
+            decide_signal_permission(&SignalPermission::Lineage, Relation::Child, None),
+            Ok(())
+        );
+        assert_eq!(
+            decide_signal_permission(&SignalPermission::Lineage, Relation::Ancestor, None),
+            Ok(())
+        );
+        assert_eq!(
+            decide_signal_permission(&SignalPermission::Lineage, Relation::Other, Some("k1")),
+            Err(ControlErrorCode::Denied)
+        );
+        // `scoped`: allows only named action keys (and lineage only if enabled).
+        let scoped_perm = SignalPermission::Scoped {
+            lineage: false,
+            action_keys: vec!["approve-order".into()],
+        };
+        assert_eq!(
+            decide_signal_permission(&scoped_perm, Relation::Child, None),
+            Err(ControlErrorCode::Denied)
+        );
+        assert_eq!(
+            decide_signal_permission(&scoped_perm, Relation::Other, Some("approve-order")),
+            Ok(())
+        );
+        assert_eq!(
+            decide_signal_permission(&scoped_perm, Relation::Other, Some("other-key")),
+            Err(ControlErrorCode::Denied)
+        );
+        // `none`: denies everything.
+        assert_eq!(
+            decide_signal_permission(&SignalPermission::None, Relation::Child, None),
+            Err(ControlErrorCode::Denied)
+        );
+        assert_eq!(
+            decide_signal_permission(&SignalPermission::None, Relation::Other, Some("k1")),
+            Err(ControlErrorCode::Denied)
+        );
+    }
+
+    #[tokio::test]
+    async fn control_and_reads_permissions_refuse_before_touching_runtime() {
+        use runtara_dsl::run_permissions::{ControlPermission, ReadsPermission, RunPermissions};
+
+        let control = NativeControl::with_install_wait(None, std::time::Duration::from_millis(5));
+        let restricted = ControlAuthority {
+            tenant: "tenant".into(),
+            caller: Some("parent".into()),
+            operation: Some("op".into()),
+            permissions: RunPermissions {
+                control: ControlPermission::None,
+                reads: ReadsPermission::Lineage,
+                ..Default::default()
+            },
+        };
+
+        assert_eq!(
+            control
+                .cancel(
+                    &restricted,
+                    CancelRequest {
+                        instance_id: "child-1".into(),
+                        reason: None,
+                        grace_ms: None,
+                    },
+                )
+                .await
+                .unwrap_err()
+                .code,
+            ControlErrorCode::Denied
+        );
+        assert_eq!(
+            control
+                .pause(&restricted, "child-1".into())
+                .await
+                .unwrap_err()
+                .code,
+            ControlErrorCode::Denied
+        );
+        assert_eq!(
+            control
+                .resume(&restricted, "child-1".into())
+                .await
+                .unwrap_err()
+                .code,
+            ControlErrorCode::Denied
+        );
+        assert_eq!(
+            control
+                .runs_query(&restricted, json!({"workflow": "orders", "query": {}}))
+                .await
+                .unwrap_err()
+                .code,
+            ControlErrorCode::Denied
+        );
+        assert_eq!(
+            control
+                .runs_latest(&restricted, json!({"workflow": "orders", "label": "o-1"}))
+                .await
+                .unwrap_err()
+                .code,
+            ControlErrorCode::Denied
+        );
+        assert_eq!(
+            control
+                .list_workflows(&restricted, json!({"scope": {"allow": {"tags": ["t"]}}}))
+                .await
+                .unwrap_err()
+                .code,
+            ControlErrorCode::Denied
         );
     }
 
@@ -2629,6 +2869,7 @@ mod tests {
                 parent_close_policy:
                     runtara_component_host::control_host::ParentClosePolicy::Cancel,
                 execution_timeout_ms: None,
+                permissions: None,
             };
         let inputs = br#"{"data":{},"variables":{}}"#;
         let too_big = vec![b' '; contract::MAX_INPUT_BYTES + 1];

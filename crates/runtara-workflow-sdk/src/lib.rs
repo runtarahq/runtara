@@ -783,6 +783,20 @@ pub async fn sql_bytes(
     Ok(response.body)
 }
 
+/// `POST /v1/connections/{id}/sftp` with a JSON-encoded
+/// `runtara-sftp-contract` request; SFTP failures arrive as `sftp-error`
+/// with the serialized `SftpError` in `details`.
+pub async fn sftp_bytes(connection_id: &str, request: Vec<u8>) -> Result<Vec<u8>, Error> {
+    let response = call(
+        "POST",
+        &format!("{}/sftp", id_path("/v1/connections", connection_id)),
+        &[("content-type", "application/json")],
+        Some(request),
+    )
+    .await?;
+    Ok(response.body)
+}
+
 /// The result of [`http`]: the upstream answer, or the call's failure with
 /// whatever upstream body was received.
 #[derive(Debug, Clone)]

@@ -4,6 +4,26 @@ use std::sync::Arc;
 use crate::api::dto::triggers::*;
 use crate::api::repositories::triggers::TriggerRepository;
 
+/// Parse and validate an optional `permissions` object from a trigger's
+/// `configuration` JSON.
+pub(crate) fn trigger_permissions(
+    configuration: Option<&serde_json::Value>,
+) -> Result<Option<runtara_dsl::run_permissions::RunPermissions>, String> {
+    let Some(value) = configuration.and_then(|c| c.get("permissions")) else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    let parsed: runtara_dsl::run_permissions::RunPermissions =
+        serde_json::from_value(value.clone())
+            .map_err(|e| format!("Trigger 'permissions' is invalid: {e}"))?;
+    parsed
+        .validate()
+        .map_err(|e| format!("Trigger 'permissions' is invalid: {e}"))?;
+    Ok(Some(parsed))
+}
+
 /// Service for invocation trigger business logic
 pub struct TriggerService {
     repository: Arc<TriggerRepository>,
@@ -167,6 +187,7 @@ impl TriggerService {
                 // Validation can be added here if needed
             }
         }
+        trigger_permissions(configuration.as_ref())?;
         Ok(())
     }
 }
@@ -346,5 +367,50 @@ mod tests {
             assert!(missing.is_none());
         })
         .await;
+    }
+
+    #[tokio::test]
+    async fn triggers_validate_optional_run_permissions() {
+        let service = test_service();
+        let valid_http = json!({
+            "permissions": {
+                "connections": "declared",
+                "publicHttp": "none",
+                "reads": "lineage"
+            }
+        });
+        assert!(
+            service
+                .validate_configuration(&TriggerType::Http, &Some(valid_http.clone()))
+                .is_ok()
+        );
+        let parsed = trigger_permissions(Some(&valid_http))
+            .expect("valid permissions")
+            .expect("present");
+        assert!(!parsed.is_unrestricted());
+
+        let valid_cron = json!({
+            "expression": "0 9 * * *",
+            "permissions": {
+                "start": { "allow": { "tags": ["nightly"] } },
+                "signal": "lineage"
+            }
+        });
+        assert!(
+            service
+                .validate_configuration(&TriggerType::Cron, &Some(valid_cron))
+                .is_ok()
+        );
+
+        let invalid_host = json!({
+            "permissions": {
+                "publicHttp": { "allowHosts": ["https://bad-host/path"] }
+            }
+        });
+        assert!(
+            service
+                .validate_configuration(&TriggerType::Http, &Some(invalid_host))
+                .is_err()
+        );
     }
 }

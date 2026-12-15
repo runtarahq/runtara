@@ -148,6 +148,7 @@ impl AgentTestingService {
         capability_id: &str,
         input: Value,
         connection_id: Option<String>,
+        permissions: Option<runtara_dsl::run_permissions::RunPermissions>,
     ) -> Result<TestResult, ServiceError> {
         if !self.enabled {
             return Err(ServiceError::NotEnabled);
@@ -170,7 +171,14 @@ impl AgentTestingService {
         );
 
         let result = self
-            .run_on_an_executor(tenant_id, agent_name, capability_id, input, connection_id)
+            .run_on_an_executor(
+                tenant_id,
+                agent_name,
+                capability_id,
+                input,
+                connection_id,
+                permissions,
+            )
             .await;
 
         // Telemetry: count + duration histogram, labeled by
@@ -212,6 +220,7 @@ impl AgentTestingService {
         capability_id: &str,
         input: Value,
         connection_id: Option<String>,
+        permissions: Option<runtara_dsl::run_permissions::RunPermissions>,
     ) -> Result<TestResult, ServiceError> {
         // The tenant's published workflow-agents are agents it may test.
         let base = self.agent_catalog.clone().unwrap_or_default();
@@ -229,6 +238,7 @@ impl AgentTestingService {
             input,
             connection_id,
             catalog,
+            permissions,
         )
         .await
         .map_err(|error| ServiceError::ExecutionError(format!("Executor: {error}")))?;

@@ -90,6 +90,22 @@ pub(super) async fn post_sql(
     Ok(with_type(result, "application/json", StatusCode::OK))
 }
 
+pub(super) async fn post_sftp(
+    State(state): State<WorkflowApiState>,
+    Path(connection_id): Path<String>,
+    request: Request,
+) -> Result<Response, Failure> {
+    let binding = binding_of(&request)?;
+    let body = to_bytes(request.into_body(), state.caps.request_body_bytes)
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::TooLarge, "SFTP request is over the cap"))?;
+    let result = state
+        .backend
+        .sftp(&binding, &connection_id, body.to_vec())
+        .await?;
+    Ok(with_type(result, "application/json", StatusCode::OK))
+}
+
 pub(super) async fn post_presign(
     State(state): State<WorkflowApiState>,
     Path(connection_id): Path<String>,

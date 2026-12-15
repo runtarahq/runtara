@@ -311,6 +311,10 @@ async fn enqueue_cron_trigger(
         return Err("Cron trigger has no attached workflow".to_string());
     };
 
+    let permissions =
+        crate::api::services::triggers::trigger_permissions(trigger.configuration.as_ref())
+            .map_err(|e| format!("Cron trigger has invalid permissions: {e}"))?;
+
     // Build TriggerEvent
     let event = TriggerEvent::cron_at(
         instance_id.to_string(),
@@ -322,7 +326,8 @@ async fn enqueue_cron_trigger(
         cron_expr.to_string(),
         debug,
         scheduled_at.timestamp_millis(),
-    );
+    )
+    .with_permissions(permissions);
 
     let enqueued = engine
         .enqueue_trigger_event(tenant_id, event, idempotency_key)

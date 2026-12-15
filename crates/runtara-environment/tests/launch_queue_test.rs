@@ -1700,6 +1700,7 @@ async fn initial_claim_never_commits_a_pending_instance_without_its_launch() {
         timeout_seconds: Some(30),
         lifetime_seconds: None,
         shared_child_steps: Default::default(),
+        permissions: None,
     };
 
     let queued = repository
@@ -1790,6 +1791,7 @@ async fn initial_claim_never_commits_a_pending_instance_without_its_launch() {
         timeout_seconds: Some(30),
         lifetime_seconds: None,
         shared_child_steps: Default::default(),
+        permissions: None,
     };
     assert!(matches!(
         repository.claim_initial(invalid).await,

@@ -253,6 +253,30 @@ impl InstanceRepository {
         ))
     }
 
+    /// The immutable permission set stored on `instance_id`, if one was set
+    /// at start (`None` = unrestricted tenant authority). Fails closed if the
+    /// stored JSON cannot be parsed.
+    pub async fn get_permissions(
+        &self,
+        instance_id: &str,
+    ) -> Result<Option<runtara_dsl::run_permissions::RunPermissions>> {
+        let raw: Option<Option<serde_json::Value>> =
+            sqlx::query_scalar("SELECT permissions FROM instances WHERE instance_id = $1")
+                .bind(instance_id)
+                .fetch_optional(&self.pool)
+                .await?;
+        let Some(Some(value)) = raw else {
+            return Ok(None);
+        };
+        let permissions: runtara_dsl::run_permissions::RunPermissions =
+            serde_json::from_value(value).map_err(|error| {
+                Error::Other(format!(
+                    "instance {instance_id} has invalid persisted permissions: {error}"
+                ))
+            })?;
+        Ok(Some(permissions))
+    }
+
     /// Live tenant-owned instances of an exact workflow-name prefix that hold an
     /// open managed input. Terminal and input-free runs are excluded up front so
     /// discovery cost tracks open waits, not the workflow's whole history.

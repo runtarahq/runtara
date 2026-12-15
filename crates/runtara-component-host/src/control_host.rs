@@ -47,6 +47,8 @@ pub struct ControlAuthority {
     pub caller: Option<String>,
     /// The entered operation (`op_hash`), when the call site is scoped.
     pub operation: Option<String>,
+    /// Immutable within-tenant permission set of the calling launch.
+    pub permissions: runtara_dsl::run_permissions::RunPermissions,
 }
 
 /// The native control service behind the workflow API's `/v1/instances`.

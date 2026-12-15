@@ -50,6 +50,11 @@ pub struct ReplEvalRequest {
     /// Optional timeout override in seconds (clamped to server REPL ceiling).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_secs: Option<u64>,
+    /// Optional within-tenant permission set narrowing what this REPL launch
+    /// may reach.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<Object>)]
+    pub permissions: Option<runtara_dsl::run_permissions::RunPermissions>,
 }
 
 /// A local binding produced by `(def name expr)`.

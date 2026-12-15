@@ -15,7 +15,8 @@ use std::time::{Duration, Instant, SystemTime};
 use async_trait::async_trait;
 use seal_client::{
     AdmitRequest, ClientTls, ConnectRequest, Info, Mode, PgStream, PresignRequest, PublicKeyInfo,
-    SealClient, SealError, SendRequest, SendResponse, VerifyRequest, WrappedKey, Zeroizing,
+    SealClient, SealError, SendRequest, SendResponse, SshConnectRequest, SshExec, SshExecRequest,
+    SshStream, VerifyRequest, WrappedKey, Zeroizing,
 };
 use seal_format::{Envelope, FieldName, KeysetId};
 
@@ -314,6 +315,14 @@ impl SealClient for FollowingCertificates {
         self.client().connect_pg(request).await
     }
 
+    async fn connect_ssh(&self, request: SshConnectRequest) -> Result<SshStream, SealError> {
+        self.client().connect_ssh(request).await
+    }
+
+    async fn ssh_exec(&self, request: SshExecRequest) -> Result<SshExec, SealError> {
+        self.client().ssh_exec(request).await
+    }
+
     async fn info(&self) -> Result<Info, SealError> {
         self.client().info().await
     }
@@ -440,6 +449,12 @@ mod tests {
             unreachable!()
         }
         async fn connect_pg(&self, _: ConnectRequest) -> Result<PgStream, SealError> {
+            unreachable!()
+        }
+        async fn connect_ssh(&self, _: SshConnectRequest) -> Result<SshStream, SealError> {
+            unreachable!()
+        }
+        async fn ssh_exec(&self, _: SshExecRequest) -> Result<SshExec, SealError> {
             unreachable!()
         }
         async fn info(&self) -> Result<Info, SealError> {

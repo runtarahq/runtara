@@ -425,6 +425,8 @@ pub struct TestElsewhere {
     /// on a virtual clock, and it is invoked again after each park until it
     /// completes or fails. `None` for an ordinary test or REPL eval.
     pub dry_run: Option<DryRunSetup>,
+    /// Optional within-tenant permission ceiling for standalone test/REPL runs.
+    pub permissions: Option<runtara_dsl::run_permissions::RunPermissions>,
 }
 
 /// One guest placed by [`Runner::run_hosted`].
@@ -445,6 +447,8 @@ pub struct HostedRun {
     pub memory_bytes: u64,
     /// How long it may run.
     pub timeout: Duration,
+    /// Optional within-tenant permission ceiling for this hosted run.
+    pub permissions: Option<runtara_dsl::run_permissions::RunPermissions>,
 }
 
 /// One capability's schemas and side-effect flag, for a dry run.
@@ -684,6 +688,9 @@ pub struct LaunchOptions {
     /// guest's linear memories. The runner's own ceiling still applies;
     /// `None` leaves only that ceiling.
     pub memory_limit_bytes: Option<u64>,
+    /// Immutable within-tenant permission set loaded from the instance row
+    /// (`None` = unrestricted tenant authority).
+    pub permissions: Option<runtara_dsl::run_permissions::RunPermissions>,
 }
 
 impl std::fmt::Debug for LaunchOptions {
@@ -708,6 +715,7 @@ impl std::fmt::Debug for LaunchOptions {
             .field("launch_kind", &self.launch_kind)
             .field("start_gate", &self.start_gate.is_some())
             .field("memory_limit_bytes", &self.memory_limit_bytes)
+            .field("permissions", &self.permissions.is_some())
             .finish()
     }
 }
@@ -1067,6 +1075,7 @@ mod launch_options_tests {
             launch_kind: crate::launch_queue::LaunchKind::Start,
             start_gate: None,
             memory_limit_bytes: None,
+            permissions: None,
         }
     }
 

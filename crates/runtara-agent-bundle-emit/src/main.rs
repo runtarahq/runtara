@@ -27,6 +27,7 @@ fn agents() -> Vec<(&'static str, AgentInfo)> {
         ("mcp", runtara_agent_mcp::agent_info()),
         ("postgres", runtara_agent_postgres::agent_info()),
         ("s3-storage", runtara_agent_s3_storage::agent_info()),
+        ("sftp", runtara_agent_sftp::agent_info()),
         ("utils", runtara_agent_utils::agent_info()),
         // Test-only (never staged); see crates/runtara-agent-testkit.
         ("testkit", runtara_agent_testkit::agent_info()),

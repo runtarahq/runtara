@@ -263,6 +263,7 @@ async fn admissions(pool: PgPool, runs: usize, workers: usize) -> (f64, Times) {
                     env: None,
                     timeout_seconds: None,
                     shared_child_steps: Default::default(),
+                    permissions: None,
                 };
                 let t = Instant::now();
                 let outcome = repository.claim_initial(request).await.unwrap();

@@ -44,6 +44,12 @@ pub struct TestAgentRequest {
         skip_serializing_if = "Option::is_none"
     )]
     pub connection_id: Option<String>,
+
+    /// Optional within-tenant permission set narrowing what this agent test
+    /// launch may reach.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<Object>)]
+    pub permissions: Option<runtara_dsl::run_permissions::RunPermissions>,
 }
 
 /// Response from testing an agent

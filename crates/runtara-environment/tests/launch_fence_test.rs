@@ -68,6 +68,7 @@ fn launch(family: &Family, child: &str) -> InitialLaunchRequest {
         timeout_seconds: None,
         lifetime_seconds: None,
         shared_child_steps: Default::default(),
+        permissions: None,
     }
 }
 

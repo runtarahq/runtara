@@ -120,6 +120,7 @@ use runtime_client::RuntimeClient;
         runtara_connections::handler::connections::create_connection_handler,
         runtara_connections::handler::connections::offer_for_create_handler,
         runtara_connections::handler::connections::offer_for_update_handler,
+        api::handlers::ssh_keyscan::ssh_keyscan_handler,
         runtara_connections::handler::connections::list_connections_handler,
         runtara_connections::handler::connections::get_connection_handler,
         runtara_connections::handler::connections::get_connection_overview_handler,
@@ -331,6 +332,9 @@ use runtime_client::RuntimeClient;
             runtara_connections::types::CreateConnectionRequest,
             runtara_connections::types::CreateConnectionResponse,
             runtara_connections::types::ConnectionOfferResponse,
+            api::handlers::ssh_keyscan::SshKeyscanRequest,
+            api::handlers::ssh_keyscan::SshKeyscanKeyDto,
+            api::handlers::ssh_keyscan::SshKeyscanResponse,
             runtara_connections::types::UpdateConnectionRequest,
             runtara_connections::types::DeleteConnectionResponse,
             runtara_connections::types::ConnectionCategory,
@@ -3311,6 +3315,11 @@ async fn start_as_platform(
     let presign_host: Arc<dyn runtara_component_host::PresignHost> = Arc::new(
         runtara_environment::outbound_http::PresignService(connections_facade.clone()),
     );
+    let sftp_host: Arc<dyn runtara_component_host::SftpHost> =
+        Arc::new(api::services::sftp_host::NativeSftp::new(
+            connections_facade.clone(),
+            outbound_http.clone(),
+        ));
 
     // The control service behind every run's `/v1/instances` calls and the
     // control agent's test invocations, on every tier (decision D5). It binds
@@ -3330,12 +3339,20 @@ async fn start_as_platform(
             observability::metrics()
                 .map(|metrics| workers::step_counter::StepCounter::new(metrics.meter().clone())),
         );
+    let connection_scope_host: Arc<dyn runtara_component_host::ConnectionScopeHost> = Arc::new(
+        api::services::connections_host::ServerConnectionScopeHost::new(
+            pool.clone(),
+            Arc::clone(&connections_facade),
+        ),
+    );
     let embedded_runtara = match embedded_runtara::maybe_start_embedded(
         Some(presign_host),
         Some(instance_waits),
         Some(native_control.clone() as Arc<dyn runtara_component_host::control_host::ControlHost>),
         connection_resolver,
+        Some(connection_scope_host),
         database,
+        sftp_host,
         outbound_http,
         execution_timeout_policy,
         Some(
@@ -4157,6 +4174,10 @@ async fn start_as_platform(
         Router::new().nest(
             "/api/runtime",
             runtara_connections::connections_router(connections_config.clone())
+                .route(
+                    "/connections/ssh-keyscan",
+                    post(api::handlers::ssh_keyscan::ssh_keyscan_handler),
+                )
                 .layer(axum::middleware::from_fn(
                     crate::middleware::tenant_auth::inject_connections_tenant_id,
                 ))

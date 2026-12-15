@@ -105,7 +105,19 @@ pub async fn test(
     input: Value,
     connection_id: Option<String>,
     catalog: Arc<AgentCatalog>,
+    permissions: Option<runtara_dsl::run_permissions::RunPermissions>,
 ) -> Result<Tested, String> {
+    if let Some(permissions) = &permissions {
+        permissions.validate()?;
+    }
+    let ceiling = crate::authz::scope::current_run_permissions_ceiling();
+    let effective = match permissions {
+        Some(requested) => ceiling.narrow(&requested),
+        None => ceiling,
+    };
+    let declared: Vec<String> = connection_id.iter().cloned().collect();
+    let effective = effective.resolve_declared_connections(declared);
+    let effective_permissions = (!effective.is_unrestricted()).then_some(effective);
     let placement = PLACED
         .get()
         .and_then(OnceLock::get)
@@ -185,6 +197,7 @@ pub async fn test(
             timeout: TIMEOUT,
             initial_state: None,
             dry_run: None,
+            permissions: effective_permissions,
         })
         .await
         .ok_or("this runner places no tests")??;
@@ -256,6 +269,7 @@ mod tests {
             json!({}),
             None,
             Arc::new(AgentCatalog::default()),
+            None,
         )
         .await
         .unwrap_err();

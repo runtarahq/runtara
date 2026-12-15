@@ -329,6 +329,11 @@ pub struct ExecuteWorkflowParams {
     pub inputs: Option<serde_json::Value>,
     #[schemars(description = "Specific version to execute (default: current)")]
     pub version: Option<i32>,
+    #[schemars(
+        description = "Optional within-tenant permission set narrowing what this run (and any children it starts) may reach (fields: start, signal, control, connections, publicHttp, reads)"
+    )]
+    #[schemars(schema_with = "crate::mcp::tools::internal_api::optional_json_object_schema")]
+    pub permissions: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -776,10 +781,13 @@ pub async fn execute_workflow(
         Some(inputs) => normalize_json_arg(inputs, "inputs")?,
         None => serde_json::json!({"data": {}, "variables": {}}),
     };
-    let body = serde_json::json!({
+    let mut body = serde_json::json!({
         "inputs": inputs,
         "runLabel": params.run_label,
     });
+    if let Some(permissions) = params.permissions {
+        body["permissions"] = normalize_json_arg(permissions, "permissions")?;
+    }
     let result = api_post(
         server,
         &format!(
