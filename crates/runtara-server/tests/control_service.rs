@@ -37,6 +37,7 @@ fn authority(tenant: &str, caller: Option<&str>) -> ControlAuthority {
         tenant: tenant.into(),
         caller: caller.map(str::to_owned),
         operation: None,
+        permissions: Default::default(),
     }
 }
 
@@ -606,6 +607,7 @@ async fn identity_calls_need_a_run_and_the_service_binds_late() {
         run_label: None,
         parent_close_policy: runtara_component_host::control_host::ParentClosePolicy::Cancel,
         execution_timeout_ms: None,
+        permissions: None,
     };
     assert_eq!(
         fx.control
@@ -686,6 +688,7 @@ fn scoped(tenant: &str, caller: &str, operation: &str) -> ControlAuthority {
         tenant: tenant.into(),
         caller: Some(caller.into()),
         operation: Some(format!("{:0>64}", operation)),
+        permissions: Default::default(),
     }
 }
 
@@ -1540,6 +1543,7 @@ fn start_request(workflow: &str, order: i64, label: Option<&str>) -> StartReques
         run_label: label.map(str::to_owned),
         parent_close_policy: ParentClosePolicy::Cancel,
         execution_timeout_ms: None,
+        permissions: None,
     }
 }
 

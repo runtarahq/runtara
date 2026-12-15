@@ -323,6 +323,7 @@ async fn test_start_instance_success() {
         timeout_seconds: Some(60),
         max_lifetime_seconds: None,
         env: std::collections::HashMap::new(),
+        permissions: None,
     };
 
     let response = handle_start_instance(&state, request)
@@ -386,6 +387,7 @@ async fn test_start_instance_with_custom_id() {
         timeout_seconds: None,
         max_lifetime_seconds: None,
         env: std::collections::HashMap::new(),
+        permissions: None,
     };
 
     let response = handle_start_instance(&state, request).await.unwrap();
@@ -439,6 +441,7 @@ async fn test_start_instance_replay_is_deduplicated_without_second_launch() {
         timeout_seconds: Some(60),
         max_lifetime_seconds: None,
         env: std::collections::HashMap::new(),
+        permissions: None,
     };
 
     let first = handle_start_instance(&state, request()).await.unwrap();
@@ -526,6 +529,7 @@ async fn test_start_instance_hands_runner_the_stored_input() {
             timeout_seconds: Some(60),
             max_lifetime_seconds: None,
             env: std::collections::HashMap::new(),
+            permissions: None,
         },
     )
     .await
@@ -705,6 +709,7 @@ async fn test_start_instance_replay_is_deduplicated_after_artifact_disappears() 
         timeout_seconds: Some(60),
         max_lifetime_seconds: None,
         env: std::collections::HashMap::new(),
+        permissions: None,
     };
 
     let first = handle_start_instance(&state, request()).await.unwrap();
@@ -771,6 +776,7 @@ async fn test_start_instance_missing_artifact_does_not_reserve_instance_id() {
             timeout_seconds: None,
             max_lifetime_seconds: None,
             env: std::collections::HashMap::new(),
+            permissions: None,
         },
     )
     .await
@@ -874,6 +880,7 @@ async fn test_start_instance_association_failure_does_not_leave_unbound_pending_
         timeout_seconds: Some(60),
         max_lifetime_seconds: None,
         env: std::collections::HashMap::new(),
+        permissions: None,
     };
 
     let failed = handle_start_instance(&state, request())
@@ -964,6 +971,7 @@ async fn test_start_instance_rejects_same_id_for_different_image() {
         timeout_seconds: None,
         max_lifetime_seconds: None,
         env: std::collections::HashMap::new(),
+        permissions: None,
     };
 
     let first = handle_start_instance(&state, start(first_image_id.clone()))
@@ -1004,6 +1012,7 @@ async fn test_start_instance_empty_image_id() {
         timeout_seconds: None,
         max_lifetime_seconds: None,
         env: std::collections::HashMap::new(),
+        permissions: None,
     };
 
     let response = handle_start_instance(&state, request).await.unwrap();
@@ -1034,6 +1043,7 @@ async fn test_start_instance_image_not_found() {
         timeout_seconds: None,
         max_lifetime_seconds: None,
         env: std::collections::HashMap::new(),
+        permissions: None,
     };
 
     let response = handle_start_instance(&state, request).await.unwrap();
@@ -1077,6 +1087,7 @@ async fn a_database_failure_is_not_reported_as_a_missing_image() {
         timeout_seconds: None,
         max_lifetime_seconds: None,
         env: std::collections::HashMap::new(),
+        permissions: None,
     };
 
     let response = handle_start_instance(&state, request).await.unwrap();
@@ -1147,6 +1158,7 @@ async fn running_stop_fixture(
             launch_kind: runtara_environment::launch_queue::LaunchKind::Start,
             start_gate: None,
             memory_limit_bytes: None,
+            permissions: None,
         })
         .await
         .unwrap();
@@ -1293,6 +1305,7 @@ async fn test_stop_instance_cancels_queued_launch_without_starting_a_guest() {
             timeout_seconds: Some(30),
             max_lifetime_seconds: None,
             env: Default::default(),
+            permissions: None,
         },
     )
     .await
@@ -2046,6 +2059,7 @@ async fn test_start_instance_tenant_isolation() {
         timeout_seconds: None,
         max_lifetime_seconds: None,
         env: std::collections::HashMap::new(),
+        permissions: None,
     };
 
     let response = handle_start_instance(&state, request).await.unwrap();
@@ -2104,6 +2118,7 @@ async fn test_start_instance_same_tenant_allowed() {
         timeout_seconds: None,
         max_lifetime_seconds: None,
         env: std::collections::HashMap::new(),
+        permissions: None,
     };
 
     let response = handle_start_instance(&state, request).await.unwrap();
@@ -2164,6 +2179,7 @@ async fn test_start_instance_stores_env() {
         timeout_seconds: None,
         max_lifetime_seconds: None,
         env,
+        permissions: None,
     };
 
     let response = handle_start_instance(&state, request).await.unwrap();
@@ -2224,6 +2240,7 @@ async fn test_start_instance_empty_env() {
         timeout_seconds: None,
         max_lifetime_seconds: None,
         env: std::collections::HashMap::new(), // Empty env
+        permissions: None,
     };
 
     let response = handle_start_instance(&state, request).await.unwrap();
@@ -2313,6 +2330,7 @@ async fn test_spawn_container_monitor_timeout_enforcement() {
             launch_kind: runtara_environment::launch_queue::LaunchKind::Start,
             start_gate: None,
             memory_limit_bytes: None,
+            permissions: None,
         })
         .await
         .expect("Failed to launch detached");
@@ -2426,6 +2444,7 @@ async fn test_spawn_container_monitor_no_timeout_on_quick_completion() {
             launch_kind: runtara_environment::launch_queue::LaunchKind::Start,
             start_gate: None,
             memory_limit_bytes: None,
+            permissions: None,
         })
         .await
         .expect("Failed to launch detached");
@@ -2524,6 +2543,7 @@ async fn test_spawn_container_monitor_timeout_race_condition() {
             launch_kind: runtara_environment::launch_queue::LaunchKind::Start,
             start_gate: None,
             memory_limit_bytes: None,
+            permissions: None,
         })
         .await
         .expect("Failed to launch detached");
@@ -2749,6 +2769,7 @@ async fn test_wait_for_exit_default_impl_returns_on_not_running() {
             launch_kind: runtara_environment::launch_queue::LaunchKind::Start,
             start_gate: None,
             memory_limit_bytes: None,
+            permissions: None,
         })
         .await
         .expect("Failed to launch detached");
@@ -2897,6 +2918,7 @@ async fn test_launch_does_not_resurrect_a_run_that_already_parked() {
             timeout_seconds: Some(60),
             max_lifetime_seconds: None,
             env: std::collections::HashMap::new(),
+            permissions: None,
         },
     )
     .await

@@ -67,6 +67,11 @@ fn parse_top_level(args: impl IntoIterator<Item = OsString>) -> Result<TopLevelA
 
 /// Run the process `std::env::args_os()` asks for, composed with `options`.
 pub async fn run(options: ServerOptions) -> Result<(), Box<dyn std::error::Error>> {
+    // Both `ring` and `aws-lc-rs` (via `seal`/`russh`) are present in the
+    // dependency graph; install a process-wide default so rustls callers
+    // (lettre, Valkey TLS, etc.) never panic trying to auto-select one.
+    let _ = tokio_rustls::rustls::crypto::ring::default_provider().install_default();
+
     match parse_top_level(std::env::args_os()) {
         Ok(TopLevelArg::Help) => {
             println!("{USAGE}");

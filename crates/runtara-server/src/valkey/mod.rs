@@ -135,6 +135,7 @@ fn open_client_with_ca_and_protocol(
     ca_cert_path: Option<&str>,
     protocol: Option<redis::ProtocolVersion>,
 ) -> Result<redis::Client, RedisError> {
+    let _ = tokio_rustls::rustls::crypto::ring::default_provider().install_default();
     let ca_cert_path = ca_cert_path.map(str::trim).filter(|p| !p.is_empty());
     let mut info = redis::IntoConnectionInfo::into_connection_info(redis_url)?;
     if let Some(proto) = protocol {

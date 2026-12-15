@@ -106,6 +106,7 @@ impl Harness {
                 timeout: Duration::from_secs(60),
                 initial_state: None,
                 dry_run: setup,
+                permissions: None,
             })
             .await
             .expect("a runner over executors places dry runs")
