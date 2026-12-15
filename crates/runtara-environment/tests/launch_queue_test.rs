@@ -2007,6 +2007,7 @@ async fn owned_mock_execution(
             launch_kind: runtara_environment::launch_queue::LaunchKind::Start,
             start_gate: None,
             memory_limit_bytes: None,
+            permissions: None,
         })
         .await
         .unwrap();

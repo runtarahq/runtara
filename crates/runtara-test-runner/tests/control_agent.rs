@@ -351,6 +351,7 @@ async fn reads_map_wit_records_to_json_under_the_tenant_authority() {
             tenant: "tenant-a".into(),
             caller: None,
             operation: None,
+            permissions: Default::default(),
         }));
 }
 

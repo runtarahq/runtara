@@ -100,6 +100,8 @@ struct MtlsFixture {
 }
 
 async fn mtls_fixture() -> MtlsFixture {
+    let _ = tokio_rustls::rustls::crypto::ring::default_provider().install_default();
+
     let mut ca_params = CertificateParams::new(Vec::<String>::new()).expect("CA params");
     ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     ca_params.key_usages = vec![

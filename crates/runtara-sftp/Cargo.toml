@@ -10,14 +10,19 @@ description = "Host SFTP executor, SSH host-key scanner, and streaming SFTP-stor
 async-trait = "0.1"
 base64.workspace = true
 chrono = { version = "0.4", features = ["serde"] }
-russh = { version = "0.65", default-features = false, features = ["aws-lc-rs", "rsa"] }
-russh-sftp = "4"
 runtara-sftp-contract = { path = "../runtara-sftp-contract" }
 seal-format = { git = "https://github.com/runtarahq/seal", rev = "1b2402b5effa8664db62cc56bb35d614abf1ac3e" }
 sha2 = "0.10"
 tokio = { version = "1", features = ["io-util", "net", "sync", "time"] }
 tracing = "0.1"
 uuid = { version = "1", features = ["v4"] }
+
+# Host-only SSH/SFTP dependencies: keep `russh-sftp` (which enables `jiff/js`)
+# off `wasm32` targets so Cargo feature unification never injects `wasm-bindgen`
+# imports into `runtara-rt-plain` or `runtara-lisp-component`.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+russh = { version = "0.65", default-features = false, features = ["aws-lc-rs", "rsa"] }
+russh-sftp = "4"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

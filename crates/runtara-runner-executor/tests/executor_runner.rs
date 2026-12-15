@@ -254,6 +254,7 @@ impl Deployment {
                 launch_kind: runtara_environment::launch_queue::LaunchKind::Start,
                 start_gate: None,
                 memory_limit_bytes: Some(64 * 1024 * 1024),
+                permissions: None,
             })
             .await
     }
@@ -712,6 +713,7 @@ async fn a_lisp_repl_workflow_runs_on_the_executor() {
             timeout: Duration::from_secs(60),
             initial_state: None,
             dry_run: None,
+            permissions: None,
         })
         .await
         .expect("runner supports test_elsewhere")
@@ -815,6 +817,7 @@ async fn a_dry_run_is_answered_from_its_mocks_on_the_executor() {
                     capabilities: Default::default(),
                     child_workflows: Default::default(),
                 }),
+                permissions: None,
             })
             .await
             .expect("a runner over executors places dry runs")
