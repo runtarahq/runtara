@@ -118,6 +118,7 @@ async fn plaintext_to_tls_port_fails() {
 
 #[tokio::test]
 async fn wrong_ca_fails_verification() {
+    let _ = tokio_rustls::rustls::crypto::ring::default_provider().install_default();
     // With a CA that did not sign the server's certificate, the TLS handshake
     // must fail — proof that certificate verification is actually happening
     // (i.e. the CA path is not silently falling back to insecure mode).

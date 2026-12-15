@@ -151,6 +151,9 @@ dashmap = "6.1"
 moka = { version = "0.12", features = ["future"] }
 croner = "2"
 
+# TLS provider installation (shared with outbound_http mTLS tests).
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+
 # Redis/Valkey
 # tokio-rustls-comp enables `rediss://` TLS URLs; tls-rustls-insecure allows the
 # `#insecure` URL fragment (skip server-cert verification, local testing only).
@@ -235,4 +238,3 @@ testcontainers = "0.27"
 # A test runs an agent on a runner (`tests/outbound_http.rs`).
 runtara-test-runner = { path = "../runtara-test-runner" }
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
