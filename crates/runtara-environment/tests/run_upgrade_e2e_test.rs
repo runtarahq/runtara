@@ -341,6 +341,7 @@ impl Harness {
                 launch_kind: kind,
                 start_gate: None,
                 memory_limit_bytes: None,
+                permissions: None,
             })
             .await
             .expect("launch");
