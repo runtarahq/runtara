@@ -126,6 +126,12 @@ interface signals {
 
     /// `POST /v1/signals/lifecycle/{commandId}/ack`: whether it applied.
     ack-lifecycle: async func(command-id: string, signal-type: string) -> result<bool, api-error>;
+    /// `POST /v1/signals/lifecycle/cancelled?waitMs=`: wait up to `wait-ms`
+    /// for the run to be cancelled, acknowledging the cancel, and give
+    /// whether it is. A run waiting on its calls waits on this beside them,
+    /// and gives them up on a cancel: a cancel ends the calls, and is never
+    /// an error of theirs. False where the host could not say.
+    await-cancel: async func(wait-ms: u64) -> bool;
 }
 
 /// `/v1/checkpoints`.

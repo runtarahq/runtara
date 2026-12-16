@@ -1912,6 +1912,114 @@ mod module {
         fn sleep_started(ms: u64) -> u32;
     }
 
+    // The host's word that the run is cancelled, lowered asynchronously: a
+    // call to wait on beside the agents', so that a cancel made while they
+    // are under way ends them. It writes a `bool` at `cancelled`.
+    #[link(wasm_import_module = "runtara:api/signals@1.0.0")]
+    unsafe extern "C" {
+        #[link_name = "[async-lower]await-cancel"]
+        fn await_cancel_started(wait_ms: u64, cancelled: *mut u8) -> u32;
+    }
+
+    /// How long the run asks at a time whether it is cancelled, while it
+    /// waits on its calls.
+    const CANCEL_WATCH_MS: u64 = 10_000;
+
+    thread_local! {
+        /// The host could not say whether the run is cancelled: the run
+        /// waits on its calls without asking again.
+        static NO_CANCEL_WATCH: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// A wait for the run's cancel, beside the calls under way.
+    struct CancelWatch {
+        subtask: u32,
+        /// When it was asked, by the clock.
+        since: u64,
+        cancelled: Box<u8>,
+    }
+
+    /// What asking whether the run is cancelled came to.
+    enum Watched {
+        /// It is being waited for.
+        Waiting(CancelWatch),
+        /// The run is cancelled, and the cancel acknowledged.
+        Cancelled,
+        /// No answer: the host could not say, or nothing came in time.
+        Nothing,
+    }
+
+    impl CancelWatch {
+        /// Ask, for up to [`CANCEL_WATCH_MS`], whether the run is cancelled;
+        /// a wait under way joins `set`.
+        ///
+        /// # Safety
+        ///
+        /// The canonical ABI's: `set` is a waitable set of this module's.
+        unsafe fn start(set: u32) -> Watched {
+            if NO_CANCEL_WATCH.get() {
+                return Watched::Nothing;
+            }
+            let mut cancelled = Box::new(0_u8);
+            let since = now_or_fault();
+            // SAFETY: the canonical ABI's: the result is written at
+            // `cancelled`, which is kept until the call has returned.
+            let status = unsafe { await_cancel_started(CANCEL_WATCH_MS, &mut *cancelled) };
+            if status & 0xf == RETURNED {
+                // Answered at once: a cancel was waiting, or the host could
+                // not say, and is not asked again.
+                if *cancelled != 0 {
+                    return Watched::Cancelled;
+                }
+                NO_CANCEL_WATCH.set(true);
+                return Watched::Nothing;
+            }
+            let subtask = status >> 4;
+            // SAFETY: the subtask is this call's.
+            unsafe { waitable_join(subtask, set) };
+            Watched::Waiting(CancelWatch {
+                subtask,
+                since,
+                cancelled,
+            })
+        }
+
+        /// The wait has returned: what it said. One that said no long
+        /// before its time came from a host that could not say, which is
+        /// not asked again.
+        ///
+        /// # Safety
+        ///
+        /// The subtask is this wait's, has returned, and is in no set.
+        unsafe fn answered(self) -> Watched {
+            // SAFETY: the caller's promise.
+            unsafe { subtask_drop(self.subtask) };
+            if *self.cancelled != 0 {
+                return Watched::Cancelled;
+            }
+            if now_or_fault().saturating_sub(self.since) < CANCEL_WATCH_MS / 2 {
+                NO_CANCEL_WATCH.set(true);
+            }
+            Watched::Nothing
+        }
+
+        /// Stop waiting: the calls it was beside have answered. A cancel
+        /// it acknowledged meanwhile still stops the run, at its next call.
+        ///
+        /// # Safety
+        ///
+        /// The subtask is this wait's, and is in no set.
+        unsafe fn stop(self) {
+            // SAFETY: the caller's promise.
+            unsafe {
+                if subtask_cancel(self.subtask) == RETURNED && *self.cancelled != 0 {
+                    STOPPING.set(true);
+                }
+                subtask_drop(self.subtask);
+            }
+        }
+    }
+
     /// Where `invoke` writes its `result<outcome, error-info>`: 88 bytes,
     /// aligned to 8.
     #[repr(C, align(8))]
@@ -2634,6 +2742,27 @@ mod module {
             }
             Err(self.timed_out())
         }
+
+        /// Ask the call to stop, and give it up: the run is cancelled. It
+        /// answers as every effect does once the run is to stop, and never
+        /// as an error of the call's. The call is in no waitable set.
+        ///
+        /// # Safety
+        ///
+        /// As [`Running::cut_short`].
+        unsafe fn given_up(self) -> Answer {
+            // SAFETY: the caller's promise, as in `cut_short`.
+            unsafe {
+                if subtask_cancel(self.subtask) == RETURNED {
+                    drop(ended(&self.result));
+                }
+                subtask_drop(self.subtask);
+            }
+            if let Some(operation) = self.operation.as_deref() {
+                leave(operation, true)?;
+            }
+            Err(Stop::NotYet(vec![wake_on_resume()]))
+        }
     }
 
     /// The clock, or the end of time where it cannot be read: the run has
@@ -2645,7 +2774,9 @@ mod module {
     /// Wait until each of `tickets` has an answer. The calls under way are
     /// waited on together, so they overlap; where one has a time limit the
     /// host's timer is waited on beside them, and a call whose time is up is
-    /// asked to stop and fails as one that timed out.
+    /// asked to stop and fails as one that timed out. The run's cancel is
+    /// waited for beside them too: once it comes, every call under way is
+    /// asked to stop and given up, and the run stops.
     ///
     /// The workflow's entry is an `async func`, which is why it may block
     /// here although it is lifted synchronously.
@@ -2674,10 +2805,34 @@ mod module {
                         waitable_join(call.subtask, set);
                     }
                 }
+                let mut watch = None;
+                let mut cancelled = false;
                 loop {
                     let running = under_way(&started);
                     if running.is_empty() {
                         break;
+                    }
+                    if cancelled {
+                        // The run is cancelled: every call under way is
+                        // given up, and the run stops at its next call.
+                        STOPPING.set(true);
+                        for ticket in running {
+                            if let Some(Started::Running(call)) = started.remove(&ticket) {
+                                waitable_join(call.subtask, 0);
+                                started.insert(ticket, Started::Answered(call.given_up()));
+                            }
+                        }
+                        break;
+                    }
+                    if watch.is_none() {
+                        match CancelWatch::start(set) {
+                            Watched::Waiting(waiting) => watch = Some(waiting),
+                            Watched::Cancelled => {
+                                cancelled = true;
+                                continue;
+                            }
+                            Watched::Nothing => {}
+                        }
                     }
                     // The soonest limit among the calls under way.
                     let due = running
@@ -2717,7 +2872,13 @@ mod module {
                     let mut event = [0_u32; 2];
                     let code = waitable_set_wait(set, event.as_mut_ptr());
                     let (subtask, state) = (event[0], event[1]);
-                    if code == EVENT_SUBTASK && state == RETURNED && Some(subtask) != timer {
+                    let watched = watch.as_ref().map(|watch| watch.subtask);
+                    if code == EVENT_SUBTASK && state == RETURNED && Some(subtask) == watched {
+                        waitable_join(subtask, 0);
+                        if let Some(answered) = watch.take() {
+                            cancelled = matches!(answered.answered(), Watched::Cancelled);
+                        }
+                    } else if code == EVENT_SUBTASK && state == RETURNED && Some(subtask) != timer {
                         let ticket = running.iter().copied().find(|ticket| {
                             matches!(started.get(ticket),
                                 Some(Started::Running(call)) if call.subtask == subtask)
@@ -2740,6 +2901,15 @@ mod module {
                         }
                         subtask_drop(timer);
                     }
+                }
+                if let Some(watch) = watch {
+                    waitable_join(watch.subtask, 0);
+                    watch.stop();
+                }
+                // A cancel that came as the last call answered still stops
+                // the run, at its next call.
+                if cancelled {
+                    STOPPING.set(true);
                 }
                 waitable_set_drop(set);
             }

@@ -590,6 +590,29 @@ pub async fn checkpoint(id: &str, state: Vec<u8>) -> Result<CheckpointWritten, E
     })
 }
 
+/// `POST /v1/signals/lifecycle/cancelled?waitMs=`: wait up to `wait_ms` for
+/// the run to be cancelled, acknowledging the cancel; whether it is. False
+/// where the host could not say: the run goes on waiting on its calls.
+pub async fn await_cancel(wait_ms: u64) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Cancelled {
+        cancelled: bool,
+    }
+    match call(
+        "POST",
+        &format!("/v1/signals/lifecycle/cancelled?waitMs={wait_ms}"),
+        &[],
+        None,
+    )
+    .await
+    {
+        Ok(response) => serde_json::from_slice::<Cancelled>(&response.body)
+            .map(|answer| answer.cancelled)
+            .unwrap_or(false),
+        Err(_) => false,
+    }
+}
+
 /// `POST /v1/signals/lifecycle/{commandId}/ack`: whether it applied.
 pub async fn ack_lifecycle_signal(command_id: &str, signal_type: &str) -> Result<bool, Error> {
     let body = serde_json::json!({"signalType": signal_type});

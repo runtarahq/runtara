@@ -163,6 +163,20 @@ impl WorkflowApiBackend for FakeBackend {
         Ok(run.signal.take().is_some())
     }
 
+    async fn lifecycle_cancelled(&self, _: &Binding) -> Result<bool, ApiError> {
+        let mut run = self.run.lock().unwrap();
+        if run
+            .signal
+            .as_ref()
+            .is_some_and(|s| s.signal_type == "cancel")
+        {
+            let signal = run.signal.take().unwrap();
+            run.acked.push((signal.command_id, signal.signal_type));
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     async fn now_ms(&self, _: &Binding) -> Result<u64, ApiError> {
         Ok(1_730_000_000_000)
     }
@@ -760,6 +774,51 @@ async fn lifecycle_signals_are_polled_then_acknowledged() {
     assert_eq!(
         backend.run.lock().unwrap().acked,
         vec![("cmd-7".to_string(), "pause".to_string())]
+    );
+}
+
+/// A run waiting on its calls asks whether it is cancelled, for up to
+/// `waitMs`: a cancel made meanwhile is heard as it comes, and acknowledged.
+#[tokio::test]
+async fn a_cancel_made_while_the_run_waits_is_heard_as_it_comes() {
+    let backend = Arc::new(FakeBackend::default());
+    let app = app(backend.clone());
+    let cancelled = |wait_ms: u64| {
+        write(
+            "POST",
+            &format!("/v1/signals/lifecycle/cancelled?waitMs={wait_ms}"),
+            &format!("c{wait_ms}"),
+            "",
+        )
+    };
+
+    // Nothing comes: it says so once the wait is over.
+    let (status, _, body) = send(&app, cancelled(300)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(&body[..], br#"{"cancelled":false}"#);
+
+    let later = backend.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        later.run.lock().unwrap().signal = Some(LifecycleSignal {
+            signal_type: "cancel".into(),
+            command_id: "cmd-9".into(),
+            payload: Vec::new(),
+            checkpoint_id: None,
+        });
+    });
+    let asked = std::time::Instant::now();
+    let (status, _, body) = send(&app, cancelled(20_000)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(&body[..], br#"{"cancelled":true}"#);
+    assert!(
+        asked.elapsed() < std::time::Duration::from_secs(5),
+        "{:?}",
+        asked.elapsed()
+    );
+    assert_eq!(
+        backend.run.lock().unwrap().acked,
+        vec![("cmd-9".to_string(), "cancel".to_string())]
     );
 }
 

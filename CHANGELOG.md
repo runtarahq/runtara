@@ -302,6 +302,15 @@ browser's validator.
 
 ### Fixed
 
+- **A cancelled run stops its calls under way, cleanly.** A run waiting on
+  an agent's call (an HTTP request) did not hear of a cancel until the call
+  returned, and was aborted once the cancel's grace ran out, recorded as an
+  unclean cancellation. The runtime now waits for its cancel beside its
+  calls (`runtara:api/signals.await-cancel`, a long poll of
+  `POST /v1/signals/lifecycle/cancelled?waitMs=`): on a cancel it asks every
+  call under way to stop, which closes its request, acknowledges the cancel
+  and stops, so the run ends cancelled within about a second. The calls are
+  given up, not failed: no `try` handler runs for them.
 - **A step's schema refuses what it does not read.** A wait's
   `:response-schema` field with an option a schema field has no use for
   (`:enum-options`) is refused (L021), and an `:enum` that is not a vector
