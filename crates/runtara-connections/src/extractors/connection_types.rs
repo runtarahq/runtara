@@ -731,47 +731,6 @@ fn default_path_style() -> Option<bool> {
 }
 
 // ============================================================================
-// Azure Blob Storage Connection Type
-// ============================================================================
-
-/// Parameters for Azure Blob Storage (Shared Key authentication via `seal`).
-#[derive(Debug, Deserialize, ConnectionParams)]
-#[connection(
-    integration_id = "azure_blob_storage",
-    display_name = "Azure Blob Storage",
-    description = "Connect to Azure Blob Storage using a sealed Storage Account Shared Key",
-    category = "storage"
-)]
-pub struct AzureBlobStorageParams {
-    /// Azure storage account name (e.g., `mycorpstorage`)
-    #[field(
-        display_name = "Account Name",
-        description = "Azure storage account name (used to form https://<account>.blob.core.windows.net)",
-        placeholder = "mycorpstorage",
-        trim
-    )]
-    pub account_name: String,
-
-    /// Base64-encoded Storage Account Shared Key (sealed inside `seal`; never readable by workflows)
-    #[field(
-        display_name = "Account Key",
-        description = "Base64-encoded Azure Storage Account Shared Key (signed per request inside seal)",
-        secret,
-        trim
-    )]
-    pub account_key: String,
-
-    /// Optional custom Blob service endpoint (for Azurite or sovereign clouds)
-    #[serde(default)]
-    #[field(
-        display_name = "Endpoint",
-        description = "Optional custom Blob service endpoint (defaults to https://<account>.blob.core.windows.net)",
-        placeholder = "https://mycorpstorage.blob.core.windows.net"
-    )]
-    pub endpoint: Option<String>,
-}
-
-// ============================================================================
 // Google Cloud Storage (GCS) Connection Type
 // ============================================================================
 

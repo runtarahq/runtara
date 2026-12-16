@@ -1840,44 +1840,6 @@ fn secrets_for(
             }]),
         }]),
         "aws_credentials" | "s3_compatible" | "gcs" => aws_secrets(integration_id, params),
-        "azure_blob_storage" => {
-            let account = first_string_param(params, &["account_name"])?;
-            let base_url = filled(params, "endpoint")
-                .map(normalize_endpoint)
-                .unwrap_or_else(|| format!("https://{account}.blob.core.windows.net"));
-            let sign_with_presign = inject_from(json!({
-                "azure_shared_key": {
-                    "account": {"literal": account},
-                    "service": "blob",
-                    "allow_presign": {"max_expiry_s": MAX_PRESIGN_SECONDS},
-                }
-            }))?;
-            let sign_all = inject_from(json!({
-                "azure_shared_key": {
-                    "account": {"literal": account},
-                    "service": "blob",
-                }
-            }))?;
-            Some(vec![Secret {
-                field: "account_key",
-                usage: Usage::Targets(vec![
-                    Target {
-                        base_url: base_url.clone(),
-                        inject: sign_with_presign,
-                        exact_path: false,
-                        methods: Some(presign_methods()),
-                        plain: Vec::new(),
-                    },
-                    Target {
-                        base_url,
-                        inject: sign_all,
-                        exact_path: false,
-                        methods: None,
-                        plain: Vec::new(),
-                    },
-                ]),
-            }])
-        }
         "postgres" => Some(vec![Secret {
             field: PG_URL_FIELD,
             usage: Usage::Postgres(postgres_target(params)?),
@@ -2367,7 +2329,6 @@ pub const SEALABLE_TYPES: &[&str] = &[
     "mcp",
     "aws_credentials",
     "s3_compatible",
-    "azure_blob_storage",
     "gcs",
     "http_mtls",
     "microsoft_entra_client_credentials",

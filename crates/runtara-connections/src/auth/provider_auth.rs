@@ -308,25 +308,6 @@ pub(crate) fn describe_connection_auth(
                 deferred_auth: None,
             }
         }
-        "azure_blob_storage" => {
-            headers
-                .entry("x-ms-version".to_string())
-                .or_insert_with(|| "2023-11-03".to_string());
-            let base_url = params["endpoint"]
-                .as_str()
-                .filter(|s| !s.trim().is_empty())
-                .map(normalize_endpoint)
-                .or_else(|| {
-                    first_string_param(params, &["account_name"])
-                        .map(|acct| format!("https://{acct}.blob.core.windows.net"))
-                });
-            ConnectionAuthDescriptor {
-                base_url,
-                aws_signing: None,
-                signs_requests: true,
-                deferred_auth: None,
-            }
-        }
         _ => ConnectionAuthDescriptor {
             base_url: params["base_url"].as_str().map(|u| u.to_string()),
             aws_signing: None,
