@@ -1,0 +1,26 @@
+[package]
+name = "runtara-blobs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Tenant-isolated binary blob storage driver for Runtara BlobRef objects"
+publish = false
+
+[dependencies]
+async-trait = "0.1"
+bytes = "1"
+futures = "0.3"
+object_store = { version = "0.14", default-features = false, features = ["fs", "aws-base", "gcp-base", "azure-base", "reqwest", "ring"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+runtara-dsl = { path = "../runtara-dsl", default-features = false }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+sha2 = { workspace = true }
+thiserror = "2"
+tokio = { version = "1", features = ["fs", "io-util", "rt"] }
+url = "2"
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "fs", "io-util"] }

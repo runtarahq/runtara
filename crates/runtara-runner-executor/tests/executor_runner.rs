@@ -816,6 +816,7 @@ async fn a_dry_run_is_answered_from_its_mocks_on_the_executor() {
                     unmocked: UnmockedMode::Error,
                     capabilities: Default::default(),
                     child_workflows: Default::default(),
+                    blob_fixtures: Default::default(),
                 }),
                 permissions: None,
             })

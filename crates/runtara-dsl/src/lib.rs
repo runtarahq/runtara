@@ -46,6 +46,10 @@ pub mod run_label;
 /// Within-tenant run permission sets and monotonic narrowing.
 pub mod run_permissions;
 
+/// Canonical opaque `BlobRef` handle for out-of-band binary objects.
+pub mod blob_ref;
+pub use blob_ref::BlobRef;
+
 /// Deterministic decision request ID helper.
 #[cfg(feature = "decision-id")]
 pub mod decision_id;

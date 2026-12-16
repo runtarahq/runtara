@@ -83,63 +83,22 @@ pub async fn capture_http_event(
     if metadata.run_label.is_some() {
         return Err(crate::api::dto::workflows::RunLabelQuery::refused_publicly());
     }
-    // Extract parts from request
+    // Extract parts from request without reading the body yet.
     let (parts, body) = request.into_parts();
     let method = parts.method.clone();
     let uri = parts.uri.clone();
     let headers = parts.headers.clone();
 
-    // Check if this is a multipart/form-data request
     let content_type = headers
         .get("content-type")
         .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-
+        .unwrap_or("")
+        .to_owned();
     let is_multipart = content_type.starts_with("multipart/form-data");
 
-    // Save raw bytes for webhook signature verification (non-multipart only).
-    let mut raw_body_bytes: Option<Bytes> = None;
-
-    // Parse body based on content type
-    let parsed_body = if is_multipart {
-        // Reconstruct request for multipart parsing
-        let reconstructed = Request::from_parts(parts, body);
-        match parse_multipart(reconstructed).await {
-            Ok(multipart_data) => multipart_data,
-            Err(e) => {
-                eprintln!("Failed to parse multipart: {}", e);
-                let error_response = json!({
-                    "success": false,
-                    "error": "invalid_multipart",
-                    "code": "invalid_multipart",
-                    "message": format!("Failed to parse multipart/form-data: {}", e)
-                });
-                return Err((StatusCode::BAD_REQUEST, Json(error_response)));
-            }
-        }
-    } else {
-        // Read body as bytes for non-multipart requests
-        let bytes = match axum::body::to_bytes(body, webhook_max_body_bytes()).await {
-            Ok(b) => b,
-            Err(e) => {
-                eprintln!("Failed to read body: {}", e);
-                let error_response = json!({
-                    "success": false,
-                    "error": "invalid_body",
-                    "code": "invalid_body",
-                    "message": format!("Failed to read request body: {}", e)
-                });
-                return Err((StatusCode::BAD_REQUEST, Json(error_response)));
-            }
-        };
-        raw_body_bytes = Some(bytes.clone());
-        parse_body_as_json(&bytes)
-    };
-
-    // Look up the trigger
+    // 1. Look up the trigger and verify tenant + active status BEFORE reading
+    //    or buffering any request body / multipart parts (docs/blobref.md §4.2(3)).
     let trigger_repo = TriggerRepository::new(pool.clone());
-    // A webhook is unauthenticated: its tenant is its trigger's, and only a
-    // tenant this process serves.
     let found = crate::middleware::tenant_path::finding_the_tenant(
         trigger_repo.get_by_id(&trigger_id, None),
     )
@@ -178,10 +137,59 @@ pub async fn capture_http_event(
         .clone()
         .unwrap_or_else(|| crate::config::tenant_id().to_string());
 
-    // Check the webhook if the trigger has a linked connection. A form's
-    // fields are read from what was parsed of it; its body is not kept, so a
-    // check that signs the body refuses it. From here on the work is the
-    // trigger's tenant's.
+    if !trigger.active {
+        let error_response = json!({
+            "success": false,
+            "error": "trigger_inactive",
+            "code": "trigger_inactive",
+            "message": "Trigger is inactive"
+        });
+        return Err((StatusCode::BAD_REQUEST, Json(error_response)));
+    }
+
+    // 2. Read/parse bounded body for signature verification (no BlobStore offload yet).
+    let mut raw_body_bytes: Option<Bytes> = None;
+    let mut raw_multipart_files: Vec<(String, ParsedMultipartFile)> = Vec::new();
+    let mut parsed_fields_value = Value::Null;
+
+    let mut parsed_body = if is_multipart {
+        let reconstructed = Request::from_parts(parts, body);
+        match parse_multipart_raw(reconstructed).await {
+            Ok((fields, files)) => {
+                parsed_fields_value = Value::Object(fields.clone());
+                raw_multipart_files = files;
+                json!({ "fields": fields, "files": {} })
+            }
+            Err(e) => {
+                eprintln!("Failed to parse multipart: {}", e);
+                let error_response = json!({
+                    "success": false,
+                    "error": "invalid_multipart",
+                    "code": "invalid_multipart",
+                    "message": format!("Failed to parse multipart/form-data: {}", e)
+                });
+                return Err((StatusCode::BAD_REQUEST, Json(error_response)));
+            }
+        }
+    } else {
+        let bytes = match axum::body::to_bytes(body, webhook_max_body_bytes()).await {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("Failed to read body: {}", e);
+                let error_response = json!({
+                    "success": false,
+                    "error": "invalid_body",
+                    "code": "invalid_body",
+                    "message": format!("Failed to read request body: {}", e)
+                });
+                return Err((StatusCode::BAD_REQUEST, Json(error_response)));
+            }
+        };
+        raw_body_bytes = Some(bytes.clone());
+        parse_body_as_json(&bytes)
+    };
+
+    // 3. Verify webhook signature BEFORE offloading any bytes to engine / BlobStore.
     let withheld = match runtara_store_postgres::tenant_scope::scoped(
         tenant_id.clone(),
         check.check(
@@ -190,7 +198,7 @@ pub async fn capture_http_event(
             crate::api::services::webhook_verification::Received {
                 headers: &headers,
                 body: raw_body_bytes.as_deref().unwrap_or_default(),
-                fields: is_multipart.then(|| &parsed_body["fields"]),
+                fields: is_multipart.then_some(&parsed_fields_value),
             },
         ),
     )
@@ -208,19 +216,126 @@ pub async fn capture_http_event(
         }
     };
 
+    // 4. After verification passes, offload multipart file attachments and large/binary
+    //    bodies via `ASKED_BY_INTAKE` (`Engine::offload_intake_blob`), producing
+    //    pre-launch `BlobRef`s (`instance_id = NULL`).
+    if is_multipart && !raw_multipart_files.is_empty() {
+        let mut files_map: serde_json::Map<String, Value> = serde_json::Map::new();
+        for (field_name, file) in raw_multipart_files {
+            let ct = file
+                .content_type
+                .clone()
+                .unwrap_or_else(|| "application/octet-stream".into());
+            let b64 =
+                base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &file.data);
+            let file_val = match engine
+                .offload_intake_blob(crate::api::services::blob_host::OffloadIntakeBlobRequest {
+                    tenant_id: tenant_id.clone(),
+                    filename: Some(file.filename.clone()),
+                    content_type: ct.clone(),
+                    bytes_base64: b64.clone(),
+                })
+                .await
+            {
+                Ok(blob_ref) => blob_ref.to_value(),
+                Err(crate::api::services::blob_host::BlobServiceError::Unavailable { .. }) => {
+                    json!({
+                        "filename": file.filename,
+                        "content_type": file.content_type,
+                        "data": b64,
+                        "size": file.data.len()
+                    })
+                }
+                Err(crate::api::services::blob_host::BlobServiceError::QuotaExceeded {
+                    message,
+                }) => {
+                    return Err((
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        Json(json!({
+                            "success": false,
+                            "error": "BLOB_QUOTA_EXCEEDED",
+                            "code": "BLOB_QUOTA_EXCEEDED",
+                            "message": message,
+                        })),
+                    ));
+                }
+                Err(err) => {
+                    return Err((
+                        StatusCode::BAD_GATEWAY,
+                        Json(json!({
+                            "success": false,
+                            "error": "BLOB_OFFLOAD_FAILED",
+                            "code": "BLOB_OFFLOAD_FAILED",
+                            "message": err.to_string(),
+                        })),
+                    ));
+                }
+            };
+            if let Some(existing) = files_map.get_mut(&field_name) {
+                if let Value::Array(arr) = existing {
+                    arr.push(file_val);
+                } else {
+                    let prev = existing.clone();
+                    *existing = json!([prev, file_val]);
+                }
+            } else {
+                files_map.insert(field_name, file_val);
+            }
+        }
+        parsed_body["files"] = Value::Object(files_map);
+    } else if let Some(ref raw) = raw_body_bytes {
+        let should_offload = raw.len() >= runtara_dsl::blob_ref::BLOB_AUTO_OFFLOAD_THRESHOLD_BYTES
+            || (!raw.is_empty() && std::str::from_utf8(raw).is_err());
+        if should_offload {
+            let ct = if content_type.is_empty() {
+                "application/octet-stream".to_owned()
+            } else {
+                content_type.clone()
+            };
+            let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, raw);
+            match engine
+                .offload_intake_blob(crate::api::services::blob_host::OffloadIntakeBlobRequest {
+                    tenant_id: tenant_id.clone(),
+                    filename: None,
+                    content_type: ct,
+                    bytes_base64: b64,
+                })
+                .await
+            {
+                Ok(blob_ref) => {
+                    parsed_body = blob_ref.to_value();
+                }
+                Err(crate::api::services::blob_host::BlobServiceError::Unavailable { .. }) => {}
+                Err(crate::api::services::blob_host::BlobServiceError::QuotaExceeded {
+                    message,
+                }) => {
+                    return Err((
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        Json(json!({
+                            "success": false,
+                            "error": "BLOB_QUOTA_EXCEEDED",
+                            "code": "BLOB_QUOTA_EXCEEDED",
+                            "message": message,
+                        })),
+                    ));
+                }
+                Err(err) => {
+                    return Err((
+                        StatusCode::BAD_GATEWAY,
+                        Json(json!({
+                            "success": false,
+                            "error": "BLOB_OFFLOAD_FAILED",
+                            "code": "BLOB_OFFLOAD_FAILED",
+                            "message": err.to_string(),
+                        })),
+                    ));
+                }
+            }
+        }
+    }
+
     // Process the trigger
     {
-        // Check if trigger is active
-        if !trigger.active {
-            let error_response = json!({
-                "success": false,
-                "error": "trigger_inactive",
-                "code": "trigger_inactive",
-                "message": "Trigger is inactive"
-            });
-            return Err((StatusCode::BAD_REQUEST, Json(error_response)));
-        }
-
         let Some(workflow_id) = trigger.workflow_id.clone() else {
             let pending_payload = if parsed_body.is_null() {
                 json!({
@@ -445,17 +560,31 @@ fn webhook_delivery_identity(headers: &HeaderMap) -> Option<String> {
     })
 }
 
-/// Parse multipart/form-data into a JSON object
-///
-/// Text fields become string values.
-/// File fields become objects with: { filename, content_type, data (base64), size }
-async fn parse_multipart(request: Request) -> Result<Value, String> {
+struct ParsedMultipartFile {
+    filename: String,
+    content_type: Option<String>,
+    data: Bytes,
+}
+
+/// Parse multipart/form-data into text fields and raw file attachments without
+/// premature base64 encoding, so webhook verification runs before BlobStore offload.
+async fn parse_multipart_raw(
+    request: Request,
+) -> Result<
+    (
+        serde_json::Map<String, Value>,
+        Vec<(String, ParsedMultipartFile)>,
+    ),
+    String,
+> {
     let mut multipart = Multipart::from_request(request, &())
         .await
         .map_err(|e| format!("Failed to create multipart extractor: {}", e))?;
 
     let mut fields: serde_json::Map<String, Value> = serde_json::Map::new();
-    let mut files: serde_json::Map<String, Value> = serde_json::Map::new();
+    let mut files: Vec<(String, ParsedMultipartFile)> = Vec::new();
+    let mut total_bytes: usize = 0;
+    let max_bytes = webhook_max_body_bytes();
 
     while let Some(field) = multipart
         .next_field()
@@ -470,37 +599,26 @@ async fn parse_multipart(request: Request) -> Result<Value, String> {
             .bytes()
             .await
             .map_err(|e| format!("Failed to read field data: {}", e))?;
+        total_bytes = total_bytes.saturating_add(data.len());
+        if total_bytes > max_bytes {
+            return Err(format!(
+                "multipart payload exceeds maximum allowed size of {max_bytes} bytes"
+            ));
+        }
 
         if let Some(filename) = file_name {
-            // This is a file upload
-            let base64_data =
-                base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &data);
-            let file_info = json!({
-                "filename": filename,
-                "content_type": content_type,
-                "data": base64_data,
-                "size": data.len()
-            });
-
-            // Handle multiple files with same field name as array
-            if let Some(existing) = files.get_mut(&name) {
-                if let Value::Array(arr) = existing {
-                    arr.push(file_info);
-                } else {
-                    let prev = existing.clone();
-                    *existing = json!([prev, file_info]);
-                }
-            } else {
-                files.insert(name, file_info);
-            }
+            files.push((
+                name,
+                ParsedMultipartFile {
+                    filename,
+                    content_type,
+                    data,
+                },
+            ));
         } else {
-            // This is a text field
             let text_value = String::from_utf8_lossy(&data).to_string();
-
-            // Try to parse as JSON, fall back to string
             let value = serde_json::from_str(&text_value).unwrap_or(Value::String(text_value));
 
-            // Handle multiple values with same field name as array
             if let Some(existing) = fields.get_mut(&name) {
                 if let Value::Array(arr) = existing {
                     arr.push(value);
@@ -514,10 +632,7 @@ async fn parse_multipart(request: Request) -> Result<Value, String> {
         }
     }
 
-    Ok(json!({
-        "fields": fields,
-        "files": files
-    }))
+    Ok((fields, files))
 }
 
 /// Parse raw bytes as JSON value

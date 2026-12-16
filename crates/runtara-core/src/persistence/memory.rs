@@ -12,6 +12,7 @@
 //! A single mutex covers the whole store, which is what makes the claim and
 //! guard operations atomic.
 
+mod blobs;
 mod continuations;
 mod control_receipts;
 mod inputs;
@@ -83,6 +84,12 @@ struct Store {
     run_state_write_log: Vec<(String, String, crate::persistence::run_state::StatePatch)>,
     /// Archived step attempts recorded across retries.
     step_attempts: Vec<crate::persistence::StepAttemptRecord>,
+    /// Blob metadata ledger rows by `blob_id`.
+    blobs: HashMap<String, crate::persistence::blobs::BlobRecord>,
+    /// Run-to-blob pin join set `(blob_id, instance_id)`.
+    blob_pins: std::collections::HashSet<(String, String)>,
+    /// Active quota usage per tenant.
+    tenant_blob_usage: HashMap<String, crate::persistence::blobs::TenantBlobUsage>,
     /// Stands in for a sequence: the only monotonic id source a store without
     /// one has to invent.
     next_id: i64,
@@ -653,6 +660,10 @@ impl Persistence for InMemoryPersistence {
     }
 
     fn run_state(&self) -> Option<&dyn crate::persistence::run_state::RunState> {
+        Some(self)
+    }
+
+    fn blobs(&self) -> Option<&dyn crate::persistence::blobs::BlobLedger> {
         Some(self)
     }
 

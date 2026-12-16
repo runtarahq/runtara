@@ -261,6 +261,8 @@ pub(crate) mod periodic;
 /// Background worker for cleaning up old run directories.
 pub mod cleanup_worker;
 
+/// Background worker for garbage-collecting expired `BlobRef` objects.
+pub mod blob_gc_worker;
 /// Background worker for cleaning up old database records.
 pub mod db_cleanup_worker;
 pub mod metrics;

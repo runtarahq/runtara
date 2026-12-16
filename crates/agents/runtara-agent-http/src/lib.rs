@@ -734,6 +734,303 @@ fn truncate(s: &str, max: usize) -> String {
 }
 
 // ============================================================================
+// BlobRef Streaming Capabilities (`download-to-blob`, `upload-from-blob`)
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize, CapabilityInput)]
+pub struct DownloadToBlobInput {
+    #[field(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub _connection: Option<RawConnection>,
+    #[field(
+        display_name = "URL",
+        description = "Target URL or relative path (when using a connection)"
+    )]
+    pub url: String,
+    #[serde(default = "default_download_method")]
+    #[field(display_name = "Method", description = "HTTP method (default: GET)")]
+    pub method: String,
+    #[serde(default)]
+    #[field(
+        display_name = "Headers",
+        description = "Optional HTTP request headers"
+    )]
+    pub headers: HashMap<String, String>,
+    #[serde(default)]
+    #[field(
+        display_name = "Filename",
+        description = "Optional filename metadata for the stored blob"
+    )]
+    pub filename: Option<String>,
+    #[serde(default)]
+    #[field(
+        display_name = "Content Type",
+        description = "Optional MIME type override"
+    )]
+    pub content_type: Option<String>,
+    #[serde(default)]
+    #[field(
+        display_name = "Max Bytes",
+        description = "Maximum allowed download size in bytes"
+    )]
+    pub max_bytes: Option<u64>,
+    #[serde(default)]
+    #[field(
+        display_name = "Timeout (ms)",
+        description = "Request timeout in milliseconds"
+    )]
+    pub timeout_ms: Option<u64>,
+    #[serde(default)]
+    #[field(
+        display_name = "Idempotency Key",
+        description = "Optional idempotency key for retry deduplication"
+    )]
+    pub idempotency_key: Option<String>,
+}
+
+fn default_download_method() -> String {
+    "GET".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, CapabilityOutput)]
+pub struct DownloadToBlobOutput {
+    #[field(
+        display_name = "Status Code",
+        description = "HTTP response status code"
+    )]
+    pub status_code: u16,
+    #[field(display_name = "Headers", description = "HTTP response headers")]
+    pub headers: HashMap<String, String>,
+    #[field(
+        display_name = "Blob",
+        description = "Canonical opaque BlobRef JSON object ({ \"$runtaraBlob\", \"filename\", \"contentType\", \"sizeBytes\", \"sha256\" })"
+    )]
+    pub blob: Value,
+}
+
+#[capability(
+    id = "download-to-blob",
+    module = "http",
+    display_name = "Download to Blob",
+    description = "Stream an HTTP response directly into Runtara BlobStore on the host without buffering file bytes in WASM memory, returning an opaque BlobRef.",
+    side_effects = false,
+    idempotent = true
+)]
+pub async fn download_to_blob(
+    input: DownloadToBlobInput,
+) -> Result<DownloadToBlobOutput, AgentError> {
+    let destination = match input
+        ._connection
+        .as_ref()
+        .map(|c| c.connection_id.trim())
+        .filter(|id| !id.is_empty())
+    {
+        Some(conn_id) => runtara_workflow_api::OutboundDestination::Connection(
+            runtara_workflow_api::ConnectionTarget {
+                connection_id: conn_id.to_owned(),
+                url: input.url.clone(),
+                endpoint: None,
+                ai_provider: None,
+                aws_service: None,
+            },
+        ),
+        None => runtara_workflow_api::OutboundDestination::Public(input.url.clone()),
+    };
+    let req = runtara_workflow_api::BlobFromHttpRequest {
+        destination,
+        method: input.method,
+        headers: input.headers.into_iter().collect(),
+        body_base64: None,
+        timeout_ms: input.timeout_ms,
+        max_bytes: input.max_bytes,
+        filename: input.filename,
+        content_type: input.content_type,
+        idempotency_key: input.idempotency_key,
+    };
+
+    #[cfg(target_arch = "wasm32")]
+    {
+        let resp = runtara_workflow_sdk::blob_from_http(&req)
+            .await
+            .map_err(|e| AgentError::transient("HTTP_BLOB_DOWNLOAD_FAILED", e.to_string()))?;
+        let blob_value = serde_json::to_value(&resp.blob)
+            .map_err(|e| AgentError::permanent("HTTP_BLOB_ENCODE", e.to_string()))?;
+        Ok(DownloadToBlobOutput {
+            status_code: resp.status,
+            headers: resp.headers.into_iter().collect(),
+            blob: blob_value,
+        })
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = req;
+        Err(AgentError::permanent(
+            "HOST_REQUIRED",
+            "download-to-blob requires a component host",
+        ))
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, CapabilityInput)]
+pub struct UploadFromBlobInput {
+    #[field(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub _connection: Option<RawConnection>,
+    #[field(
+        display_name = "Blob",
+        description = "Canonical BlobRef object ({ \"$runtaraBlob\": \"blob_...\" }) or blob ID string"
+    )]
+    pub blob: Value,
+    #[field(
+        display_name = "URL",
+        description = "Target URL or relative path (when using a connection)"
+    )]
+    pub url: String,
+    #[serde(default = "default_upload_method")]
+    #[field(display_name = "Method", description = "HTTP method (default: POST)")]
+    pub method: String,
+    #[serde(default)]
+    #[field(
+        display_name = "Headers",
+        description = "Optional HTTP request headers"
+    )]
+    pub headers: HashMap<String, String>,
+    #[serde(default)]
+    #[field(
+        display_name = "Multipart Field Name",
+        description = "When set, frames the blob as a multipart/form-data file field instead of a raw body"
+    )]
+    pub multipart_field: Option<String>,
+    #[serde(default)]
+    #[field(
+        display_name = "Filename",
+        description = "Optional filename override for multipart uploads"
+    )]
+    pub filename: Option<String>,
+    #[serde(default)]
+    #[field(
+        display_name = "Extra Form Fields",
+        description = "Additional text fields for multipart uploads"
+    )]
+    pub extra_fields: HashMap<String, String>,
+    #[serde(default)]
+    #[field(
+        display_name = "Timeout (ms)",
+        description = "Request timeout in milliseconds"
+    )]
+    pub timeout_ms: Option<u64>,
+}
+
+fn default_upload_method() -> String {
+    "POST".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, CapabilityOutput)]
+pub struct UploadFromBlobOutput {
+    #[field(
+        display_name = "Status Code",
+        description = "HTTP response status code"
+    )]
+    pub status_code: u16,
+    #[field(display_name = "Headers", description = "HTTP response headers")]
+    pub headers: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[field(display_name = "Body", description = "UTF-8 response body when text")]
+    pub body: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[field(
+        display_name = "Body (Base64)",
+        description = "Base64 response body when binary"
+    )]
+    pub body_base64: Option<String>,
+}
+
+fn extract_blob_id(val: &Value) -> Result<String, AgentError> {
+    if let Some(id) = val.as_str() {
+        return Ok(id.to_owned());
+    }
+    if let Some(id) = val
+        .as_object()
+        .and_then(|o| o.get(runtara_dsl::blob_ref::BLOB_REF_SENTINEL_KEY))
+        .and_then(Value::as_str)
+    {
+        return Ok(id.to_owned());
+    }
+    Err(AgentError::permanent(
+        "INVALID_BLOB_REF",
+        "expected a canonical BlobRef object {\"$runtaraBlob\": \"blob_...\"} or blob ID string",
+    ))
+}
+
+#[capability(
+    id = "upload-from-blob",
+    module = "http",
+    display_name = "Upload from Blob",
+    description = "Stream a stored BlobRef directly to an HTTP endpoint on the host (raw or multipart/form-data) without loading file bytes into WASM memory.",
+    side_effects = true,
+    idempotent = false
+)]
+pub async fn upload_from_blob(
+    input: UploadFromBlobInput,
+) -> Result<UploadFromBlobOutput, AgentError> {
+    let blob_id = extract_blob_id(&input.blob)?;
+    let destination = match input
+        ._connection
+        .as_ref()
+        .map(|c| c.connection_id.trim())
+        .filter(|id| !id.is_empty())
+    {
+        Some(conn_id) => runtara_workflow_api::OutboundDestination::Connection(
+            runtara_workflow_api::ConnectionTarget {
+                connection_id: conn_id.to_owned(),
+                url: input.url.clone(),
+                endpoint: None,
+                ai_provider: None,
+                aws_service: None,
+            },
+        ),
+        None => runtara_workflow_api::OutboundDestination::Public(input.url.clone()),
+    };
+    let body_mode = match input.multipart_field {
+        Some(field_name) => runtara_workflow_api::BlobUploadBodyMode::Multipart {
+            field_name,
+            filename: input.filename,
+            extra_fields: input.extra_fields.into_iter().collect(),
+        },
+        None => runtara_workflow_api::BlobUploadBodyMode::Raw,
+    };
+    let req = runtara_workflow_api::BlobToHttpRequest {
+        destination,
+        method: input.method,
+        headers: input.headers.into_iter().collect(),
+        body_mode,
+        timeout_ms: input.timeout_ms,
+        max_response_bytes: None,
+    };
+
+    #[cfg(target_arch = "wasm32")]
+    {
+        let resp = runtara_workflow_sdk::blob_to_http(&blob_id, &req)
+            .await
+            .map_err(|e| AgentError::transient("HTTP_BLOB_UPLOAD_FAILED", e.to_string()))?;
+        Ok(UploadFromBlobOutput {
+            status_code: resp.status,
+            headers: resp.headers.into_iter().collect(),
+            body: resp.body_text,
+            body_base64: resp.body_base64,
+        })
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = (blob_id, req);
+        Err(AgentError::permanent(
+            "HOST_REQUIRED",
+            "upload-from-blob requires a component host",
+        ))
+    }
+}
+
+// ============================================================================
 // AgentInfo assembler (host-only; the wasm binary doesn't need it)
 // ============================================================================
 //
@@ -750,17 +1047,41 @@ pub fn agent_info() -> runtara_dsl::agent_meta::AgentInfo {
     };
     use std::collections::HashMap;
 
-    let caps: &[&'static CapabilityMeta] = &[&__CAPABILITY_META_HTTP_REQUEST];
-    let input_types: HashMap<&'static str, &'static InputTypeMeta> = [(
-        "HttpRequestInput",
-        &__INPUT_META_HttpRequestInput as &InputTypeMeta,
-    )]
+    let caps: &[&'static CapabilityMeta] = &[
+        &__CAPABILITY_META_HTTP_REQUEST,
+        &__CAPABILITY_META_DOWNLOAD_TO_BLOB,
+        &__CAPABILITY_META_UPLOAD_FROM_BLOB,
+    ];
+    let input_types: HashMap<&'static str, &'static InputTypeMeta> = [
+        (
+            "HttpRequestInput",
+            &__INPUT_META_HttpRequestInput as &InputTypeMeta,
+        ),
+        (
+            "DownloadToBlobInput",
+            &__INPUT_META_DownloadToBlobInput as &InputTypeMeta,
+        ),
+        (
+            "UploadFromBlobInput",
+            &__INPUT_META_UploadFromBlobInput as &InputTypeMeta,
+        ),
+    ]
     .into_iter()
     .collect();
-    let output_types: HashMap<&'static str, &'static OutputTypeMeta> = [(
-        "HttpResponse",
-        &__OUTPUT_META_HttpResponse as &OutputTypeMeta,
-    )]
+    let output_types: HashMap<&'static str, &'static OutputTypeMeta> = [
+        (
+            "HttpResponse",
+            &__OUTPUT_META_HttpResponse as &OutputTypeMeta,
+        ),
+        (
+            "DownloadToBlobOutput",
+            &__OUTPUT_META_DownloadToBlobOutput as &OutputTypeMeta,
+        ),
+        (
+            "UploadFromBlobOutput",
+            &__OUTPUT_META_UploadFromBlobOutput as &OutputTypeMeta,
+        ),
+    ]
     .into_iter()
     .collect();
 
@@ -792,7 +1113,10 @@ pub fn agent_info() -> runtara_dsl::agent_meta::AgentInfo {
 // Wasm component plumbing
 // ============================================================================
 
-runtara_agent_macro::agent_component!(agent = "http", capabilities = [http_request,],);
+runtara_agent_macro::agent_component!(
+    agent = "http",
+    capabilities = [http_request, download_to_blob, upload_from_blob,],
+);
 
 #[cfg(test)]
 mod tests {

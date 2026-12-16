@@ -20,6 +20,7 @@ base64 = { workspace = true }
 runtara-agent-macro = { workspace = true }
 runtara-dsl = { workspace = true }
 runtara-agent-kit = { workspace = true }
+runtara-workflow-api = { path = "../../runtara-workflow-api" }
 strum = { version = "0.26", features = ["derive"] }
 url = "2"
 
@@ -32,3 +33,4 @@ runtara-http = { workspace = true, features = ["native"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 runtara-http = { workspace = true, features = ["wasi"] }
+runtara-workflow-sdk = { path = "../../runtara-workflow-sdk" }

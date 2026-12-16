@@ -267,11 +267,23 @@ pub(crate) fn describe_connection_auth(
             signs_requests: false,
             deferred_auth: None,
         },
-        "aws_credentials" | "s3_compatible" => {
+        "aws_credentials" | "s3_compatible" | "gcs" => {
+            let default_region = if integration_id == "gcs" {
+                "auto"
+            } else {
+                "us-east-1"
+            };
             let region = first_string_param(params, &["region", "aws_region"])
-                .unwrap_or_else(|| "us-east-1".to_string());
+                .unwrap_or_else(|| default_region.to_string());
 
-            let (base_url, service) = if integration_id == "s3_compatible" {
+            let (base_url, service) = if integration_id == "gcs" {
+                let endpoint = params["endpoint"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(normalize_endpoint)
+                    .unwrap_or_else(|| "https://storage.googleapis.com".to_string());
+                (Some(endpoint), "s3".to_string())
+            } else if integration_id == "s3_compatible" {
                 let endpoint = params["endpoint"]
                     .as_str()
                     .map(normalize_endpoint)

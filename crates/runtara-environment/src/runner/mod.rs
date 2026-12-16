@@ -35,6 +35,8 @@ pub struct HostServices {
     pub database: Option<std::sync::Arc<dyn runtara_component_host::DatabaseHost>>,
     /// Native SFTP operations and streaming transfers via seal.
     pub sftp: Option<std::sync::Arc<dyn runtara_component_host::SftpHost>>,
+    /// Host-mediated `BlobRef` operations (`/v1/blobs/*`).
+    pub blobs: Option<std::sync::Arc<dyn runtara_component_host::BlobHost>>,
     /// Credential-aware outbound HTTP.
     pub outbound_http: Option<std::sync::Arc<dyn runtara_component_host::OutboundHttpHost>>,
     /// Streamed outbound HTTP timeout override (defaults to `StreamLimits::from_env()`).

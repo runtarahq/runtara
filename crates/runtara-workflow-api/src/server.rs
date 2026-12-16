@@ -49,6 +49,7 @@ pub enum LaunchState {
 
 pub use crate::PostedOutcome;
 
+mod blobs;
 mod connections;
 mod control;
 mod runtime;
@@ -355,6 +356,71 @@ pub trait WorkflowApiBackend: Send + Sync + 'static {
     ) -> Result<Vec<u8>, ApiError> {
         let _ = (binding, connection_id, request);
         Err(unsupported_service("SFTP"))
+    }
+    /// Fetch validated `BlobRef` metadata without bytes (`GET /v1/blobs/{blob_id}/meta`).
+    async fn blob_meta(
+        &self,
+        binding: &Binding,
+        blob_id: &str,
+    ) -> Result<crate::WireBlobRef, ApiError> {
+        let _ = (binding, blob_id);
+        Err(unsupported_service("blobs"))
+    }
+    /// Stream an outbound HTTP response directly into `BlobStore` (`POST /v1/blobs/from-http`).
+    async fn blob_from_http(
+        &self,
+        binding: &Binding,
+        request: crate::BlobFromHttpRequest,
+    ) -> Result<crate::BlobFromHttpResponse, ApiError> {
+        let _ = (binding, request);
+        Err(unsupported_service("blobs"))
+    }
+    /// Stream a stored blob to an outbound HTTP destination (`POST /v1/blobs/{blob_id}/to-http`).
+    async fn blob_to_http(
+        &self,
+        binding: &Binding,
+        blob_id: &str,
+        request: crate::BlobToHttpRequest,
+    ) -> Result<crate::BlobToHttpResponse, ApiError> {
+        let _ = (binding, blob_id, request);
+        Err(unsupported_service("blobs"))
+    }
+    /// Stream an S3 object into `BlobStore` (`POST /v1/blobs/from-s3`).
+    async fn blob_from_s3(
+        &self,
+        binding: &Binding,
+        request: crate::BlobFromS3Request,
+    ) -> Result<crate::WireBlobRef, ApiError> {
+        let _ = (binding, request);
+        Err(unsupported_service("blobs"))
+    }
+    /// Stream a stored blob to an S3 object (`POST /v1/blobs/{blob_id}/to-s3`).
+    async fn blob_to_s3(
+        &self,
+        binding: &Binding,
+        blob_id: &str,
+        request: crate::BlobToS3Request,
+    ) -> Result<crate::BlobToS3Response, ApiError> {
+        let _ = (binding, blob_id, request);
+        Err(unsupported_service("blobs"))
+    }
+    /// Resolve `BlobRef` documents on the host and invoke an AI provider (`POST /v1/blobs/ai-document`).
+    async fn blob_ai_document(
+        &self,
+        binding: &Binding,
+        request: crate::BlobAiDocumentRequest,
+    ) -> Result<crate::BlobAiDocumentResponse, ApiError> {
+        let _ = (binding, request);
+        Err(unsupported_service("blobs"))
+    }
+    /// Run a bounded host-side PDF operation (`POST /v1/blobs/pdf`).
+    async fn blob_pdf(
+        &self,
+        binding: &Binding,
+        request: crate::BlobPdfRequest,
+    ) -> Result<crate::BlobPdfResponse, ApiError> {
+        let _ = (binding, request);
+        Err(unsupported_service("blobs"))
     }
     /// Send an outbound HTTP call. The outer error is the API's own; the inner
     /// one is the call's failure, with whatever upstream body was received.
@@ -836,6 +902,31 @@ pub fn router(state: WorkflowApiState) -> Router {
         .route(
             "/v1/http",
             post(connections::post_http).route_layer(paced()),
+        )
+        .route("/v1/blobs/{blob_id}/meta", get(blobs::get_blob_meta))
+        .route(
+            "/v1/blobs/from-http",
+            post(blobs::post_blob_from_http).route_layer(paced()),
+        )
+        .route(
+            "/v1/blobs/{blob_id}/to-http",
+            post(blobs::post_blob_to_http).route_layer(paced()),
+        )
+        .route(
+            "/v1/blobs/from-s3",
+            post(blobs::post_blob_from_s3).route_layer(paced()),
+        )
+        .route(
+            "/v1/blobs/{blob_id}/to-s3",
+            post(blobs::post_blob_to_s3).route_layer(paced()),
+        )
+        .route(
+            "/v1/blobs/ai-document",
+            post(blobs::post_blob_ai_document).route_layer(paced()),
+        )
+        .route(
+            "/v1/blobs/pdf",
+            post(blobs::post_blob_pdf).route_layer(paced()),
         )
         .route(
             "/v1/instances",

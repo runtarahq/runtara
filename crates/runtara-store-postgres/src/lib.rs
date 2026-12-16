@@ -32,6 +32,7 @@ pub mod tenant_scope;
 pub mod test_db;
 
 mod backend;
+mod blobs;
 mod checkpoints;
 mod continuations;
 mod control_receipts;

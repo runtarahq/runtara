@@ -31,6 +31,9 @@ pub mod continuations;
 /// A run's queryable state, merged once per writing step.
 pub mod run_state;
 
+/// Durable metadata ledger, quota accounting, and run pinning for `BlobRef` objects.
+pub mod blobs;
+
 /// Where a structured checkpoint sits in its run, and which rows recording a
 /// composite step's result makes obsolete.
 pub mod checkpoint_scope;
@@ -907,6 +910,11 @@ pub trait Persistence: Send + Sync {
     /// Optional queryable run state. `SetState` fails closed without it, and
     /// readers report no state.
     fn run_state(&self) -> Option<&dyn run_state::RunState> {
+        None
+    }
+
+    /// Optional `BlobRef` metadata ledger, quota accounting, and run pinning.
+    fn blobs(&self) -> Option<&dyn blobs::BlobLedger> {
         None
     }
 

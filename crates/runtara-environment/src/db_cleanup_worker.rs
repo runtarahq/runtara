@@ -595,6 +595,26 @@ impl DbCleanupWorker {
             .execute(&mut *tx)
             .await?;
 
+        // Unpin and expire run_blobs BEFORE delete_instances_batch triggers
+        // ON DELETE SET NULL on run_blobs.instance_id, so purged runs never
+        // leave orphaned pinned blobs behind for BlobGcWorker.
+        sqlx::query("DELETE FROM run_blob_pins WHERE instance_id = ANY($1)")
+            .bind(instance_ids)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "UPDATE run_blobs
+                SET state = CASE WHEN state = 'pinned' THEN 'ready' ELSE state END,
+                    pinned_until = NULL,
+                    expires_at = LEAST(expires_at, NOW()),
+                    updated_at = NOW()
+              WHERE instance_id = ANY($1)
+                AND state IN ('uploading', 'ready', 'pinned')",
+        )
+        .bind(instance_ids)
+        .execute(&mut *tx)
+        .await?;
+
         tx.commit().await?;
 
         debug!(

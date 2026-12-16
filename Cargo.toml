@@ -50,6 +50,8 @@ members = [
     "crates/runtara-component-host",
     # Content-addressed artifact storage (M3.2).
     "crates/runtara-artifact-store",
+    # Tenant-isolated binary blob storage for BlobRef objects.
+    "crates/runtara-blobs",
     # One workflow run in a sandboxed process of its own.
     "crates/runtara-run",
     # The executor service, which starts one of those per run.

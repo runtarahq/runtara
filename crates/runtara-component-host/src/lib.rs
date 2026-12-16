@@ -14,6 +14,8 @@ extern crate self as runtara_component_host;
 
 pub mod agent_metadata;
 pub mod api_launches;
+pub mod blob_host;
+pub use blob_host::{BlobContext, BlobHost};
 mod cleanup_alarm;
 pub mod compile_worker;
 pub mod connection_resolver_host;

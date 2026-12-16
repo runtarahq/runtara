@@ -24,15 +24,18 @@ pub enum Feature {
     ImageGeneration,
     /// Edit or vary an image (`vision-to-image`).
     ImageEditing,
+    /// Analyze a PDF or document via native provider document blocks (`analyze-document`).
+    Document,
 }
 
 impl Feature {
-    pub const ALL: [Feature; 5] = [
+    pub const ALL: [Feature; 6] = [
         Feature::Chat,
         Feature::VisionToText,
         Feature::Embeddings,
         Feature::ImageGeneration,
         Feature::ImageEditing,
+        Feature::Document,
     ];
 
     /// The name a caller sees in an error.
@@ -43,6 +46,7 @@ impl Feature {
             Feature::Embeddings => "embed-text",
             Feature::ImageGeneration => "image-generation",
             Feature::ImageEditing => "vision-to-image",
+            Feature::Document => "analyze-document",
         }
     }
 }
@@ -70,15 +74,15 @@ pub fn supports(integration_id: &str, feature: Feature, model: Option<&str>) -> 
     match (integration_id, feature) {
         ("openai_api_key", _) | ("openai_compatible", _) | ("gemini_api_key", _) => true,
         ("mistral_api_key", Chat | VisionToText | Embeddings) => true,
-        ("mistral_api_key", ImageGeneration | ImageEditing) => false,
-        ("anthropic_api_key", Chat | VisionToText) => true,
+        ("mistral_api_key", ImageGeneration | ImageEditing | Document) => false,
+        ("anthropic_api_key", Chat | VisionToText | Document) => true,
         ("anthropic_api_key", Embeddings | ImageGeneration | ImageEditing) => false,
-        // Bedrock: vision is Claude's and Nova's, and Claude has no
-        // embeddings. Inference profiles (`us.anthropic.claude-...`) name the
-        // same models. Images are not served: the Stability models the image
-        // calls were written for are retired, and Nova Canvas, Bedrock's
+        // Bedrock: vision and native documents are Claude's and Nova's, and
+        // Claude has no embeddings. Inference profiles (`us.anthropic.claude-...`)
+        // name the same models. Images are not served: the Stability models the
+        // image calls were written for are retired, and Nova Canvas, Bedrock's
         // image model now, speaks a request of its own.
-        ("aws_credentials", VisionToText) => model.is_none_or(is_bedrock_vision),
+        ("aws_credentials", VisionToText | Document) => model.is_none_or(is_bedrock_vision),
         ("aws_credentials", Embeddings) => model.is_none_or(|model| !model.contains("anthropic.")),
         ("aws_credentials", Chat) => true,
         ("aws_credentials", ImageGeneration | ImageEditing) => false,
@@ -92,9 +96,10 @@ pub fn supported_by_connection(integration_id: &str, feature: Feature) -> bool {
     match (integration_id, feature) {
         // Bedrock rules vision and embeddings out per model, not per
         // connection.
-        ("aws_credentials" | "bedrock_api_key", Feature::VisionToText | Feature::Embeddings) => {
-            true
-        }
+        (
+            "aws_credentials" | "bedrock_api_key",
+            Feature::VisionToText | Feature::Embeddings | Feature::Document,
+        ) => true,
         _ => supports(integration_id, feature, None),
     }
 }

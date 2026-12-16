@@ -339,6 +339,15 @@ fn user_blocks(content: &OneOrMany<UserContent>) -> Vec<Value> {
                     "content": text
                 }));
             }
+            UserContent::Document(doc) => {
+                // Document bytes live on the host; direct WASM chat replays
+                // represent them as lightweight metadata placeholders.
+                let label = doc.filename.as_deref().unwrap_or(&doc.blob_id);
+                blocks.push(json!({
+                    "type": "text",
+                    "text": format!("[Document: {label} ({}, blob_id={})]", doc.content_type, doc.blob_id)
+                }));
+            }
         }
     }
     // Anthropic wants a tool's results before any text in the same message.

@@ -97,6 +97,8 @@ runtara-runner-executor = { path = "../runtara-runner-executor" }
 runtara-executor = { path = "../runtara-executor" }
 # Artifacts can live in S3-compatible storage, Azure Blob or GCS (RUNTARA_ARTIFACT_STORE_URL).
 runtara-artifact-store = { path = "../runtara-artifact-store", features = ["object-store"] }
+# Tenant-isolated binary blob storage for BlobRef objects (RUNTARA_BLOB_STORE_URL).
+runtara-blobs = { path = "../runtara-blobs" }
 runtara-control-contract = { path = "../runtara-control-contract" }
 runtara-agent-suspension = { path = "../runtara-agent-suspension" }
 runtara-database = { path = "../runtara-database" }
@@ -131,6 +133,7 @@ utoipa = { version = "5", features = ["axum_extras", "chrono", "uuid"] }
 
 # Async runtime
 tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["io"] }
 async-stream = "0.3"
 futures = "0.3"
 
@@ -174,6 +177,8 @@ anyhow = "1"
 
 # Misc utilities
 base64 = { workspace = true }
+flate2 = "1"
+http-body = "1"
 sha2 = { workspace = true }
 hmac = { workspace = true }
 hex = "0.4"

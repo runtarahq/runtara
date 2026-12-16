@@ -27,8 +27,9 @@ use runtara_connections::sealed::policy::{
 };
 use runtara_connections::sealed::{SealError, SealErrorCode, SshChannel, is_sealed};
 use runtara_sftp::{
-    SftpLimits, StorageDownloadStream, StorageTransferBackend, StorageUploadSink, execute_sftp_op,
-    transfer_from_storage, transfer_to_storage,
+    BlobTransferBackend, SftpLimits, StorageDownloadStream, StorageTransferBackend,
+    StorageUploadSink, StoredBlobInfo, execute_sftp_op, transfer_from_blob, transfer_from_storage,
+    transfer_to_blob, transfer_to_storage,
 };
 use runtara_sftp_contract::{SftpError, SftpErrorCode, SftpRequest, SftpResponse};
 use tokio::io::{AsyncRead, ReadBuf};
@@ -49,6 +50,7 @@ const S3_PART_TIMEOUT_MS: u64 = 120_000;
 pub struct NativeSftp {
     pub connections: Arc<ConnectionsFacade>,
     pub outbound_http: Arc<dyn OutboundHttpHost>,
+    blobs: Option<Arc<crate::api::services::blob_host::NativeBlobService>>,
     permits: Mutex<HashMap<String, Arc<Semaphore>>>,
 }
 
@@ -60,8 +62,17 @@ impl NativeSftp {
         Self {
             connections,
             outbound_http,
+            blobs: None,
             permits: Mutex::default(),
         }
+    }
+
+    pub fn with_blobs(
+        mut self,
+        blobs: Arc<crate::api::services::blob_host::NativeBlobService>,
+    ) -> Self {
+        self.blobs = Some(blobs);
+        self
     }
 
     fn tenant_semaphore(&self, tenant: &str) -> Arc<Semaphore> {
@@ -173,6 +184,28 @@ impl SftpHost for NativeSftp {
                     .await
                     .map(SftpResponse::TransferFromStorage)
             }
+            SftpRequest::TransferToBlob(req) => {
+                let Some(blobs) = &self.blobs else {
+                    return Err(SftpError::storage("BlobRef service is not configured"));
+                };
+                let bridge = ServerBlobTransferBackend {
+                    blobs: Arc::clone(blobs),
+                };
+                transfer_to_blob(stream, tenant, base_path, req, &bridge)
+                    .await
+                    .map(SftpResponse::TransferToBlob)
+            }
+            SftpRequest::TransferFromBlob(req) => {
+                let Some(blobs) = &self.blobs else {
+                    return Err(SftpError::storage("BlobRef service is not configured"));
+                };
+                let bridge = ServerBlobTransferBackend {
+                    blobs: Arc::clone(blobs),
+                };
+                transfer_from_blob(stream, tenant, base_path, req, &bridge)
+                    .await
+                    .map(SftpResponse::TransferFromBlob)
+            }
             other => execute_sftp_op(stream, base_path, other, SftpLimits::default()).await,
         }
     }
@@ -259,9 +292,14 @@ impl ServerStorageTransferBackend {
                     aws_service: Some("s3".to_string()),
                 })
             }
+            "azure_blob_storage" | "gcs" => Ok(ResolvedStorageTarget {
+                connection_id: conn.id,
+                object_url: encoded_path,
+                aws_service: None,
+            }),
             other => Err(SftpError::invalid(format!(
                 "storage connection '{storage_connection_id}' has unsupported type '{other}'; \
-                 expected 's3_compatible' or 'aws_credentials'"
+                 expected 's3_compatible', 'aws_credentials', 'azure_blob_storage', or 'gcs'"
             ))),
         }
     }
@@ -688,6 +726,76 @@ impl AsyncRead for BodyAsyncRead {
                 }
             }
         }
+    }
+}
+
+struct ServerBlobTransferBackend {
+    blobs: Arc<crate::api::services::blob_host::NativeBlobService>,
+}
+
+#[async_trait]
+impl BlobTransferBackend for ServerBlobTransferBackend {
+    async fn store_from_reader(
+        &self,
+        tenant_id: &str,
+        filename: Option<String>,
+        content_type: String,
+        max_bytes: Option<u64>,
+        idempotency_key: Option<String>,
+        reader: StorageDownloadStream,
+    ) -> Result<StoredBlobInfo, SftpError> {
+        use futures::StreamExt;
+        use tokio_util::io::ReaderStream;
+
+        let stream = ReaderStream::with_capacity(reader, 64 * 1024).boxed();
+        let rec = self
+            .blobs
+            .store_stream_for_run(
+                tenant_id,
+                None,
+                runtara_core::persistence::blobs::BlobSourceKind::Sftp,
+                filename,
+                content_type,
+                max_bytes,
+                idempotency_key,
+                stream,
+            )
+            .await
+            .map_err(|e| match e {
+                crate::api::services::blob_host::BlobServiceError::QuotaExceeded { message } => {
+                    SftpError::too_large(message)
+                }
+                other => SftpError::storage(other.to_string()),
+            })?;
+        Ok(StoredBlobInfo {
+            blob_id: rec.blob_id,
+            filename: rec.filename,
+            content_type: rec.content_type,
+            size_bytes: rec.size_bytes,
+            sha256: rec.sha256.unwrap_or_default(),
+        })
+    }
+
+    async fn open_blob_download(
+        &self,
+        tenant_id: &str,
+        blob_id: &str,
+    ) -> Result<StorageDownloadStream, SftpError> {
+        use futures::TryStreamExt;
+        use tokio_util::io::StreamReader;
+
+        let (_rec, stream) = self
+            .blobs
+            .open_stream_for_run(tenant_id, blob_id)
+            .await
+            .map_err(|e| match e {
+                crate::api::services::blob_host::BlobServiceError::NotFound { message } => {
+                    SftpError::new(SftpErrorCode::NotFound, message)
+                }
+                other => SftpError::storage(other.to_string()),
+            })?;
+        let io_stream = stream.map_err(|e| std::io::Error::other(e.to_string()));
+        Ok(Box::pin(StreamReader::new(io_stream)))
     }
 }
 

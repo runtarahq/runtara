@@ -24,6 +24,15 @@
     ]
   },
   {
+    "integrationId": "gcs",
+    "trimmedByTheServer": [
+      "access_key_id"
+    ],
+    "trimmedFields": [
+      "secret_access_key"
+    ]
+  },
+  {
     "integrationId": "gemini_api_key",
     "trimmedByTheServer": [],
     "trimmedFields": [

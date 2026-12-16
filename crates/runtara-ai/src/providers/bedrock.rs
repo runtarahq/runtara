@@ -485,6 +485,12 @@ fn message_to_bedrock(msg: &Message) -> Option<Value> {
                             }
                         }));
                     }
+                    UserContent::Document(doc) => {
+                        let label = doc.filename.as_deref().unwrap_or(&doc.blob_id);
+                        blocks.push(json!({
+                            "text": format!("[Document: {label} ({}, blob_id={})]", doc.content_type, doc.blob_id)
+                        }));
+                    }
                 }
             }
             if blocks.is_empty() {

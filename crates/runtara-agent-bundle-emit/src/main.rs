@@ -25,6 +25,7 @@ fn agents() -> Vec<(&'static str, AgentInfo)> {
         ("control", runtara_agent_control::agent_info()),
         ("http", runtara_agent_http::agent_info()),
         ("mcp", runtara_agent_mcp::agent_info()),
+        ("pdf", runtara_agent_pdf::agent_info()),
         ("postgres", runtara_agent_postgres::agent_info()),
         ("s3-storage", runtara_agent_s3_storage::agent_info()),
         ("sftp", runtara_agent_sftp::agent_info()),

@@ -70,6 +70,31 @@ pub struct DryRunCapability {
     pub has_side_effects: bool,
 }
 
+/// In-memory blob fixture supplied to a dry run (`DryRunSetup::blob_fixtures`).
+///
+/// Serves read-only metadata/text inside [`DryRunHost`] without ever writing to
+/// production `run_blobs` or external object storage.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DryRunBlobFixture {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filename: Option<String>,
+    #[serde(default = "default_fixture_content_type")]
+    pub content_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_base64: Option<String>,
+}
+
+fn default_fixture_content_type() -> String {
+    "application/octet-stream".into()
+}
+
 /// How to dry-run one workflow.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -93,6 +118,10 @@ pub struct DryRunSetup {
     /// effects by the embedding step's id instead.
     #[serde(default)]
     pub child_workflows: BTreeMap<String, String>,
+    /// Optional read-only in-memory blob fixtures keyed by `blob_id` (e.g.
+    /// `"blob_00000000000000000000000000000000"`). Never touches production `run_blobs`.
+    #[serde(default)]
+    pub blob_fixtures: BTreeMap<String, DryRunBlobFixture>,
 }
 
 /// One effect a dry run answered or passed.
@@ -169,10 +198,170 @@ struct State {
     failure: Option<DryRunFailure>,
 }
 
+/// Read-only in-memory [`crate::blob_host::BlobHost`] backing a dry run.
+///
+/// Serves fixture metadata and text from [`DryRunSetup::blob_fixtures`] without
+/// touching production `run_blobs` or external storage.
+pub struct DryRunBlobHost {
+    fixtures: BTreeMap<String, DryRunBlobFixture>,
+}
+
+impl DryRunBlobHost {
+    pub fn new(fixtures: BTreeMap<String, DryRunBlobFixture>) -> Self {
+        Self { fixtures }
+    }
+
+    fn fixture_meta(
+        &self,
+        blob_id: &str,
+    ) -> Result<runtara_workflow_api::WireBlobRef, runtara_workflow_api::ApiError> {
+        let fixture = self.fixtures.get(blob_id).ok_or_else(|| {
+            runtara_workflow_api::ApiError::domain(
+                "BLOB_NOT_FOUND",
+                runtara_workflow_api::ErrorCode::NotFound,
+                format!("dry-run blob fixture '{blob_id}' not found"),
+            )
+        })?;
+        let computed_size = fixture.size_bytes.unwrap_or_else(|| {
+            if let Some(text) = &fixture.content_text {
+                text.len() as u64
+            } else if let Some(b64) = &fixture.content_base64 {
+                (b64.len() * 3 / 4) as u64
+            } else {
+                0
+            }
+        });
+        Ok(runtara_workflow_api::WireBlobRef {
+            blob_id: blob_id.to_owned(),
+            filename: fixture.filename.clone(),
+            content_type: fixture.content_type.clone(),
+            size_bytes: computed_size,
+            sha256: fixture.sha256.clone(),
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::blob_host::BlobHost for DryRunBlobHost {
+    async fn meta(
+        &self,
+        _ctx: &crate::blob_host::BlobContext,
+        blob_id: &str,
+    ) -> Result<runtara_workflow_api::WireBlobRef, runtara_workflow_api::ApiError> {
+        self.fixture_meta(blob_id)
+    }
+
+    async fn from_http(
+        &self,
+        _ctx: &crate::blob_host::BlobContext,
+        _req: runtara_workflow_api::BlobFromHttpRequest,
+    ) -> Result<runtara_workflow_api::BlobFromHttpResponse, runtara_workflow_api::ApiError> {
+        Err(runtara_workflow_api::ApiError::domain(
+            "DRY_RUN_BLOB_UNMOCKED",
+            runtara_workflow_api::ErrorCode::Denied,
+            "dry-run does not execute live HTTP blob downloads; provide a mock for this step",
+        ))
+    }
+
+    async fn to_http(
+        &self,
+        _ctx: &crate::blob_host::BlobContext,
+        _blob_id: &str,
+        _req: runtara_workflow_api::BlobToHttpRequest,
+    ) -> Result<runtara_workflow_api::BlobToHttpResponse, runtara_workflow_api::ApiError> {
+        Err(runtara_workflow_api::ApiError::domain(
+            "DRY_RUN_BLOB_UNMOCKED",
+            runtara_workflow_api::ErrorCode::Denied,
+            "dry-run does not execute live HTTP blob uploads; provide a mock for this step",
+        ))
+    }
+
+    async fn from_s3(
+        &self,
+        _ctx: &crate::blob_host::BlobContext,
+        _req: runtara_workflow_api::BlobFromS3Request,
+    ) -> Result<runtara_workflow_api::WireBlobRef, runtara_workflow_api::ApiError> {
+        Err(runtara_workflow_api::ApiError::domain(
+            "DRY_RUN_BLOB_UNMOCKED",
+            runtara_workflow_api::ErrorCode::Denied,
+            "dry-run does not read live S3 blobs; provide a mock or blob_fixtures entry",
+        ))
+    }
+
+    async fn to_s3(
+        &self,
+        _ctx: &crate::blob_host::BlobContext,
+        _blob_id: &str,
+        _req: runtara_workflow_api::BlobToS3Request,
+    ) -> Result<runtara_workflow_api::BlobToS3Response, runtara_workflow_api::ApiError> {
+        Err(runtara_workflow_api::ApiError::domain(
+            "DRY_RUN_BLOB_UNMOCKED",
+            runtara_workflow_api::ErrorCode::Denied,
+            "dry-run does not write live S3 blobs; provide a mock for this step",
+        ))
+    }
+
+    async fn ai_document(
+        &self,
+        _ctx: &crate::blob_host::BlobContext,
+        _req: runtara_workflow_api::BlobAiDocumentRequest,
+    ) -> Result<runtara_workflow_api::BlobAiDocumentResponse, runtara_workflow_api::ApiError> {
+        Err(runtara_workflow_api::ApiError::domain(
+            "DRY_RUN_BLOB_UNMOCKED",
+            runtara_workflow_api::ErrorCode::Denied,
+            "dry-run does not call live AI providers on blobs; provide a mock for this step",
+        ))
+    }
+
+    async fn pdf(
+        &self,
+        _ctx: &crate::blob_host::BlobContext,
+        req: runtara_workflow_api::BlobPdfRequest,
+    ) -> Result<runtara_workflow_api::BlobPdfResponse, runtara_workflow_api::ApiError> {
+        let meta = self.fixture_meta(&req.blob_id)?;
+        let fixture = self.fixtures.get(&req.blob_id);
+        match req.operation {
+            runtara_workflow_api::BlobPdfOperation::Inspect => {
+                Ok(runtara_workflow_api::BlobPdfResponse {
+                    page_count: 1,
+                    size_bytes: meta.size_bytes,
+                    pdf_version: Some("1.7".into()),
+                    encrypted: false,
+                    text: None,
+                    pages_text: Vec::new(),
+                    chunks: Vec::new(),
+                })
+            }
+            runtara_workflow_api::BlobPdfOperation::ExtractText { .. } => {
+                let text = fixture
+                    .and_then(|f| f.content_text.clone())
+                    .unwrap_or_default();
+                Ok(runtara_workflow_api::BlobPdfResponse {
+                    page_count: 1,
+                    size_bytes: meta.size_bytes,
+                    pdf_version: Some("1.7".into()),
+                    encrypted: false,
+                    pages_text: vec![text.clone()],
+                    text: Some(text),
+                    chunks: Vec::new(),
+                })
+            }
+            runtara_workflow_api::BlobPdfOperation::SplitPages { .. } => {
+                Err(runtara_workflow_api::ApiError::domain(
+                    "DRY_RUN_BLOB_UNMOCKED",
+                    runtara_workflow_api::ErrorCode::Denied,
+                    "dry-run does not mint new blobs via pdf/split-pages; provide a mock for this step",
+                ))
+            }
+        }
+    }
+}
+
 /// The runtime of one dry run. See the module docs.
 pub struct DryRunHost {
     call: CallWithNoRun,
     setup: DryRunSetup,
+    blobs: Arc<dyn crate::blob_host::BlobHost>,
     state: Mutex<State>,
 }
 
@@ -343,9 +532,12 @@ impl DryRunHost {
         control: crate::api_launches::StandaloneControl,
     ) -> Self {
         let clock_ms = setup.clock_ms;
+        let blobs: Arc<dyn crate::blob_host::BlobHost> =
+            Arc::new(DryRunBlobHost::new(setup.blob_fixtures.clone()));
         Self {
             call: CallWithNoRun::for_ephemeral(initial_state, control),
             setup,
+            blobs,
             state: Mutex::new(State {
                 clock_ms,
                 ..State::default()
@@ -752,6 +944,9 @@ impl RuntimeHost for DryRunHost {
     fn run_state_override(&self) -> Option<Arc<dyn crate::run_state_host::RunStateHost>> {
         self.call.run_state_override()
     }
+    fn blob_host_override(&self) -> Option<Arc<dyn crate::blob_host::BlobHost>> {
+        Some(Arc::clone(&self.blobs))
+    }
     fn standalone_control(&self) -> Option<crate::api_launches::StandaloneControl> {
         self.call.standalone_control()
     }
@@ -1122,6 +1317,7 @@ mod tests {
                 unmocked,
                 capabilities,
                 child_workflows: BTreeMap::from([("embed".into(), "child-wf".into())]),
+                blob_fixtures: BTreeMap::new(),
             },
             None,
             crate::api_launches::StandaloneControl::Denied,
@@ -1365,5 +1561,79 @@ mod tests {
         let meta_entry = &meta_host.trace()[0];
         assert_eq!(meta_entry.output, Some(json!({"ok": true})));
         assert!(meta_entry.output_check.is_empty());
+    }
+
+    #[tokio::test]
+    async fn dry_run_blob_host_serves_fixtures_and_denies_live_side_effects() {
+        use crate::blob_host::BlobContext;
+        use runtara_workflow_api::{BlobFromS3Request, BlobPdfOperation, BlobPdfRequest};
+
+        let mut fixtures = BTreeMap::new();
+        fixtures.insert(
+            "blob_00000000000000000000000000000000".into(),
+            DryRunBlobFixture {
+                filename: Some("invoice.pdf".into()),
+                content_type: "application/pdf".into(),
+                size_bytes: Some(128),
+                sha256: Some("a".repeat(64)),
+                content_text: Some("Total: $42.00".into()),
+                content_base64: None,
+            },
+        );
+        let host = DryRunHost::new(
+            DryRunSetup {
+                blob_fixtures: fixtures,
+                ..DryRunSetup::default()
+            },
+            None,
+            crate::api_launches::StandaloneControl::Denied,
+        );
+        let blob_host = host
+            .blob_host_override()
+            .expect("dry-run provides blob override");
+        let ctx = BlobContext {
+            tenant_id: "tenant-a".into(),
+            instance_id: Some("dry-1".into()),
+        };
+
+        let meta = blob_host
+            .meta(&ctx, "blob_00000000000000000000000000000000")
+            .await
+            .unwrap();
+        assert_eq!(meta.filename.as_deref(), Some("invoice.pdf"));
+        assert_eq!(meta.size_bytes, 128);
+
+        let extracted = blob_host
+            .pdf(
+                &ctx,
+                BlobPdfRequest {
+                    blob_id: "blob_00000000000000000000000000000000".into(),
+                    operation: BlobPdfOperation::ExtractText {
+                        start_page: None,
+                        end_page: None,
+                    },
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(extracted.text.as_deref(), Some("Total: $42.00"));
+
+        // Live S3/HTTP/AI operations are refused cleanly without touching production.
+        let err = blob_host
+            .from_s3(
+                &ctx,
+                BlobFromS3Request {
+                    connection_id: "conn-1".into(),
+                    bucket: "b".into(),
+                    key: "k".into(),
+                    filename: None,
+                    content_type: None,
+                    max_bytes: None,
+                    idempotency_key: None,
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code.http_status(), 403);
     }
 }

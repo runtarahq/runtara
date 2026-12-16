@@ -1155,6 +1155,28 @@ fn api_app(parts: ApiParts) -> Router {
                 .patch(api::handlers::workspace::update_workspace),
         )
         .route(
+            "/api/runtime/workspace/blob-storage",
+            get(api::handlers::blobs::get_tenant_blob_config_handler)
+                .put(api::handlers::blobs::put_tenant_blob_config_handler),
+        )
+        // BlobRef direct upload, metadata & preview token endpoints
+        .route(
+            "/api/runtime/blobs/upload-init",
+            post(api::handlers::blobs::init_blob_upload_handler),
+        )
+        .route(
+            "/api/runtime/blobs/{blobId}/commit",
+            post(api::handlers::blobs::commit_blob_upload_handler),
+        )
+        .route(
+            "/api/runtime/blobs/{blobId}/meta",
+            get(api::handlers::blobs::get_blob_meta_handler),
+        )
+        .route(
+            "/api/runtime/blobs/{blobId}/preview-url",
+            get(api::handlers::blobs::get_blob_preview_url_handler),
+        )
+        .route(
             "/api/runtime/spaces",
             get(api::handlers::spaces::list_spaces).post(api::handlers::spaces::create_space),
         )
@@ -1288,6 +1310,47 @@ fn api_app(parts: ApiParts) -> Router {
             crate::middleware::auth::authenticate,
         ))
         .layer(DefaultBodyLimit::max(TENANT_REQUEST_BODY_LIMIT_BYTES));
+
+    // Streaming blob upload route: explicitly disables Axum's 96 MiB body
+    // limit so large documents stream directly to the engine under explicit
+    // per-file and per-tenant streaming byte caps.
+    let blob_stream_routes = Router::new()
+        .route(
+            "/api/runtime/blobs/{blobId}/content",
+            put(api::handlers::blobs::upload_blob_content_handler),
+        )
+        .with_state(AppState {
+            pool: pool.clone(),
+            valkey_conn: valkey_conn.clone(),
+            engine: engine_api.clone(),
+            agent_catalog: agent_catalog.clone(),
+            events: product_event_sink.clone(),
+            live_bus: live_bus.clone(),
+            shutdown: shutdown.clone(),
+        })
+        .route_layer(from_fn(crate::middleware::authorization::authorize()))
+        .route_layer(from_fn_with_state(
+            auth_state.clone(),
+            crate::middleware::auth::authenticate,
+        ))
+        .layer(DefaultBodyLimit::disable());
+
+    // Safe separate-origin preview endpoint (`RUNTARA_BLOB_PREVIEW_ORIGIN`):
+    // authenticated strictly via engine-signed HMAC capability tokens, no cookies.
+    let blob_preview_routes = Router::new()
+        .route(
+            "/blobs/preview/{token}",
+            get(api::handlers::blobs::preview_blob_handler),
+        )
+        .with_state(AppState {
+            pool: pool.clone(),
+            valkey_conn: valkey_conn.clone(),
+            engine: engine_api.clone(),
+            agent_catalog: agent_catalog.clone(),
+            events: product_event_sink.clone(),
+            live_bus: live_bus.clone(),
+            shutdown: shutdown.clone(),
+        });
 
     let live_routes = Router::new()
         .route(
@@ -1544,6 +1607,8 @@ fn api_app(parts: ApiParts) -> Router {
 
     let public_app = Router::new()
         .merge(tenant_routes)
+        .merge(blob_stream_routes)
+        .merge(blob_preview_routes)
         .merge(onboarding_routes)
         .merge(live_routes)
         .merge(connections_tenant_routes)
@@ -3315,11 +3380,23 @@ async fn start_as_platform(
     let presign_host: Arc<dyn runtara_component_host::PresignHost> = Arc::new(
         runtara_environment::outbound_http::PresignService(connections_facade.clone()),
     );
-    let sftp_host: Arc<dyn runtara_component_host::SftpHost> =
-        Arc::new(api::services::sftp_host::NativeSftp::new(
+    let scratch_blob_store =
+        api::services::blob_host::open_scratch_blob_store(&embedded_runtara::data_dir())
+            .expect("initialize Tier 1 scratch blob store");
+    let blob_service = Arc::new(api::services::blob_host::NativeBlobService::new(
+        scratch_blob_store,
+        Some(pool.clone()),
+        connections_facade.clone(),
+        outbound_http.clone(),
+        api::services::blob_host::quota_config_from_env(),
+    ));
+    let sftp_host: Arc<dyn runtara_component_host::SftpHost> = Arc::new(
+        api::services::sftp_host::NativeSftp::new(
             connections_facade.clone(),
             outbound_http.clone(),
-        ));
+        )
+        .with_blobs(blob_service.clone()),
+    );
 
     // The control service behind every run's `/v1/instances` calls and the
     // control agent's test invocations, on every tier (decision D5). It binds
@@ -3353,6 +3430,7 @@ async fn start_as_platform(
         Some(connection_scope_host),
         database,
         sftp_host,
+        Some(blob_service.clone() as Arc<dyn runtara_component_host::BlobHost>),
         outbound_http,
         execution_timeout_policy,
         Some(
@@ -3365,6 +3443,9 @@ async fn start_as_platform(
     {
         Ok(Some(runtara)) => {
             println!("✓ Embedded runtara-environment started (in-process)");
+            blob_service.bind_ledger(Arc::new(runtara_store_postgres::PostgresPersistence::new(
+                runtara.pool().clone(),
+            )));
             // What makes a workflow runnable is the engine's own record, in
             // the runtime database (`engine::approvals`). What was compiled
             // and chosen before the engine kept one is carried over once.
@@ -4028,6 +4109,7 @@ async fn start_as_platform(
         .with_agent_testing(agent_testing.clone())
         .with_agents(agents_service.clone())
         .with_connections(connections_facade.clone())
+        .with_blobs(blob_service.clone())
         .with_live_bus(live_bus.clone()),
     );
     let engine_api: Arc<dyn crate::engine::Engine> = local_engine.clone();
@@ -4045,6 +4127,24 @@ async fn start_as_platform(
             live_bus.clone(),
             shutdown_signal.clone(),
         );
+    }
+    if let Some(ledger) = blob_service.ledger_arc() {
+        let gc_worker = Arc::new(runtara_environment::blob_gc_worker::BlobGcWorker::new(
+            ledger,
+            blob_service.scratch_store().clone(),
+            Some(blob_service.clone()),
+            runtara_environment::blob_gc_worker::BlobGcWorkerConfig::from_env(),
+        ));
+        let gc_shutdown = shutdown_signal.clone();
+        workers.detached(crate::roles::Role::Engine, "blob gc worker", async move {
+            let (tx, rx) = tokio::sync::watch::channel(false);
+            let forward = tokio::spawn(async move {
+                gc_shutdown.wait().await;
+                let _ = tx.send(true);
+            });
+            gc_worker.run(rx).await;
+            forward.abort();
+        });
     }
     native_control.install_engine(execution_engine.clone());
     // Each served tenant's bulk upgrades (a workflow's parked runs moved

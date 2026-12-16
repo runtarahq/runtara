@@ -153,10 +153,14 @@ fn dsl_schema_to_json_schema(schema: &Value) -> Value {
         prop.remove("required");
         if let Some(t) = field_obj.get("type") {
             // Map DSL-specific types to valid JSON Schema types.
-            // "file" is a DSL type representing a FileData object (content, filename, mimeType)
-            // but is not a valid JSON Schema type - map it to "object".
+            // "file" is a DSL type representing either a legacy FileData object
+            // (content, filename, mimeType) or a canonical BlobRef object
+            // ($runtaraBlob, filename, contentType, sizeBytes, sha256).
             let json_type = match t.as_str() {
-                Some("file") => Value::String("object".to_string()),
+                Some("file") => {
+                    prop.insert("x-runtara-file".to_string(), Value::Bool(true));
+                    Value::String("object".to_string())
+                }
                 _ => t.clone(),
             };
             prop.insert("type".to_string(), json_type);
@@ -298,6 +302,13 @@ fn validate_value(value: &Value, schema: &Value, path: &str, errors: &mut Vec<St
             display_path(path),
             schema_type_description(type_value)
         ));
+        return;
+    }
+
+    // Validate canonical BlobRef handles whenever a value carries the `$runtaraBlob`
+    // sentinel (both on `file` fields and on untyped/object fields).
+    if let Some(Err(blob_err)) = crate::blob_ref::BlobRef::from_value(value) {
+        errors.push(format!("{}: {blob_err}", display_path(path)));
         return;
     }
 
@@ -1009,6 +1020,57 @@ mod tests {
         });
         let inputs = json!({});
         assert!(validate_inputs(&inputs, &schema).is_err());
+    }
+
+    #[test]
+    fn test_file_type_accepts_canonical_blob_ref() {
+        let schema = json!({
+            "document": { "type": "file", "required": true }
+        });
+        let inputs = json!({
+            "document": {
+                "$runtaraBlob": "blob_019504a2-7c1e-7000-8000-abcdef123456",
+                "filename": "invoice.pdf",
+                "contentType": "application/pdf",
+                "sizeBytes": 14820411,
+                "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            }
+        });
+        assert!(validate_inputs(&inputs, &schema).is_ok());
+    }
+
+    #[test]
+    fn test_file_type_rejects_malformed_blob_ref() {
+        let schema = json!({
+            "document": { "type": "file", "required": true }
+        });
+        let bad_prefix = json!({
+            "document": {
+                "$runtaraBlob": "s3://bucket/key",
+                "contentType": "application/pdf",
+                "sizeBytes": 100
+            }
+        });
+        assert!(validate_inputs(&bad_prefix, &schema).is_err());
+
+        let negative_size = json!({
+            "document": {
+                "$runtaraBlob": "blob_019504a2-7c1e-7000-8000-abcdef123456",
+                "contentType": "application/pdf",
+                "sizeBytes": -1
+            }
+        });
+        assert!(validate_inputs(&negative_size, &schema).is_err());
+
+        let bad_sha = json!({
+            "document": {
+                "$runtaraBlob": "blob_019504a2-7c1e-7000-8000-abcdef123456",
+                "contentType": "application/pdf",
+                "sizeBytes": 100,
+                "sha256": "not-a-sha256"
+            }
+        });
+        assert!(validate_inputs(&bad_sha, &schema).is_err());
     }
 
     #[test]
