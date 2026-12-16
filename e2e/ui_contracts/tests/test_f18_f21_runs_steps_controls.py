@@ -139,6 +139,12 @@ def test_f18_t1_02_executions_show_filter(ctx: TestContext) -> None:
         space_id=setup.primary_space_id,
         wait_for_status="running",
     )
+    # A queued run also reads as running; pause the run once its delay parks it.
+    poll_instance(
+        ctx.client,
+        r_paused,
+        lambda d: d.get("executionPhase") == "suspended" or d.get("suspensionReason") == "sleeping",
+    )
     ctx.client.post(ctx.client.runtime_path(f"/workflows/instances/{r_paused}/pause"), json_body={}).assert_status(200)
     poll_instance_status(ctx.client, r_paused, "paused")
 

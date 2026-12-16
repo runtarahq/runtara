@@ -427,6 +427,9 @@ async fn tenant_instance(
         .ok_or_else(|| ExecutionError::NotFound(format!("Instance not found: {instance_id}")))
 }
 
+/// Why a Stop from the API stops a run.
+const STOP_REASON: &str = "Stopped by runtara-server";
+
 /// Cancel an instance of `tenant_id`, forcing the stop after `grace_seconds`
 /// (0-3600) with `reason`. Shared by the public API and control `cancel`.
 pub async fn stop_for(
@@ -3079,6 +3082,60 @@ impl ExecutionEngine {
     // =========================================================================
 
     /// Stop a running instance of `tenant_id`.
+    /// Stop a run the runtime does not hold: one still in admission is
+    /// cancelled there and never launches; one Environment has just accepted
+    /// is stopped there. `missing` is the runtime's not-found, kept for a run
+    /// that is in neither.
+    async fn stop_in_admission(
+        &self,
+        client: &RuntimeClient,
+        tenant_id: &str,
+        instance_id: &str,
+        missing: String,
+    ) -> Result<StopOutcome, ExecutionError> {
+        use crate::workers::execution_outbox::AdmissionCancel;
+        let grace_ms = u64::from(crate::runtime_client::DEFAULT_STOP_GRACE_SECONDS) * 1000;
+        let cancelled = self
+            .outbox
+            .cancel_in_admission(tenant_id, instance_id, STOP_REASON, grace_ms)
+            .await
+            .map_err(|e| {
+                ExecutionError::DatabaseError(format!("Failed to cancel a queued run: {e}"))
+            })?;
+        let queued = "queued".to_string();
+        Ok(match cancelled {
+            AdmissionCancel::Cancelled => StopOutcome::Stopped {
+                previous_status: queued,
+                effect: CommandEffect::Applied,
+            },
+            // Launching: the cancel is applied once the launch is accepted, or
+            // here if it comes back to admission.
+            AdmissionCancel::IntentStored => StopOutcome::Stopped {
+                previous_status: queued,
+                effect: CommandEffect::Requested,
+            },
+            // Environment accepted it meanwhile: the runtime holds it now.
+            AdmissionCancel::Accepted => {
+                stop_for(
+                    client,
+                    tenant_id,
+                    instance_id,
+                    crate::runtime_client::DEFAULT_STOP_GRACE_SECONDS,
+                    STOP_REASON,
+                )
+                .await?
+            }
+            AdmissionCancel::AlreadyEnded { state } => StopOutcome::AlreadyStopped {
+                status: if state == "cancelled" {
+                    state
+                } else {
+                    "failed".to_string()
+                },
+            },
+            AdmissionCancel::NotFound => return Err(ExecutionError::NotFound(missing)),
+        })
+    }
+
     pub async fn stop(
         &self,
         tenant_id: &str,
@@ -3098,14 +3155,23 @@ impl ExecutionEngine {
         } else {
             Vec::new()
         };
-        let outcome = stop_for(
+        let outcome = match stop_for(
             client,
             tenant_id,
             instance_id,
             crate::runtime_client::DEFAULT_STOP_GRACE_SECONDS,
-            "Stopped by runtara-server",
+            STOP_REASON,
         )
-        .await?;
+        .await
+        {
+            // The runtime does not hold the run yet: it is still in admission,
+            // where a Stop cancels it (it shows as running there too).
+            Err(ExecutionError::NotFound(missing)) => {
+                self.stop_in_admission(client, tenant_id, instance_id, missing)
+                    .await?
+            }
+            other => other?,
+        };
         if matches!(outcome, StopOutcome::Stopped { .. })
             && let Some((engine_arc, bus)) = self.live_handles()
         {
