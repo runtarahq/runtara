@@ -2696,7 +2696,8 @@ mod tests {
                 "LeaveWorkspace",
                 "AcceptInvitation",
                 "MyTenants",
-                "RecordPendingTriggerSample"
+                "RecordPendingTriggerSample",
+                "OffloadIntakeBlob"
             ]
         );
     }

@@ -3550,6 +3550,7 @@ fn a_dry_run_of_the_real_artifact_is_answered_by_mocks() {
         )]
         .into(),
         child_workflows: Default::default(),
+        blob_fixtures: Default::default(),
     };
     let root = runtara_lisp::parse_workflow(SOURCE).expect("parses");
     let children = [(
@@ -3747,6 +3748,7 @@ fn a_dry_run_names_its_waits_by_their_steps_with_events_sent_together() {
             unmocked: UnmockedMode::Error,
             capabilities: [("http/http-request".to_string(), DryRunCapability::default())].into(),
             child_workflows: Default::default(),
+            blob_fixtures: Default::default(),
         },
     );
     let trace = host.trace();
@@ -3831,6 +3833,7 @@ fn a_dry_run_s_refusal_is_caught_by_no_try() {
             unmocked: UnmockedMode::Error,
             capabilities: [("http/http-request".to_string(), DryRunCapability::default())].into(),
             child_workflows: Default::default(),
+            blob_fixtures: Default::default(),
         },
     );
     let failure = host.failure().expect("the dry run failed of itself");
