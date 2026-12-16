@@ -7,7 +7,7 @@
 (defn run [data]
   ;; Even inside a try, a legacy or corrupt record is not read as absent.
   (let [charge (try
-                 (fn [] (tk/return-input {:value {:chargeId (str "ch-" (:amount data))}} {:id "charge-deposit"}))
+                 (fn [] ^{:id "charge-deposit"} (tk/return-input {:value {:chargeId (str "ch-" (:amount data))}}))
                  (fn [e] {:chargeId "swallowed-error"}))
-        _      (wf/delay PAUSE_MS {:id "wait-settle"})]
+        _      ^{:id "wait-settle"} (wf/delay PAUSE_MS)]
     {:charge (:chargeId charge)}))

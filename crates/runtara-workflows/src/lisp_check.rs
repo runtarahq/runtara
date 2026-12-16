@@ -14,7 +14,7 @@
 //!   stand where it does (`crate::lisp_step_rules`).
 
 use runtara_dsl::agent_meta::AgentCatalog;
-use runtara_dsl::lisp_steps::kernel::{Await, Effect, KExpr, expand, invalid_steps};
+use runtara_dsl::lisp_steps::kernel::{Await, Effect, KExpr, expand_with_helpers, invalid_steps};
 use runtara_dsl::lisp_steps::settings::read_settings;
 use runtara_dsl::lisp_steps::summary::each_spanned_node;
 use runtara_dsl::lisp_steps::{CORE_NAMESPACE, WORKFLOW_NAMESPACE_PREFIX};
@@ -29,8 +29,9 @@ use crate::lisp_step_rules::steps_where_they_stand;
 /// Runtara reads it itself. A child workflow has no declaration; the engine's
 /// own steps and an agent call take options (and, for a wait, functions) that
 /// are Runtara's to read.
-fn read_by_runtara(call: &EffectCallExpr) -> bool {
-    call.namespace == CORE_NAMESPACE || call.namespace.starts_with(WORKFLOW_NAMESPACE_PREFIX)
+fn read_by_runtara(call: &EffectCallExpr) -> Option<runtara_lisp_analysis::FormKind> {
+    (call.namespace == CORE_NAMESPACE || call.namespace.starts_with(WORKFLOW_NAMESPACE_PREFIX))
+        .then_some(runtara_lisp_analysis::FormKind::Replaces)
 }
 
 /// Everything wrong with `workflow`, and everything worth a warning.
@@ -64,9 +65,23 @@ pub fn check_lisp_workflow_against(
     if let Err(refusal) = read_settings(workflow) {
         found.push(refusal);
     }
-    found.extend(steps_against_settings(workflow, catalog));
+    // A clash of step IDs the language reports is reported once: Runtara's
+    // own check of IDs across execution positions does not repeat it.
+    let clashes: Vec<_> = found
+        .iter()
+        .filter(|diagnostic| diagnostic.code == "E152")
+        .map(|diagnostic| diagnostic.span)
+        .collect();
+    found.extend(
+        steps_against_settings(workflow, catalog)
+            .into_iter()
+            .filter(|diagnostic| diagnostic.code != "E152" || !clashes.contains(&diagnostic.span)),
+    );
     let mut invalid = Vec::new();
-    invalid_steps(&expand(&workflow.body), &mut invalid);
+    invalid_steps(
+        &expand_with_helpers(&workflow.body, &workflow.helpers),
+        &mut invalid,
+    );
     found.extend(invalid);
     if catalog.is_some_and(AgentCatalog::is_partial) {
         found.retain(|diagnostic| !not_loaded_yet(diagnostic));
@@ -131,7 +146,7 @@ fn steps_against_settings(
             );
         }
     }
-    let body = expand(&workflow.body);
+    let body = expand_with_helpers(&workflow.body, &workflow.helpers);
     each_spanned_node(&body, None, &mut |node, _| match &node.node {
         KExpr::Effect(Effect::SetState(set)) => {
             if settings.state.is_empty() {

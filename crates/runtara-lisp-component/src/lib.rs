@@ -1167,7 +1167,7 @@ mod module {
         };
     }
 
-    /// `(wf/log level message {:context ...})`: a log event of the run's.
+    /// `^{:context ...} (wf/log level message)`: a log event of the run's.
     fn log(call: &Call) -> Answer {
         let level = match call.input["level"].as_str() {
             // The host's levels are those of its log, where a warning is `warn`.
@@ -1727,7 +1727,7 @@ mod module {
         }
     }
 
-    /// `(wf/wait-for-instances ids {:mode :any :deadline-ms ..})`: how the
+    /// `^{:mode :any :deadline-ms ..} (wf/wait-for-instances ids)`: how the
     /// runs named ended, once all of them have, or any of them under
     /// `:mode :any`. Until then the run suspends on the wait.
     fn wait_for_instances(call: &Call) -> Answer {

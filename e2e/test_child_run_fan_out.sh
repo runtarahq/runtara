@@ -205,7 +205,7 @@ CHILD_SOURCE=$(cat <<LISP
 (defn run [data]
   (if (= (:sleep data) true)
     (do
-      (wf/delay ${SLEEP_MS} {:id "nap"})
+      ^{:id "nap"} (wf/delay ${SLEEP_MS})
       {:slept true :item (:item data)})
     {:slept false :item (:item data)}))
 LISP
@@ -237,8 +237,7 @@ PARENT_SOURCE=$(cat <<'LISP'
    :inputs {:items {:type :array :required true}}})
 
 (defn run [data]
-  (let [split ^{:parallelism 20} (map-indexed (fn [idx item] (let [call (maybe-sleep/run {:item (:item item) :sleep (:sleep item)}
-                                              {:max-retries 0})]
+  (let [split ^{:parallelism 20} (map-indexed (fn [idx item] (let [call ^{:max-retries 0} (maybe-sleep/run {:item (:item item) :sleep (:sleep item)})]
                     {:item (:item call) :slept (:slept call)})) (:items data))]
     {:results split}))
 LISP
@@ -326,8 +325,8 @@ BRANCH_SOURCE=$(cat <<'LISP'
    :durable true})
 
 (defn run [data]
-  (wf/log :info "fan out" {:id "start"})
-  (let [par (let [first (future (maybe-sleep/run {:item 1 :sleep true} {:max-retries 0})) second (future (maybe-sleep/run {:item 2 :sleep true} {:max-retries 0}))] {:first @first :second @second})]
+  ^{:id "begin"} (wf/log :info "fan out")
+  (let [par (let [first (future ^{:max-retries 0} (maybe-sleep/run {:item 1 :sleep true})) second (future ^{:max-retries 0} (maybe-sleep/run {:item 2 :sleep true}))] {:first @first :second @second})]
     {:first (:item (:first par))
      :second (:item (:second par))}))
 LISP

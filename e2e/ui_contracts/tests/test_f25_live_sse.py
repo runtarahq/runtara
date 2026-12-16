@@ -175,8 +175,7 @@ def test_f25_t1_04_run_lifecycle_and_step_sse_events(ctx: TestContext) -> None:
     srv = LocalStepServer().start(ctx)
     source = workflow_source(
         f"wf-sse-run-{uid()}",
-        """(let [gate_step (http/http-request {:method "GET" :url (:url data) :timeout_ms 15000}
-                                     {:name "Gated HTTP Step" :max-retries 0})]
+        """(let [gate_step ^{:name "Gated HTTP Step" :max-retries 0} (http/http-request {:method "GET" :url (:url data) :timeout_ms 15000})]
     {:ok true})""",
         config=":inputs {:url {:type :string :required true}}",
         requires=("http :as http",),

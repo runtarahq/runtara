@@ -156,7 +156,7 @@ impl Rules<'_> {
             | Expr::Float(_)
             | Expr::Str(_)
             | Expr::Keyword(_)
-            | Expr::Path(_) => {}
+            | Expr::Var(_) => {}
             Expr::Vector(items) | Expr::Set(items) | Expr::Recur(items) => {
                 for item in items {
                     self.walk(item, None, scope, ids);
@@ -194,9 +194,33 @@ impl Rules<'_> {
             }
             Expr::Let { bindings, body } => {
                 for binding in bindings {
-                    self.walk(&binding.value, binding.pattern.single_name(), scope, ids);
+                    self.walk(&binding.value, binding.pattern.step_name(), scope, ids);
                 }
                 self.walk(body, bound_as, scope, ids);
+            }
+            Expr::IfLet {
+                binding,
+                then_branch,
+                else_branch,
+            } => {
+                self.walk(&binding.value, binding.pattern.step_name(), scope, ids);
+                self.walk(then_branch, bound_as, scope, ids);
+                if let Some(else_branch) = else_branch {
+                    self.walk(else_branch, bound_as, scope, ids);
+                }
+            }
+            Expr::WhenLet { binding, body } => {
+                self.walk(&binding.value, binding.pattern.step_name(), scope, ids);
+                self.walk(body, bound_as, scope, ids);
+            }
+            Expr::When { cond, body } | Expr::WhenNot { cond, body } => {
+                self.walk(cond, None, scope, ids);
+                self.walk(body, bound_as, scope, ids);
+            }
+            Expr::And(items) | Expr::Or(items) => {
+                for item in items {
+                    self.walk(item, None, scope, ids);
+                }
             }
             Expr::Do(exprs) => {
                 for (i, each) in exprs.iter().enumerate() {
@@ -213,6 +237,11 @@ impl Rules<'_> {
                 }
             }
             Expr::If {
+                cond,
+                then_branch,
+                else_branch,
+            }
+            | Expr::IfNot {
                 cond,
                 then_branch,
                 else_branch,
@@ -720,7 +749,7 @@ fn constant(expr: &Expr) -> Option<Value> {
 
 fn reads_a_name(expr: &Expr) -> bool {
     match expr {
-        Expr::Path(_) => true,
+        Expr::Var(_) => true,
         Expr::Nil
         | Expr::Bool(_)
         | Expr::Int(_)
@@ -739,9 +768,8 @@ fn reads_a_name(expr: &Expr) -> bool {
                     .is_some_and(|default| reads_a_name(&default.node))
         }
         Expr::PureCall { args, .. } => args.iter().any(|arg| reads_a_name(&arg.node)),
-        Expr::HelperCall { args, inlined, .. } => {
-            args.iter().any(|arg| reads_a_name(&arg.node)) || reads_a_name(&inlined.node)
-        }
+        // A helper reads only what it is given.
+        Expr::HelperCall { args, .. } => args.iter().any(|arg| reads_a_name(&arg.node)),
         _ => true,
     }
 }
@@ -869,14 +897,14 @@ mod tests {
         codes_in(r#"{:name "x"}"#, body)
     }
 
-    const PARK: &str = "(waiter/park-until {} {:timeout-ms 5000})";
+    const PARK: &str = "^{:timeout-ms 5000} (waiter/park-until {})";
 
     #[test]
     fn a_step_that_suspends_needs_a_durable_workflow() {
         let non_durable = r#"{:name "x" :durable false}"#;
         assert!(codes(PARK).is_empty());
         assert_eq!(codes_in(non_durable, PARK), ["E028"]);
-        let wait = "(wf/wait-for-instances [(:id data)] {:mode :all})";
+        let wait = "^{:mode :all} (wf/wait-for-instances [(:id data)])";
         assert!(codes(wait).is_empty());
         assert_eq!(codes_in(non_durable, wait), ["E028"]);
         // A wait for instances is a step of the engine's: no catalog is needed
@@ -889,7 +917,7 @@ mod tests {
         );
         // A step may say for itself that it is not durable.
         assert_eq!(
-            codes("(waiter/park-until {} {:timeout-ms 5000 :durable false})"),
+            codes("^{:timeout-ms 5000 :durable false} (waiter/park-until {})"),
             ["E028"]
         );
         // A control step does not suspend.
@@ -899,11 +927,14 @@ mod tests {
     #[test]
     fn a_step_that_suspends_needs_a_timeout_above_the_margin() {
         assert_eq!(codes("(waiter/park-until {})"), ["E029"]);
-        assert_eq!(codes("(waiter/park-until {} {:timeout-ms 500})"), ["W078"]);
-        assert_eq!(codes("(waiter/park-until {} {:timeout-ms 1000})"), ["W078"]);
-        assert!(codes("(waiter/park-until {} {:timeout-ms 1001})").is_empty());
+        assert_eq!(codes("^{:timeout-ms 500} (waiter/park-until {})"), ["W078"]);
+        assert_eq!(
+            codes("^{:timeout-ms 1000} (waiter/park-until {})"),
+            ["W078"]
+        );
+        assert!(codes("^{:timeout-ms 1001} (waiter/park-until {})").is_empty());
         // One that is computed counts as set.
-        assert!(codes("(waiter/park-until {} {:timeout-ms (:t data)})").is_empty());
+        assert!(codes("^{:timeout-ms (:t data)} (waiter/park-until {})").is_empty());
         // Neither rule is a control step's, nor a wait for instances'.
         assert!(codes(r#"(control/start {:workflowId "w"})"#).is_empty());
     }
@@ -913,7 +944,7 @@ mod tests {
         assert!(codes(&format!("(try (fn [] {PARK}) (fn [e] 1))")).is_empty());
         assert_eq!(codes(&format!("(try (fn [] 1) (fn [e] {PARK}))")), ["E131"]);
         assert_eq!(
-            codes("(try (fn [] 1) (fn [e] (wf/wait-for-instances [(:id data)] {:mode :all})))"),
+            codes("(try (fn [] 1) (fn [e] ^{:mode :all} (wf/wait-for-instances [(:id data)])))"),
             ["E131"]
         );
         assert!(codes(r#"(try (fn [] 1) (fn [e] (control/start {:workflowId "w"})))"#).is_empty());
@@ -923,7 +954,7 @@ mod tests {
     fn no_operation_scoped_step_may_stand_in_on_wait() {
         let wait = |inner: &str| {
             format!(
-                "(wf/wait-for-signal {{:timeout-ms 60000}} {{:on-wait (fn [request] {inner})}})"
+                "^{{:on-wait (fn [request] {inner})}} (wf/wait-for-signal {{:timeout-ms 60000}})"
             )
         };
         assert!(codes(&wait(r#"(http/http-request {:url "x"})"#)).is_empty());
@@ -933,7 +964,7 @@ mod tests {
             ["E132"]
         );
         assert_eq!(
-            codes(&wait("(wf/wait-for-instances [(:id data)] {:mode :all})")),
+            codes(&wait("^{:mode :all} (wf/wait-for-instances [(:id data)])")),
             ["E131"]
         );
     }
@@ -984,7 +1015,7 @@ mod tests {
         );
         assert_eq!(
             codes(
-                r#"(let [a (future (wf/wait-for-instances [(:id data)] {:mode :all})) b (future (http/http-request {:url "x"}))] [@a @b])"#
+                r#"(let [a (future ^{:mode :all} (wf/wait-for-instances [(:id data)])) b (future (http/http-request {:url "x"}))] [@a @b])"#
             ),
             ["W075"]
         );
@@ -1089,22 +1120,22 @@ mod tests {
         );
         assert_eq!(codes(r#"(wf/delay "5s")"#), ["E147"]);
         assert_eq!(
-            codes(r#"(http/http-request {:url "x"} {:timeout-ms 0})"#),
+            codes(r#"^{:timeout-ms 0} (http/http-request {:url "x"})"#),
             ["E147"]
         );
         assert_eq!(
-            codes("(wf/wait-for-instances [(:id data)] {:mode :all :deadline-ms 0})"),
+            codes("^{:mode :all :deadline-ms 0} (wf/wait-for-instances [(:id data)])"),
             ["E147"]
         );
         assert_eq!(codes("(wf/wait-for-signal {:timeout-ms -1})"), ["E147"]);
-        assert_eq!(codes("(child/run {} {:timeout-ms 0})"), ["E147"]);
+        assert_eq!(codes("^{:timeout-ms 0} (child/run {})"), ["E147"]);
     }
 
     #[test]
     fn a_step_in_on_wait_shares_no_id_with_a_step_around_the_wait() {
         let around = |inner: &str| {
             format!(
-                r#"(let [w (wf/wait-for-signal {{:timeout-ms 1000}} {{:on-wait (fn [s] (let [{inner} (http/http-request {{:url "a"}})] {inner}))}})
+                r#"(let [w ^{{:on-wait (fn [s] (let [{inner} (http/http-request {{:url "a"}})] {inner}))}} (wf/wait-for-signal {{:timeout-ms 1000}})
         x (http/http-request {{:url "b"}})]
     x)"#
             )
@@ -1113,27 +1144,28 @@ mod tests {
         let found = check(r#"{:name "x"}"#, &around("x"), Some(&catalog()));
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0].code, "E152");
-        assert!(found[0].message.contains("duplicate durable step id `x`"));
+        assert!(found[0].message.contains("step id `x`"), "{found:?}");
         // An `:id` counts as a bound name does, whichever comes first.
         assert_eq!(
             codes(
                 r#"(let [notify (http/http-request {:url "a"})
-        w (wf/wait-for-signal {:timeout-ms 1000} {:on-wait (fn [s] (http/http-request {:url "b"} {:id "notify"}))})]
+        w ^{:on-wait (fn [s] ^{:id "notify"} (http/http-request {:url "b"}))} (wf/wait-for-signal {:timeout-ms 1000})]
     w)"#
             ),
             ["E152"]
         );
-        // Each item of a mapping form has ids of its own.
-        assert!(
+        // A step in a mapping form's body is named apart from the steps
+        // around it, and the language refuses it a name one of them has.
+        assert_eq!(
             codes(
                 r#"(let [notify (http/http-request {:url "a"})
-        w (wf/wait-for-signal {:timeout-ms 1000} {:on-wait (fn [s] (mapv (fn [i] (http/http-request {:url "b"} {:id "notify"})) [1 2]))})]
+        w ^{:on-wait (fn [s] (mapv (fn [i] ^{:id "notify"} (http/http-request {:url "b"})) [1 2]))} (wf/wait-for-signal {:timeout-ms 1000})]
     w)"#
-            )
-            .is_empty()
+            ),
+            ["E152"]
         );
     }
-    const SIGNAL: &str = r#"(wf/wait-for-signal {} {:id "approve"})"#;
+    const SIGNAL: &str = r#"^{:id "approve"} (wf/wait-for-signal {})"#;
 
     #[test]
     fn an_unnamed_step_before_a_long_wait_is_warned() {
@@ -1146,7 +1178,7 @@ mod tests {
 
     #[test]
     fn a_named_or_bound_step_is_not_warned() {
-        let named = format!(r#"(do (http/http-request {{:url "a"}} {{:id "fetch"}}) {SIGNAL})"#);
+        let named = format!(r#"(do ^{{:id "fetch"}} (http/http-request {{:url "a"}}) {SIGNAL})"#);
         assert!(unnamed(&named).is_empty(), "{:?}", unnamed(&named));
         let bound = format!(r#"(let [fetched (http/http-request {{:url "a"}})] {SIGNAL})"#);
         assert!(unnamed(&bound).is_empty(), "{:?}", unnamed(&bound));
@@ -1159,18 +1191,19 @@ mod tests {
     fn an_unnamed_long_wait_is_warned_itself() {
         assert_eq!(unnamed("(wf/wait-for-signal {})"), ["(wf/wait-for-signal"]);
         assert_eq!(
-            unnamed("(waiter/park-until {} {:timeout-ms 5000})"),
-            ["(waiter/park-until"]
+            unnamed("^{:timeout-ms 5000} (waiter/park-until {})"),
+            ["^{:timeout-ms"]
         );
     }
 
     #[test]
     fn only_a_long_delay_is_a_long_wait() {
-        let short = r#"(do (http/http-request {:url "a"}) (wf/delay 5000 {:id "pause"}))"#;
+        let short = r#"(do (http/http-request {:url "a"}) ^{:id "pause"} (wf/delay 5000))"#;
         assert!(unnamed(short).is_empty(), "{:?}", unnamed(short));
-        let long = r#"(do (http/http-request {:url "a"}) (wf/delay 7200000 {:id "pause"}))"#;
+        let long = r#"(do (http/http-request {:url "a"}) ^{:id "pause"} (wf/delay 7200000))"#;
         assert_eq!(unnamed(long), ["(http/http-request"]);
-        let computed = r#"(do (http/http-request {:url "a"}) (wf/delay (:ms data) {:id "pause"}))"#;
+        let computed =
+            r#"(do (http/http-request {:url "a"}) ^{:id "pause"} (wf/delay (:ms data)))"#;
         assert_eq!(unnamed(computed), ["(http/http-request"]);
     }
 
@@ -1207,10 +1240,11 @@ mod tests {
         );
         // Steps inside `:on-wait` run right before the wait parks; steps inside
         // `:on-timeout` run after the wait times out.
-        let with_hooks = r#"(wf/wait-for-signal {} {:id "approve" :on-wait (fn [req] (http/http-request {:url "notify"})) :on-timeout (fn [] (http/http-request {:url "fallback"}))})"#;
+        let with_hooks = r#"^{:id "approve" :on-wait (fn [req] (http/http-request {:url "notify"})) :on-timeout (fn [] (http/http-request {:url "fallback"}))} (wf/wait-for-signal {})"#;
         assert_eq!(unnamed(with_hooks), ["(http/http-request"]);
         // Arguments to the last long wait evaluate before the wait parks.
-        let arg_before_wait = r#"(wf/delay (:ms (http/http-request {:url "calc"})) {:id "pause"})"#;
+        let arg_before_wait =
+            r#"^{:id "pause"} (wf/delay (:ms (http/http-request {:url "calc"})))"#;
         assert_eq!(unnamed(arg_before_wait), ["(http/http-request"]);
         // Concurrent sibling branch in `parallel` (futures `let`) after a waiting branch:
         // a multi-step branch is a step of its own named `b`, and gives that name to none
@@ -1274,7 +1308,7 @@ mod tests {
 (def config {:name "x"})
 (defn run [data]
   (do (http/http-request {:url "a"})
-      (child/run {} {:id "call-child"})))
+      ^{:id "call-child"} (child/run {})))
 "#;
         let workflow = runtara_dsl::lisp_steps::parse_workflow(source).unwrap();
         let w083: Vec<_> = check_lisp_workflow_against(&workflow, Some(&cat))

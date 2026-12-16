@@ -5,7 +5,7 @@
 (def config {:name "New unused side effect v1"})
 
 (defn run [data]
-  (let [charge (tk/return-input {:value {:chargeId (str "ch-" (:amount data))}} {:id "charge-deposit"})
-        _      (wf/delay PAUSE_MS {:id "wait-ship"})
-        ship   (tk/return-input {:value {:trackingId (str "trk-" (:chargeId charge))}} {:id "create-shipment"})]
+  (let [charge ^{:id "charge-deposit"} (tk/return-input {:value {:chargeId (str "ch-" (:amount data))}})
+        _      ^{:id "wait-ship"} (wf/delay PAUSE_MS)
+        ship   ^{:id "create-shipment"} (tk/return-input {:value {:trackingId (str "trk-" (:chargeId charge))}})]
     {:charge (:chargeId charge) :shipment (:trackingId ship)}))

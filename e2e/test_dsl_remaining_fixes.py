@@ -68,7 +68,7 @@ def check_static_values():
         "rf-static", '(let [d (wf/delay "5s")] {:ok true})', ":durable true"), "E147")
     check('D-dynamic (wf/delay "5s") is refused (E147)', ok, detail)
     ok, detail = refused_with("rf-timeout0", workflow_source(
-        "rf-timeout0", "(let [a (testkit/return-input {:value 1} {:timeout-ms 0})] a)",
+        "rf-timeout0", "(let [a ^{:timeout-ms 0} (testkit/return-input {:value 1})] a)",
         requires=["testkit :as testkit"]), "E147")
     check("D-timeout0 :timeout-ms 0 is refused (E147)", ok, detail)
 
@@ -83,11 +83,11 @@ def check_child_versions():
     latest = current["data"]["version"]
 
     def parent(name, options):
-        return workflow_source(name, f"(let [res (child/run {{:x 7}}{options})] {{:a (:a res) :got (:got res)}})",
+        return workflow_source(name, f"(let [res {options}(child/run {{:x 7}})] {{:a (:a res) :got (:got res)}})",
                                requires=[f"workflow.{child} :as child"])
 
     results = {}
-    for label, options in [("latest", ""), ("pinned", f" {{:version {latest}}}")]:
+    for label, options in [("latest", ""), ("pinned", f"^{{:version {latest}}} ")]:
         name = f"rf-parent-{label}"
         workflow, status, body = save(name, parent(name, options))
         result = None
@@ -118,7 +118,7 @@ def check_validate_matches_save():
 # ---------------------------------------------------------------- D-onError
 
 
-BOOM = '(utils/country-name-to-iso-code {:country_name ""} {:max-retries 0 :id "%s"})'
+BOOM = '^{:max-retries 0 :id "%s"} (utils/country-name-to-iso-code {:country_name ""})'
 
 
 def check_on_error_inside_handler():
@@ -177,9 +177,8 @@ def check_split_parallelism():
     spreads = {}
     for label, parallelism in [("one-at-a-time", 1), ("window", 4)]:
         key = f"{label}{RUN}"
-        source = workflow_source("rf-split", f"""(let [calls ^{{:parallelism {parallelism}}} (map-indexed (fn [idx item] (let [call (http/http-request
-                               {{:method "GET" :url "http://127.0.0.1:{port}/slow/{key}/300"}}
-                               {{:max-retries 0}})]
+        source = workflow_source("rf-split", f"""(let [calls ^{{:parallelism {parallelism}}} (map-indexed (fn [idx item] (let [call ^{{:max-retries 0}} (http/http-request
+                               {{:method "GET" :url "http://127.0.0.1:{port}/slow/{key}/300"}})]
                     {{:ok true}})) [1 2 3 4])]
     {{:n (count calls)}})""", requires=["http :as http"])
         r = run("rf-split-" + label, source)
@@ -299,9 +298,8 @@ def check_memory_tier():
 
 def check_on_wait_step_ids():
     def with_on_wait(inner):
-        return workflow_source("rf-on-wait-ids", f"""(let [w (wf/wait-for-signal
-            {{:timeout-ms 1000}}
-            {{:on-wait (fn [s] (let [{inner} (testkit/return-input {{:value 1}})] {inner}))}})
+        return workflow_source("rf-on-wait-ids", f"""(let [w ^{{:on-wait (fn [s] (let [{inner} (testkit/return-input {{:value 1}})] {inner}))}} (wf/wait-for-signal
+            {{:timeout-ms 1000}})
         x (testkit/return-input {{:value 2}})]
     x)""", ":durable true", requires=["testkit :as testkit"])
     ok, detail = refused_with("rf-on-wait-ids", with_on_wait("x"), "E152")

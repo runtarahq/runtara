@@ -152,7 +152,7 @@ make_delay_workflow() {
    :durable ${durable}})
 
 (defn run [data]
-  (let [delay (wf/delay ${duration_ms} {:name "Wait"})]
+  (let [delay ^{:name "Wait"} (wf/delay ${duration_ms})]
     {:waited true}))
 LISP
 )
@@ -347,8 +347,7 @@ SOURCE=$(cat <<LISP
    :durable false})
 
 (defn run [data]
-  (let [call (http/http-request {:url "http://127.0.0.1:${TEST_MOCK_PORT}/flaky" :method "GET"}
-                                {:name "Call" :max-retries 2 :retry-delay-ms 4000})]
+  (let [call ^{:name "Call" :max-retries 2 :retry-delay-ms 4000} (http/http-request {:url "http://127.0.0.1:${TEST_MOCK_PORT}/flaky" :method "GET"})]
     {:called true}))
 LISP
 )

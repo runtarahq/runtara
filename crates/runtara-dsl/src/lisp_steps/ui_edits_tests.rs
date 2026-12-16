@@ -11,7 +11,7 @@ use runtara_lisp_analysis::validate::{ValidationOptions, validate_workflow_with}
 use serde_json::json;
 
 use super::flow_projection::*;
-use super::kernel::{expand, invalid_steps};
+use super::kernel::{expand_with_helpers, invalid_steps};
 use super::model::LispLogLevel;
 use super::settings::read_settings;
 use super::ui_edits::*;
@@ -29,15 +29,15 @@ const FETCH_CUSTOMER: &str = r#"(ns corpus.fetch-customer
             :crm {:type :connection :integration "hubspot" :required true}}})
 
 (defn run [data]
-  (let [customer (hubspot/get-order
-                   {:id (:customerId data)}
-                   {:connection (:crm data) :timeout-ms 5000})]
+  (let [customer ^{:connection (:crm data) :timeout-ms 5000} (hubspot/get-order
+                   {:id (:customerId data)})]
     {:id (:customerId data)
      :name (:name customer)}))"#;
 
 /// A call the language's analysis does not check against a declaration: Runtara reads it.
-fn read_by_runtara(call: &EffectCallExpr) -> bool {
-    call.namespace == CORE_NAMESPACE || call.namespace.starts_with(WORKFLOW_NAMESPACE_PREFIX)
+fn read_by_runtara(call: &EffectCallExpr) -> Option<runtara_lisp_analysis::FormKind> {
+    (call.namespace == CORE_NAMESPACE || call.namespace.starts_with(WORKFLOW_NAMESPACE_PREFIX))
+        .then_some(runtara_lisp_analysis::FormKind::Replaces)
 }
 
 /// Everything a workflow's check finds with no agent catalog at hand: the language's rules,
@@ -55,7 +55,7 @@ fn check(wf: &LispWorkflow) -> Vec<Diagnostic> {
         found.push(refusal);
     }
     let mut invalid = Vec::new();
-    invalid_steps(&expand(&wf.body), &mut invalid);
+    invalid_steps(&expand_with_helpers(&wf.body, &wf.helpers), &mut invalid);
     found.extend(invalid);
     found
 }
@@ -94,7 +94,7 @@ fn ui_edits_mutate_ast_and_round_trip_to_valid_canonical_source() {
         UiEdit::InsertAfter {
             after_step_id: "customer".into(),
             binding_name: "_".into(),
-            expr_source: r#"(wf/log :info (str "Loaded " (:name customer)) {:id "log-loaded"})"#
+            expr_source: r#"^{:id "log-loaded"} (wf/log :info (str "Loaded " (:name customer)))"#
                 .into(),
         },
     )
@@ -150,7 +150,7 @@ fn mapv_and_map_indexed_round_trip_and_promote_to_split() {
 
 (defn run [data]
   (let [plain   (mapv (fn [item]
-                        (utils/echo {:value item} {:id "echo-item"}))
+                        ^{:id "echo-item"} (utils/echo {:value item}))
                       (:items data))
         indexed (vec (map-indexed (fn [idx item]
                                     {:idx idx :val item})
@@ -214,7 +214,7 @@ fn ui_edits_insert_delete_move_across_anchors_and_auto_requires() {
                 after_node_id: "trimmed".into(),
             },
             binding_name: None,
-            expr_source: r#"(wf/log :info trimmed {:id "log-trimmed"})"#.into(),
+            expr_source: r#"^{:id "log-trimmed"} (wf/log :info trimmed)"#.into(),
             ensure_requires: vec![],
         },
     )
@@ -307,23 +307,23 @@ fn ui_edits_insert_into_all_container_slots_and_merge_anchor() {
 
 (defn run [data]
   (let [cond-res (if (:ok data)
-                   (wf/log :info "then" {:id "then-log"}))
+                   ^{:id "then-log"} (wf/log :info "then"))
         c-res (cond
-                (:a data) (wf/log :info "c1" {:id "c1-log"})
-                :else (wf/log :info "ce" {:id "ce-log"}))
+                (:a data) ^{:id "c1-log"} (wf/log :info "c1")
+                :else ^{:id "ce-log"} (wf/log :info "ce"))
         k-res (case (:k data)
-                :x (wf/log :info "kx" {:id "kx-log"})
-                (wf/log :info "kd" {:id "kd-log"}))
-        p-res (let [b1 (future (wf/log :info "b1" {:id "b1-log"})) b2 (future (wf/log :info "b2" {:id "b2-log"}))] {:b1 @b1 :b2 @b2})
+                :x ^{:id "kx-log"} (wf/log :info "kx")
+                ^{:id "kd-log"} (wf/log :info "kd"))
+        p-res (let [b1 (future ^{:id "b1-log"} (wf/log :info "b1")) b2 (future ^{:id "b2-log"} (wf/log :info "b2"))] {:b1 @b1 :b2 @b2})
         t-res (try
-                (fn [] (wf/log :info "tb" {:id "tb-log"}))
+                (fn [] ^{:id "tb-log"} (wf/log :info "tb"))
                 (fn [err]
                   (cond
-                    (= (:code err) "E1") (wf/log :warning "tc" {:id "tc-log"})
-                    :else (wf/log :error "te" {:id "te-log"}))))
-        s-res ^{:id "sp"} (mapv (fn [item] (wf/log :info "sp" {:id "sp-log"})) (:items data))
-        w-res ^{:id "wh"} (loop [p nil i 0] (if (and (< i 10) (< i 1)) (recur (wf/log :info "wh" {:id "wh-log"}) (inc i)) p))
-        sig (wf/wait-for-signal {} {:id "ws" :on-wait (fn [sig] (wf/log :info "ow" {:id "ow-log"}))})]
+                    (= (:code err) "E1") ^{:id "tc-log"} (wf/log :warning "tc")
+                    :else ^{:id "te-log"} (wf/log :error "te"))))
+        s-res ^{:id "sp"} (mapv (fn [item] ^{:id "sp-log"} (wf/log :info "sp")) (:items data))
+        w-res ^{:id "wh"} (loop [p nil i 0] (if (and (< i 10) (< i 1)) (recur ^{:id "wh-log"} (wf/log :info "wh") (inc i)) p))
+        sig ^{:id "ws" :on-wait (fn [sig] ^{:id "ow-log"} (wf/log :info "ow"))} (wf/wait-for-signal {})]
     [cond-res c-res k-res p-res t-res s-res w-res sig]))"#;
 
     let wf = parse_workflow(base).unwrap();
@@ -404,15 +404,15 @@ fn ui_edits_inspector_updates_for_steps_agent_embed_control_binding_and_return()
 
 (defn run [data]
   (let [x 10
-        ag (http/http-request {:url (:url data)} {:timeout-ms 1000})
-        emb (child-a/run {:v 1} {:id "emb-1"})
-        dl (wf/delay 100 {:id "dl-1"})
-        lg (wf/log :info "hi" {:id "lg-1"})
-        st (wf/set-state {:stage "a"} {:id "st-1"})
-        ws (wf/wait-for-signal {} {:id "ws-1"})
-        wi (wf/wait-for-instances [(:id data)] {:id "wi-1"})
-        sp (mapv (fn [item] (http/http-request {:url item} {:id "sp-http"})) (:items data))
-        wh ^{:id "wh-1"} (loop [p nil i 0] (if (and (< i 10) (< i 2)) (recur (wf/delay 10 {:id "wh-dl"}) (inc i)) p))
+        ag ^{:timeout-ms 1000} (http/http-request {:url (:url data)})
+        emb ^{:id "emb-1"} (child-a/run {:v 1})
+        dl ^{:id "dl-1"} (wf/delay 100)
+        lg ^{:id "lg-1"} (wf/log :info "hi")
+        st ^{:id "st-1"} (wf/set-state {:stage "a"})
+        ws ^{:id "ws-1"} (wf/wait-for-signal {})
+        wi ^{:id "wi-1"} (wf/wait-for-instances [(:id data)])
+        sp (mapv (fn [item] ^{:id "sp-http"} (http/http-request {:url item})) (:items data))
+        wh ^{:id "wh-1"} (loop [p nil i 0] (if (and (< i 10) (< i 2)) (recur ^{:id "wh-dl"} (wf/delay 10) (inc i)) p))
         cond-v (if (:flag data) 1 2)
         case-v (case (:k data) :a 1 2)
         cd-v (cond (:a data) 1 :else 2)
@@ -851,15 +851,14 @@ fn ui_edits_inspector_updates_for_steps_agent_embed_control_binding_and_return()
     // Each step is written back as the call it is, with what the edits asked for.
     let said = flat(&s);
     for part in [
-        "ag (client/fetch {:id (:id data)} {:name \"Call CRM\" :connection \"crm-conn\" \
-         :max-retries 2 :retry-delay-ms 500 :durable true :breakpoint true})",
-        "emb (child-b/run {:x 1} {:id \"emb-1\" :name \"Subflow\" :version 3 :max-retries 1 \
-         :retry-delay-ms 200 :timeout-ms 5000 :durable true})",
-        "dl (wf/delay 250 {:id \"dl-1\" :breakpoint true})",
-        "lg (wf/log :warning \"updated\" {:id \"lg-1\" :context {:k y}})",
-        "ws (wf/wait-for-signal {:timeout-ms 60000 :action {:key \"approve\" :correlation {:id y}}} \
-         {:id \"ws-1\" :on-wait (fn [sig] nil)})",
-        "wi (wf/wait-for-instances [(:id data)] {:id \"wi-1\" :mode :any :deadline-ms 5000})",
+        "ag ^{:name \"Call CRM\" :connection \"crm-conn\" \
+         :max-retries 2 :retry-delay-ms 500 :durable true :breakpoint true} (client/fetch {:id (:id data)})",
+        "emb ^{:id \"emb-1\" :name \"Subflow\" :version 3 :max-retries 1 \
+         :retry-delay-ms 200 :timeout-ms 5000 :durable true} (child-b/run {:x 1})",
+        "dl ^{:id \"dl-1\" :breakpoint true} (wf/delay 250)",
+        "lg ^{:id \"lg-1\" :context {:k y}} (wf/log :warning \"updated\")",
+        "ws ^{:id \"ws-1\" :on-wait (fn [sig] nil)} (wf/wait-for-signal {:timeout-ms 60000 :action {:key \"approve\" :correlation {:id y}}})",
+        "wi ^{:id \"wi-1\" :mode :any :deadline-ms 5000} (wf/wait-for-instances [(:id data)])",
         "sp ^{:parallelism 4} (map-indexed (fn [idx row]",
     ] {
         assert!(said.contains(part), "missing `{part}` in:\n{s}");
@@ -1034,7 +1033,7 @@ fn ui_edits_wrap_unwrap_and_arm_branch_mutations_preserve_step_ids() {
             node_id: "resp".into(),
             branch_name: Some("primary".into()),
             second_branch_name: Some("audit".into()),
-            second_branch_source: Some("(wf/log :info \"audit\" {:id \"audit-log\"})".into()),
+            second_branch_source: Some("^{:id \"audit-log\"} (wf/log :info \"audit\")".into()),
         },
     )
     .unwrap();
@@ -1305,14 +1304,12 @@ fn ui_edits_upsert_helper_renames_calls_across_step_options_and_defaults() {
 
 (defn run [{:keys [mode] :or {mode (mk-str "init")}}]
   (let [{:keys [tag] :or {tag (mk-str mode)}} {:tag nil}
-        ag (hubspot/get-order
-             {:id (mk-str "ord")}
-             {:connection (mk-str "hs-conn") :timeout-ms (mk-num 1500)})
-        em (child/run
-             {:x (mk-str "em")}
-             {:timeout-ms (mk-num 2500)})
-        sp ^{:id "sp" :timeout-ms (mk-num 3500)} (mapv (fn [item] (wf/log :info (mk-str item) {:id "sp-log"})) [1])
-        wh ^{:id "wh" :timeout-ms (mk-num 4500)} (loop [prev nil idx 0] (if (and (< idx 2) (< idx 1)) (recur (wf/log :info (mk-str idx) {:id "wh-log"}) (inc idx)) prev))
+        ag ^{:connection (mk-str "hs-conn") :timeout-ms (mk-num 1500)} (hubspot/get-order
+             {:id (mk-str "ord")})
+        em ^{:timeout-ms (mk-num 2500)} (child/run
+             {:x (mk-str "em")})
+        sp ^{:id "sp" :timeout-ms (mk-num 3500)} (mapv (fn [item] ^{:id "sp-log"} (wf/log :info (mk-str item))) [1])
+        wh ^{:id "wh" :timeout-ms (mk-num 4500)} (loop [prev nil idx 0] (if (and (< idx 2) (< idx 1)) (recur ^{:id "wh-log"} (wf/log :info (mk-str idx)) (inc idx)) prev))
         ws (wf/wait-for-signal
              {:id "ws"
               :timeout-ms (mk-num 5500)
@@ -1320,9 +1317,8 @@ fn ui_edits_upsert_helper_renames_calls_across_step_options_and_defaults() {
               :action {:key "wait"
                        :correlation {:id (mk-str "wcorr")}
                        :context {:note (mk-str "wctx")}}})
-        wi (wf/wait-for-instances
-             [(mk-str "inst-1")]
-             {:id "wi" :deadline-ms (mk-num 6500)})]
+        wi ^{:id "wi" :deadline-ms (mk-num 6500)} (wf/wait-for-instances
+             [(mk-str "inst-1")])]
     [ag em sp wh ws wi]))"#;
 
     let edited_str = apply_ui_edit(
@@ -1463,7 +1459,7 @@ fn flow_projection_detail_formatters_preserve_custom_require_aliases() {
 
 (defn run [data]
   (let [tag (s/trim (:x data))
-        _ (core/log :info (s/upper-case tag) {:id "log-1"})]
+        _ ^{:id "log-1"} (core/log :info (s/upper-case tag))]
     (if (s/blank? tag)
       "empty"
       (s/lower-case tag))))"#;
@@ -1524,7 +1520,7 @@ fn ui_edits_wrap_split_and_while_on_unbound_root_materialize_step_id() {
 (def config {:name "Unbound Wrap" :durable true})
 
 (defn run [data]
-  (wf/log :info "only" {:id "log-only"}))"#;
+  ^{:id "log-only"} (wf/log :info "only"))"#;
 
     let in_split = apply_ui_edit(
         bare_root,
@@ -1571,8 +1567,8 @@ fn ui_edits_wrap_split_and_while_on_unbound_root_materialize_step_id() {
 
 (defn run [data]
   (let [x (if (:ok data)
-            (wf/log :info "a" {:id "log-a"})
-            (wf/delay 10 {:id "split-1"}))]
+            ^{:id "log-a"} (wf/log :info "a")
+            ^{:id "split-1"} (wf/delay 10))]
     x))"#;
 
     let arm_split = apply_ui_edit(
@@ -1648,7 +1644,7 @@ fn ui_edits_unwrap_unbound_parallel_materializes_step_id() {
 (defn run [data]
   (if (:ok data)
     (let [a (future (wf/delay 50)) b (future (wf/delay 60))] {:a @a :b @b})
-    (wf/log :info "no" {:id "no"})))"#;
+    ^{:id "no"} (wf/log :info "no")))"#;
 
     let view_if = project_flow_graph(&parse_workflow(if_par).unwrap(), None);
     let par_in_if_id = view_if
@@ -1680,7 +1676,7 @@ fn ui_edits_unwrap_unbound_parallel_materializes_step_id() {
   (:require [runtara.core :as wf]))
 
 (defn run [data]
-  (let [a (future (do (wf/log :info "start" {:id "start"}) (wf/delay 50))) b (future (wf/delay 60))] {:a @a :b @b}))"#;
+  (let [a (future (do ^{:id "begin"} (wf/log :info "start") (wf/delay 50))) b (future (wf/delay 60))] {:a @a :b @b}))"#;
 
     let unwrapped_multi = apply_ui_edit(
         multi_step_par,
@@ -1741,7 +1737,7 @@ fn ui_edits_upsert_helper_multi_expression_body_round_trips() {
 
 (defn run [data]
   (let [v (multi-fn (:x data))]
-    (wf/log :info (str v) {:id "log-v"})))"#;
+    ^{:id "log-v"} (wf/log :info (str v))))"#;
 
     let edited = apply_ui_edit(
         src,
@@ -2126,7 +2122,7 @@ fn ui_edits_wrap_in_if_and_try_materialize_else_and_catch_ids() {
 (def config {:name "WrapIfTry" :durable true})
 (defn run [data]
   (try
-    (fn [] (wf/delay 50 {:id "d1"}))
+    (fn [] ^{:id "d1"} (wf/delay 50))
     (fn [err] nil)))"#;
     let if_try = apply_ui_edit(
         try_body_step,
@@ -2174,8 +2170,8 @@ fn ui_edits_wrap_in_if_and_try_materialize_else_and_catch_ids() {
     let colliding_let = r#"(ns t.wraptrycol (:require [runtara.core :as wf]))
 (def config {:name "WrapTryCol" :durable true})
 (defn run [data]
-  (let [y (wf/delay 10 {:id "x"})
-        x (wf/delay 20 {:id "x-2"})]
+  (let [y ^{:id "x"} (wf/delay 10)
+        x ^{:id "x-2"} (wf/delay 20)]
     x))"#;
     let try_col = apply_ui_edit(
         colliding_let,
@@ -2228,12 +2224,16 @@ fn ui_edits_wrap_in_if_and_try_materialize_else_and_catch_ids() {
 
 #[test]
 fn ui_edits_add_arms_and_parallel_branches_avoid_l032_and_e152() {
+    // A branch an edit adds is no error: that nothing reads it yet is a warning (W098).
     let assert_valid = |src: &str, ctx: &str| {
         let wf = assert_round_trip_idempotent(src);
-        let diags = check(&wf);
+        let errors: Vec<_> = check(&wf)
+            .into_iter()
+            .filter(|d| d.severity == runtara_lisp::DiagnosticSeverity::Error)
+            .collect();
         assert!(
-            diags.is_empty(),
-            "{ctx} produced diagnostics: {diags:?}\n{src}"
+            errors.is_empty(),
+            "{ctx} produced errors: {errors:?}\n{src}"
         );
     };
 
@@ -2263,7 +2263,7 @@ fn ui_edits_add_arms_and_parallel_branches_avoid_l032_and_e152() {
 (def config {:name "TryCond" :durable true})
 (defn run [data]
   (try
-    (fn [] (cond (:a data) (wf/delay 10 {:id "d1"}) :else 0))
+    (fn [] (cond (:a data) ^{:id "d1"} (wf/delay 10) :else 0))
     (fn [err] nil)))"#;
     let try_cond_added = apply_ui_edit(
         try_cond,
@@ -2302,7 +2302,7 @@ fn ui_edits_add_arms_and_parallel_branches_avoid_l032_and_e152() {
 (def config {:name "TryCase" :durable true})
 (defn run [data]
   (try
-    (fn [] (case (:k data) "a" (wf/delay 10 {:id "d1"}) 0))
+    (fn [] (case (:k data) "a" ^{:id "d1"} (wf/delay 10) 0))
     (fn [err] nil)))"#;
     let try_case_added = apply_ui_edit(
         try_case,
@@ -2320,7 +2320,7 @@ fn ui_edits_add_arms_and_parallel_branches_avoid_l032_and_e152() {
 (def config {:name "AddTry" :durable true})
 (defn run [data]
   (let [x (try
-            (fn [] (wf/delay 10 {:id "d1"}))
+            (fn [] ^{:id "d1"} (wf/delay 10))
             (fn [err] (wf/delay 5)))]
     x))"#;
     let try_arm_added = apply_ui_edit(
@@ -2340,8 +2340,8 @@ fn ui_edits_add_arms_and_parallel_branches_avoid_l032_and_e152() {
   (try
     (fn []
       (try
-        (fn [] (wf/delay 10 {:id "d1"}))
-        (fn [err] (wf/delay 5 {:id "d2"}))))
+        (fn [] ^{:id "d1"} (wf/delay 10))
+        (fn [err] ^{:id "d2"} (wf/delay 5))))
     (fn [err] nil)))"#;
     let nested_try_added = apply_ui_edit(
         nested_try,
@@ -2443,7 +2443,7 @@ fn ui_edits_insert_at_and_update_binding_materialize_wildcard_destructured_and_c
   (let [a (wf/delay 10)
         b (wf/delay 20)
         t (try
-            (fn [] (wf/delay 30 {:id "d1"}))
+            (fn [] ^{:id "d1"} (wf/delay 30))
             (fn [err] nil))
         pa (future (wf/delay 40))
         pb (future 1)]
@@ -2579,7 +2579,7 @@ fn ui_edits_insert_at_and_update_binding_materialize_wildcard_destructured_and_c
 (def config {:name "DoMove" :durable true})
 (defn run [data]
   (let [x (do
-            (wf/delay 10 {:id "d1"})
+            ^{:id "d1"} (wf/delay 10)
             (wf/delay 20))]
     x))"#;
     let do_moved = apply_ui_edit(
@@ -2668,13 +2668,13 @@ fn ui_edits_wrap_in_parallel_materializes_complex_second_branch_sources() {
     let bare_src = r#"(ns t.parcomplex2 (:require [runtara.core :as wf]))
 (def config {:name "ParComplex2" :durable true})
 (defn run [data]
-  (wf/delay 50 {:id "d1"}))"#;
+  ^{:id "d1"} (wf/delay 50))"#;
 
     let try_src = r#"(ns t.parcomplex3 (:require [runtara.core :as wf]))
 (def config {:name "ParComplex3" :durable true})
 (defn run [data]
   (try
-    (fn [] (wf/delay 50 {:id "d1"}))
+    (fn [] ^{:id "d1"} (wf/delay 50))
     (fn [err] nil)))"#;
 
     // 1. If with two checkpointed branches in secondBranchSource
@@ -2757,7 +2757,7 @@ fn ui_edits_wrap_in_parallel_materializes_complex_second_branch_sources() {
             branch_name: Some("main".into()),
             second_branch_name: Some("secondary".into()),
             second_branch_source: Some(
-                "(wf/wait-for-signal {} {:on-wait (fn [sig] (wf/delay 10))})".into(),
+                "^{:on-wait (fn [sig] (wf/delay 10))} (wf/wait-for-signal {})".into(),
             ),
         },
     )
@@ -2774,7 +2774,7 @@ fn ui_edits_wrap_in_parallel_materializes_complex_second_branch_sources() {
             node_id: "x".into(),
             branch_name: Some("main".into()),
             second_branch_name: Some("secondary".into()),
-            second_branch_source: Some("(wf/delay 10 {:id \"x\"})".into()),
+            second_branch_source: Some("^{:id \"x\"} (wf/delay 10)".into()),
         },
     )
     .unwrap();
@@ -2877,7 +2877,7 @@ fn ui_edits_clearing_step_id_or_toggling_breakpoint_with_null_id_preserves_valid
 (def config {:name "DelTry" :durable true})
 (defn run [data]
   (try
-    (fn [] (wf/delay 10 {:id "d1"}))
+    (fn [] ^{:id "d1"} (wf/delay 10))
     (fn [err] nil)))"#;
     let clear_d1: UiEdit = serde_json::from_value(json!({
         "op": "updateStepConfig",
@@ -2893,7 +2893,7 @@ fn ui_edits_clearing_step_id_or_toggling_breakpoint_with_null_id_preserves_valid
     let delay_do_src = r#"(ns t.deldo (:require [runtara.core :as wf]))
 (def config {:name "DelDo" :durable true})
 (defn run [data]
-  (let [x (do (wf/delay 10 {:id "d1"}) (wf/delay 20))]
+  (let [x (do ^{:id "d1"} (wf/delay 10) (wf/delay 20))]
     x))"#;
     assert_valid(
         &apply_ui_edit(delay_do_src, clear_d1.clone()).unwrap(),
@@ -2903,7 +2903,7 @@ fn ui_edits_clearing_step_id_or_toggling_breakpoint_with_null_id_preserves_valid
     let delay_if_src = r#"(ns t.delif (:require [runtara.core :as wf]))
 (def config {:name "DelIf" :durable true})
 (defn run [data]
-  (let [x (if (:ok data) (wf/delay 10 {:id "d1"}) (wf/delay 20))]
+  (let [x (if (:ok data) ^{:id "d1"} (wf/delay 10) (wf/delay 20))]
     x))"#;
     assert_valid(
         &apply_ui_edit(delay_if_src, clear_d1.clone()).unwrap(),
@@ -2914,7 +2914,7 @@ fn ui_edits_clearing_step_id_or_toggling_breakpoint_with_null_id_preserves_valid
     let delay_clean_src = r#"(ns t.delclean (:require [runtara.core :as wf]))
 (def config {:name "DelClean" :durable true})
 (defn run [data]
-  (let [x (wf/delay 10 {:id "d1"})]
+  (let [x ^{:id "d1"} (wf/delay 10)]
     x))"#;
     let res_clean = apply_ui_edit(delay_clean_src, clear_d1).unwrap();
     assert_valid(
@@ -2932,9 +2932,8 @@ fn ui_edits_clearing_step_id_or_toggling_breakpoint_with_null_id_preserves_valid
 (defn run [data]
   (try
     (fn []
-      (wf/wait-for-signal {}
-                          {:id "w1"
-                           :on-wait (fn [sig] (wf/delay 10 {:id "wait-signal-1"}))}))
+      ^{:id "w1"
+                           :on-wait (fn [sig] ^{:id "wait-signal-1"} (wf/delay 10))} (wf/wait-for-signal {}))
     (fn [err] nil)))"#;
     let clear_w1: UiEdit = serde_json::from_value(json!({
         "op": "updateStepConfig",
@@ -2973,7 +2972,7 @@ fn ui_edits_clearing_step_id_or_toggling_breakpoint_with_null_id_preserves_valid
 (def config {:name "AgTry" :durable true})
 (defn run [data]
   (try
-    (fn [] (http/http-request {:url "https://example.com"} {:id "h1"}))
+    (fn [] ^{:id "h1"} (http/http-request {:url "https://example.com"}))
     (fn [err] nil)))"#;
     let clear_h1_agent: UiEdit = serde_json::from_value(json!({
         "op": "updateAgentStep",
@@ -2990,7 +2989,7 @@ fn ui_edits_clearing_step_id_or_toggling_breakpoint_with_null_id_preserves_valid
 (def config {:name "AgIf" :durable true})
 (defn run [data]
   (let [x (if (:ok data)
-            (http/http-request {:url "https://example.com"} {:id "h1"})
+            ^{:id "h1"} (http/http-request {:url "https://example.com"})
             (wf/delay 20))]
     x))"#;
     assert_valid(
@@ -3003,7 +3002,7 @@ fn ui_edits_clearing_step_id_or_toggling_breakpoint_with_null_id_preserves_valid
 (def config {:name "EmbTry" :durable true})
 (defn run [data]
   (try
-    (fn [] (child-a/run {:v 1} {:id "em1"}))
+    (fn [] ^{:id "em1"} (child-a/run {:v 1}))
     (fn [err] nil)))"#;
     let clear_em1: UiEdit = serde_json::from_value(json!({
         "op": "updateEmbedStep",
@@ -3131,7 +3130,7 @@ fn runtara_s_settings_are_written_in_the_header() {
    :max-lifetime "30d"})
 
 (defn run [data]
-  (wf/delay 5 {:id "pause"}))"#;
+  ^{:id "pause"} (wf/delay 5))"#;
 
     let set = edited(
         base,
@@ -3275,7 +3274,7 @@ fn options_the_language_no_longer_has_are_refused() {
 
 (defn run [data]
   (let [rows ^{:id "rows"} (mapv (fn [item] (http/http-request {:url item})) (:items data))
-        pages ^{:id "pages"} (loop [p nil i 0] (if (< i 3) (recur (wf/delay 10 {:id "tick"}) (inc i)) p))]
+        pages ^{:id "pages"} (loop [p nil i 0] (if (< i 3) (recur ^{:id "tick"} (wf/delay 10) (inc i)) p))]
     {:rows rows :pages pages}))"#;
 
     let refusals = [
@@ -3380,8 +3379,7 @@ fn a_form_written_with_one_map_keeps_what_the_edit_left_where_it_stood() {
     );
     assert!(
         flat(&renamed).contains(
-            "ok (wf/wait-for-signal {:id \"sign-off\" :timeout-ms 1000 :action {:key \"review\"}} \
-             {:on-wait (fn [request] nil)})"
+            "ok ^{:on-wait (fn [request] nil)} (wf/wait-for-signal {:id \"sign-off\" :timeout-ms 1000 :action {:key \"review\"}})"
         ),
         "{renamed}"
     );
@@ -3391,12 +3389,11 @@ fn a_form_written_with_one_map_keeps_what_the_edit_left_where_it_stood() {
         json!({"op": "insertAt",
                "anchor": {"kind": "intoSlot", "containerNodeId": "ok", "slot": "on-wait"},
                "bindingName": "sent",
-               "exprSource": "(http/notify {:id (:id data)} {:id \"notify\"})"}),
+               "exprSource": "^{:id \"notify\"} (http/notify {:id (:id data)})"}),
     );
     assert!(
         flat(&handled).contains(
-            ":on-wait (fn [request] (let [sent (http/notify {:id (:id data)} \
-             {:id \"notify\"})] nil))"
+            ":on-wait (fn [request] (let [sent ^{:id \"notify\"} (http/notify {:id (:id data)})] nil))"
         ),
         "{handled}"
     );
@@ -3433,8 +3430,7 @@ fn a_form_written_with_one_map_keeps_what_the_edit_left_where_it_stood() {
     );
     assert!(
         flat(&created).contains(
-            "(wf/wait-for-signal {:id \"approval\" :timeout-ms 1000} \
-             {:on-wait (fn [signal] (wf/log :info \"waiting\"))})"
+            "^{:on-wait (fn [signal] (wf/log :info \"waiting\"))} (wf/wait-for-signal {:id \"approval\" :timeout-ms 1000})"
         ),
         "{created}"
     );
@@ -3477,7 +3473,7 @@ fn a_step_runtara_cannot_read_is_not_edited() {
             [http :as http]))
 
 (defn run [data]
-  (let [page (http/http-request {:url (:url data)} {:retries 3})
+  (let [page ^{:retries 3} (http/http-request {:url (:url data)})
         t (wf/now)
         st (wf/get-state)]
     {:page page :t t :st st}))"#;
@@ -3490,15 +3486,14 @@ fn a_step_runtara_cannot_read_is_not_edited() {
         assert!(refused.message.contains("`:retries`"), "{refused}");
     }
 
-    // A step that takes no argument is written with the empty map its options need before
-    // them, and reads back.
-    let fixed = src.replace(" {:retries 3}", "");
+    // A step that takes no argument is written with its options before it, and reads back.
+    let fixed = src.replace("^{:retries 3} ", "");
     let named = edited(
         &fixed,
         json!({"op": "setStepName", "stepId": "t", "name": "Started"}),
     );
     assert!(
-        flat(&named).contains("t (wf/now {} {:name \"Started\"})"),
+        flat(&named).contains("t ^{:name \"Started\"} (wf/now)"),
         "{named}"
     );
     let stopped = edited(
@@ -3506,7 +3501,7 @@ fn a_step_runtara_cannot_read_is_not_edited() {
         json!({"op": "setBreakpoint", "stepId": "st", "breakpoint": true}),
     );
     assert!(
-        flat(&stopped).contains("st (wf/get-state {} {:breakpoint true})"),
+        flat(&stopped).contains("st ^{:breakpoint true} (wf/get-state)"),
         "{stopped}"
     );
     let plain = edited(
@@ -3551,43 +3546,43 @@ mod notes {
   (let [;; x note
         x 10
         ;; ag note
-        ag (http/http-request {:url (:url data)} {:timeout-ms 1000})
+        ag ^{:timeout-ms 1000} (http/http-request {:url (:url data)})
         ;; emb note
-        emb (child-a/run {:v 1} {:id "emb-1"})
+        emb ^{:id "emb-1"} (child-a/run {:v 1})
         ;; dl note
-        dl (wf/delay 100 {:id "dl-1"})
+        dl ^{:id "dl-1"} (wf/delay 100)
         ;; lg note
-        lg (wf/log :info "hi" {:id "lg-1"})
+        lg ^{:id "lg-1"} (wf/log :info "hi")
         ;; st note
-        st (wf/set-state {:stage "a"} {:id "st-1"})
+        st ^{:id "st-1"} (wf/set-state {:stage "a"})
         ;; ws note
-        ws (wf/wait-for-signal {} {:id "ws-1"})
+        ws ^{:id "ws-1"} (wf/wait-for-signal {})
         ;; wi note
-        wi (wf/wait-for-instances [(:id data)] {:id "wi-1"})
+        wi ^{:id "wi-1"} (wf/wait-for-instances [(:id data)])
         ;; sp note
         sp (mapv (fn [item]
                    ;; sp body note
-                   (http/http-request {:url item} {:id "sp-http"}))
+                   ^{:id "sp-http"} (http/http-request {:url item}))
                  (:items data))
         ;; wh note
-        wh ^{:id "wh-1"} (loop [p nil i 0] (if (and (< i 10) (< i 2)) (recur (wf/delay 10 {:id "wh-dl"}) (inc i)) p))
+        wh ^{:id "wh-1"} (loop [p nil i 0] (if (and (< i 10) (< i 2)) (recur ^{:id "wh-dl"} (wf/delay 10) (inc i)) p))
         ;; if-v note
         if-v (if (:flag data)
                ;; then note
-               (wf/delay 1 {:id "if-then"})
+               ^{:id "if-then"} (wf/delay 1)
                ;; else note
-               (wf/delay 2 {:id "if-else"}))
+               ^{:id "if-else"} (wf/delay 2))
         ;; case-v note
         case-v (case (:k data)
                  ;; arm a note
-                 :a (wf/delay 3 {:id "case-a"})
-                 (wf/delay 4 {:id "case-e"}))
+                 :a ^{:id "case-a"} (wf/delay 3)
+                 ^{:id "case-e"} (wf/delay 4))
         ;; cd-v note
-        cd-v (cond (:a data) (wf/delay 5 {:id "cd-a"}) :else (wf/delay 6 {:id "cd-e"}))
+        cd-v (cond (:a data) ^{:id "cd-a"} (wf/delay 5) :else ^{:id "cd-e"} (wf/delay 6))
         ;; tr-v note
-        tr-v (try (fn [] (wf/delay 7 {:id "tr-body"})) (fn [err] (cond (= (:code err) "X") 2 :else 3)))
+        tr-v (try (fn [] ^{:id "tr-body"} (wf/delay 7)) (fn [err] (cond (= (:code err) "X") 2 :else 3)))
         ;; par-v note
-        par-v (let [b1 (future (wf/delay 8 {:id "p1"})) b2 (future 2)] {:b1 @b1 :b2 @b2})]
+        par-v (let [b1 (future ^{:id "p1"} (wf/delay 8)) b2 (future 2)] {:b1 @b1 :b2 @b2})]
     ;; Result note.
     {:x x :ag ag}))"#;
 
@@ -3730,7 +3725,7 @@ mod notes {
             ),
             case(
                 json!({"op": "deleteNode", "nodeId": "dl-1"}),
-                from("(:url data)} {:timeout-ms 1000})", ";; lg note"),
+                from("(:url data)})", ";; lg note"),
                 &["dl note"],
                 &[],
             ),
@@ -3827,14 +3822,14 @@ mod notes {
             ),
             case(
                 json!({"op": "addCondArm", "nodeId": "cd-v", "testSource": "(:b data)",
-                   "bodySource": "(wf/delay 9 {:id \"cd-b\"})"}),
+                   "bodySource": "^{:id \"cd-b\"} (wf/delay 9)"}),
                 binding("cd-v"),
                 &[],
                 &[],
             ),
             case(
                 json!({"op": "addCaseArm", "nodeId": "case-v", "matchValue": "b",
-                   "bodySource": "(wf/delay 9 {:id \"case-b\"})"}),
+                   "bodySource": "^{:id \"case-b\"} (wf/delay 9)"}),
                 binding("case-v"),
                 &[],
                 &[],
@@ -3918,7 +3913,7 @@ mod notes {
             ),
             case(
                 json!({"op": "deleteStep", "stepId": "lg-1"}),
-                from("(wf/delay 100 {:id \"dl-1\"})", ";; st note"),
+                from("^{:id \"dl-1\"} (wf/delay 100)", ";; st note"),
                 &["lg note"],
                 &[],
             ),
@@ -3964,12 +3959,12 @@ mod notes {
   (:require [runtara.core :as wf]))
 
 (defn run [data]
-  (let [r ;; The branch.
-          (if (:flag data)
-            ;; The delay.
-            (wf/delay 1 {:id "d1"})
-            (wf/delay 2 {:id "d2"}))]
-    r))"#;
+  (let [n (:n data)]
+    ;; The branch.
+    (if (:flag data)
+      ;; The delay.
+      ^{:id "d1"} (wf/delay n)
+      ^{:id "d2"} (wf/delay 2))))"#;
         let wf = parse(src);
         let if_node = project_flow_graph(&wf, None)
             .nodes
@@ -3986,7 +3981,7 @@ mod notes {
         .unwrap();
         let wf = parse(&out);
         assert_eq!(
-            wf.note_at(out.find("(wf/delay 1").unwrap()),
+            wf.note_at(out.find(r#"^{:id "d1"}"#).unwrap()),
             Some("The branch.\n\nThe delay."),
             "{out}"
         );
@@ -3999,7 +3994,7 @@ mod notes {
 
 (defn run [data]
   (let [a   1     ; spaced out
-        b (wf/delay   5 {:id "b"})
+        b ^{:id "b"} (wf/delay   5)
         c 3]
     {:a a,  :c c}))"#;
         let edit: UiEdit = serde_json::from_value(
@@ -4012,10 +4007,7 @@ mod notes {
             out,
             // The edited step is written as the formatter writes a call: its options on a line
             // of their own.
-            src.replace(
-                "(wf/delay   5 {:id \"b\"})",
-                "(wf/delay 6\n            {:id \"b\"})"
-            ),
+            src.replace("^{:id \"b\"} (wf/delay   5)", "^{:id \"b\"} (wf/delay 6)"),
         );
     }
 
@@ -4077,7 +4069,7 @@ fn ui_edits_target_step_inside_assoc_wrapper_and_insert_via_split_join_anchor() 
 (defn run [data]
   (let [notices (mapv (fn [f]
                         (try
-                          (fn [] (assoc (conv/reply {:text (:msg f)} {:id "erp-alert"})
+                          (fn [] (assoc ^{:id "erp-alert"} (conv/reply {:text (:msg f)})
                                         :notified true))
                           (fn [err] {:notified false})))
                       (:failures data))]
@@ -4118,4 +4110,28 @@ fn ui_edits_target_step_inside_assoc_wrapper_and_insert_via_split_join_anchor() 
     .unwrap();
     assert!(inserted.contains("after_alert"), "{inserted}");
     parse_workflow(&inserted).unwrap();
+}
+
+/// A step that keeps no record still has its ID: wrapping a bound log line in a loop gives
+/// the loop one of its own, and the line keeps `log-a`.
+#[test]
+fn wrapping_a_bound_log_line_in_a_loop_gives_the_loop_an_id_of_its_own() {
+    let src = r#"(ns spec.wrap-let
+  (:require [runtara.core :as wf]))
+
+(def config {:name "Wrap Let" :durable true})
+
+(defn run [data]
+  (let [log-a ^{:id "log-a"} (wf/log :info "hello")]
+    log-a))"#;
+    let out = edited(
+        src,
+        json!({"op": "wrapInWhile", "nodeId": "log-a", "conditionSource": "(< idx 3)",
+               "prevVar": "prev", "indexVar": "idx"}),
+    );
+    assert!(
+        flat(&out).contains(r#"^{:id "log-a"} (wf/log :info "hello")"#),
+        "{out}"
+    );
+    assert!(flat(&out).contains(r#"^{:id "log-a-2"} (loop"#), "{out}");
 }

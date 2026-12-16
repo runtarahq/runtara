@@ -112,7 +112,7 @@ async fn play(host: &dyn RuntimeHost, script: &[Op]) -> ShadowEnd {
                     Ok(Answer::Real(_)) | Ok(Answer::Output(_)) => {
                         let record = runtara_plug_durable::encode_value(
                             &format!("Agent:{agent}/{capability}"),
-                            b"{}",
+                            br#"{"~m":[]}"#,
                         );
                         host.checkpoint((*step).into(), record).await.unwrap();
                     }
@@ -333,7 +333,7 @@ async fn fixture(
 }
 
 fn record(effect: &str) -> Vec<u8> {
-    runtara_plug_durable::encode_value(effect, b"{\"ok\":true}")
+    runtara_plug_durable::encode_value(effect, br#"{"~m":[["ok",true]]}"#)
 }
 
 fn side_effects() -> BTreeMap<String, bool> {

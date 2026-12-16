@@ -5,7 +5,7 @@
 (def config {:name "New used side effect v1"})
 
 (defn run [data]
-  (let [charge (tk/return-input {:value {:chargeId (str "ch-" (:amount data))}} {:id "charge-deposit"})
-        _      (wf/delay PAUSE_MS {:id "wait-followup"})
-        sent   (tk/return-input {:value {:messageId (str "msg:" (str "Charge " (:chargeId charge)))}} {:id "send-reminder"})]
+  (let [charge ^{:id "charge-deposit"} (tk/return-input {:value {:chargeId (str "ch-" (:amount data))}})
+        _      ^{:id "wait-followup"} (wf/delay PAUSE_MS)
+        sent   ^{:id "send-reminder"} (tk/return-input {:value {:messageId (str "msg:" (str "Charge " (:chargeId charge)))}})]
     {:charge (:chargeId charge) :reminder (:messageId sent)}))

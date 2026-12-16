@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use runtara_lisp::ast::{Expr, LetPattern, LispSchemaField, LispWorkflow};
+use runtara_lisp::ast::{Expr, LispSchemaField, LispWorkflow};
 
 use super::flow_projection::{FlowProjectionOptions, project_flow_graph_with_options};
 use super::model::{self, JournalKind, StepNode};
@@ -366,12 +366,27 @@ impl Walker<'_> {
             }
             Expr::Let { bindings, body } => {
                 for b in bindings {
-                    let name = match &b.pattern {
-                        LetPattern::Ident(name) => Some(name.node.as_str()),
-                        _ => None,
-                    };
-                    self.walk(&b.value, name);
+                    self.walk(&b.value, b.pattern.step_name());
                 }
+                self.walk(body, None);
+            }
+            Expr::IfLet {
+                binding,
+                then_branch,
+                else_branch,
+            } => {
+                self.walk(&binding.value, binding.pattern.step_name());
+                self.walk(then_branch, None);
+                if let Some(e) = else_branch {
+                    self.walk(e, None);
+                }
+            }
+            Expr::WhenLet { binding, body } => {
+                self.walk(&binding.value, binding.pattern.step_name());
+                self.walk(body, None);
+            }
+            Expr::When { cond, body } | Expr::WhenNot { cond, body } => {
+                self.walk(cond, None);
                 self.walk(body, None);
             }
             Expr::Parallel { branches } => {
@@ -395,6 +410,11 @@ impl Walker<'_> {
                 }
             }
             Expr::If {
+                cond,
+                then_branch,
+                else_branch,
+            }
+            | Expr::IfNot {
                 cond,
                 then_branch,
                 else_branch,
@@ -427,7 +447,11 @@ impl Walker<'_> {
                     self.walk(e, None);
                 }
             }
-            Expr::Do(items) | Expr::Vector(items) | Expr::Set(items) => {
+            Expr::Do(items)
+            | Expr::Vector(items)
+            | Expr::Set(items)
+            | Expr::And(items)
+            | Expr::Or(items) => {
                 for item in items {
                     self.walk(item, None);
                 }
@@ -481,7 +505,7 @@ impl Walker<'_> {
             | Expr::Float(_)
             | Expr::Str(_)
             | Expr::Keyword(_)
-            | Expr::Path(_) => {}
+            | Expr::Var(_) => {}
         }
     }
 }
@@ -606,11 +630,11 @@ mod tests {
 
 (defn run [data]
   (let [started (wf/now)
-        lines ^{:parallelism 2} (map-indexed (fn [idx id] (let [line (http/http-request {:url (str "/lines/" id)} {:id "fetch-line"})]
+        lines ^{:parallelism 2} (map-indexed (fn [idx id] (let [line ^{:id "fetch-line"} (http/http-request {:url (str "/lines/" id)})]
                     line)) (:ids data))
         pause (wf/delay 10)
         answer (wf/wait-for-signal {:response-schema {:ok {:type :boolean}}})]
-    (try (fn [] (http/http-request {:url "/x"} {:id "risky"}))
+    (try (fn [] ^{:id "risky"} (http/http-request {:url "/x"}))
             (fn [err] {:failed true}))
     {:n (count lines) :at started :ok (:ok answer)}))
 "#;
@@ -695,7 +719,7 @@ mod tests {
 
     #[test]
     fn a_wait_for_instances_gets_a_mock_skeleton() {
-        let src = "(ns demo.w (:require [runtara.core :as wf]))\n(def config {:name \"W\" :durable true})\n(defn run [data]\n  (let [settled (wf/wait-for-instances (:ids data) {:mode :all})]\n    settled))\n";
+        let src = "(ns demo.w (:require [runtara.core :as wf]))\n(def config {:name \"W\" :durable true})\n(defn run [data]\n  (let [settled ^{:mode :all} (wf/wait-for-instances (:ids data))]\n    settled))\n";
         let wf = parse_workflow(src).expect("parses");
         let plan = dry_run_prepare(src, &wf, None, &BTreeMap::new());
         assert_eq!(plan.mocks.get("settled"), Some(&json!([{}])), "{plan:?}");
@@ -706,7 +730,7 @@ mod tests {
         let child = r#"(ns workflow.child
   (:require [runtara.core :as wf] [http :as http]))
 (defn run [data]
-  (let [got (http/http-request {:url "/c"} {})]
+  (let [got ^{} (http/http-request {:url "/c"})]
     got))
 "#;
         let parent = r#"(ns demo.parent
@@ -737,14 +761,14 @@ mod tests {
         let child = r#"(ns workflow.child
   (:require [runtara.core :as wf] [http :as http]))
 (defn run [data]
-  (let [got (http/http-request {:url "/c"} {})]
+  (let [got ^{} (http/http-request {:url "/c"})]
     got))
 "#;
         let parent = r#"(ns demo.parent
   (:require [runtara.core :as wf] [workflow.child :as child] [http :as http]))
 (defn run [data]
   (let [res (child/run {:x 1})
-        again (child/run {:x 2} {:id "second"})
+        again ^{:id "second"} (child/run {:x 2})
         answer (wf/wait-for-signal {:id "approval" :timeout-ms 1000})
         each ^{:id "lines"} (mapv (fn [id] (http/http-request {:url id})) (:ids data))]
     {:res res :held (http/http-request {:url "/held"})}))

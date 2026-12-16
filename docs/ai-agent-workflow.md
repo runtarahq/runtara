@@ -101,12 +101,12 @@ messages to that run's, once, rather than overwriting them.
      (:require [ai-agent :as ai]))
 
    (defn run [data]
+     ^{:timeout-ms 86400000}
      (ai/run {:system "You help with orders."
               :user (:question data)
               :llm "openai_api_key:prod"
               :model "gpt-4.1"
-              :scope {:allow {:tags ["ai-tool"]}}}
-             {:timeout-ms 86400000}))
+              :scope {:allow {:tags ["ai-tool"]}}}))
    ```
 
 A call of a published workflow agent runs it as a child run of the caller.

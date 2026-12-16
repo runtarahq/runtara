@@ -9,7 +9,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use runtara_dsl::lisp_steps::WORKFLOW_NAMESPACE_PREFIX;
-use runtara_dsl::lisp_steps::kernel::{Await, Control, Effect, KExpr, expand};
+use runtara_dsl::lisp_steps::kernel::{Await, Control, Effect, KExpr, expand_with_helpers};
 use runtara_dsl::lisp_steps::model::LispChildVersion;
 use runtara_lisp::ast::LispWorkflow;
 use serde_json::{Map, Value};
@@ -80,7 +80,7 @@ fn collect_required_children(
             refs.push((child.to_string(), LispChildVersion::Latest));
         }
     }
-    collect_embed_refs_in_expr(&expand(&wf.body).node, &mut refs);
+    collect_embed_refs_in_expr(&expand_with_helpers(&wf.body, &wf.helpers).node, &mut refs);
     for (child_id, version) in refs {
         if stack.contains(&child_id) {
             return Err(format!(

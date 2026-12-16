@@ -61,10 +61,6 @@ pub struct LispModuleStep {
     /// name to show, which is `name`. A record kept before says it as `named`.
     #[serde(default, alias = "named")]
     pub id_from_name: bool,
-    /// The step this one continues, where it is a copy of another made to
-    /// carry on its work. The compiler makes no such copy.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub continuation_of: Option<String>,
     /// Whether anything reads the step's value: `false` only where the
     /// compiler proved it discarded. An image recorded before the compiler
     /// said so reads `true`.
@@ -167,7 +163,6 @@ pub(crate) fn steps_of_description(description: &Value) -> Option<Vec<LispModule
                 effect: step.effect,
                 parent: step.parent,
                 id_from_name: step.id_from_name,
-                continuation_of: step.continuation_of,
                 result_used: step.result_used,
                 caught: step.caught,
             })
@@ -305,7 +300,6 @@ pub(crate) fn ordered_module_steps(steps: &[LispModuleStep]) -> Vec<OrderedWorkf
                 root_step_id,
                 loop_path,
                 named,
-                continuation_of: step.continuation_of.clone(),
             }
         })
         .collect()
@@ -433,7 +427,6 @@ mod tests {
         assert!(ordered[4].loop_path.is_empty());
         assert_eq!(ordered[4].root_step_id, "a");
         assert!(ordered[1].named && !ordered[3].named);
-        assert_eq!(ordered[1].continuation_of, None);
     }
 
     /// The pass a step reports itself in is matched to the step's loops.

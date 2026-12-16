@@ -258,7 +258,7 @@ def build_finish_source(name: str = "wf-finish") -> WorkflowSource:
     """A workflow with one recorded step (`finish`, a set-state) that finishes with `{:ok true}`."""
     return workflow_source(
         name,
-        """(let [finish (wf/set-state {:ok true} {:name "Finish"})]
+        """(let [finish ^{:name "Finish"} (wf/set-state {:ok true})]
     {:ok true})""",
         config=":state {:ok {:type :boolean}}",
     )
@@ -278,13 +278,12 @@ def build_template_a_multistep_source(name: str = "wf-multistep") -> WorkflowSou
     `alt_log` -> `alt_finish` (false): five steps, three on the main path."""
     return workflow_source(
         name,
-        """(let [init_state (wf/set-state {:order (:order data) :stage "checked"}
-                                {:name "Initialize Order State"})]
+        """(let [init_state ^{:name "Initialize Order State"} (wf/set-state {:order (:order data) :stage "checked"})]
     (if (= (:takeMain data) true)
-      (let [main_finish (wf/set-state {:stage "main"} {:name "Complete Main Path"})]
+      (let [main_finish ^{:name "Complete Main Path"} (wf/set-state {:stage "main"})]
         {:order (:order data) :path "main"})
-      (let [alt_log (wf/log :info "Alternate branch executed" {:name "Log Alternate Path"})
-            alt_finish (wf/set-state {:stage "alt"} {:name "Complete Alternate Path"})]
+      (let [alt_log ^{:name "Log Alternate Path"} (wf/log :info "Alternate branch executed")
+            alt_finish ^{:name "Complete Alternate Path"} (wf/set-state {:stage "alt"})]
         {:order (:order data) :path "alt"})))""",
         config=""":inputs {:order {:type :string :required true}
             :takeMain {:type :boolean :required true}}
@@ -300,8 +299,8 @@ def build_template_b1_delay_source(
     """Template B1: `mark` (set-state) -> durable `sleep_step` delay (>= 30s) -> output."""
     return workflow_source(
         name,
-        f"""(let [mark (wf/set-state {{:phase "sleeping"}} {{:name "Mark Started"}})
-        sleep_step (wf/delay {int(duration_ms)} {{:name "Wait 45 Seconds"}})]
+        f"""(let [mark ^{{:name "Mark Started"}} (wf/set-state {{:phase "sleeping"}})
+        sleep_step ^{{:name "Wait 45 Seconds"}} (wf/delay {int(duration_ms)})]
     {{:waited true}})""",
         config=':state {:phase {:type :string :label "Phase"}}',
     )
@@ -311,8 +310,7 @@ def build_template_b2_inflight_http_source(name: str = "wf-inflight-http") -> Wo
     """Template B2: connectionless HTTP agent step `call_hang` -> output."""
     return workflow_source(
         name,
-        """(let [call_hang (http/http-request {:method "GET" :url (:url data) :timeout_ms 30000}
-                                     {:name "Slow HTTP Call" :max-retries 0})]
+        """(let [call_hang ^{:name "Slow HTTP Call" :max-retries 0} (http/http-request {:method "GET" :url (:url data) :timeout_ms 30000})]
     {:ok true})""",
         config=":inputs {:url {:type :string :required true}}",
         requires=("http :as http",),
@@ -323,11 +321,9 @@ def build_template_c_retry_step2_source(name: str = "wf-retry-step2") -> Workflo
     """Template C: `step_one` (HTTP) -> `step_two` (HTTP, no retries) -> `step_three_finish`."""
     return workflow_source(
         name,
-        """(let [step_one (http/http-request {:method "GET" :url (:step1Url data) :timeout_ms 5000}
-                                    {:name "Step One HTTP" :max-retries 0})
-        step_two (http/http-request {:method "GET" :url (:step2Url data) :timeout_ms 5000}
-                                    {:name "Step Two HTTP" :max-retries 0})
-        step_three_finish (wf/set-state {:done true} {:name "Final Output"})]
+        """(let [step_one ^{:name "Step One HTTP" :max-retries 0} (http/http-request {:method "GET" :url (:step1Url data) :timeout_ms 5000})
+        step_two ^{:name "Step Two HTTP" :max-retries 0} (http/http-request {:method "GET" :url (:step2Url data) :timeout_ms 5000})
+        step_three_finish ^{:name "Final Output"} (wf/set-state {:done true})]
     {:step1 (:body step_one) :step2 (:body step_two)})""",
         config=""":inputs {:step1Url {:type :string :required true}
             :step2Url {:type :string :required true}}
@@ -357,8 +353,7 @@ def build_template_d1_choice_decision_source(
     """
     return workflow_source(
         name,
-        f"""(let [prepare (wf/set-state {{:orderId (:orderId data) :amount (:amount data) :outcome "pending"}}
-                             {{:name "Prepare Order"}})
+        f"""(let [prepare ^{{:name "Prepare Order"}} (wf/set-state {{:orderId (:orderId data) :amount (:amount data) :outcome "pending"}})
         review (wf/wait-for-signal
                  {{:name {edn(question)}
                   :timeout-ms {int(timeout_ms)}
@@ -366,7 +361,7 @@ def build_template_d1_choice_decision_source(
                            :correlation {{:orderId (:orderId data)}}
                            :context {{:orderId (:orderId data) :amount (:amount data)}}}}
                   :response-schema {response_schema}}})
-        record (wf/set-state {{:outcome (:decision review)}} {{:name "Record Decision"}})]
+        record ^{{:name "Record Decision"}} (wf/set-state {{:outcome (:decision review)}})]
     {{:decision (:decision review)}})""",
         config=""":inputs {:orderId {:type :string :required true}
             :amount {:type :number :required true}}
@@ -395,8 +390,7 @@ def build_http_conn_source(name: str, connection_id: str) -> WorkflowSource:
     """Workflow with one `http` agent step (`call`) using `connection_id`."""
     return workflow_source(
         name,
-        f"""(let [call (http/http-request {{:url "https://api.example.com/probe" :method "GET"}}
-                               {{:connection {edn(str(connection_id))} :name "HTTP Request"}})]
+        f"""(let [call ^{{:connection {edn(str(connection_id))} :name "HTTP Request"}} (http/http-request {{:url "https://api.example.com/probe" :method "GET"}})]
     {{:ok true}})""",
         requires=("http :as http",),
     )

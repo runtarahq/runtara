@@ -12,12 +12,14 @@
 //! `defn-` helper, or an operation of one durability kind ([`Effect`], [`Await`],
 //! [`Control`]). `cond`, `case` and `do` do not exist here: they are nested `if`s and `let`s.
 
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
 use serde_json::Value;
 
 use runtara_lisp::ast::{
-    CaseLiteral, EffectCallExpr, Expr, LetBinding, LetPattern, MapKey, ParallelBinding, PureOp,
+    CaseLiteral, EffectCallExpr, Expr, LetBinding, LetPattern, LispHelper, MapKey, ParallelBinding,
+    PureOp,
 };
 
 use super::model::{
@@ -353,17 +355,233 @@ impl KExpr {
     }
 }
 
-/// Expand a surface expression into the kernel.
+thread_local! {
+    /// The `defn-` helpers of the expansion under way, whose calls it inlines.
+    static HELPERS: RefCell<Vec<LispHelper>> = const { RefCell::new(Vec::new()) };
+    /// The number of the next name an expansion makes.
+    static FRESH: Cell<usize> = const { Cell::new(0) };
+}
+
+/// A name no source can bind (it starts with `__`), new in this expansion.
+fn fresh(prefix: &str) -> String {
+    let n = FRESH.with(|next| {
+        let n = next.get();
+        next.set(n + 1);
+        n
+    });
+    format!("{prefix}_{n}")
+}
+
+/// Expand a surface expression into the kernel, with no `defn-` helpers: a
+/// call of one fails, naming it.
 pub fn expand(e: &Spanned<Expr>) -> Spanned<KExpr> {
-    Spanned::new(expand_node(&e.node, e.span), e.span)
+    expand_with_helpers(e, &[])
+}
+
+/// Expand a surface expression into the kernel, inlining each call of one of
+/// `helpers` (a workflow's `defn-`s).
+pub fn expand_with_helpers(e: &Spanned<Expr>, helpers: &[LispHelper]) -> Spanned<KExpr> {
+    let kept = HELPERS.with(|h| std::mem::replace(&mut *h.borrow_mut(), helpers.to_vec()));
+    let counted = FRESH.with(|next| next.replace(0));
+    let out = ex(e);
+    HELPERS.with(|h| *h.borrow_mut() = kept);
+    FRESH.with(|next| next.set(counted));
+    out
 }
 
 fn ex(e: &Spanned<Expr>) -> Spanned<KExpr> {
-    expand(e)
+    Spanned::new(expand_node(&e.node, e.span), e.span)
 }
 
 fn exb(e: &Spanned<Expr>) -> Box<Spanned<KExpr>> {
-    Box::new(expand(e))
+    Box::new(ex(e))
+}
+
+/// Parameters as names, with a `let` around `body` that destructures each one
+/// that is a pattern from a name made for it.
+fn expand_params(
+    params: &[LetPattern],
+    body: Spanned<KExpr>,
+) -> (Vec<Spanned<String>>, Spanned<KExpr>) {
+    let mut names = Vec::with_capacity(params.len());
+    let mut bindings = Vec::new();
+    for p in params {
+        match p {
+            LetPattern::Wildcard(span) => names.push(Spanned::new("_".to_string(), *span)),
+            LetPattern::Ident(name) => names.push(name.clone()),
+            LetPattern::Keys { .. } | LetPattern::Vector { .. } => {
+                let name = fresh("__arg");
+                let span = p.span();
+                names.push(Spanned::new(name.clone(), span));
+                bindings.push(LetBinding {
+                    pattern: expand_pattern(p),
+                    value: Spanned::new(KExpr::Ref(name), span),
+                });
+            }
+        }
+    }
+    if bindings.is_empty() {
+        return (names, body);
+    }
+    let span = body.span;
+    let body = Spanned::new(
+        KExpr::Let {
+            bindings,
+            body: Box::new(body),
+        },
+        span,
+    );
+    (names, body)
+}
+
+/// A call of a `defn-` helper, as its body with the arguments bound to its
+/// parameters. The arguments are bound first to names of their own, so the
+/// body's names cannot capture a name an argument reads.
+fn inline_helper(name: &str, args: &[Spanned<Expr>], span: Span) -> Spanned<KExpr> {
+    let Some(helper) = HELPERS.with(|h| h.borrow().iter().find(|h| h.name.node == name).cloned())
+    else {
+        // A helper this expansion was not given: the call has no meaning here.
+        return Spanned::new(
+            KExpr::Pure {
+                op: PureOp::Fail,
+                args: vec![Spanned::new(
+                    KExpr::Lit(Lit::Str(format!(
+                        "`{name}` is a `defn-` helper, and this expansion was not given it"
+                    ))),
+                    span,
+                )],
+            },
+            span,
+        );
+    };
+    let mut arg_bindings = Vec::with_capacity(args.len());
+    let mut param_bindings = Vec::with_capacity(args.len());
+    for (param, arg) in helper.params.iter().zip(args) {
+        let value = ex(arg);
+        if let LetPattern::Wildcard(at) = param {
+            arg_bindings.push(LetBinding {
+                pattern: LetPattern::Wildcard(*at),
+                value,
+            });
+            continue;
+        }
+        let bound = fresh("__harg");
+        arg_bindings.push(LetBinding {
+            pattern: LetPattern::Ident(Spanned::new(bound.clone(), param.span())),
+            value,
+        });
+        param_bindings.push(LetBinding {
+            pattern: expand_pattern(param),
+            value: Spanned::new(KExpr::Ref(bound), arg.span),
+        });
+    }
+    let mut body = ex(&helper.body);
+    for bindings in [param_bindings, arg_bindings] {
+        if !bindings.is_empty() {
+            body = Spanned::new(
+                KExpr::Let {
+                    bindings,
+                    body: Box::new(body),
+                },
+                span,
+            );
+        }
+    }
+    body
+}
+
+/// `(if-let [pattern value] then else)`: the value bound once, and the
+/// pattern bound to it where it is truthy.
+fn expand_if_let(
+    binding: &LetBinding,
+    then_branch: &Spanned<Expr>,
+    else_branch: Option<&Spanned<Expr>>,
+    span: Span,
+) -> KExpr {
+    let value = ex(&binding.value);
+    let tmp = fresh("__if_let");
+    let at = binding.pattern.span();
+    let tmp_ref = Spanned::new(KExpr::Ref(tmp.clone()), at);
+    let then_k = ex(then_branch);
+    let then_bound = if matches!(binding.pattern, LetPattern::Wildcard(_)) {
+        then_k
+    } else {
+        Spanned::new(
+            KExpr::Let {
+                bindings: vec![LetBinding {
+                    pattern: expand_pattern(&binding.pattern),
+                    value: tmp_ref.clone(),
+                }],
+                body: Box::new(then_k),
+            },
+            then_branch.span,
+        )
+    };
+    let else_k = else_branch.map(ex);
+    KExpr::Let {
+        bindings: vec![LetBinding {
+            pattern: LetPattern::Ident(Spanned::new(tmp, at)),
+            value,
+        }],
+        body: Box::new(Spanned::new(if_node(tmp_ref, then_bound, else_k), span)),
+    }
+}
+
+/// `(and ...)` and `(or ...)` as nested `if`s, each value that is no literal
+/// or name bound once.
+fn expand_and_or(args: &[Spanned<Expr>], is_and: bool, span: Span) -> KExpr {
+    let Some((last, init)) = args.split_last() else {
+        return if is_and {
+            KExpr::Lit(Lit::Bool(true))
+        } else {
+            KExpr::Lit(Lit::Nil)
+        };
+    };
+    let prefix = if is_and { "__and" } else { "__or" };
+    let mut acc = ex(last);
+    for (idx, arg) in init.iter().enumerate().rev() {
+        let value = ex(arg);
+        let node_span = if idx == 0 { span } else { arg.span };
+        if matches!(value.node, KExpr::Lit(_) | KExpr::Ref(_)) {
+            let (then_branch, else_branch) = if is_and {
+                (acc, value.clone())
+            } else {
+                (value.clone(), acc)
+            };
+            acc = Spanned::new(if_node(value, then_branch, Some(else_branch)), node_span);
+            continue;
+        }
+        let tmp = fresh(prefix);
+        let at = value.span;
+        let tmp_ref = Spanned::new(KExpr::Ref(tmp.clone()), at);
+        let (then_branch, else_branch) = if is_and {
+            (acc, tmp_ref.clone())
+        } else {
+            (tmp_ref.clone(), acc)
+        };
+        let branch = Spanned::new(if_node(tmp_ref, then_branch, Some(else_branch)), at);
+        acc = Spanned::new(
+            KExpr::Let {
+                bindings: vec![LetBinding {
+                    pattern: LetPattern::Ident(Spanned::new(tmp, at)),
+                    value,
+                }],
+                body: Box::new(branch),
+            },
+            node_span,
+        );
+    }
+    acc.node
+}
+
+fn not(cond: &Spanned<Expr>) -> Spanned<KExpr> {
+    Spanned::new(
+        KExpr::Pure {
+            op: PureOp::Not,
+            args: vec![ex(cond)],
+        },
+        cond.span,
+    )
 }
 
 fn ex_opt(e: &Option<Box<Spanned<Expr>>>) -> Option<Box<Spanned<KExpr>>> {
@@ -479,7 +697,7 @@ fn expand_do(exprs: &[Spanned<Expr>]) -> KExpr {
             bindings: leading
                 .iter()
                 .map(|e| LetBinding {
-                    pattern: LetPattern::Wildcard,
+                    pattern: LetPattern::Wildcard(e.span),
                     value: ex(e),
                 })
                 .collect(),
@@ -506,21 +724,7 @@ fn expand_node(e: &Expr, span: Span) -> KExpr {
         Expr::Float(f) => KExpr::Lit(Lit::Float(*f)),
         Expr::Str(s) => KExpr::Lit(Lit::Str(s.clone())),
         Expr::Keyword(k) => KExpr::Lit(Lit::Keyword(k.clone())),
-        // A path is its name followed by a `get` per key (`data.orderId` is
-        // `(get data :orderId)`); a whole-number segment indexes a vector.
-        Expr::Path(p) => p
-            .segments
-            .iter()
-            .fold(KExpr::Ref(p.root.clone()), |target, seg| {
-                let key = match seg.parse::<i64>() {
-                    Ok(idx) => KExpr::Lit(Lit::Int(idx)),
-                    Err(_) => KExpr::Lit(Lit::Keyword(seg.clone())),
-                };
-                KExpr::Pure {
-                    op: PureOp::Get,
-                    args: vec![Spanned::new(target, span), Spanned::new(key, span)],
-                }
-            }),
+        Expr::Var(name) => KExpr::Ref(name.clone()),
         Expr::Vector(items) => KExpr::Vector(items.iter().map(ex).collect()),
         Expr::Set(items) => KExpr::Set(items.iter().map(ex).collect()),
         Expr::Map(entries) => KExpr::Map(entries.iter().map(|(k, v)| (k.clone(), ex(v))).collect()),
@@ -545,14 +749,10 @@ fn expand_node(e: &Expr, span: Span) -> KExpr {
             op: *op,
             args: args.iter().map(ex).collect(),
         },
-        Expr::HelperCall {
-            name,
-            args,
-            inlined,
-        } => KExpr::Helper {
+        Expr::HelperCall { name, args } => KExpr::Helper {
             name: name.clone(),
             args: args.iter().map(ex).collect(),
-            inlined: exb(inlined),
+            inlined: Box::new(inline_helper(name, args, span)),
         },
         Expr::Coll {
             op,
@@ -560,15 +760,18 @@ fn expand_node(e: &Expr, span: Span) -> KExpr {
             body,
             collection,
             init,
-        } => KExpr::Coll {
-            op: op.clone(),
-            f: Lambda {
-                params: params.clone(),
-                body: exb(body),
-            },
-            collection: exb(collection),
-            init: init.as_deref().map(exb),
-        },
+        } => {
+            let (params, body) = expand_params(params, ex(body));
+            KExpr::Coll {
+                op: op.clone(),
+                f: Lambda {
+                    params,
+                    body: Box::new(body),
+                },
+                collection: exb(collection),
+                init: init.as_deref().map(exb),
+            }
+        }
         Expr::Let { bindings, body } => futures_let(
             bindings.iter().map(expand_binding).collect(),
             ex(body),
@@ -584,6 +787,33 @@ fn expand_node(e: &Expr, span: Span) -> KExpr {
             then_branch: exb(then_branch),
             else_branch: ex_opt(else_branch),
         },
+        Expr::When { cond, body } => KExpr::If {
+            cond: exb(cond),
+            then_branch: exb(body),
+            else_branch: None,
+        },
+        Expr::WhenNot { cond, body } => KExpr::If {
+            cond: Box::new(not(cond)),
+            then_branch: exb(body),
+            else_branch: None,
+        },
+        Expr::IfNot {
+            cond,
+            then_branch,
+            else_branch,
+        } => KExpr::If {
+            cond: Box::new(not(cond)),
+            then_branch: exb(then_branch),
+            else_branch: ex_opt(else_branch),
+        },
+        Expr::IfLet {
+            binding,
+            then_branch,
+            else_branch,
+        } => expand_if_let(binding, then_branch, else_branch.as_deref(), span),
+        Expr::WhenLet { binding, body } => expand_if_let(binding, body, None, span),
+        Expr::And(items) => expand_and_or(items, true, span),
+        Expr::Or(items) => expand_and_or(items, false, span),
         Expr::Case {
             scrutinee,
             arms,
@@ -598,47 +828,63 @@ fn expand_node(e: &Expr, span: Span) -> KExpr {
                 .map(|b| ParallelBinding {
                     name: b.name.clone(),
                     value: ex(&b.value),
+                    form_span: b.form_span,
+                    id: b.id.clone(),
+                    step_name: b.step_name.clone(),
+                    timeout_ms: ex_opt(&b.timeout_ms),
                 })
                 .collect(),
         )),
         Expr::Try {
             body,
-            error_var,
+            error_pattern,
             catch_arms,
             else_branch,
-        } => KExpr::Control(Control::Try {
-            body: exb(body),
-            error_var: error_var.clone(),
+        } => {
             // The surface keeps the handler's `cond` as catch arms; the kernel has the
             // `cond` itself: no arm matching gives `nil`.
-            handler: Box::new(Spanned::new(
+            let handler = Spanned::new(
                 expand_cond(catch_arms, ex_opt(else_branch).map(|b| *b), span),
                 span,
-            )),
-        }),
+            );
+            let (mut names, handler) = expand_params(std::slice::from_ref(error_pattern), handler);
+            KExpr::Control(Control::Try {
+                body: exb(body),
+                error_var: names.remove(0),
+                handler: Box::new(handler),
+            })
+        }
         Expr::Loop(l) if !l.is_effectful() => KExpr::Loop {
             bindings: l.bindings.iter().map(expand_binding).collect(),
             body: exb(&l.body),
         },
         Expr::Loop(l) => KExpr::Control(Control::While(expand_loop(l, span))),
         Expr::Recur(args) => KExpr::Recur(args.iter().map(ex).collect()),
-        Expr::Split(s) => KExpr::Control(Control::Split(SplitExpr {
-            id: s.id.clone(),
-            name: s.name.clone(),
-            syntax: s.syntax,
-            item_var: s.item_var.clone(),
-            index_var: s.index_var.clone(),
-            collection: exb(&s.collection),
-            parallelism: s.parallelism,
-            input_schema: BTreeMap::new(),
-            output_schema: BTreeMap::new(),
-            max_retries: None,
-            retry_delay_ms: None,
-            timeout_ms: ex_opt(&s.timeout_ms),
-            durable: None,
-            breakpoint: None,
-            body: exb(&s.body),
-        })),
+        Expr::Split(s) => {
+            let mut params = Vec::with_capacity(2);
+            params.extend(s.index_pattern.clone());
+            params.push(s.item_pattern.clone());
+            let (mut names, body) = expand_params(&params, ex(&s.body));
+            let index_var = s.index_pattern.as_ref().map(|_| names.remove(0));
+            let item_var = names.remove(0);
+            KExpr::Control(Control::Split(SplitExpr {
+                id: s.id.clone(),
+                name: s.name.clone(),
+                syntax: s.syntax,
+                item_var,
+                index_var,
+                collection: exb(&s.collection),
+                parallelism: s.parallelism,
+                input_schema: BTreeMap::new(),
+                output_schema: BTreeMap::new(),
+                max_retries: None,
+                retry_delay_ms: None,
+                timeout_ms: ex_opt(&s.timeout_ms),
+                durable: None,
+                breakpoint: None,
+                body: Box::new(body),
+            }))
+        }
         Expr::Call(call) => expand_call(call, span),
         // A function is an argument or an option of a call, and is read with the call.
         Expr::Fn { .. } => invalid_step(
@@ -1006,15 +1252,29 @@ pub fn expand_binding(b: &LetBinding) -> LetBinding<KExpr> {
 /// Expand the default expressions in a `let` pattern.
 pub fn expand_pattern(p: &LetPattern) -> LetPattern<KExpr> {
     match p {
-        LetPattern::Wildcard => LetPattern::Wildcard,
+        LetPattern::Wildcard(span) => LetPattern::Wildcard(*span),
         LetPattern::Ident(s) => LetPattern::Ident(s.clone()),
-        LetPattern::Keys { keys, defaults } => LetPattern::Keys {
+        LetPattern::Keys {
+            keys,
+            defaults,
+            as_name,
+            span,
+        } => LetPattern::Keys {
             keys: keys.clone(),
             defaults: ex_map(defaults),
+            as_name: as_name.clone(),
+            span: *span,
         },
-        LetPattern::Vector { items, rest } => LetPattern::Vector {
+        LetPattern::Vector {
+            items,
+            rest,
+            as_name,
+            span,
+        } => LetPattern::Vector {
             items: items.iter().map(expand_pattern).collect(),
             rest: rest.as_deref().map(|r| Box::new(expand_pattern(r))),
+            as_name: as_name.clone(),
+            span: *span,
         },
     }
 }
@@ -1068,19 +1328,33 @@ pub fn render(e: &KExpr) -> String {
     }
     fn pattern(p: &LetPattern<KExpr>) -> String {
         match p {
-            LetPattern::Wildcard => "_".into(),
+            LetPattern::Wildcard(_) => "_".into(),
             LetPattern::Ident(s) => s.node.clone(),
-            LetPattern::Keys { keys, .. } => format!(
-                "{{:keys [{}]}}",
-                keys.iter()
-                    .map(|k| k.node.as_str())
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            ),
-            LetPattern::Vector { items, rest } => {
+            LetPattern::Keys { keys, as_name, .. } => {
+                let as_part = as_name
+                    .as_ref()
+                    .map(|a| format!(" :as {}", a.node))
+                    .unwrap_or_default();
+                format!(
+                    "{{:keys [{}]{as_part}}}",
+                    keys.iter()
+                        .map(|k| k.node.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                )
+            }
+            LetPattern::Vector {
+                items,
+                rest,
+                as_name,
+                ..
+            } => {
                 let mut parts: Vec<String> = items.iter().map(pattern).collect();
                 if let Some(r) = rest {
                     parts.push(format!("& {}", pattern(r)));
+                }
+                if let Some(a) = as_name {
+                    parts.push(format!(":as {}", a.node));
                 }
                 format!("[{}]", parts.join(" "))
             }
@@ -1436,7 +1710,7 @@ fn future_check(group: &str, name: &str, span: Span) -> LetBinding<KExpr> {
         breakpoint: None,
     }));
     LetBinding {
-        pattern: LetPattern::Wildcard,
+        pattern: LetPattern::Wildcard(span),
         value: sp(KExpr::If {
             cond: Box::new(sp(failed)),
             then_branch: Box::new(sp(rethrow)),
@@ -1512,8 +1786,8 @@ fn with_checks(
             branches
                 .into_iter()
                 .map(|b| ParallelBinding {
-                    name: b.name,
                     value: with_checks(b.value, group, &inner),
+                    ..b
                 })
                 .collect(),
         )),
@@ -1626,6 +1900,10 @@ fn futures_let(mut bindings: Vec<LetBinding<KExpr>>, body: Spanned<KExpr>, span:
                 },
                 span,
             ),
+            form_span: span,
+            id: None,
+            step_name: None,
+            timeout_ms: None,
         });
         for n in names {
             after.push(LetBinding {
@@ -1807,7 +2085,11 @@ mod tests {
             panic!()
         };
         assert_eq!(bindings.len(), 2);
-        assert!(bindings.iter().all(|b| b.pattern == LetPattern::Wildcard));
+        assert!(
+            bindings
+                .iter()
+                .all(|b| matches!(b.pattern, LetPattern::Wildcard(_)))
+        );
         assert_eq!(body.node, KExpr::Lit(Lit::Int(3)));
         assert_eq!(k("(do 7)"), KExpr::Lit(Lit::Int(7)));
     }

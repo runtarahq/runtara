@@ -36,12 +36,10 @@ def _build_duplicate_subgraph_step_source(name: str) -> WorkflowSource:
     """Workflow where root step 1 AND the split body's step both have step id `dup`."""
     return workflow_source(
         name,
-        """(let [dup (http/http-request {:method "GET" :url (:step1Url data) :timeout_ms 5000}
-                              {:name "Root Dup HTTP" :max-retries 0})
-        split_1 ^{:name "Split Dup Container" :parallelism 1} (map-indexed (fn [idx item] (let [dup (http/http-request {:method "GET" :url item :timeout_ms 5000}
-                                                 {:name "Subgraph Dup HTTP" :max-retries 0})]
+        """(let [dup ^{:name "Root Dup HTTP" :max-retries 0} (http/http-request {:method "GET" :url (:step1Url data) :timeout_ms 5000})
+        split_1 ^{:name "Split Dup Container" :parallelism 1} (map-indexed (fn [idx item] (let [dup ^{:name "Subgraph Dup HTTP" :max-retries 0} (http/http-request {:method "GET" :url item :timeout_ms 5000})]
                       (:body dup))) (:items data))
-        finish (wf/set-state {:done true} {:name "Final Output"})]
+        finish ^{:name "Final Output"} (wf/set-state {:done true})]
     {:rootDup (:body dup) :splitDup split_1})""",
         config=""":inputs {:step1Url {:type :string :required true}
             :items {:type :array :required true}}

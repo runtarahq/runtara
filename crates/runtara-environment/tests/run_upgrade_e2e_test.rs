@@ -65,7 +65,7 @@ fn version_one() -> String {
 
 (defn run [data]
   (let [digest (utils/country-name-to-iso-code {{:country_name (:text data)}})
-        _ (wf/delay {PAUSE_MS} {{:id "pause"}})]
+        _ ^{{:id "pause"}} (wf/delay {PAUSE_MS})]
     {{:hash digest}}))"#
     )
 }
@@ -82,7 +82,7 @@ fn version_two() -> String {
 (defn run [data]
   (let [digest (utils/country-name-to-iso-code {{:country_name (:text data)}})
         note (testkit/delay-in-ms {{:delay_value 7}})
-        _ (wf/delay {PAUSE_MS} {{:id "pause"}})]
+        _ ^{{:id "pause"}} (wf/delay {PAUSE_MS})]
     {{:hash digest :note note :version 2}}))"#
     )
 }
@@ -96,7 +96,7 @@ fn version_three() -> String {
 
 (defn run [data]
   (let [digest (utils/country-name-to-iso-code {{:country_name (:text data)}})
-        _ (wf/delay {PAUSE_MS} {{:id "pause"}})]
+        _ ^{{:id "pause"}} (wf/delay {PAUSE_MS})]
     {{:hash digest :version 3}}))"#
     )
 }
@@ -110,7 +110,7 @@ fn version_four() -> String {
 
 (defn run [data]
   (let [digest (testkit/calculate {{:expression "1 + 1"}})
-        _ (wf/delay {PAUSE_MS} {{:id "pause"}})]
+        _ ^{{:id "pause"}} (wf/delay {PAUSE_MS})]
     {{:hash digest}}))"#
     )
 }
@@ -628,7 +628,7 @@ fn with_steps(steps: &str, output: &str) -> String {
 (defn run [data]
   (let [digest (utils/country-name-to-iso-code {{:country_name (:text data)}})
         {steps}
-        _ (wf/delay {PAUSE_MS} {{:id "pause"}})]
+        _ ^{{:id "pause"}} (wf/delay {PAUSE_MS})]
     {output}))"#
     )
 }
@@ -1001,7 +1001,7 @@ fn wait_error() -> runtara_component_host::instance_wait_host::InstanceWaitError
 const NAP: &str = r#"(ns workflow.nap (:require [runtara.core :as wf]))
 (def config {:name "nap" :inputs {:ms {:type :integer :required true}}})
 (defn run [data]
-  (do (wf/delay (:ms data) {:id "sleep"})
+  (do ^{:id "sleep"} (wf/delay (:ms data))
       {:slept (:ms data)}))"#;
 
 /// A version that calls the published workflow (a child run) after the
@@ -1015,7 +1015,7 @@ fn calling_a_child(output: &str) -> String {
 
 (defn run [data]
   (let [digest (utils/country-name-to-iso-code {{:country_name (:text data)}})
-        rest (nap/run {{:ms 1000}} {{:id "rest" :max-retries 0}})]
+        rest ^{{:id "rest" :max-retries 0}} (nap/run {{:ms 1000}})]
     {output}))"#
     )
 }
@@ -1113,7 +1113,7 @@ fn stating(version: i32, writes: bool) -> String {
 (defn run [data]
   (let [digest (utils/country-name-to-iso-code {{:country_name (:text data)}})
         {write}
-        _ (wf/delay {PAUSE_MS} {{:id "pause"}})]
+        _ ^{{:id "pause"}} (wf/delay {PAUSE_MS})]
     {{:hash digest :version {version}}}))"#
     )
 }
@@ -1168,8 +1168,8 @@ fn calling_two_children(version: i32) -> String {
 
 (defn run [data]
   (let [digest (utils/country-name-to-iso-code {{:country_name (:text data)}})
-        a (future (nap/run {{:ms 1000}} {{:id "rest-a" :max-retries 0}}))
-        b (future (nap/run {{:ms 2000}} {{:id "rest-b" :max-retries 0}}))]
+        a (future ^{{:id "rest-a" :max-retries 0}} (nap/run {{:ms 1000}}))
+        b (future ^{{:id "rest-b" :max-retries 0}} (nap/run {{:ms 2000}}))]
     {{:hash digest :a (:slept @a) :b (:slept @b) :version {version}}}))"#
     )
 }

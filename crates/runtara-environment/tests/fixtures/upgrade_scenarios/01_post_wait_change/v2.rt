@@ -5,11 +5,11 @@
 (def config {:name "Order follow-up v2"})
 
 (defn run [data]
-  (let [order   (tk/return-input {:value {:id (:id data) :email "buyer@example.test" :total (:total data)}} {:id "get-order"})
-        welcome (tk/return-input {:value {:messageId (str "msg:" "Welcome")}} {:id "send-welcome"})
-        _       (wf/delay PAUSE_MS {:id "wait-followup"})
-        remind  (tk/return-input {:value {:messageId (str "msg:" "Reminder v2 (improved)")}} {:id "send-reminder"})
-        logged  (tk/return-input {:value {:entryId (str "crm:" (:messageId remind))}} {:id "record-followup"})]
+  (let [order   ^{:id "get-order"} (tk/return-input {:value {:id (:id data) :email "buyer@example.test" :total (:total data)}})
+        welcome ^{:id "send-welcome"} (tk/return-input {:value {:messageId (str "msg:" "Welcome")}})
+        _       ^{:id "wait-followup"} (wf/delay PAUSE_MS)
+        remind  ^{:id "send-reminder"} (tk/return-input {:value {:messageId (str "msg:" "Reminder v2 (improved)")}})
+        logged  ^{:id "record-followup"} (tk/return-input {:value {:entryId (str "crm:" (:messageId remind))}})]
     {:version 2
      :welcome (:messageId welcome)
      :reminder (:messageId remind)

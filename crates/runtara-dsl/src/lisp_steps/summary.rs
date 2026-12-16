@@ -13,7 +13,7 @@ use runtara_lisp::Spanned;
 use runtara_lisp::ast::{Expr, LetPattern, LispSchemaField, LispWorkflow, PureOp};
 use serde_json::{Map, Value, json};
 
-use super::kernel::{Await, Control, Effect, KExpr, Lit, expand};
+use super::kernel::{Await, Control, Effect, KExpr, Lit, expand_with_helpers};
 use super::model::LispChildVersion;
 use super::read::read_fail;
 use super::settings::{parse_lifetime_secs, read_settings};
@@ -163,11 +163,15 @@ fn connection_of(connection: Option<&Spanned<KExpr>>) -> (Option<String>, bool) 
 /// The canonical id of every agent the workflow calls.
 pub fn collect_agent_ids(workflow: &LispWorkflow) -> BTreeSet<String> {
     let mut agents = BTreeSet::new();
-    each_node(&expand(&workflow.body), None, &mut |node, _| {
-        if let KExpr::Effect(Effect::Agent(a)) = node {
-            agents.insert(canonical_agent_id(&a.agent_id));
-        }
-    });
+    each_node(
+        &expand_with_helpers(&workflow.body, &workflow.helpers),
+        None,
+        &mut |node, _| {
+            if let KExpr::Effect(Effect::Agent(a)) = node {
+                agents.insert(canonical_agent_id(&a.agent_id));
+            }
+        },
+    );
     agents
 }
 
@@ -175,20 +179,24 @@ pub fn collect_agent_ids(workflow: &LispWorkflow) -> BTreeSet<String> {
 pub fn collect_embed_steps(workflow: &LispWorkflow) -> Vec<LispEmbedRef> {
     let mut found = Vec::new();
     let mut counter = 0_usize;
-    each_node(&expand(&workflow.body), None, &mut |node, bound_as| {
-        if let KExpr::Effect(Effect::EmbedWorkflow(embed)) = node {
-            counter += 1;
-            found.push(LispEmbedRef {
-                step_id: embed
-                    .id
-                    .clone()
-                    .or_else(|| bound_as.map(str::to_string))
-                    .unwrap_or_else(|| format!("embed_{counter}")),
-                child_workflow_id: embed.child_workflow_id.clone(),
-                version_requested: version_text(embed.child_version),
-            });
-        }
-    });
+    each_node(
+        &expand_with_helpers(&workflow.body, &workflow.helpers),
+        None,
+        &mut |node, bound_as| {
+            if let KExpr::Effect(Effect::EmbedWorkflow(embed)) = node {
+                counter += 1;
+                found.push(LispEmbedRef {
+                    step_id: embed
+                        .id
+                        .clone()
+                        .or_else(|| bound_as.map(str::to_string))
+                        .unwrap_or_else(|| format!("embed_{counter}")),
+                    child_workflow_id: embed.child_workflow_id.clone(),
+                    version_requested: version_text(embed.child_version),
+                });
+            }
+        },
+    );
     found
 }
 
@@ -196,22 +204,27 @@ pub fn collect_embed_steps(workflow: &LispWorkflow) -> Vec<LispEmbedRef> {
 pub fn collect_static_connections(workflow: &LispWorkflow) -> Vec<LispConnectionUse> {
     let mut found = Vec::new();
     let mut counter = 0_usize;
-    each_node(&expand(&workflow.body), None, &mut |node, bound_as| {
-        if let KExpr::Effect(Effect::Agent(a)) = node {
-            counter += 1;
-            let (connection_id, has_dynamic_connection) = connection_of(a.connection.as_deref());
-            found.push(LispConnectionUse {
-                step_id: a
-                    .id
-                    .clone()
-                    .or_else(|| bound_as.map(str::to_string))
-                    .unwrap_or_else(|| format!("agent_{counter}")),
-                agent_id: canonical_agent_id(&a.agent_id),
-                connection_id,
-                has_dynamic_connection,
-            });
-        }
-    });
+    each_node(
+        &expand_with_helpers(&workflow.body, &workflow.helpers),
+        None,
+        &mut |node, bound_as| {
+            if let KExpr::Effect(Effect::Agent(a)) = node {
+                counter += 1;
+                let (connection_id, has_dynamic_connection) =
+                    connection_of(a.connection.as_deref());
+                found.push(LispConnectionUse {
+                    step_id: a
+                        .id
+                        .clone()
+                        .or_else(|| bound_as.map(str::to_string))
+                        .unwrap_or_else(|| format!("agent_{counter}")),
+                    agent_id: canonical_agent_id(&a.agent_id),
+                    connection_id,
+                    has_dynamic_connection,
+                });
+            }
+        },
+    );
     found
 }
 
@@ -471,10 +484,10 @@ mod tests {
     fn a_workflow_s_agents_children_and_connections_are_read_from_its_steps() {
         let wf = workflow(
             r#"{:name "x"}"#,
-            r#"(let [page (http/http-request {:url "u"} {:connection "c-1"})
-                    each (mapv (fn [x] (crm/find {:id x} {:connection (:conn data)})) (:ids data))
-                    price (pricing/run {:n 1} {:version 3})
-                    lookup (crm/find {:id 1} {:connection "c-2"})
+            r#"(let [page ^{:connection "c-1"} (http/http-request {:url "u"})
+                    each (mapv (fn [x] ^{:connection (:conn data)} (crm/find {:id x})) (:ids data))
+                    price ^{:version 3} (pricing/run {:n 1})
+                    lookup ^{:connection "c-2"} (crm/find {:id 1})
                     cost (pricing/run {:n 2})]
                  page)"#,
         );
@@ -553,8 +566,7 @@ mod tests {
                      (fn [err] nil))
         each (mapv (fn [item] (if item item (fail {:code "EMPTY" :message (str "no " item)})))
                    (:items data))
-        answer (wf/wait-for-signal {:timeout-ms 5}
-                 {:on-wait (fn [request] (fail {:code "NO_NOTIFY" :message "cannot notify"}))})]
+        answer ^{:on-wait (fn [request] (fail {:code "NO_NOTIFY" :message "cannot notify"}))} (wf/wait-for-signal {:timeout-ms 5})]
     checked))"#,
         )
         .unwrap();

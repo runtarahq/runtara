@@ -20,6 +20,10 @@ use runtara_lisp::{
 /// The namespace of the effects the engine itself answers.
 pub const CORE_NAMESPACE: &str = "runtara.core";
 
+/// The prefix of the namespace a child workflow is required under:
+/// `[workflow.<id> :as child]`.
+pub const WORKFLOW_NAMESPACE_PREFIX: &str = "workflow.";
+
 /// The wasm module every effect's import is in.
 pub const EFFECT_MODULE: &str = "runtara_effect";
 
@@ -123,7 +127,7 @@ fn data_type(type_name: &str) -> Option<DataType> {
 /// Each effect is an import of its own, which the host of a bare module
 /// answers.
 pub fn effect_declarations(catalog: &AgentCatalog, overlap: bool) -> EffectDeclarations {
-    declarations(catalog, &|effect, _| import_of(effect, overlap), false)
+    declarations(catalog, &|effect, _| import_of(effect, overlap))
 }
 
 /// [`effect_declarations`] for a workflow that becomes a component, where an
@@ -145,39 +149,52 @@ pub fn component_effect_declarations(
     catalog: &AgentCatalog,
     invoke_of: &dyn Fn(&str) -> ImportName,
 ) -> EffectDeclarations {
-    declarations(
-        catalog,
-        &|effect, agent| {
-            let child_run = catalog
-                .capability(effect.namespace(), effect.member())
-                .is_some_and(|capability| capability.workflow_run.is_some());
-            let function = if child_run {
-                CHILD_RUN_CALL
-            } else {
-                AGENT_CALL
-            };
-            EffectImports {
-                call: ImportName::new(EFFECT_MODULE, function),
-                start: Some(ImportName::new(EFFECT_MODULE, &format!("{function}!start"))),
-                handed: (!child_run).then(|| HandedImport {
-                    import: invoke_of(agent),
-                    params: vec![CoreType::I32; 5],
-                    results: vec![CoreType::I32],
-                }),
-            }
-        },
-        true,
-    )
+    declarations(catalog, &|effect, agent| {
+        let child_run = catalog
+            .capability(effect.namespace(), effect.member())
+            .is_some_and(|capability| capability.workflow_run.is_some());
+        let function = if child_run {
+            CHILD_RUN_CALL
+        } else {
+            AGENT_CALL
+        };
+        EffectImports {
+            call: ImportName::new(EFFECT_MODULE, function),
+            start: Some(ImportName::new(EFFECT_MODULE, &format!("{function}!start"))),
+            handed: (!child_run).then(|| HandedImport {
+                import: invoke_of(agent),
+                params: vec![CoreType::I32; 5],
+                results: vec![CoreType::I32],
+            }),
+        }
+    })
+}
+
+/// Whether a call of `effect` may suspend the run of a workflow that becomes
+/// a component: an effect of the engine's that waits, a child workflow's
+/// `run`, a capability that says it suspends, and a workflow published as an
+/// agent, whose call is a child run. The language does not know: it is
+/// Runtara's to say, to the runtime module that answers the call.
+pub fn may_suspend(catalog: &AgentCatalog, effect: &EffectName) -> bool {
+    let (namespace, member) = (effect.namespace(), effect.member());
+    if namespace == CORE_NAMESPACE {
+        return CORE
+            .iter()
+            .any(|core| core.member == member && core.may_suspend);
+    }
+    if namespace.starts_with(WORKFLOW_NAMESPACE_PREFIX) {
+        return member == "run";
+    }
+    catalog
+        .capability(namespace, member)
+        .is_some_and(|capability| capability.suspends || capability.workflow_run.is_some())
 }
 
 /// The declarations, with `imports_of` giving how an agent's effect is
-/// reached: it is told the effect and the agent's id. With `child_runs`, a
-/// call of a workflow published as an agent starts a child run, and so may
-/// suspend the run.
+/// reached: it is told the effect and the agent's id.
 fn declarations(
     catalog: &AgentCatalog,
     imports_of: &dyn Fn(&EffectName, &str) -> EffectImports,
-    child_runs: bool,
 ) -> EffectDeclarations {
     let mut declarations = EffectDeclarations::new();
     for effect in CORE {
@@ -198,13 +215,10 @@ fn declarations(
                             required: effect.required.contains(input),
                         })
                         .collect(),
-                    output: None,
                 },
                 positional: effect.inputs.iter().map(|p| (*p).to_string()).collect(),
                 kind: Some(effect.kind.to_string()),
                 clock: effect.member == "now",
-                may_suspend: effect.may_suspend,
-                operation_scoped: false,
                 starts_run: None,
             })
             .expect("the engine's effects are declared once each");
@@ -226,14 +240,10 @@ fn declarations(
                             required: input.required && input.default_value.is_none(),
                         })
                         .collect(),
-                    output: None,
                 },
                 positional: Vec::new(),
                 kind: Some("Agent".to_string()),
                 clock: false,
-                may_suspend: capability.suspends
-                    || (child_runs && capability.workflow_run.is_some()),
-                operation_scoped: false,
                 starts_run: None,
             });
         }
@@ -256,13 +266,10 @@ pub fn declare_child_workflow(declarations: &mut EffectDeclarations, namespace: 
                 data_type: None,
                 required: false,
             }],
-            output: None,
         },
         positional: vec!["input".to_string()],
         kind: Some("workflow".to_string()),
         clock: false,
-        may_suspend: true,
-        operation_scoped: false,
         starts_run: None,
     });
 }

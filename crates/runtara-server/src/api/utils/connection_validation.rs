@@ -118,8 +118,8 @@ mod tests {
    :inputs {:dynConn {:type :connection :integration "stripe"}}})
 
 (defn run [data]
-  (let [a (stripe/charge {:amount 10} {:id "static-bad" :connection "missing-conn"})
-        b (stripe/charge {:amount 20} {:id "dynamic-ok" :connection (:dynConn data)})]
+  (let [a ^{:id "static-bad" :connection "missing-conn"} (stripe/charge {:amount 10})
+        b ^{:id "dynamic-ok" :connection (:dynConn data)} (stripe/charge {:amount 20})]
     {:a a :b b}))"#;
 
         let wf = runtara_dsl::lisp_steps::parse_workflow(src).unwrap();

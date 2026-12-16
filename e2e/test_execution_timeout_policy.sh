@@ -184,7 +184,7 @@ AGENT_STEP_TIMEOUT_SOURCE=$(cat <<'LISP'
   {:name "execution-timeout-policy"})
 
 (defn run [data]
-  (let [agent (testkit/get-current-iso-datetime {} {:timeout-ms 1000})]
+  (let [agent ^{:timeout-ms 1000} (testkit/get-current-iso-datetime {})]
     {:ok true}))
 LISP
 )
@@ -211,7 +211,7 @@ EMBED_WORKFLOW_STEP_TIMEOUT_SOURCE=$(cat <<LISP
   {:name "execution-timeout-policy"})
 
 (defn run [data]
-  (let [embed (child/run {} {:timeout-ms 1000})]
+  (let [embed ^{:timeout-ms 1000} (child/run {})]
     {:ok true}))
 LISP
 )

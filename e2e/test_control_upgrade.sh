@@ -338,19 +338,16 @@ PARENT_SOURCE=$(cat <<'LISP'
    :inputs {:approver {:type :string :required true}}})
 
 (defn run [data]
-  (let [finance (control/start {:workflowId (:approver data)
+  (let [finance ^{:max-retries 0 :durable true} (control/start {:workflowId (:approver data)
                                 :runLabel "finance"
                                 :parentClosePolicy "cancel"
-                                :inputs {:data {} :variables {}}}
-                               {:max-retries 0 :durable true})
-        legal (control/start {:workflowId (:approver data)
+                                :inputs {:data {} :variables {}}})
+        legal ^{:max-retries 0 :durable true} (control/start {:workflowId (:approver data)
                               :runLabel "legal"
                               :parentClosePolicy "cancel"
-                              :inputs {:data {} :variables {}}}
-                             {:max-retries 0 :durable true})
-        wait (wf/wait-for-instances [(:instanceId finance) (:instanceId legal)]
-                                    {:mode :all :name "Wait for approvals"})
-        read (control/get {:instanceId (:instanceId finance)} {:max-retries 0})]
+                              :inputs {:data {} :variables {}}})
+        wait ^{:mode :all :name "Wait for approvals"} (wf/wait-for-instances [(:instanceId finance) (:instanceId legal)])
+        read ^{:max-retries 0} (control/get {:instanceId (:instanceId finance)})]
     {:result wait :read read}))
 LISP
 )

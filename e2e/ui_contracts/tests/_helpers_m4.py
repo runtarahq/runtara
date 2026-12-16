@@ -318,7 +318,7 @@ def build_embed_handoff_source(
     version = ":latest" if child_version == "latest" else str(int(child_version))
     return workflow_source(
         name,
-        f"""(let [handoff (child/run {{}} {{:name "Handoff to Child Workflow" :version {version}}})]
+        f"""(let [handoff ^{{:name "Handoff to Child Workflow" :version {version}}} (child/run {{}})]
     {{:ok true}})""",
         requires=(f"workflow.{child_workflow_id} :as child",),
     )

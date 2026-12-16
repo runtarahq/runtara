@@ -347,17 +347,14 @@ if stage_enabled 1; then
     READER_SOURCE=$(lisp_workflow control-reader \
         '{:doneWorkflow {:type :string :required true}
             :waitWorkflow {:type :string :required true}}' '
-        startDone (control/start {:workflowId (:doneWorkflow data) :runLabel "startDone"
-                                  :parentClosePolicy "cancel" :inputs {:data {} :variables {}}}
-                                 {:max-retries 0})
-        startWaiting (control/start {:workflowId (:waitWorkflow data) :runLabel "startWaiting"
-                                     :parentClosePolicy "cancel" :inputs {:data {} :variables {}}}
-                                    {:max-retries 0})
+        startDone ^{:max-retries 0} (control/start {:workflowId (:doneWorkflow data) :runLabel "startDone"
+                                  :parentClosePolicy "cancel" :inputs {:data {} :variables {}}})
+        startWaiting ^{:max-retries 0} (control/start {:workflowId (:waitWorkflow data) :runLabel "startWaiting"
+                                     :parentClosePolicy "cancel" :inputs {:data {} :variables {}}})
         settle (wf/delay 6000)
-        get (control/get {:instanceId (:instanceId startDone)} {:max-retries 0})
-        query (control/query {:workflowId (:doneWorkflow data) :statuses ["completed"] :pageSize 10}
-                             {:max-retries 0})
-        signals (control/list-pending-signals {:instanceId (:instanceId startWaiting)} {:max-retries 0})' \
+        get ^{:max-retries 0} (control/get {:instanceId (:instanceId startDone)})
+        query ^{:max-retries 0} (control/query {:workflowId (:doneWorkflow data) :statuses ["completed"] :pageSize 10})
+        signals ^{:max-retries 0} (control/list-pending-signals {:instanceId (:instanceId startWaiting)})' \
         '{:done (:instanceId startDone) :waiting (:instanceId startWaiting)
      :get get :query query :signals signals}')
     read -r READER_WF READER_V <<< "$(make_workflow control-reader "${READER_SOURCE}")"
@@ -384,7 +381,7 @@ if stage_enabled 1; then
     OTHER=$(launch "${DONE_WF}")
     [ "$(wait_status "${OTHER}" completed 120)" = "completed" ] || { print_error "Top-level run did not complete: $(instance_row "${OTHER}")"; exit 1; }
     PROBE_SOURCE=$(lisp_workflow control-probe '{:target {:type :string :required true}}' '
-        get (control/get {:instanceId (:target data)} {:max-retries 0})')
+        get ^{:max-retries 0} (control/get {:instanceId (:target data)})')
     read -r PROBE_WF _ <<< "$(make_workflow control-probe "${PROBE_SOURCE}")"
     # Another run of the tenant, and a run that does not exist, read alike.
     for target in "${OTHER}" "no-such-run"; do
@@ -395,8 +392,7 @@ if stage_enabled 1; then
     QUERY_SOURCE=$(lisp_workflow control-query-probe \
         '{:pageSize {:type :integer :required true}
             :callerChildren {:type :boolean :required true}}' '
-        query (control/query {:pageSize (:pageSize data) :callerChildren (:callerChildren data)}
-                             {:max-retries 0})')
+        query ^{:max-retries 0} (control/query {:pageSize (:pageSize data) :callerChildren (:callerChildren data)})')
     read -r QUERY_WF _ <<< "$(make_workflow control-query-probe "${QUERY_SOURCE}")"
     RUN=$(launch "${QUERY_WF}" '{"pageSize": 101, "callerChildren": false}')
     [ "$(wait_status "${RUN}" failed 120)" = "failed" ] || { print_error "pageSize 101 should fail: $(instance_row "${RUN}")"; exit 1; }
@@ -435,9 +431,8 @@ if stage_enabled 2; then
     # The answer step is not durable, so every replay re-invokes it and only
     # the operation receipt keeps it from answering twice.
     SENDER_SOURCE=$(lisp_workflow control-sender '{:target {:type :string :required true}}' '
-        answer (control/send-signal {:instanceId (:target data) :signalId "approve" :actionKey "finance"
-                                     :payload {:approved true}}
-                                    {:max-retries 0 :durable false})
+        answer ^{:max-retries 0 :durable false} (control/send-signal {:instanceId (:target data) :signalId "approve" :actionKey "finance"
+                                     :payload {:approved true}})
         hold (wf/delay 8000)' '{:answer answer}')
     read -r SENDER_WF _ <<< "$(make_workflow control-sender "${SENDER_SOURCE}")"
     SENDER=$(launch "${SENDER_WF}" "$(jq -nc --arg t "${APPROVER}" '{target: $t}')")
@@ -485,7 +480,7 @@ if stage_enabled 2; then
     print_step "Stage 2: lifecycle commands reach children only; the reserved prefix is refused..."
     for cap in cancel pause; do
         CMD_SOURCE=$(lisp_workflow "control-${cap}-probe" '{:target {:type :string :required true}}' "
-        command (control/${cap} {:instanceId (:target data)} {:max-retries 0})")
+        command ^{:max-retries 0} (control/${cap} {:instanceId (:target data)})")
         read -r CMD_WF _ <<< "$(make_workflow "control-${cap}-probe" "${CMD_SOURCE}")"
         RUN=$(launch "${CMD_WF}" "$(jq -nc --arg t "${PAUSED}" '{target: $t}')")
         [ "$(wait_status "${RUN}" failed 120)" = "failed" ] || { print_error "${cap} of a non-child should fail: $(instance_row "${RUN}")"; exit 1; }
@@ -524,9 +519,8 @@ if stage_enabled 3; then
     start_step() {
         # id, workflow expression, label, policy, durable: a `let` binding
         cat <<LISP
-        $1 (control/start {:workflowId $2 :runLabel "$3" :parentClosePolicy "$4"
-                           :inputs {:data {:n 1} :variables {}}}
-                          {:max-retries 0 :durable $5})
+        $1 ^{:max-retries 0 :durable $5} (control/start {:workflowId $2 :runLabel "$3" :parentClosePolicy "$4"
+                           :inputs {:data {:n 1} :variables {}}})
 LISP
     }
     CHILD_SOURCE=$(lisp_workflow control-child '{:n {:type :integer}}' '
@@ -545,14 +539,13 @@ $(start_step startA '(:child data)' a cancel false)
 $(start_step startB '(:child data)' b leave_running true)
         hold (wf/delay 8000)
         settle (wf/delay 8000)
-        query (control/query {:callerChildren true :pageSize 10} {:max-retries 0})
-        getA (control/get {:instanceId (:instanceId startA)} {:max-retries 0})
-        pauseA (control/pause {:instanceId (:instanceId startA)} {:max-retries 0})
-        resumeA (control/resume {:instanceId (:instanceId startA)} {:max-retries 0})
-        signalB (control/send-signal {:instanceId (:instanceId startB) :signalId \"approve\"
-                                      :payload {:approved true}}
-                                     {:max-retries 0})
-        cancelA (control/cancel {:instanceId (:instanceId startA) :graceMs 0} {:max-retries 0})" \
+        query ^{:max-retries 0} (control/query {:callerChildren true :pageSize 10})
+        getA ^{:max-retries 0} (control/get {:instanceId (:instanceId startA)})
+        pauseA ^{:max-retries 0} (control/pause {:instanceId (:instanceId startA)})
+        resumeA ^{:max-retries 0} (control/resume {:instanceId (:instanceId startA)})
+        signalB ^{:max-retries 0} (control/send-signal {:instanceId (:instanceId startB) :signalId \"approve\"
+                                                        :payload {:approved true}})
+        cancelA ^{:max-retries 0} (control/cancel {:instanceId (:instanceId startA) :graceMs 0})" \
         '{:startA startA :startB startB :query query :getA getA
      :pauseA pauseA :resumeA resumeA :signalB signalB :cancelA cancelA}')
     read -r PARENT_WF _ <<< "$(make_workflow control-parent "${PARENT_SOURCE}")"
@@ -618,7 +611,7 @@ $(start_step two '(:child data)' dup cancel true)")
     # A child that keeps running (an in-process agent sleep, not a parked
     # wf/delay), so it holds its slot while the parent starts the next one.
     BUSY_SOURCE=$(lisp_workflow control-busy '{:n {:type :integer}}' '
-        busy (testkit/delay-in-ms {:delay_value 20000} {:max-retries 0})')
+        busy ^{:max-retries 0} (testkit/delay-in-ms {:delay_value 20000})')
     read -r BUSY_WF _ <<< "$(make_workflow control-busy "${BUSY_SOURCE}")"
     FAN_BINDINGS=""
     for i in 1 2 3 4 5; do
@@ -651,14 +644,13 @@ if stage_enabled 4; then
     own_start_step() {
         # id, label, policy: a `let` binding
         cat <<LISP
-        $1 (control/start {:workflowId (:child data) :runLabel "$2" :parentClosePolicy "$3"
-                           :inputs {:data {} :variables {}}}
-                          {:max-retries 0 :durable true})
+        $1 ^{:max-retries 0 :durable true} (control/start {:workflowId (:child data) :runLabel "$2" :parentClosePolicy "$3"
+                           :inputs {:data {} :variables {}}})
 LISP
     }
     own_get_step() {
         # id, instance id expression: a `let` binding
-        echo "        $1 (control/get {:instanceId $2} {:max-retries 0})"
+        echo "        $1 ^{:max-retries 0} (control/get {:instanceId $2})"
     }
     # control:get of a run through the test endpoint; echoes its status.
     # control:get of a run through the (rate-limited) test endpoint; echoes
@@ -855,9 +847,8 @@ if stage_enabled 5 || stage_enabled 6; then
     approvals_step() {
         # id, label, policy: a `let` binding
         cat <<LISP
-        $1 (control/start {:workflowId (:approver data) :runLabel "$2" :parentClosePolicy "$3"
-                           :inputs {:data {} :variables {}}}
-                          {:max-retries 0 :durable true})
+        $1 ^{:max-retries 0 :durable true} (control/start {:workflowId (:approver data) :runLabel "$2" :parentClosePolicy "$3"
+                           :inputs {:data {} :variables {}}})
 LISP
     }
     # A parent that starts the Finance and Legal approvals, then waits on
@@ -869,14 +860,14 @@ LISP
         [ "$4" = "true" ] && deadline=" :deadline-ms 25000"
         if [ "${5:-false}" = "true" ]; then
             read_binding="
-        read (control/get {:instanceId (:instanceId finance)} {:max-retries 0})"
+        read ^{:max-retries 0} (control/get {:instanceId (:instanceId finance)})"
             read_result=" :read read"
         fi
         lisp_workflow "$1" '{:approver {:type :string :required true}}' "
 $(approvals_step finance finance "$2")
 $(approvals_step legal legal "$2")
-        wait (wf/wait-for-instances [(:instanceId finance) (:instanceId legal)]
-                                    {:name \"Wait for approvals\" :mode :$3${deadline}})${read_binding}" \
+        wait ^{:name \"Wait for approvals\" :mode :$3${deadline}}
+             (wf/wait-for-instances [(:instanceId finance) (:instanceId legal)])${read_binding}" \
             "{:result wait :finance (:instanceId finance) :legal (:instanceId legal)${read_result}}"
     }
     # Launch a parent; wait until it parks on both approvals; echo "parent finance legal".
@@ -1057,15 +1048,14 @@ if stage_enabled 5; then
         wait ${WAIT_X}" "" false)"
     # The wait is reached only when control:get fails (the old onError edge).
     expect_code E131 "$(lisp_workflow control-bad "" '
-        outcome (try (fn [] (control/get {:instanceId "no-such-run"} {:id "boom" :max-retries 0}))
-                        (fn [err] (wf/wait-for-instances ["x"] {:id "wait"})))')"
+        outcome (try (fn [] ^{:id "boom" :max-retries 0} (control/get {:instanceId "no-such-run"}))
+                        (fn [err] ^{:id "wait"} (wf/wait-for-instances ["x"])))')"
     expect_code E131 "$(lisp_workflow control-bad "" '
-        signal (wf/wait-for-signal {:name "Signal"
-                                    :response-schema {:ok {:type :boolean :required true}}}
-                                   {:on-wait (fn [sig] (wf/wait-for-instances ["x"] {:id "inner"}))})')"
+        signal ^{:on-wait (fn [sig] ^{:id "inner"} (wf/wait-for-instances ["x"]))} (wf/wait-for-signal {:name "Signal"
+                                    :response-schema {:ok {:type :boolean :required true}}})')"
     # A literal deadline must be positive.
     expect_code E147 "$(lisp_workflow control-bad "" '
-        wait (wf/wait-for-instances ["x"] {:deadline-ms 0})')"
+        wait ^{:deadline-ms 0} (wf/wait-for-instances ["x"])')"
     print_success "Non-durable (E028), onError and onWait (E131) and non-positive deadline (E147) waits are refused ✓"
 fi
 

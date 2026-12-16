@@ -533,7 +533,7 @@ fn a_log_line_is_an_event_of_the_run() {
         r#"(ns demo.log (:require [runtara.core :as wf]))
 (def config {:name "log"})
 (defn run [data]
-  (let [_ (wf/log :warning (str "saw " (:n data)) {:id "note" :context {:n (:n data)}})]
+  (let [_ ^{:id "note" :context {:n (:n data)}} (wf/log :warning (str "saw " (:n data)))]
     {:logged true}))"#,
     );
     let host = Arc::new(CheckpointingRuntimeHost::new());
@@ -568,7 +568,7 @@ fn a_run_reports_its_steps() {
     const SOURCE: &str = r#"(ns demo.steps (:require [runtara.core :as wf]))
 (def config {:name "steps"})
 (defn run [data]
-  (let [at (wf/now {} {:id "clock"})]
+  (let [at ^{:id "clock"} (wf/now {})]
     {:at at}))"#;
     let executor = executor();
     for built in [build(SOURCE), build(SOURCE)] {
@@ -637,10 +637,10 @@ fn state_is_written_and_read_back() {
         r#"(ns demo.state (:require [runtara.core :as wf]))
 (def config {:name "state" :state {:phase {:type :string} :count {:type :integer}}})
 (defn run [data]
-  (let [before (wf/get-state {} {:id "before"})
-        _ (wf/set-state {:phase "started" :count (:n data)} {:id "first"})
-        _ (wf/set-state {:phase "done"} {:id "second"})
-        after (wf/get-state {} {:id "after"})]
+  (let [before ^{:id "before"} (wf/get-state {})
+        _ ^{:id "first"} (wf/set-state {:phase "started" :count (:n data)})
+        _ ^{:id "second"} (wf/set-state {:phase "done"})
+        after ^{:id "after"} (wf/get-state {})]
     {:before before :after after}))"#,
     );
     let host = Arc::new(CheckpointingRuntimeHost::new());
@@ -890,7 +890,7 @@ fn an_agent_is_composed_in_and_called_once_however_often_the_run_is_launched() {
 (defn run [data]
   (let [echo (tk/return-input {:value (:x data)})
         slept (tk/delay-in-ms {:delay_value 300})
-        page (http/http-request {:url "https://service.test/orders" :method "GET"} {:id "fetch"})]
+        page ^{:id "fetch"} (http/http-request {:url "https://service.test/orders" :method "GET"})]
     {:echo echo :slept slept :status (:status_code page) :asked (:asked (:body page))
      :twice (* 2 (:n data))}))"#,
     );
@@ -963,10 +963,10 @@ fn an_agent_s_error_is_the_step_s_and_try_catches_it() {
         r#"(ns demo.errors (:require [http :as http]))
 (def config {:name "errors"})
 (defn run [data]
-  (let [caught (try (fn [] (http/http-request {:url "https://service.test/a"} {:id "first"}))
+  (let [caught (try (fn [] ^{:id "first"} (http/http-request {:url "https://service.test/a"}))
                     (fn [err] {:code (:code err) :agent (:agentId err)
                                :capability (:capabilityId err) :step (:stepId err)}))
-        page (http/http-request {:url "https://service.test/b"} {:id "second"})]
+        page ^{:id "second"} (http/http-request {:url "https://service.test/b"})]
     {:caught caught :status (:status_code page)}))"#,
     );
     // A failure no attempt can fix, caught; then an answer.
@@ -1022,13 +1022,13 @@ fn a_failure_in_a_handler_is_caught_by_the_handler_inside_it_five_deep() {
 const ONE_CALL: &str = r#"(ns demo.retry (:require [http :as http]))
 (def config {:name "retry"})
 (defn run [data]
-  (let [page (http/http-request {:url "https://service.test/flaky"} OPTIONS)]
+  (let [page OPTIONS(http/http-request {:url "https://service.test/flaky"})]
     {:status (:status_code page)}))"#;
 
 #[test]
 fn a_call_that_fails_is_made_again_until_it_answers_or_its_retries_run_out() {
     let harness = Harness::new();
-    let built = harness.build(&ONE_CALL.replace("OPTIONS", "{:max-retries 3 :retry-delay-ms 5}"));
+    let built = harness.build(&ONE_CALL.replace("OPTIONS", "^{:max-retries 3 :retry-delay-ms 5} "));
 
     // Two failures another attempt may fix, then an answer.
     harness.service.answer_with(&[503, 503, 200]);
@@ -1061,7 +1061,7 @@ fn a_call_that_fails_is_made_again_until_it_answers_or_its_retries_run_out() {
 fn a_retry_s_delay_suspends_the_run_and_the_failed_attempt_is_not_made_again() {
     let harness = Harness::new();
     // No options: three retries, a second apart at first.
-    let built = harness.build(&ONE_CALL.replace(" OPTIONS", ""));
+    let built = harness.build(&ONE_CALL.replace("OPTIONS", ""));
     harness.service.answer_with(&[503]);
     let host = Arc::new(CheckpointingRuntimeHost::new());
     let due = match suspended(harness.launch(&built, &host, json!({}))).as_slice() {
@@ -1087,9 +1087,8 @@ fn a_call_is_given_its_connection_and_held_to_its_time_limit() {
         r#"(ns demo.options (:require [http :as http]))
 (def config {:name "options"})
 (defn run [data]
-  (let [page (http/http-request {:url "/orders"} {:id "fetch" :connection (:connection data)})
-        slow (try (fn [] (http/http-request {:url "https://service.test/slow"}
-                                            {:id "slow" :timeout-ms (:limit data) :max-retries 0}))
+  (let [page ^{:id "fetch" :connection (:connection data)} (http/http-request {:url "/orders"})
+        slow (try (fn [] ^{:id "slow" :timeout-ms (:limit data) :max-retries 0} (http/http-request {:url "https://service.test/slow"}))
                   (fn [err] {:code (:code err) :retryable (:retryable err) :step (:stepId err)}))]
     {:status (:status_code page) :slow (or (:code slow) (:status_code slow))}))"#,
     );
@@ -1147,10 +1146,9 @@ fn a_call_past_its_time_limit_is_cut_short() {
         r#"(ns demo.cut (:require [http :as http]))
 (def config {:name "cut"})
 (defn run [data]
-  (let [cut (try (fn [] (http/http-request {:url "https://service.test/slow"}
-                                           {:id "slow" :timeout-ms 100 :max-retries 0}))
+  (let [cut (try (fn [] ^{:id "slow" :timeout-ms 100 :max-retries 0} (http/http-request {:url "https://service.test/slow"}))
                  (fn [err] {:code (:code err) :retryable (:retryable err) :step (:stepId err)}))
-        after (http/http-request {:url "https://service.test/after"} {:id "after"})]
+        after ^{:id "after"} (http/http-request {:url "https://service.test/after"})]
     {:slow cut :after (:status_code after)}))"#,
     );
     *harness.service.wait.lock().unwrap() = Duration::from_secs(60);
@@ -1175,7 +1173,7 @@ fn a_call_past_its_time_limit_is_cut_short() {
         r#"(ns demo.late (:require [testkit :as tk]))
 (def config {:name "late"})
 (defn run [data]
-  (try (fn [] (tk/delay-in-ms {:delay_value 300} {:timeout-ms 50 :max-retries 0}))
+  (try (fn [] ^{:timeout-ms 50 :max-retries 0} (tk/delay-in-ms {:delay_value 300}))
        (fn [err] (:code err))))"#,
     );
     let host = Arc::new(CheckpointingRuntimeHost::new());
@@ -1197,8 +1195,8 @@ fn a_delay_suspends_the_run_and_a_relaunch_resumes_it_without_calling_again() {
 (def config {:name "park"})
 (defn run [data]
   (let [before (http/http-request {:url "https://service.test/before"})
-        _ (wf/delay 3600000 {:id "pause"})
-        short (wf/delay 20 {:id "blink"})
+        _ ^{:id "pause"} (wf/delay 3600000)
+        short ^{:id "blink"} (wf/delay 20)
         after (http/http-request {:url "https://service.test/after"})]
     {:before (:asked (:body before)) :after (:asked (:body after))}))"#,
     );
@@ -1242,11 +1240,10 @@ fn a_wait_for_a_signal_suspends_the_run_until_someone_answers() {
 (def config {:name "approval"})
 (defn run [data]
   (let [before (http/http-request {:url "https://service.test/before"})
-        decision (wf/wait-for-signal
+        decision ^{:id "approval"} (wf/wait-for-signal
                    {:timeout-ms 86400000
                     :response-schema {:decision {:type :string :required true}}
-                    :action {:key "case_review" :correlation {:caseId (:caseId data)}}}
-                   {:id "approval"})]
+                    :action {:key "case_review" :correlation {:caseId (:caseId data)}}})]
     {:decision (:decision decision)}))"#,
     );
     let host = Arc::new(CheckpointingRuntimeHost::new());
@@ -1296,10 +1293,9 @@ fn a_wait_for_a_signal_keeps_raw_payload_by_default_and_surfaces_meta_when_opted
         r#"(ns demo.default-wait (:require [runtara.core :as wf]))
 (def config {:name "default wait"})
 (defn run [_data]
-  (let [answer (wf/wait-for-signal
+  (let [answer ^{:id "approval"} (wf/wait-for-signal
                  {:timeout-ms 86400000
-                  :response-schema {:decision {:type :string :required true}}}
-                 {:id "approval"})]
+                  :response-schema {:decision {:type :string :required true}}})]
     answer))"#,
     );
     let host = Arc::new(CheckpointingRuntimeHost::new());
@@ -1322,8 +1318,8 @@ fn a_wait_for_a_signal_keeps_raw_payload_by_default_and_surfaces_meta_when_opted
     // 2. Opt-in :include-meta true (both 1-map and 2-map) returns {value, note, answeredBy, acceptedAt}
     //    and never leaks tenantId or raw acceptance_context.
     for spell in [
-        r#"(wf/wait-for-signal {:timeout-ms 86400000 :include-meta true} {:id "approval"})"#,
-        r#"(wf/wait-for-signal {:timeout-ms 86400000} {:id "approval" :include-meta true})"#,
+        r#"^{:id "approval"} (wf/wait-for-signal {:timeout-ms 86400000 :include-meta true})"#,
+        r#"^{:id "approval" :include-meta true} (wf/wait-for-signal {:timeout-ms 86400000})"#,
     ] {
         let built = harness.build(&format!(
             "(ns demo.meta-wait (:require [runtara.core :as wf]))\n\
@@ -1370,7 +1366,7 @@ fn a_wait_for_a_signal_keeps_raw_payload_by_default_and_surfaces_meta_when_opted
         r#"(ns demo.meta-close-race (:require [runtara.core :as wf]))
 (def config {:name "meta close race"})
 (defn run [_data]
-  (wf/wait-for-signal {:timeout-ms 5000 :include-meta true} {:id "approval"}))"#,
+  ^{:id "approval"} (wf/wait-for-signal {:timeout-ms 5000 :include-meta true}))"#,
     );
     let host = Arc::new(CheckpointingRuntimeHost::new());
     let signal = match suspended(harness.launch(&built_race, &host, json!({}))).as_slice() {
@@ -1415,7 +1411,7 @@ fn a_wait_for_a_signal_keeps_raw_payload_by_default_and_surfaces_meta_when_opted
         r#"(ns demo.meta-non-user (:require [runtara.core :as wf]))
 (def config {:name "meta non-user"})
 (defn run [_data]
-  (wf/wait-for-signal {:timeout-ms 86400000 :include-meta true} {:id "approval"}))"#,
+  ^{:id "approval"} (wf/wait-for-signal {:timeout-ms 86400000 :include-meta true}))"#,
     );
     let signal = match suspended(harness.launch(&built_non_user, &host, json!({}))).as_slice() {
         [WorkflowWake::OnSignal(wait)] => wait.checkpoint_id.clone(),
@@ -1445,16 +1441,14 @@ fn a_wait_tells_someone_it_is_waiting_and_gives_its_timeout_s_value() {
         r#"(ns demo.handlers (:require [runtara.core :as wf] [http :as http]))
 (def config {:name "handlers"})
 (defn run [data]
-  (let [decision (wf/wait-for-signal
-                   {:timeout-ms 60000 :action {:key "review"}}
-                   {:id "approval"
+  (let [decision ^{:id "approval"
                     :on-wait (fn [request]
-                               (http/http-request {:url "https://service.test/tell" :method "POST"
+                               ^{:id "tell"} (http/http-request {:url "https://service.test/tell" :method "POST"
                                                    :body {:signal (:signalId request)
                                                           :decision (:decisionId request)
-                                                          :instance (:instanceId request)}}
-                                                  {:id "tell"}))
-                    :on-timeout (fn [] {:decision "nobody"})})]
+                                                          :instance (:instanceId request)}}))
+                    :on-timeout (fn [] {:decision "nobody"})} (wf/wait-for-signal
+                   {:timeout-ms 60000 :action {:key "review"}})]
     {:decision (:decision decision)}))"#,
     );
     let host = Arc::new(CheckpointingRuntimeHost::new());
@@ -1498,8 +1492,8 @@ fn a_wait_s_timeout_value_may_be_written_as_the_way_in_use_reads_it() {
     let executor = executor();
     for wait in [
         r#"(wf/wait-for-signal {:timeout-ms 1 :on-timeout {:decision "auto" :order (:order data)}})"#,
-        r#"(wf/wait-for-signal {:timeout-ms 1} {:on-timeout {:decision "auto" :order (:order data)}})"#,
-        r#"(wf/wait-for-signal {:timeout-ms 1} {:on-timeout (fn [] {:decision "auto" :order (:order data)})})"#,
+        r#"^{:on-timeout {:decision "auto" :order (:order data)}} (wf/wait-for-signal {:timeout-ms 1})"#,
+        r#"^{:on-timeout (fn [] {:decision "auto" :order (:order data)})} (wf/wait-for-signal {:timeout-ms 1})"#,
     ] {
         let built = build(&format!(
             "(ns demo.on-timeout (:require [runtara.core :as wf]))\n\
@@ -1533,7 +1527,7 @@ fn a_wait_for_other_runs_suspends_until_they_have_ended() {
 (def config {:name "fan in"})
 (defn run [data]
   (let [before (http/http-request {:url "https://service.test/before"})
-        ended (wf/wait-for-instances (:runs data) {:id "others"})]
+        ended ^{:id "others"} (wf/wait-for-instances (:runs data))]
     {:resolution (:resolution ended)
      :finished (count (:finished ended))}))"#,
     );
@@ -1581,7 +1575,7 @@ fn a_wait_the_host_refuses_fails_with_the_host_s_reason() {
         r#"(ns demo.refused (:require [runtara.core :as wf]))
 (def config {:name "refused"})
 (defn run [data]
-  (try (fn [] (wf/wait-for-instances (:runs data) {:id "others"}))
+  (try (fn [] ^{:id "others"} (wf/wait-for-instances (:runs data)))
        (fn [err] {:code (:code err) :category (:category err) :retryable (:retryable err)
                   :reason (get-in err [:attributes :wait_error]) :message (:message err)
                   :after (:retryAfterMs err)})))"#,
@@ -1640,7 +1634,7 @@ fn a_wait_the_host_has_no_record_of_is_registered_again_on_a_relaunch() {
         r#"(ns demo.again (:require [runtara.core :as wf]))
 (def config {:name "again"})
 (defn run [data]
-  (let [ended (wf/wait-for-instances (:runs data) {:id "others"})]
+  (let [ended ^{:id "others"} (wf/wait-for-instances (:runs data))]
     {:resolution (:resolution ended) :finished (count (:finished ended))}))"#,
     );
 
@@ -1670,7 +1664,7 @@ fn a_wait_refused_once_is_registered_when_the_run_is_launched_again() {
         r#"(ns demo.refused-once (:require [runtara.core :as wf]))
 (def config {:name "refused once"})
 (defn run [data]
-  (let [ended (wf/wait-for-instances (:runs data) {:id "others"})]
+  (let [ended ^{:id "others"} (wf/wait-for-instances (:runs data))]
     {:resolution (:resolution ended) :finished (count (:finished ended))}))"#,
     );
     let host = Arc::new(CheckpointingRuntimeHost::new());
@@ -1891,17 +1885,17 @@ const VIEWED: &str = r#"(ns demo.views (:require [runtara.core :as wf]))
   (do
     (if (:flag data)
       (wf/log :info "a")
-      (wf/log :info "b" {:id "b"}))
+      ^{:id "b"} (wf/log :info "b"))
     (let [rows ^{:name "Every row"} (mapv (fn [n]
                        (loop [k 0]
                          (if (< k n)
-                           (do (wf/set-state {:k k} {:id "note"}) (recur (inc k)))
+                           (do ^{:id "note"} (wf/set-state {:k k}) (recur (inc k)))
                            k)))
                      (:items data))
           caught (try
                    (fn [] (fail {:code "BOOM" :message "boom" :category :permanent}))
-                   (fn [err] (wf/log :error "caught" {:id "caught"})))
-          last (wf/rand-int (:bound data) {:id "last"})]
+                   (fn [err] ^{:id "caught"} (wf/log :error "caught")))
+          last ^{:id "last"} (wf/rand-int (:bound data))]
       {:rows rows})))"#;
 
 #[test]
@@ -1954,7 +1948,6 @@ fn a_run_reports_its_steps_as_its_artifact_and_the_canvas_name_them() {
         .map(|step| step.step_id.as_str())
         .collect();
     assert_eq!(named_ids, ["b", "rows", "note", "caught", "last"]);
-    assert!(steps.iter().all(|step| step.continuation_of.is_none()));
     // The canvas names the same steps, and no other.
     let ids: std::collections::BTreeSet<String> =
         steps.iter().map(|step| step.step_id.clone()).collect();
@@ -2035,7 +2028,7 @@ fn a_child_s_steps_and_a_retried_call_are_reported_under_the_ids_the_artifact_na
 (def config {:name "parent"})
 (defn run [data]
   (let [first (pricing/run {:n 1})
-        rest (mapv (fn [n] (pricing/run {:n n} {:id "each-price"})) (:ns data))]
+        rest (mapv (fn [n] ^{:id "each-price"} (pricing/run {:n n})) (:ns data))]
     {:first (:doubled first) :rest (count rest)}))"#;
     let child = r#"(ns workflow.pricing (:require [runtara.core :as wf] [http :as http]))
 (def config {:name "pricing"})
@@ -2109,8 +2102,8 @@ fn parallel_bodies_and_pmap_replay_their_results() {
                     (fn [] (tk/calculate {:expression "1 +" :variables {}}))
                     (fn [err] {:agent (:agentId err) :capability (:capabilityId err)})))]
     {:futures [@a @b @c]
-     :each ^{:parallelism 2 :id "each"} (pmap (fn [x] (tk/return-input {:value (* x x)} {:id "square"})) (:items data))
-     :none ^{:parallelism 4 :id "none"} (pmap (fn [x] (tk/return-input {:value x} {:id "same"})) [])}))"#;
+     :each ^{:parallelism 2 :id "each"} (pmap (fn [x] ^{:id "square"} (tk/return-input {:value (* x x)})) (:items data))
+     :none ^{:parallelism 4 :id "none"} (pmap (fn [x] ^{:id "same"} (tk/return-input {:value x})) [])}))"#;
     let data = json!({"x": "hello", "n": 21, "items": [1, 2, 3, 4, 5]});
 
     let harness = Harness::new();
@@ -2201,7 +2194,7 @@ fn a_parallel_body_that_suspends_does_not_stop_the_others() {
         r#"(ns demo.held (:require [runtara.core :as wf] [http :as http]))
 (def config {:name "held"})
 (defn run [data]
-  (let [a (future (let [_ (wf/delay 3600000 {:id "pause"})
+  (let [a (future (let [_ ^{:id "pause"} (wf/delay 3600000)
                         late (http/http-request {:url "https://service.test/late"})]
                     (:asked (:body late))))
         b (future (http/http-request {:url "https://service.test/early"}))]
@@ -2259,7 +2252,7 @@ fn a_workflow_that_calls_an_agent_that_suspends_says_where_its_run_may_suspend()
         r#"(ns demo.parks (:require [testkit :as tk]))
 (def config {:name "parks"})
 (defn run [data]
-  {:echo (tk/return-input {:value (:x data)} {:id "echo" :timeout-ms 60000})})"#,
+  {:echo ^{:id "echo" :timeout-ms 60000} (tk/return-input {:value (:x data)})})"#,
         &temp.path().join("build"),
         vec![agents.path().to_path_buf()],
     )
@@ -2288,10 +2281,9 @@ fn an_agent_that_suspends_is_given_back_what_it_kept_when_the_run_is_launched_ag
     const SOURCE: &str = r#"(ns demo.parked (:require [testkit :as tk] [http :as http]))
 (def config {:name "parked"})
 (defn run [data]
-  (let [before (http/http-request {:url "https://service.test/before"} {:id "before"})
-        parked (tk/park {:value {:n (:n data)} :wake_at (:at data)}
-                        {:id "parked" :timeout-ms (:limit data)})
-        after (http/http-request {:url "https://service.test/after"} {:id "after"})]
+  (let [before ^{:id "before"} (http/http-request {:url "https://service.test/before"})
+        parked ^{:id "parked" :timeout-ms (:limit data)} (tk/park {:value {:n (:n data)} :wake_at (:at data)})
+        after ^{:id "after"} (http/http-request {:url "https://service.test/after"})]
     {:parked parked :after (:status_code after)}))"#;
     let harness = Harness::new();
     let built = harness.build(SOURCE);
@@ -2450,15 +2442,14 @@ fn a_retry_from_a_step_runs_again_what_was_cleared_and_replays_what_was_not() {
         r#"(ns demo.retried (:require [runtara.core :as wf] [http :as http]))
 (def config {:name "retried" :state {:n {:type :integer} :done {:type :boolean}}})
 (defn run [data]
-  (let [before (http/http-request {:url "https://service.test/before"} {:id "before" :max-retries 0})
-        _ (wf/set-state {:done false} {:id "began"})
+  (let [before ^{:id "before" :max-retries 0} (http/http-request {:url "https://service.test/before"})
+        _ ^{:id "began"} (wf/set-state {:done false})
         rows (mapv (fn [n]
-                     (let [_ (wf/set-state {:n n} {:id "note"})
-                           page (http/http-request {:url (str "https://service.test/row/" n)}
-                                                   {:id "page" :max-retries 0})]
+                     (let [_ ^{:id "note"} (wf/set-state {:n n})
+                           page ^{:id "page" :max-retries 0} (http/http-request {:url (str "https://service.test/row/" n)})]
                        (:status_code page)))
                    (:items data))
-        after (http/http-request {:url "https://service.test/after"} {:id "after" :max-retries 0})]
+        after ^{:id "after" :max-retries 0} (http/http-request {:url "https://service.test/after"})]
     {:rows rows :after (:status_code after)}))"#,
     );
     let host = Arc::new(CheckpointingRuntimeHost::new());
@@ -2561,8 +2552,8 @@ fn a_retry_names_a_pass_s_waits_by_the_ids_the_run_gave_them() {
 (def config {:name "waits"})
 (defn run [data]
   (mapv (fn [n]
-          (let [ended (wf/wait-for-instances (:runs data) {:id "others"})
-                answer (wf/wait-for-signal {:timeout-ms 60000 :action {:key "review"}} {:id "ask"})]
+          (let [ended ^{:id "others"} (wf/wait-for-instances (:runs data))
+                answer ^{:id "ask"} (wf/wait-for-signal {:timeout-ms 60000 :action {:key "review"}})]
             n))
         (:items data)))"#,
     );
@@ -2600,7 +2591,7 @@ fn a_retry_names_a_pass_s_waits_by_the_ids_the_run_gave_them() {
             r#"(ns demo.root (:require [runtara.core :as wf]))
 (def config {:name "root"})
 (defn run [data]
-  (wf/wait-for-signal {:timeout-ms 60000 :action {:key "review"}} {:id "ask"}))"#,
+  ^{:id "ask"} (wf/wait-for-signal {:timeout-ms 60000 :action {:key "review"}}))"#,
             json!(null),
         ),
         (
@@ -2608,7 +2599,7 @@ fn a_retry_names_a_pass_s_waits_by_the_ids_the_run_gave_them() {
 (def config {:name "deep"})
 (defn run [data]
   (mapv (fn [row]
-          ^{:id "cells"} (mapv (fn [n] (wf/wait-for-signal {:timeout-ms 60000 :action {:key "review"}} {:id "ask"}))
+          ^{:id "cells"} (mapv (fn [n] ^{:id "ask"} (wf/wait-for-signal {:timeout-ms 60000 :action {:key "review"}}))
                 row))
         (:items data)))"#,
             json!([[1, 2], [3]]),
@@ -2649,7 +2640,7 @@ fn request_input() -> runtara_workflows::compile_request::LispCompilationInput {
         lisp_source: r#"(ns demo.parent (:require [workflow.pricing :as pricing] [testkit :as tk]))
 (def config {:name "parent" :variables {:rate {:type :integer :value 2}}})
 (defn run [data ctx]
-  (let [priced (pricing/run {:n (:n data)} {:id "price"})
+  (let [priced ^{:id "price"} (pricing/run {:n (:n data)})
         echo (tk/return-input {:value (:rate (:variables ctx))})]
     {:doubled (:doubled priced) :asked (:asked priced) :rate echo}))"#
             .into(),
@@ -3092,7 +3083,7 @@ impl runtara_component_host::control_host::ControlHost for Children {
 const NAP: &str = r#"(ns workflow.nap (:require [runtara.core :as wf]))
 (def config {:name "nap" :inputs {:ms {:type :integer :required true}}})
 (defn run [data]
-  (do (wf/delay (:ms data) {:id "sleep"})
+  (do ^{:id "sleep"} (wf/delay (:ms data))
       {:slept (:ms data)}))"#;
 
 /// What a server stages for a workflow it publishes as an agent, written to
@@ -3197,7 +3188,7 @@ fn a_workflow_published_as_an_agent_runs_as_a_child_run_started_once() {
 (def config {:name "calls"})
 (defn run [data]
   (let [before (http/http-request {:url "https://service.test/before"})
-        call (nap/run {:ms (:ms data)} {:id "rest" :max-retries 0})]
+        call ^{:id "rest" :max-retries 0} (nap/run {:ms (:ms data)})]
     {:slept (:slept call)}))"#,
     );
     let metadata: Value = serde_json::from_slice(
@@ -3277,7 +3268,7 @@ fn a_child_run_s_failure_is_the_call_s_and_a_retry_starts_another_child() {
 (def config {:name "fails"})
 (defn run [data]
   (try
-    (fn [] (nap/run {:ms 1} {:id "rest" :max-retries 1 :retry-delay-ms 1}))
+    (fn [] ^{:id "rest" :max-retries 1 :retry-delay-ms 1} (nap/run {:ms 1}))
     (fn [err] {:caught (:code err) :agent (:agentId err) :step (:stepId err)})))"#,
     );
     let host = Arc::new(CheckpointingRuntimeHost::new());
@@ -3314,7 +3305,7 @@ fn a_child_run_past_the_call_s_time_limit_is_cancelled() {
         r#"(ns demo.late (:require [runtara.core :as wf] [nap :as nap]))
 (def config {:name "late"})
 (defn run [data]
-  (let [call (nap/run {:ms 7200000} {:id "rest" :max-retries 0 :timeout-ms 60000})]
+  (let [call ^{:id "rest" :max-retries 0 :timeout-ms 60000} (nap/run {:ms 7200000})]
     {:slept (:slept call)}))"#,
     );
     let host = Arc::new(CheckpointingRuntimeHost::new());
@@ -3344,7 +3335,7 @@ fn a_child_run_past_the_call_s_time_limit_is_cancelled() {
         r#"(ns demo.under (:require [runtara.core :as wf] [nap :as nap]))
 (def config {:name "under"})
 (defn run [data]
-  ^{:timeout-ms 60000 :id "all"} (mapv (fn [ms] (nap/run {:ms ms} {:max-retries 0})) (:naps data)))"#,
+  ^{:timeout-ms 60000 :id "all"} (mapv (fn [ms] ^{:max-retries 0} (nap/run {:ms ms})) (:naps data)))"#,
     );
     let host = Arc::new(CheckpointingRuntimeHost::new());
     let naps = json!({"naps": [7200000]});
@@ -3370,9 +3361,9 @@ fn the_children_of_parallel_bodies_run_at_once() {
         r#"(ns demo.fan (:require [runtara.core :as wf] [nap :as nap]))
 (def config {:name "fan"})
 (defn run [data]
-  (let [each ^{:parallelism 3 :id "each"} (map-indexed (fn [i ms] (let [call (nap/run {:ms ms} {:max-retries 0})] (:slept call))) (:naps data))
-        a (future (nap/run {:ms 1} {:max-retries 0}))
-        b (future (nap/run {:ms 2} {:max-retries 0}))]
+  (let [each ^{:parallelism 3 :id "each"} (map-indexed (fn [i ms] (let [call ^{:max-retries 0} (nap/run {:ms ms})] (:slept call))) (:naps data))
+        a (future ^{:max-retries 0} (nap/run {:ms 1}))
+        b (future ^{:max-retries 0} (nap/run {:ms 2}))]
     {:each each :a (:slept @a) :b (:slept @b)}))"#,
     );
     let host = Arc::new(CheckpointingRuntimeHost::new());
@@ -3421,7 +3412,7 @@ fn a_child_run_there_is_no_room_for_is_started_when_there_is() {
         r#"(ns demo.full (:require [runtara.core :as wf] [nap :as nap]))
 (def config {:name "full"})
 (defn run [data]
-  (let [call (nap/run {:ms 5} {:max-retries 0})]
+  (let [call ^{:max-retries 0} (nap/run {:ms 5})]
     {:slept (:slept call)}))"#,
     );
     *harness.children.full_for.lock().unwrap() = 1;
@@ -3508,7 +3499,7 @@ fn a_dry_run_of_the_real_artifact_is_answered_by_mocks() {
               (mapv (fn [n] (let [page (http/http-request {:url (str "https://service.test/" n)})]
                               (:n page)))
                     (:ns data))
-        rest (nap/run {:ms 5} {:max-retries 0})
+        rest ^{:max-retries 0} (nap/run {:ms 5})
         pause (wf/delay 3600000)
         answer (wf/wait-for-signal {:timeout-ms 60000})
         after (wf/now)]
@@ -3801,9 +3792,8 @@ fn a_dry_run_s_refusal_is_caught_by_no_try() {
 (def config {:name "refused"})
 (defn run [data]
   (let [page (try
-               (fn [] (http/http-request {:url "https://service.test/page"} {:id "page"}))
-               (fn [err] (http/http-request {:url "https://service.test/fallback"}
-                                            {:id "fallback"})))
+               (fn [] ^{:id "page"} (http/http-request {:url "https://service.test/page"}))
+               (fn [err] ^{:id "fallback"} (http/http-request {:url "https://service.test/fallback"})))
         after (http/http-request {:url "https://service.test/after"})]
     {:page page :after after}))"#;
 
@@ -3872,8 +3862,7 @@ fn a_control_call_is_made_inside_an_operation_of_the_run_s() {
         r#"(ns demo.starts (:require [runtara.core :as wf] [control :as control] [http :as http]))
 (def config {:name "starts"})
 (defn run [data]
-  (let [start (control/start {:workflowId "wf-other" :parentClosePolicy "leave_running" :inputs {:data {:n 1} :variables {}}}
-                             {:id "begin" :max-retries 0})
+  (let [start ^{:id "begin" :max-retries 0} (control/start {:workflowId "wf-other" :parentClosePolicy "leave_running" :inputs {:data {:n 1} :variables {}}})
         after (http/http-request {:url "https://service.test/after"})]
     {:started (:instanceId start)}))"#,
     );
@@ -4050,8 +4039,7 @@ fn a_retry_s_delay_is_waited_out_in_the_launch_when_the_workflow_is_not_durable(
         r#"(ns demo.flaky (:require [runtara.core :as wf] [http :as http]))
 (def config {:name "flaky" :durable false})
 (defn run [data]
-  (let [page (http/http-request {:url "https://service.test/flaky"}
-                                {:name "Call" :max-retries 2 :retry-delay-ms 1200})]
+  (let [page ^{:name "Call" :max-retries 2 :retry-delay-ms 1200} (http/http-request {:url "https://service.test/flaky"})]
     {:status (:status_code page)}))"#,
     );
     // Two failures another attempt may fix, then an answer: one launch.
@@ -4120,13 +4108,13 @@ fn a_run_starts_reads_waits_for_and_cancels_its_children_through_control() {
         r#"(ns demo.parent (:require [runtara.core :as wf] [control :as control]))
 (def config {:name "parent"})
 (defn run [data]
-  (let [a (control/start {:workflowId "wf-a" :runLabel "a" :parentClosePolicy "cancel"
-                          :inputs {:data {} :variables {}}} {:max-retries 0})
-        b (control/start {:workflowId "wf-b" :runLabel "b" :parentClosePolicy "cancel"
-                          :inputs {:data {} :variables {}}} {:max-retries 0})
-        look (control/get {:instanceId (:instanceId a)} {:max-retries 0})
-        ended (wf/wait-for-instances [(:instanceId a)] {:id "joined"})
-        stop (control/cancel {:instanceId (:instanceId b) :graceMs 0} {:max-retries 0})]
+  (let [a ^{:max-retries 0} (control/start {:workflowId "wf-a" :runLabel "a" :parentClosePolicy "cancel"
+                          :inputs {:data {} :variables {}}})
+        b ^{:max-retries 0} (control/start {:workflowId "wf-b" :runLabel "b" :parentClosePolicy "cancel"
+                          :inputs {:data {} :variables {}}})
+        look ^{:max-retries 0} (control/get {:instanceId (:instanceId a)})
+        ended ^{:id "joined"} (wf/wait-for-instances [(:instanceId a)])
+        stop ^{:max-retries 0} (control/cancel {:instanceId (:instanceId b) :graceMs 0})]
     {:a (:instanceId a) :b (:instanceId b)
      :seen (get-in look [:instance :status])
      :resolution (:resolution ended)
@@ -4172,7 +4160,7 @@ fn no_more_children_run_at_once_than_the_parallelism_allows() {
         r#"(ns demo.bounded (:require [runtara.core :as wf] [nap :as nap]))
 (def config {:name "bounded"})
 (defn run [data]
-  ^{:parallelism 2 :id "each"} (mapv (fn [ms] (let [call (nap/run {:ms ms} {:max-retries 0})] (:slept call))) (:naps data)))"#,
+  ^{:parallelism 2 :id "each"} (mapv (fn [ms] (let [call ^{:max-retries 0} (nap/run {:ms ms})] (:slept call))) (:naps data)))"#,
     );
     let host = Arc::new(CheckpointingRuntimeHost::new());
     let naps = json!({"naps": [10, 20, 30, 40]});
@@ -4242,7 +4230,7 @@ fn twenty_children_are_started_at_once_and_the_run_suspends_on_them() {
         r#"(ns demo.twenty (:require [runtara.core :as wf] [nap :as nap]))
 (def config {:name "twenty"})
 (defn run [data]
-  ^{:parallelism 20 :id "each"} (map-indexed (fn [idx ms] (let [call (nap/run {:ms ms} {:max-retries 0 :timeout-ms 600000})] (:slept call))) (:naps data)))"#,
+  ^{:parallelism 20 :id "each"} (map-indexed (fn [idx ms] (let [call ^{:max-retries 0 :timeout-ms 600000} (nap/run {:ms ms})] (:slept call))) (:naps data)))"#,
     );
     let host = Arc::new(CheckpointingRuntimeHost::new());
     let naps = json!({"naps": (0..20).collect::<Vec<u32>>()});
@@ -4294,9 +4282,8 @@ fn a_control_call_that_is_not_durable_is_made_again_under_the_same_operation() {
         r#"(ns demo.sender (:require [runtara.core :as wf] [control :as control]))
 (def config {:name "sender"})
 (defn run [data]
-  (let [child (control/start {:workflowId "wf-other" :parentClosePolicy "leave_running"
-                              :inputs {:data {} :variables {}}}
-                             {:max-retries 0 :durable false})
+  (let [child ^{:max-retries 0 :durable false} (control/start {:workflowId "wf-other" :parentClosePolicy "leave_running"
+                              :inputs {:data {} :variables {}}})
         hold (wf/delay 8000)]
     {:started (:instanceId child) :replayed (:replayed child)}))"#,
     );
@@ -4352,7 +4339,7 @@ fn openai_tools(calls: &[(&str, &str, Value)]) -> Value {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn futures_fail_only_when_dereferenced_and_durable_boundaries_preserve_values() {
+fn futures_fail_when_dereferenced_or_unread_and_durable_boundaries_preserve_values() {
     let executor = executor();
     let built = build(
         r#"(ns demo.boundaries
@@ -4361,13 +4348,12 @@ fn futures_fail_only_when_dereferenced_and_durable_boundaries_preserve_values() 
 (def config {:name "Boundaries" :state {:stage {:type :string} :tags {:type :array}}})
 
 (defn run [data]
-  (let [_        (wf/set-state {:stage :shipped :tags #{"b" "a" "c"}} {:id "save"})
+  (let [_        ^{:id "save"} (wf/set-state {:stage :shipped :tags #{"b" "a" "c"}})
         st       (wf/get-state)
         nested   (let [_ (wf/log :info "n")] {:z #{3 1 2} :a :kw :l (map inc [1 2]) :v [:x]})
-        fut-ok   (future (let [_ (wf/log :info "f" {:id "in-future"})] #{1}))
+        fut-ok   (future (let [_ ^{:id "in-future"} (wf/log :info "f")] #{1}))
         fut-bad  (future (fail {:category :permanent :code "FUT" :message "bad"}))
-        _unread  (future (fail {:category :permanent :code "UNREAD" :message "never read"}))
-        between  (let [_ (wf/log :info "between" {:id "between"})] :kw)
+        between  (let [_ ^{:id "between"} (wf/log :info "between")] :kw)
         caught   (try (fn [] @fut-bad) (fn [err] (:code err)))
         nontail  (try (fn [] (let [_ (when (:z data) (fail {:category :permanent :code "NT" :message "x"}))] 1))
                       (fn [err] (:code err)))
@@ -4386,6 +4372,24 @@ fn futures_fail_only_when_dereferenced_and_durable_boundaries_preserve_values() 
     assert_eq!(output["nestedTypes"], json!([true, true, true, true]));
     assert_eq!(output["futures"], json!([true, true, "FUT", "NT"]));
     assert_eq!(output["tries"], json!(["T1", "T2"]));
+
+    // A future's failure that nothing reads fails its `let` when the `let` ends.
+    let unread = build(
+        r#"(ns demo.unread
+  (:require [runtara.core :as wf]))
+
+(def config {:name "Unread"})
+
+(defn run [data]
+  (let [_unread (future (fail {:category :permanent :code "UNREAD" :message "never read"}))
+        done    ^{:id "done"} (wf/log :info "done")]
+    {:done true}))"#,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    match launch(&executor, &unread, host, json!({})) {
+        InvokeExit::Failed(error) => assert_eq!(error.code, "UNREAD", "{error:?}"),
+        other => panic!("an unread future's failure fails the run: {other:?}"),
+    }
 }
 
 #[test]
@@ -4401,9 +4405,9 @@ fn effectful_if_truthiness_treats_only_false_and_nil_as_falsy() {
 
 (defn run [data]
   (let [chosen (if (:flag data)
-                 (testkit/return-input-string {:value (str "truthy:" (:msg data))} {:id "t-branch"})
-                 (testkit/return-input-string {:value (str "falsy:" (:msg data))} {:id "f-branch"}))
-        final  (testkit/return-input-string {:value (str "wrapped:" chosen)} {:id "wrap"})]
+                 ^{:id "t-branch"} (testkit/return-input-string {:value (str "truthy:" (:msg data))})
+                 ^{:id "f-branch"} (testkit/return-input-string {:value (str "falsy:" (:msg data))}))
+        final  ^{:id "wrap"} (testkit/return-input-string {:value (str "wrapped:" chosen)})]
     {:chosen chosen :final final}))"#;
 
     let built = harness.build(src);
@@ -4441,10 +4445,9 @@ fn wait_descriptor_preserves_context_order_and_on_timeout_fallback() {
         r#"(ns demo.wait-plain (:require [runtara.core :as wf]))
 (def config {:name "wait-plain"})
 (defn run [_]
-  (wf/wait-for-signal
+  ^{:on-timeout (fn [] {:decision "auto"})} (wf/wait-for-signal
     {:timeout-ms 1000
-     :action {:key "review" :context {:z 1 :a 2 :m 3}}}
-    {:on-timeout (fn [] {:decision "auto"})}))"#,
+     :action {:key "review" :context {:z 1 :a 2 :m 3}}}))"#,
     );
     let host = Arc::new(CheckpointingRuntimeHost::new());
     suspended(harness.launch(&plain, &host, json!({})));
@@ -4469,15 +4472,14 @@ fn wait_descriptor_preserves_context_order_and_on_timeout_fallback() {
         r#"(ns demo.wait-override (:require [runtara.core :as wf] [http :as http]))
 (def config {:name "wait-override"})
 (defn run [_]
-  (wf/wait-for-signal
+  ^{:on-wait (fn [request]
+                (http/http-request {:url "https://service.test/tell" :method "POST"
+                                    :body {:decision (:decisionId request)}}))
+     :on-timeout {:decision "fallback"}} (wf/wait-for-signal
     {:timeout-ms 1000
      :action {:key "review"
               :context {:z 1 :a 2 :m 3}
-              :context-order [:m :z]}}
-    {:on-wait (fn [request]
-                (http/http-request {:url "https://service.test/tell" :method "POST"
-                                    :body {:decision (:decisionId request)}}))
-     :on-timeout {:decision "fallback"}}))"#,
+              :context-order [:m :z]}}))"#,
     );
     let host = Arc::new(CheckpointingRuntimeHost::new());
     suspended(harness.launch(&with_override, &host, json!({})));
@@ -4527,9 +4529,8 @@ fn step_debug_start_captures_inputs_and_connection_id() {
         r#"(ns demo.step-inputs (:require [runtara.core :as wf] [http :as http]))
 (def config {:name "step-inputs"})
 (defn run [data]
-  (let [page (http/http-request
-               {:url "https://service.test/orders" :method "POST" :body {:order (:id data)}}
-               {:id "post-order" :connection "http:prod"})]
+  (let [page ^{:id "post-order" :connection "http:prod"} (http/http-request
+               {:url "https://service.test/orders" :method "POST" :body {:order (:id data)}})]
     {:status (:status_code page)}))"#,
     );
     let description = description_of(&built);
@@ -4564,9 +4565,8 @@ fn step_debug_start_flushes_on_arg_eval_error_before_effect() {
         r#"(ns demo.arg-error (:require [http :as http]))
 (def config {:name "arg-error"})
 (defn run [data]
-  (http/http-request
-    {:url (str "https://service.test/" (/ 1 (:by data)))}
-    {:id "bad-arg"}))"#,
+  ^{:id "bad-arg"} (http/http-request
+    {:url (str "https://service.test/" (/ 1 (:by data)))}))"#,
     );
     let description = description_of(&built);
     let host = Arc::new(CheckpointingRuntimeHost::new());
@@ -4599,10 +4599,9 @@ fn step_debug_start_flushes_on_arg_eval_error_before_effect() {
         r#"(ns demo.nested-arg (:require [http :as http]))
 (def config {:name "nested-arg"})
 (defn run [_]
-  (http/http-request
+  ^{:id "outer"} (http/http-request
     {:url (str "https://service.test/outer/"
-               (:status_code (http/http-request {:url "https://service.test/inner"} {:id "inner"})))}
-    {:id "outer"}))"#,
+               (:status_code ^{:id "inner"} (http/http-request {:url "https://service.test/inner"})))}))"#,
     );
     let nested_desc = description_of(&nested);
     let nested_host = Arc::new(CheckpointingRuntimeHost::new());
@@ -4639,19 +4638,16 @@ fn step_debug_start_captures_per_iteration_and_wave_inputs() {
   (let [rows ^{:id "rows"} (mapv (fn [row]
                                    (loop [i 0 acc []]
                                      (if (< i (:count row))
-                                       (let [resp (http/http-request
-                                                    {:url (str "https://service.test/" (:name row) "/" i)}
-                                                    {:id "fetch"})]
+                                       (let [resp ^{:id "fetch"} (http/http-request
+                                                    {:url (str "https://service.test/" (:name row) "/" i)})]
                                          (recur (inc i) (conj acc (:status_code resp))))
                                        acc)))
                                  (:rows data))
         wave ^{:parallelism 2 :id "wave"} (pmap (fn [item]
-                                                  (http/http-request
-                                                    {:url (str "https://service.test/wave/" item)}
-                                                    {:id "branch"}))
+                                                  ^{:id "branch"} (http/http-request
+                                                    {:url (str "https://service.test/wave/" item)}))
                                                 (:items data))
-        retried (http/http-request {:url "https://service.test/flaky"}
-                                   {:id "flaky" :max-retries 2 :retry-delay-ms 5})]
+        retried ^{:id "flaky" :max-retries 2 :retry-delay-ms 5} (http/http-request {:url "https://service.test/flaky"})]
     {:rows rows :waveCount (count wave) :retried (:status_code retried)}))"#,
     );
     let description = description_of(&built);
@@ -4731,13 +4727,12 @@ fn step_debug_start_enforces_step_input_size_caps() {
         r#"(ns demo.cap-string (:require [http :as http]))
 (def config {:name "cap-string"})
 (defn run [data]
-  (http/http-request
+  ^{:id "capped-str" :connection "openai:prod"} (http/http-request
     {:url "https://service.test/ai"
      :method "POST"
      :model "gpt-4o"
      :prompt (:prompt data)
-     :blob (:blob data)}
-    {:id "capped-str" :connection "openai:prod"}))"#,
+     :blob (:blob data)}))"#,
     );
     let host = Arc::new(CheckpointingRuntimeHost::new());
     let prompt = "🦀".repeat(1200); // 4800 UTF-8 bytes > 4 KiB
@@ -4765,12 +4760,11 @@ fn step_debug_start_enforces_step_input_size_caps() {
         r#"(ns demo.cap-total (:require [http :as http]))
 (def config {:name "cap-total"})
 (defn run [data]
-  (http/http-request
+  ^{:id "capped-total" :connection "http:big"} (http/http-request
     {:url "https://service.test/big"
      :f00 (:s data) :f01 (:s data) :f02 (:s data) :f03 (:s data)
      :f04 (:s data) :f05 (:s data) :f06 (:s data) :f07 (:s data)
-     :f08 (:s data) :f09 (:s data) :f10 (:s data) :f11 (:s data)}
-    {:id "capped-total" :connection "http:big"}))"#,
+     :f08 (:s data) :f09 (:s data) :f10 (:s data) :f11 (:s data)}))"#,
     );
     let host = Arc::new(CheckpointingRuntimeHost::new());
     let chunk = "x".repeat(3_000); // Under 4 KiB individually, > 32 KiB across 12 fields.

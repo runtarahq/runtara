@@ -607,8 +607,8 @@ mod tests {
 (ns workflow.demo
   (:require [http :as http]))
 (defn run [data]
-  (http/request {:url "/a"} {:connection "conn-1"})
-  (http/request {:url "/b"} {:connection "conn-2"}))
+  ^{:connection "conn-1"} (http/request {:url "/a"})
+  ^{:connection "conn-2"} (http/request {:url "/b"}))
 "#;
         let declared = RunPermissions {
             connections: ConnectionsPermission::Declared,

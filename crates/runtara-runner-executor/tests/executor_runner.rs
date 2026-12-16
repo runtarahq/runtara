@@ -775,7 +775,7 @@ async fn a_dry_run_is_answered_from_its_mocks_on_the_executor() {
 (defn run [data]
   (let [digest (utils/country-name-to-iso-code {:country_name (:text data)})
         t (wf/now)
-        _ (wf/delay 3600000 {:id "pause"})
+        _ ^{:id "pause"} (wf/delay 3600000)
         later (wf/now)
         id (wf/random-uuid)]
     {:hash digest :t t :later later :id id}))"#

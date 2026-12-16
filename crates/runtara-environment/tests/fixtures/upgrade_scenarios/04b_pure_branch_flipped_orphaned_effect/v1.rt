@@ -7,8 +7,8 @@
 (defn run [data]
   (let [vip? (>= (:total data) 100)
         _    (if vip?
-               (tk/return-input {:value {:tagged (:customer data)}} {:id "add-vip-tag"})
+               ^{:id "add-vip-tag"} (tk/return-input {:value {:tagged (:customer data)}})
                nil)
-        _    (wf/delay PAUSE_MS {:id "wait-ship"})
-        ship (tk/return-input {:value {:trackingId (str "trk-" (:customer data))}} {:id "create-shipment"})]
+        _    ^{:id "wait-ship"} (wf/delay PAUSE_MS)
+        ship ^{:id "create-shipment"} (tk/return-input {:value {:trackingId (str "trk-" (:customer data))}})]
     {:vip vip? :shipment (:trackingId ship)}))

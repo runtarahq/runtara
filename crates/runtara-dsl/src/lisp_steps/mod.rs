@@ -3,7 +3,7 @@
 //! What a call in a workflow is to Runtara.
 //!
 //! The Runtara Lisp language (`runtara_lisp`, a repository of its own) knows
-//! one kind of call, `(namespace/member args... {options})`, and nothing of
+//! one kind of call, `^{options} (namespace/member args...)`, and nothing of
 //! what any of them does. Runtara does: a call under `runtara.core` is a
 //! delay, a log line, a wait; a call under `workflow.<id>` runs another
 //! workflow; any other is a capability of an agent. This module says which,
@@ -39,6 +39,44 @@ pub use runtara_lisp_analysis::parse_workflow;
 
 use runtara_lisp::Spanned;
 use runtara_lisp::ast::{EffectCallExpr, Expr};
+
+/// The sub-expressions of a conditional or logical form that is sugar for
+/// `if` and `let` (`when`, `when-not`, `if-not`, `if-let`, `when-let`, `and`,
+/// `or`), in source order: what a walk looking for steps goes through as it
+/// would through the forms they mean. `None` for any other form.
+pub(crate) fn sugar_parts(expr: &Expr) -> Option<Vec<&Spanned<Expr>>> {
+    Some(match expr {
+        Expr::When { cond, body } | Expr::WhenNot { cond, body } => vec![&**cond, &**body],
+        Expr::IfNot {
+            cond,
+            then_branch,
+            else_branch,
+        } => {
+            let mut parts = vec![&**cond, &**then_branch];
+            parts.extend(else_branch.as_deref());
+            parts
+        }
+        Expr::IfLet {
+            binding,
+            then_branch,
+            else_branch,
+        } => {
+            let mut parts = binding.pattern.default_exprs();
+            parts.push(&binding.value);
+            parts.push(&**then_branch);
+            parts.extend(else_branch.as_deref());
+            parts
+        }
+        Expr::WhenLet { binding, body } => {
+            let mut parts = binding.pattern.default_exprs();
+            parts.push(&binding.value);
+            parts.push(&**body);
+            parts
+        }
+        Expr::And(items) | Expr::Or(items) => items.iter().collect(),
+        _ => return None,
+    })
+}
 
 /// The namespace of what the engine itself does for a workflow.
 pub const CORE_NAMESPACE: &str = "runtara.core";
@@ -323,14 +361,13 @@ mod tests {
             r#"(ns demo (:require [runtara.core :as wf] [http :as http] [workflow.pricing :as pricing]))
 (def config {:name "demo"})
 (defn run [data]
-  (let [page (http/http-request {:url (:url data)}
-               {:id "fetch" :name "Fetch" :connection "conn-1" :max-retries 2
-                :retry-delay-ms 500 :timeout-ms 3000 :durable false})
-        _ (wf/delay 1500 {:id "pause" :breakpoint true})
+  (let [page ^{:id "fetch" :name "Fetch" :connection "conn-1" :max-retries 2
+                :retry-delay-ms 500 :timeout-ms 3000 :durable false} (http/http-request {:url (:url data)})
+        _ ^{:id "pause" :breakpoint true} (wf/delay 1500)
         _ (wf/log :info "fetched")
         t (wf/now)
-        price (pricing/run {:n 1} {:version :latest})
-        seen (wf/wait-for-instances (:ids data) {:mode :any :deadline-ms 60000})
+        price ^{:version :latest} (pricing/run {:n 1})
+        seen ^{:mode :any :deadline-ms 60000} (wf/wait-for-instances (:ids data))
         _ (wf/set-state {:stage "done"})
         other (wf/no-such-thing)]
     page))"#,

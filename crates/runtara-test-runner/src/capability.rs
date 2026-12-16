@@ -114,7 +114,7 @@ pub fn source(call: &Call) -> String {
         "(ns agent.test (:require [{agent} :as agent]))\n\
          (def config {{:name \"A test of a capability\"}})\n\
          (defn run [data]\n  \
-         (let [call (agent/{capability} {{{inputs}}} {{:id \"call\" :max-retries 0{connection}}})]\n    \
+         (let [call ^{{:id \"call\" :max-retries 0{connection}}} (agent/{capability} {{{inputs}}})]\n    \
          {{:output call}}))\n",
         agent = call.agent,
         capability = call.capability,

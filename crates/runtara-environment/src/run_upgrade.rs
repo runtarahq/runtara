@@ -2085,8 +2085,8 @@ mod tests {
             step("welcome-email", "Agent", Some("mail/send"), true),
             step("charge", "Agent", Some("pay/charge"), true),
         ];
-        let sent = runtara_plug_durable::encode_value("Agent:mail/send", b"{\"id\":1}");
-        let failed = runtara_plug_durable::encode_error("Agent:mail/send", b"{}");
+        let sent = runtara_plug_durable::encode_value("Agent:mail/send", br#"{"~m":[["id",1]]}"#);
+        let failed = runtara_plug_durable::encode_error("Agent:mail/send", br#"{"~m":[]}"#);
         let records = BTreeMap::from([
             ("send-welcome".to_owned(), sent.clone()),
             ("bounced".to_owned(), failed),
@@ -2290,7 +2290,7 @@ mod tests {
             step("step2", "Agent", Some("mail/send"), false),
             step("step3", "Agent", Some("mail/send"), false),
         ];
-        let sent = runtara_plug_durable::encode_value("Agent:mail/send", b"{}");
+        let sent = runtara_plug_durable::encode_value("Agent:mail/send", br#"{"~m":[]}"#);
         let records = BTreeMap::from([("old-step".into(), sent.clone()), ("step3".into(), sent)]);
         let orphaned = orphaned_records(
             &base,
@@ -2313,7 +2313,7 @@ mod tests {
         };
         let mut run_step = step("send-welcome", "Agent", Some("mail/send"), false);
         run_step.name = Some("Send the welcome email".into());
-        let sent = runtara_plug_durable::encode_value("Agent:mail/send", b"{}");
+        let sent = runtara_plug_durable::encode_value("Agent:mail/send", br#"{"~m":[]}"#);
         let records = BTreeMap::from([("send-welcome".into(), sent)]);
         let orphaned = orphaned_records(
             &base,

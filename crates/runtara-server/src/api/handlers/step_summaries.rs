@@ -349,22 +349,17 @@ fn merge_scoped_archived_attempts(
     by_attempt.into_values().collect()
 }
 
-/// What a run step says of its own name and ID: whether the author gave it a
-/// name to show (`OrderedWorkflowStep::named`), and the step it continues, if
-/// it is a copy of one. The console reads these and guesses nothing from an
-/// ID's shape.
+/// What a run step says of its own name: whether the author gave it a name
+/// to show (`OrderedWorkflowStep::named`). The console reads it and guesses
+/// nothing from an ID's shape.
 #[derive(Debug, Clone, Default)]
 struct StepIdentity {
     named: bool,
-    continuation_of: Option<String>,
 }
 
 impl StepIdentity {
     fn of(step: &crate::api::services::spaces::OrderedWorkflowStep) -> Self {
-        Self {
-            named: step.named,
-            continuation_of: step.continuation_of.clone(),
-        }
+        Self { named: step.named }
     }
 }
 
@@ -442,10 +437,6 @@ fn build_run_step_json(
     obj.insert("connection".to_string(), connection.unwrap_or(Value::Null));
     obj.insert("attempts".to_string(), json!(attempts));
     obj.insert("named".to_string(), json!(identity.named));
-    obj.insert(
-        "continuationOf".to_string(),
-        json!(identity.continuation_of),
-    );
     // The version the step ran on, where it is not the run's current one:
     // set for a step of an earlier version the run was moved from.
     obj.insert("fromVersion".to_string(), Value::Null);
@@ -1137,10 +1128,7 @@ fn earlier_version_steps(
                 conn_val,
                 attempts,
                 None,
-                StepIdentity {
-                    named: true,
-                    continuation_of: None,
-                },
+                StepIdentity { named: true },
             );
             step["fromVersion"] = json!(version);
             step
@@ -1391,10 +1379,7 @@ pub(crate) fn assemble_run_steps_over(
                     conn_val,
                     attempts,
                     None,
-                    StepIdentity {
-                        named: true,
-                        continuation_of: None,
-                    },
+                    StepIdentity { named: true },
                 )
             })
             .collect()
@@ -1432,7 +1417,6 @@ mod tests {
                 .map(|(ty, id)| ((*ty).to_string(), (*id).to_string()))
                 .collect(),
             named: true,
-            continuation_of: None,
         }
     }
 
@@ -1807,16 +1791,11 @@ mod tests {
             None,
             vec![finished_attempt],
             Some(json!({"total": 3, "completed": 3, "failed": 0})),
-            StepIdentity {
-                named: true,
-                continuation_of: Some("outer".into()),
-            },
+            StepIdentity { named: true },
         );
         assert_eq!(loop_step["effect"], Value::Null);
         assert_eq!(loop_step["named"], true);
-        assert_eq!(loop_step["continuationOf"], "outer");
         assert_eq!(failed_step["named"], false);
-        assert_eq!(failed_step["continuationOf"], Value::Null);
         assert_eq!(
             loop_step["iterationStats"],
             json!({"total": 3, "completed": 3, "failed": 0})

@@ -199,7 +199,7 @@ CHILD_SOURCE=$(cat <<'LISP'
    :inputs {:ms {:type :integer :required true}}})
 
 (defn run [data]
-  (wf/delay (:ms data) {:id "nap"})
+  ^{:id "nap"} (wf/delay (:ms data))
   {:slept (:ms data)})
 LISP
 )
@@ -228,7 +228,7 @@ parent_source() {
    :durable true})
 
 (defn run [data]
-  (let [call (nap/run {:ms ${ms}} {:max-retries 0 :timeout-ms ${timeout_ms}})]
+  (let [call ^{:max-retries 0 :timeout-ms ${timeout_ms}} (nap/run {:ms ${ms}})]
     {:slept (:slept call)}))
 LISP
 }
@@ -303,7 +303,7 @@ split_source() {
    :inputs {:items {:type :array :required true}}})
 
 (defn run [data]
-  (let [split ^{:parallelism 3${split_opts}} (map-indexed (fn [idx item] (let [call (nap/run {:ms (:ms item)} {:max-retries 0${agent_opts}})]
+  (let [split ^{:parallelism 3${split_opts}} (map-indexed (fn [idx item] (let [call ^{:max-retries 0${agent_opts}} (nap/run {:ms (:ms item)})]
                     {:slept (:slept call)})) (:items data))]
     {:results split}))
 LISP

@@ -74,7 +74,7 @@ mod tests {
     /// own is named after its effect, and a conditional is no step.
     #[test]
     fn steps_are_named_as_the_compiler_names_them() {
-        let src = "(ns demo.map\n  (:require [runtara.core :as wf]))\n\n(defn run [data]\n  (let [a (wf/delay 10)]\n    (if (:loud data)\n      (wf/log :info \"loud\")\n      (wf/log :info \"quiet\" {:id \"quiet\"}))))\n";
+        let src = "(ns demo.map\n  (:require [runtara.core :as wf]))\n\n(defn run [data]\n  (let [a (wf/delay 10)]\n    (if (:loud data)\n      (wf/log :info \"loud\")\n      ^{:id \"quiet\"} (wf/log :info \"quiet\"))))\n";
         let wf = parse_workflow(src).expect("parses");
         let lines: Vec<(String, usize)> = step_source_map(src, &wf)
             .iter()
@@ -101,7 +101,7 @@ mod tests {
     /// A step that is the whole of a handler is named as any other is.
     #[test]
     fn a_handler_s_only_step_keeps_its_id() {
-        let src = "(ns demo.t\n  (:require [runtara.core :as wf]))\n\n(defn run [data]\n  (try\n    (fn [] (wf/delay 10 {:id \"work\"}))\n    (fn [e] (wf/log :error \"failed\" {:id \"report\"}))))\n";
+        let src = "(ns demo.t\n  (:require [runtara.core :as wf]))\n\n(defn run [data]\n  (try\n    (fn [] ^{:id \"work\"} (wf/delay 10))\n    (fn [e] ^{:id \"report\"} (wf/log :error \"failed\"))))\n";
         let wf = parse_workflow(src).expect("parses");
         let map = step_source_map(src, &wf);
         assert_eq!(map.get("work").map(|s| s.start_line), Some(6), "{map:?}");

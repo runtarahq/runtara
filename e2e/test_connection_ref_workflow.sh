@@ -235,8 +235,7 @@ SOURCE=$(cat <<'LISP'
    :inputs {:conn {:type :connection :integration "api_key" :required true}}})
 
 (defn run [data]
-  (let [call (http/http-request {:url "https://example.com/probe" :method "GET"}
-                                {:connection (:conn data)})]
+  (let [call ^{:connection (:conn data)} (http/http-request {:url "https://example.com/probe" :method "GET"})]
     {:boundConnection (:conn data)}))
 LISP
 )
@@ -286,8 +285,7 @@ SPLIT_SOURCE=$(cat <<'LISP'
    :inputs {:items {:type :array :required true}}})
 
 (defn run [data]
-  (let [split ^{:parallelism 1} (map-indexed (fn [idx item] (let [call (http/http-request {:url "https://example.com/probe" :method "GET"}
-                                                        {:connection (:conn item)})]
+  (let [split ^{:parallelism 1} (map-indexed (fn [idx item] (let [call ^{:connection (:conn item)} (http/http-request {:url "https://example.com/probe" :method "GET"})]
                             {:out call})) (:items data))]
     {:results split}))
 LISP
