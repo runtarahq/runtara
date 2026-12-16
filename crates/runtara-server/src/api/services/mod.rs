@@ -26,7 +26,6 @@ pub mod blob_host;
 pub mod control;
 pub mod database;
 pub mod database_guard;
-pub mod pdf_ops;
 pub mod sftp_host;
 
 pub mod operations;

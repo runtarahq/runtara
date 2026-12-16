@@ -39,6 +39,10 @@ pub struct CompletionInvokeRequest {
     /// User prompt for this turn (empty after the first iteration).
     #[serde(default)]
     pub user_prompt: String,
+    /// Documents (blobs) the model reads with this turn's prompt, in the same
+    /// message, ahead of it (`docs/ai-documents.md`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub documents: Vec<crate::message::DocumentRef>,
     /// Prior conversation messages.
     #[serde(default)]
     pub chat_history: Vec<Message>,
@@ -73,6 +77,9 @@ pub struct CompletionFailure {
     /// The provider refused the request as made; repeating it fails the same
     /// way.
     pub permanent: bool,
+    /// The error code to report, when the failure has one of its own
+    /// (`AI_TOOLS_UNSUPPORTED_FEATURE`, `AI_DOCUMENT_TOO_LARGE`).
+    pub code: Option<&'static str>,
 }
 
 impl std::fmt::Display for CompletionFailure {
@@ -88,6 +95,7 @@ impl From<String> for CompletionFailure {
             rate_limited_status: None,
             retry_after_ms: None,
             permanent: false,
+            code: None,
         }
     }
 }
@@ -103,12 +111,18 @@ impl From<crate::CompletionError> for CompletionFailure {
             } => (Some(*status), *retry_after_ms),
             _ => (None, None),
         };
-        let permanent = matches!(error, crate::CompletionError::Rejected { .. });
+        let code = match &error {
+            crate::CompletionError::Unsupported(_) => Some("AI_TOOLS_UNSUPPORTED_FEATURE"),
+            crate::CompletionError::DocumentTooLarge(_) => Some("AI_DOCUMENT_TOO_LARGE"),
+            _ => None,
+        };
+        let permanent = code.is_some() || matches!(error, crate::CompletionError::Rejected { .. });
         Self {
             message: format!("LLM call failed: {error}"),
             rate_limited_status,
             retry_after_ms,
             permanent,
+            code,
         }
     }
 }
@@ -168,8 +182,24 @@ fn prepare_completion(
             .unwrap_or(runtara_dsl::DEFAULT_STEP_TIMEOUT_MS),
     );
 
+    let prompt = if req.documents.is_empty() {
+        Message::user(&req.user_prompt)
+    } else {
+        let mut content: Vec<crate::message::UserContent> = req
+            .documents
+            .iter()
+            .cloned()
+            .map(crate::message::UserContent::Document)
+            .collect();
+        if !req.user_prompt.trim().is_empty() {
+            content.push(crate::message::UserContent::text(&req.user_prompt));
+        }
+        Message::User {
+            content: crate::OneOrMany::many(content).expect("documents are not empty"),
+        }
+    };
     let mut builder = model
-        .completion_request(Message::user(&req.user_prompt))
+        .completion_request(prompt)
         .preamble(req.system_prompt.clone());
     if let Some(temperature) = req.temperature {
         builder = builder.temperature(temperature);

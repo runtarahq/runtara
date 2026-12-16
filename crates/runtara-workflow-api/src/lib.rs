@@ -30,10 +30,8 @@ mod wake;
 
 pub use binding::Binding;
 pub use blobs::{
-    BlobAiDocumentInput, BlobAiDocumentRequest, BlobAiDocumentResponse, BlobFromHttpRequest,
-    BlobFromHttpResponse, BlobFromS3Request, BlobPdfOperation, BlobPdfRequest, BlobPdfResponse,
-    BlobToHttpRequest, BlobToHttpResponse, BlobToS3Request, BlobToS3Response, BlobUploadBodyMode,
-    WireBlobRef,
+    BlobFromHttpRequest, BlobFromHttpResponse, BlobFromS3Request, BlobToHttpRequest,
+    BlobToHttpResponse, BlobToS3Request, BlobToS3Response, BlobUploadBodyMode, WireBlobRef,
 };
 pub use connections::{
     ConnectionTarget, OutboundDestination, OutboundFailure, OutboundMeta, PresignRequest,

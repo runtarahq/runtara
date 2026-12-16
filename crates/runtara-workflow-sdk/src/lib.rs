@@ -1200,40 +1200,6 @@ pub async fn blob_to_s3(
         .map_err(|e| Error::Transport(format!("blob to-s3 decode: {e}")))
 }
 
-/// `POST /v1/blobs/ai-document`: analyze one or more `BlobRef` documents via host-side AI hydration.
-pub async fn blob_ai_document(
-    request: &runtara_workflow_api::BlobAiDocumentRequest,
-) -> Result<runtara_workflow_api::BlobAiDocumentResponse, Error> {
-    let body = serde_json::to_vec(request)
-        .map_err(|e| Error::Transport(format!("blob ai-document encode: {e}")))?;
-    let response = call(
-        "POST",
-        "/v1/blobs/ai-document",
-        &[("content-type", "application/json")],
-        Some(body),
-    )
-    .await?;
-    serde_json::from_slice(&response.body)
-        .map_err(|e| Error::Transport(format!("blob ai-document decode: {e}")))
-}
-
-/// `POST /v1/blobs/pdf`: execute a bounded host-side PDF operation on a `BlobRef`.
-pub async fn blob_pdf(
-    request: &runtara_workflow_api::BlobPdfRequest,
-) -> Result<runtara_workflow_api::BlobPdfResponse, Error> {
-    let body = serde_json::to_vec(request)
-        .map_err(|e| Error::Transport(format!("blob pdf encode: {e}")))?;
-    let response = call(
-        "POST",
-        "/v1/blobs/pdf",
-        &[("content-type", "application/json")],
-        Some(body),
-    )
-    .await?;
-    serde_json::from_slice(&response.body)
-        .map_err(|e| Error::Transport(format!("blob pdf decode: {e}")))
-}
-
 /// `GET /v1/time/sleep`: wait `ms`, keeping the run's resources; the host
 /// shows the run waiting in process meanwhile. Dropping the call ends the
 /// wait. When the host cannot hold it, the wait runs on the guest's own

@@ -45,6 +45,16 @@ pub enum CompletionError {
     #[error("Rejected: {message}")]
     Rejected { message: String, status: u16 },
 
+    /// The provider does not take what the request asks of it (a document
+    /// of a type it does not read). Found before the request is sent.
+    #[error("Unsupported: {0}")]
+    Unsupported(String),
+
+    /// A document, or the documents of a request together, are over what the
+    /// provider takes. Found before the request is sent.
+    #[error("DocumentTooLarge: {0}")]
+    DocumentTooLarge(String),
+
     /// The provider throttled the call: HTTP 429, or a Bedrock throttling
     /// exception. Callers should back off, for `retry_after_ms` when given.
     #[error("RateLimited: {message}")]

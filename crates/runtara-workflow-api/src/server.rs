@@ -404,24 +404,6 @@ pub trait WorkflowApiBackend: Send + Sync + 'static {
         let _ = (binding, blob_id, request);
         Err(unsupported_service("blobs"))
     }
-    /// Resolve `BlobRef` documents on the host and invoke an AI provider (`POST /v1/blobs/ai-document`).
-    async fn blob_ai_document(
-        &self,
-        binding: &Binding,
-        request: crate::BlobAiDocumentRequest,
-    ) -> Result<crate::BlobAiDocumentResponse, ApiError> {
-        let _ = (binding, request);
-        Err(unsupported_service("blobs"))
-    }
-    /// Run a bounded host-side PDF operation (`POST /v1/blobs/pdf`).
-    async fn blob_pdf(
-        &self,
-        binding: &Binding,
-        request: crate::BlobPdfRequest,
-    ) -> Result<crate::BlobPdfResponse, ApiError> {
-        let _ = (binding, request);
-        Err(unsupported_service("blobs"))
-    }
     /// Send an outbound HTTP call. The outer error is the API's own; the inner
     /// one is the call's failure, with whatever upstream body was received.
     async fn http(
@@ -919,14 +901,6 @@ pub fn router(state: WorkflowApiState) -> Router {
         .route(
             "/v1/blobs/{blob_id}/to-s3",
             post(blobs::post_blob_to_s3).route_layer(paced()),
-        )
-        .route(
-            "/v1/blobs/ai-document",
-            post(blobs::post_blob_ai_document).route_layer(paced()),
-        )
-        .route(
-            "/v1/blobs/pdf",
-            post(blobs::post_blob_pdf).route_layer(paced()),
         )
         .route(
             "/v1/instances",

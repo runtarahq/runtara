@@ -121,6 +121,7 @@ mod probe {
                         max_response_bytes: None,
                         has_body: false,
                         stream: true,
+                        blobs: Vec::new(),
                     };
                     let answer = match runtara_workflow_sdk::http_streamed(&meta, None)
                         .await
@@ -180,6 +181,7 @@ mod probe {
                         max_response_bytes: None,
                         has_body: false,
                         stream: false,
+                        blobs: Vec::new(),
                     };
                     let reply = match runtara_workflow_sdk::http(
                         &call(OutboundDestination::Connection(ConnectionTarget {
@@ -450,6 +452,7 @@ mod probe {
                         max_response_bytes: None,
                         has_body: false,
                         stream: false,
+                        blobs: Vec::new(),
                     };
                     let _ = runtara_workflow_sdk::http(&meta, None)
                         .await

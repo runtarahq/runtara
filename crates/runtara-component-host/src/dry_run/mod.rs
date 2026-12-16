@@ -301,59 +301,36 @@ impl crate::blob_host::BlobHost for DryRunBlobHost {
         ))
     }
 
-    async fn ai_document(
+    async fn read(
         &self,
         _ctx: &crate::blob_host::BlobContext,
-        _req: runtara_workflow_api::BlobAiDocumentRequest,
-    ) -> Result<runtara_workflow_api::BlobAiDocumentResponse, runtara_workflow_api::ApiError> {
-        Err(runtara_workflow_api::ApiError::domain(
-            "DRY_RUN_BLOB_UNMOCKED",
-            runtara_workflow_api::ErrorCode::Denied,
-            "dry-run does not call live AI providers on blobs; provide a mock for this step",
-        ))
-    }
-
-    async fn pdf(
-        &self,
-        _ctx: &crate::blob_host::BlobContext,
-        req: runtara_workflow_api::BlobPdfRequest,
-    ) -> Result<runtara_workflow_api::BlobPdfResponse, runtara_workflow_api::ApiError> {
-        let meta = self.fixture_meta(&req.blob_id)?;
-        let fixture = self.fixtures.get(&req.blob_id);
-        match req.operation {
-            runtara_workflow_api::BlobPdfOperation::Inspect => {
-                Ok(runtara_workflow_api::BlobPdfResponse {
-                    page_count: 1,
-                    size_bytes: meta.size_bytes,
-                    pdf_version: Some("1.7".into()),
-                    encrypted: false,
-                    text: None,
-                    pages_text: Vec::new(),
-                    chunks: Vec::new(),
-                })
-            }
-            runtara_workflow_api::BlobPdfOperation::ExtractText { .. } => {
-                let text = fixture
-                    .and_then(|f| f.content_text.clone())
-                    .unwrap_or_default();
-                Ok(runtara_workflow_api::BlobPdfResponse {
-                    page_count: 1,
-                    size_bytes: meta.size_bytes,
-                    pdf_version: Some("1.7".into()),
-                    encrypted: false,
-                    pages_text: vec![text.clone()],
-                    text: Some(text),
-                    chunks: Vec::new(),
-                })
-            }
-            runtara_workflow_api::BlobPdfOperation::SplitPages { .. } => {
-                Err(runtara_workflow_api::ApiError::domain(
-                    "DRY_RUN_BLOB_UNMOCKED",
-                    runtara_workflow_api::ErrorCode::Denied,
-                    "dry-run does not mint new blobs via pdf/split-pages; provide a mock for this step",
-                ))
-            }
+        blob_id: &str,
+        max_bytes: u64,
+    ) -> Result<bytes::Bytes, runtara_workflow_api::ApiError> {
+        use base64::Engine as _;
+        self.fixture_meta(blob_id)?;
+        let fixture = &self.fixtures[blob_id];
+        let bytes = match (&fixture.content_base64, &fixture.content_text) {
+            (Some(b64), _) => base64::engine::general_purpose::STANDARD
+                .decode(b64.as_bytes())
+                .map_err(|e| {
+                    runtara_workflow_api::ApiError::domain(
+                        "BLOB_FIXTURE_INVALID",
+                        runtara_workflow_api::ErrorCode::Invalid,
+                        format!("dry-run blob fixture '{blob_id}' is not base64: {e}"),
+                    )
+                })?,
+            (None, Some(text)) => text.clone().into_bytes(),
+            (None, None) => Vec::new(),
+        };
+        if bytes.len() as u64 > max_bytes {
+            return Err(runtara_workflow_api::ApiError::domain(
+                "BLOB_TOO_LARGE",
+                runtara_workflow_api::ErrorCode::TooLarge,
+                format!("dry-run blob fixture '{blob_id}' is over {max_bytes} bytes"),
+            ));
         }
+        Ok(bytes.into())
     }
 }
 
@@ -1566,7 +1543,7 @@ mod tests {
     #[tokio::test]
     async fn dry_run_blob_host_serves_fixtures_and_denies_live_side_effects() {
         use crate::blob_host::BlobContext;
-        use runtara_workflow_api::{BlobFromS3Request, BlobPdfOperation, BlobPdfRequest};
+        use runtara_workflow_api::BlobFromS3Request;
 
         let mut fixtures = BTreeMap::new();
         fixtures.insert(
@@ -1603,20 +1580,17 @@ mod tests {
         assert_eq!(meta.filename.as_deref(), Some("invoice.pdf"));
         assert_eq!(meta.size_bytes, 128);
 
-        let extracted = blob_host
-            .pdf(
-                &ctx,
-                BlobPdfRequest {
-                    blob_id: "blob_00000000000000000000000000000000".into(),
-                    operation: BlobPdfOperation::ExtractText {
-                        start_page: None,
-                        end_page: None,
-                    },
-                },
-            )
+        // A provider request in a dry run carries the fixture's bytes.
+        let bytes = blob_host
+            .read(&ctx, "blob_00000000000000000000000000000000", 1024)
             .await
             .unwrap();
-        assert_eq!(extracted.text.as_deref(), Some("Total: $42.00"));
+        assert_eq!(&bytes[..], b"Total: $42.00");
+        let err = blob_host
+            .read(&ctx, "blob_00000000000000000000000000000000", 4)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code.http_status(), 413);
 
         // Live S3/HTTP/AI operations are refused cleanly without touching production.
         let err = blob_host

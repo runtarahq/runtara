@@ -26,6 +26,11 @@ pub struct OutboundMeta {
     /// makes it again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stream: bool,
+    /// The blobs whose base64 the body carries, each at its marker
+    /// (`runtara_dsl::blob_ref::blob_base64_marker`). The host fills them in
+    /// as it sends the request, to a connection only (`docs/ai-documents.md`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blobs: Vec<String>,
 }
 
 /// Where an outbound call goes: through a connection's credentials, or to a
@@ -124,6 +129,7 @@ mod tests {
             max_response_bytes: None,
             has_body: false,
             stream: false,
+            blobs: Vec::new(),
         };
         assert_eq!(
             serde_json::to_value(&meta).unwrap(),

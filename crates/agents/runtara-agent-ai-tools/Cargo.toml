@@ -19,7 +19,6 @@ serde_json = { workspace = true }
 runtara-agent-macro = { workspace = true }
 runtara-dsl = { workspace = true }
 runtara-agent-kit = { workspace = true }
-runtara-workflow-api = { path = "../../runtara-workflow-api" }
 # An image sent for editing is a file of a multipart request: its bytes.
 base64 = { workspace = true }
 # Shared LLM completion logic for the `chat-completion` capability (the Ai Agent
@@ -32,7 +31,6 @@ runtara-http = { workspace = true, features = ["native"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 runtara-http = { workspace = true, features = ["wasi"] }
-runtara-workflow-sdk = { path = "../../runtara-workflow-sdk" }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt"] }

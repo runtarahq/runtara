@@ -35,7 +35,10 @@ refusal is expected instead of an answer.
 
 A file holding a JSON object is the connection's parameters; any other
 holds the API key alone. AI_LIVE_ONLY names the groups of cases to run
-(text, chat, vision, images), comma-separated; all run without it. AI_LIVE_<PROVIDER>_MODEL names the model its calls
+(text, chat, vision, documents, images), comma-separated; all run without
+it. The documents group uploads a PNG, a PDF and a CSV as blobs and has the
+model read them (`docs/ai-documents.md`); a server that cannot read PDFs
+(llama.cpp's, for one) names `document-pdf` in AI_LIVE_<PROVIDER>_LACKS. AI_LIVE_<PROVIDER>_MODEL names the model its calls
 use instead of the connection's default (an OpenAI-compatible API has none). AI_LIVE_IMAGES=1 also generates images (billed per
 image); without it only the refusals of providers that cannot are checked.
 
@@ -133,6 +136,25 @@ def delete_connection(connection_id):
     call("DELETE", f"/connections/{connection_id}")
 
 
+def upload_blob(filename, content_type, data):
+    """A committed blob of the tenant, as its BlobRef."""
+    status, init = call("POST", "/blobs/upload-init", {
+        "filename": filename, "contentType": content_type, "sizeBytes": len(data)})
+    if status >= 300:
+        raise SystemExit(f"blob upload-init failed: HTTP {status}: {init}")
+    url = init["uploadUrl"]
+    if not url.startswith("http"):
+        url = BASE.split("/api/runtime")[0] + url
+    request = urllib.request.Request(
+        url, data=data, method="PUT", headers={"Content-Type": content_type})
+    with urllib.request.urlopen(request, timeout=60) as response:
+        response.read()
+    status, blob = call("POST", f"/blobs/{init['blobId']}/commit")
+    if status >= 300:
+        raise SystemExit(f"blob commit failed: HTTP {status}: {blob}")
+    return blob
+
+
 def capability(connection_id, capability_id, input):
     """(output, None) or (None, (code, message))."""
     for _ in range(10):
@@ -174,6 +196,28 @@ def red_png(size=32):
             + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0))
             + chunk(b"IDAT", zlib.compress(row * size))
             + chunk(b"IEND", b""))
+
+
+def invoice_pdf():
+    """A one-page PDF whose text is an invoice number and a total."""
+    text = b"BT /F1 24 Tf 72 700 Td (INVOICE 4711) Tj 0 -40 Td (TOTAL 42.00 EUR) Tj ET"
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+        b"/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        b"<< /Length %d >>\nstream\n" % len(text) + text + b"\nendstream",
+    ]
+    out, offsets = b"%PDF-1.4\n", []
+    for number, body in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n" % number + body + b"\nendobj\n"
+    xref = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1)
+    out += b"".join(b"%010d 00000 n \n" % offset for offset in offsets)
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, xref)
+    return out
 
 
 ORDER_TOOL = {
@@ -349,6 +393,74 @@ def vision_and_embedding_cases(p):
              else f"embeddings: {json.dumps(out)[:300]}")
 
 
+INVOICE = {
+    "type": "object",
+    "properties": {"invoice_number": {"type": "string"}, "total": {"type": "number"}},
+    "required": ["invoice_number", "total"],
+    "additionalProperties": False,
+}
+COLOUR = {
+    "type": "object",
+    "properties": {"colour": {"type": "string"}},
+    "required": ["colour"],
+    "additionalProperties": False,
+}
+
+
+def document_cases(p):
+    """Documents the provider reads itself, from blobs the host fills in."""
+    if "analyze-document" in p.unsupported:
+        return p.refused("analyze-document", "analyze-document",
+                         {"prompt": "hi", "document": upload_blob("red.png", "image/png", red_png())})
+    png = upload_blob("red.png", "image/png", red_png())
+    pdf = upload_blob("invoice.pdf", "application/pdf", invoice_pdf())
+    csv = upload_blob("rows.csv", "text/csv", b"a,b\n1,2\n")
+
+    p.expect("analyze-document reads an image blob", "analyze-document",
+             {"prompt": "What single colour fills this image? Answer with one word.",
+              "document": png},
+             lambda out: contains(out["text"], "red"))
+    p.expect("analyze-document answers an image in its schema", "analyze-document",
+             {"prompt": "What single colour fills this image?", "document": png,
+              "output_schema": COLOUR},
+             lambda out: contains(out["structured_output"]["colour"], "red"))
+
+    pdf_case = {"prompt": "Read this invoice.", "document": pdf, "output_schema": INVOICE}
+    if "document-pdf" in p.lacks:
+        _, error = p.run("analyze-document", pdf_case)
+        p.check("analyze-document on a PDF (refused by the provider: it lacks it)",
+                error is not None and error[0] not in ("AI_STRUCTURED_OUTPUT_INVALID",),
+                f"{error}")
+    else:
+        p.expect("analyze-document extracts a PDF invoice", "analyze-document", pdf_case,
+                 lambda out: None if "4711" in str(out["structured_output"]["invoice_number"])
+                 and abs(float(out["structured_output"]["total"]) - 42.0) < 0.01
+                 else f"wrong extraction: {out['structured_output']}")
+
+    p.expect("chat-turn reads a document with its first turn", "chat-turn",
+             {"system_prompt": "Be brief.",
+              "user_prompt": "What single colour fills the image? Answer with one word.",
+              "documents": [png]},
+             lambda out: contains(json.dumps(out["response"]), "red")
+             if out["action"] == "complete"
+             and any(part.get("type") == "document"
+                     for message in out["chat_history"] for part in message.get("content", [])
+                     if isinstance(part, dict))
+             else f"no answer, or the document left the history: {json.dumps(out)[:500]}")
+
+    _, error = p.run("analyze-document", {"prompt": "Sum column b.", "document": csv})
+    takes_csv = SERVED_BY[p.integration] in ("bedrock",)
+    if takes_csv:
+        p.check("analyze-document reads a CSV", error is None, f"{error}")
+    else:
+        p.check("a type the provider does not read is refused before sending",
+                error is not None and error[0] == "AI_TOOLS_UNSUPPORTED_FEATURE", f"{error}")
+
+    _, error = p.run("analyze-document", {"prompt": "hi", "document": png["$runtaraBlob"]})
+    p.check("a bare blob id is not a document",
+            error is not None and error[0] == "INVALID_BLOB_REF", f"{error}")
+
+
 IMAGE_MAGIC = {b"\x89PNG": "image/png", b"\xff\xd8\xff": "image/jpeg", b"RIFF": "image/webp"}
 
 
@@ -383,6 +495,7 @@ GROUPS = {
     "text": text_cases,
     "chat": chat_cases,
     "vision": vision_and_embedding_cases,
+    "documents": document_cases,
     "images": image_cases,
 }
 # AI_LIVE_ONLY=images (comma-separated groups) runs those alone.

@@ -7,7 +7,6 @@
 //! Raw file bytes never cross `/v1/blobs/*` into WASM linear memory.
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use crate::OutboundDestination;
 
@@ -153,99 +152,4 @@ pub struct BlobToS3Response {
     pub sha256: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub etag: Option<String>,
-}
-
-/// Document input for host-side AI document hydration (`POST /v1/blobs/ai-document`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BlobAiDocumentInput {
-    pub blob_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub filename: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub content_type: Option<String>,
-}
-
-/// Request body for `POST /v1/blobs/ai-document`: resolve one or more `BlobRef`s on the
-/// host and send a native document completion request to Anthropic/Gemini/OpenAI/Bedrock
-/// through `seal` without buffering PDF bytes inside WASM.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BlobAiDocumentRequest {
-    pub connection_id: String,
-    pub provider: String,
-    pub model: String,
-    pub prompt: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub system_prompt: Option<String>,
-    pub documents: Vec<BlobAiDocumentInput>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_tokens: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub temperature: Option<f32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub response_schema: Option<Value>,
-}
-
-/// Response body for `POST /v1/blobs/ai-document`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BlobAiDocumentResponse {
-    pub text: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub structured: Option<Value>,
-    pub model: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub usage: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub finish_reason: Option<String>,
-}
-
-/// Bounded host-side PDF operations (`POST /v1/blobs/pdf`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "operation", rename_all = "snake_case")]
-pub enum BlobPdfOperation {
-    /// Inspect page count, PDF version, encryption flag, and byte size.
-    Inspect,
-    /// Extract embedded text per page (bounded).
-    ExtractText {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        start_page: Option<u32>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        end_page: Option<u32>,
-    },
-    /// Split a multi-page PDF into chunk `BlobRef`s of `pages_per_chunk` pages each.
-    SplitPages {
-        pages_per_chunk: u32,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        max_output_blobs: Option<u32>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        idempotency_prefix: Option<String>,
-    },
-}
-
-/// Request body for `POST /v1/blobs/pdf`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BlobPdfRequest {
-    pub blob_id: String,
-    #[serde(flatten)]
-    pub operation: BlobPdfOperation,
-}
-
-/// Response body for `POST /v1/blobs/pdf`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BlobPdfResponse {
-    pub page_count: u32,
-    pub size_bytes: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pdf_version: Option<String>,
-    pub encrypted: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub text: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub pages_text: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub chunks: Vec<WireBlobRef>,
 }

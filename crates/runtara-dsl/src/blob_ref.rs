@@ -245,6 +245,100 @@ fn collect_blob_ids_lossy_inner(value: &Value, out: &mut Vec<String>) {
     }
 }
 
+/// What stands, inside a JSON string of an outbound request's body, where a
+/// blob's base64 goes: `runtara-blob-base64:<blob id>`. A request names the
+/// blobs it carries; the host replaces their markers as it sends the request
+/// (`docs/ai-documents.md`).
+pub const BLOB_BASE64_MARKER_PREFIX: &str = "runtara-blob-base64:";
+
+/// The marker for `blob_id`'s base64.
+pub fn blob_base64_marker(blob_id: &str) -> String {
+    format!("{BLOB_BASE64_MARKER_PREFIX}{blob_id}")
+}
+
+/// Replace, in `body`, the marker of every blob in `base64_by_id` with that
+/// blob's base64. A marker is the prefix followed by a whole blob id (its
+/// characters run to the first that an id cannot hold), so one id is never
+/// taken for the start of another. A marker of a blob not in `base64_by_id`
+/// is left as it is. A blob in `base64_by_id` whose marker the body does not
+/// hold is an error: the request named a blob it does not carry.
+pub fn splice_blob_base64(
+    body: &[u8],
+    base64_by_id: &std::collections::BTreeMap<String, String>,
+) -> Result<Vec<u8>, String> {
+    let prefix = BLOB_BASE64_MARKER_PREFIX.as_bytes();
+    let is_id_byte = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
+    let extra: usize = base64_by_id.values().map(String::len).sum();
+    let mut out = Vec::with_capacity(body.len() + extra);
+    let mut used = std::collections::BTreeSet::new();
+    let mut i = 0;
+    while i < body.len() {
+        if body[i..].starts_with(prefix) {
+            let start = i + prefix.len();
+            let mut end = start;
+            while end < body.len() && is_id_byte(body[end]) {
+                end += 1;
+            }
+            let id = std::str::from_utf8(&body[start..end]).unwrap_or_default();
+            if let Some(base64) = base64_by_id.get(id) {
+                out.extend_from_slice(base64.as_bytes());
+                used.insert(id.to_owned());
+                i = end;
+                continue;
+            }
+        }
+        out.push(body[i]);
+        i += 1;
+    }
+    if let Some(missing) = base64_by_id.keys().find(|id| !used.contains(*id)) {
+        return Err(format!(
+            "the request names blob {missing} but its body does not carry it"
+        ));
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod splice_tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn a_named_blob_is_replaced_wherever_its_marker_stands() {
+        let body = format!(
+            r#"{{"a":"{m}","b":"data:application/pdf;base64,{m}"}}"#,
+            m = blob_base64_marker("blob_1")
+        );
+        let blobs = BTreeMap::from([("blob_1".to_owned(), "QUJD".to_owned())]);
+        let out = splice_blob_base64(body.as_bytes(), &blobs).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            r#"{"a":"QUJD","b":"data:application/pdf;base64,QUJD"}"#
+        );
+    }
+
+    #[test]
+    fn one_id_is_not_taken_for_the_start_of_another() {
+        let body = format!(
+            r#"["{}","{}"]"#,
+            blob_base64_marker("blob_1"),
+            blob_base64_marker("blob_12")
+        );
+        let blobs = BTreeMap::from([("blob_1".to_owned(), "AA==".to_owned())]);
+        let out = splice_blob_base64(body.as_bytes(), &blobs).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            format!(r#"["AA==","{}"]"#, blob_base64_marker("blob_12"))
+        );
+    }
+
+    #[test]
+    fn a_named_blob_the_body_does_not_carry_is_refused() {
+        let blobs = BTreeMap::from([("blob_1".to_owned(), "AA==".to_owned())]);
+        assert!(splice_blob_base64(br#"{"text":"hi"}"#, &blobs).is_err());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
