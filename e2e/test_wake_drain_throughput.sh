@@ -131,6 +131,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# The backlog is admitted whole: a run holds its admission slot until it
+# parks, and the default ceiling (twice the runner limit, 32) is below the
+# backlog, so a slow park refused launches (429) that this test, about the
+# scheduler's wake rate, must not depend on.
 start_server() {
     RUNTARA_SERVER_DATABASE_URL="${SERVER_DB_URL}" \
     RUNTARA_DATABASE_URL="${RUNTIME_DB_URL}" \
@@ -144,6 +148,7 @@ start_server() {
     RUNTARA_AGENT_COMPONENTS_DIR="${COMPONENTS_DIR}" \
     DATA_DIR="${TEST_DATA_DIR}" \
     RUNTARA_DEV_MODE=false \
+    MAX_CONCURRENT_EXECUTIONS="${INSTANCES}" \
     RUNTARA_WAKE_BATCH_SIZE="${WAKE_BATCH_SIZE}" \
     RUNTARA_WAKE_POLL_INTERVAL_MS="${WAKE_POLL_INTERVAL_MS}" \
     RUST_LOG="${RUST_LOG_OVERRIDE:-warn,runtara_server=warn,runtara_environment=info,runtara_core=warn}" \
