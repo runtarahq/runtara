@@ -244,6 +244,10 @@ mod api {
                 .await
                 .map_err(api_error)
         }
+
+        async fn await_cancel(wait_ms: u64) -> bool {
+            sdk::await_cancel(wait_ms).await
+        }
     }
 
     impl checkpoints::Guest for Api {

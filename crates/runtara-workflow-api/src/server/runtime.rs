@@ -254,13 +254,25 @@ pub(super) async fn check_lifecycle_signals(
     Ok(json(&serde_json::json!({"stopped": stopped}))?)
 }
 
+/// Whether the run is cancelled, acknowledging a cancel that waits for it.
+/// With `waitMs` it waits up to that long (within the long-poll cap) for one
+/// to come: a run waiting on its calls hears of a cancel as it is made.
 pub(super) async fn lifecycle_cancelled(
     State(state): State<WorkflowApiState>,
+    Query(wait): Query<Wait>,
     request: Request,
 ) -> Result<Response, Failure> {
     let binding = binding_of(&request)?;
-    let cancelled = state.backend.lifecycle_cancelled(&binding).await?;
-    Ok(json(&serde_json::json!({"cancelled": cancelled}))?)
+    let wait_ms = wait.wait_ms.min(state.caps.long_poll_ms);
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(wait_ms);
+    loop {
+        let cancelled = state.backend.lifecycle_cancelled(&binding).await?;
+        let now = tokio::time::Instant::now();
+        if cancelled || now >= deadline {
+            return Ok(json(&serde_json::json!({"cancelled": cancelled}))?);
+        }
+        tokio::time::sleep((deadline - now).min(LONG_POLL_STEP)).await;
+    }
 }
 
 #[derive(Deserialize)]

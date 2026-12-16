@@ -294,6 +294,15 @@ browser's validator.
 
 ### Fixed
 
+- **A cancelled run stops its calls under way, cleanly.** A run waiting on
+  an agent's call (an HTTP request) did not hear of a cancel until the call
+  returned, and was aborted once the cancel's grace ran out, recorded as an
+  unclean cancellation. The runtime now waits for its cancel beside its
+  calls (`runtara:api/signals.await-cancel`, a long poll of
+  `POST /v1/signals/lifecycle/cancelled?waitMs=`): on a cancel it asks every
+  call under way to stop, which closes its request, acknowledges the cancel
+  and stops, so the run ends cancelled within about a second. The calls are
+  given up, not failed: no `try` handler runs for them.
 - **A Lisp step's reported outputs are plain JSON.** The runtime hands a
   step's outcome to the plug in its exact encoding, and since
   runtara-compiler `d0bb497` its error too. `step_debug_end` reported those
