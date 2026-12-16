@@ -8,7 +8,7 @@
   ;; A new effect in an untaken branch before the step under way: it does not
   ;; shift the step's records, and the step carries on under v2.
   (let [_     (if (:audit data)
-                (tk/return-input {:value {:audited true}} {:id "audit-mail"})
+                ^{:id "audit-mail"} (tk/return-input {:value {:audited true}})
                 nil)
-        order (tk/park {:value {:total (:total data)} :wake_at (:wake data)} {:id "order"})]
+        order ^{:id "order"} (tk/park {:value {:total (:total data)} :wake_at (:wake data)})]
     {:version 2 :total (* 2 (:total (:value order)))}))

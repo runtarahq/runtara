@@ -31,7 +31,9 @@ use runtara_dsl::agent_meta::AgentCatalog;
 use runtara_lisp::ImportName;
 use runtara_lisp_forms::lower_workflow_with;
 
-use crate::lisp_declarations::{CORE_NAMESPACE, child_run_binding, component_effect_declarations};
+use crate::lisp_declarations::{
+    CORE_NAMESPACE, child_run_binding, component_effect_declarations, may_suspend,
+};
 /// A workflow compiled to a core module with its JSON description and fingerprint.
 #[derive(Debug, Clone)]
 pub struct CompiledLispModule {
@@ -251,10 +253,7 @@ pub fn compile_lisp_component_module(
         {
             child_runs.insert(call.effect.to_string(), binding);
             workflow_agents.push(component_of(agent));
-        } else if declarations
-            .get(agent, capability)
-            .is_some_and(|declared| declared.may_suspend)
-        {
+        } else if may_suspend(catalog, &call.effect) {
             suspending.push(call.effect.to_string());
         } else if catalog.is_operation_scoped(agent, capability) {
             // The control agent's calls act on other runs under the name of
@@ -284,22 +283,19 @@ pub fn compile_lisp_component_module(
     // What the runtime module does not answer would be an import of the
     // module, and nothing would satisfy it.
     for import in &compiled.description.imports {
-        if let Some(effect) = &import.effect
-            && matches!(import.role, Role::Call | Role::Start)
-        {
-            refused.push(format!("use `{effect}`"));
+        if matches!(import.role, Role::Call | Role::Start) {
+            for effect in &import.effects {
+                refused.push(format!("use `{effect}`"));
+            }
         }
     }
     // Where the run may suspend: at an effect of the engine's that waits, and
     // at a call of an agent that may suspend.
     let mut suspends_at = Vec::new();
     for site in &compiled.description.sites {
-        let Some(declared) = runtara_lisp::EffectName::parse(&site.effect)
-            .and_then(|name| declarations.get(name.namespace(), name.member()).cloned())
-        else {
-            continue;
-        };
-        if !declared.may_suspend {
+        if !runtara_lisp::EffectName::parse(&site.effect)
+            .is_some_and(|name| may_suspend(catalog, &name))
+        {
             continue;
         }
         if let Some(step) = site
@@ -400,15 +396,10 @@ mod tests {
                         .declare(EffectDeclaration {
                             imports,
                             name: effect,
-                            signature: EffectSignature {
-                                inputs: Vec::new(),
-                                output: None,
-                            },
+                            signature: EffectSignature { inputs: Vec::new() },
                             positional: Vec::new(),
                             kind: Some("Agent".to_string()),
                             clock: false,
-                            may_suspend: false,
-                            operation_scoped: false,
                             starts_run: None,
                         })
                         .map_err(|e| format!("{e:?}"))?;
@@ -484,7 +475,7 @@ mod tests {
   (do
     (if (:flag data)
       (wf/log :info "a")
-      (wf/log :info "b" {:id "b"}))
+      ^{:id "b"} (wf/log :info "b"))
     (wf/set-state {:x 1})))"#,
                 &["log", "b", "set-state"],
             ),
@@ -512,7 +503,7 @@ mod tests {
 (defn run [data]
   (cond
     (= (:x data) 1) (wf/log :info "arm1")
-    (= (:x data) 2) (wf/log :info "arm2" {:id "arm2"})
+    (= (:x data) 2) ^{:id "arm2"} (wf/log :info "arm2")
     :else (wf/set-state {:branch "else"})))"#,
                 &["log", "arm2", "set-state"],
             ),
@@ -522,7 +513,7 @@ mod tests {
 (defn run [data]
   (case (:k data)
     "a" (wf/log :info "arm1")
-    "b" (wf/log :info "arm2" {:id "arm2"})
+    "b" ^{:id "arm2"} (wf/log :info "arm2")
     (wf/set-state {:branch "else"})))"#,
                 &["log", "arm2", "set-state"],
             ),
@@ -534,7 +525,7 @@ mod tests {
     (fn []
       (wf/log :info "try"))
     (fn [err]
-      (wf/log :error "caught" {:id "caught"}))))"#,
+      ^{:id "caught"} (wf/log :error "caught"))))"#,
                 &["log", "caught"],
             ),
             (
@@ -547,7 +538,7 @@ mod tests {
         (wf/log :info "try")
         (fail {:category :permanent :code "BOOM" :message "boom"})))
     (fn [err]
-      (wf/log :error "caught" {:id "caught"}))))"#,
+      ^{:id "caught"} (wf/log :error "caught"))))"#,
                 &["log", "caught"],
             ),
             (
@@ -555,8 +546,8 @@ mod tests {
                 r#"(ns wf.try-handler (:require [runtara.core :as wf]))
 (defn run [data]
   (try
-    (fn [] (wf/delay 10 {:id "work"}))
-    (fn [err] (wf/log :error "caught" {:id "report"}))))"#,
+    (fn [] ^{:id "work"} (wf/delay 10))
+    (fn [err] ^{:id "report"} (wf/log :error "caught"))))"#,
                 &["work", "report"],
             ),
             (
@@ -591,7 +582,7 @@ mod tests {
                 "linear_agent",
                 r#"(ns corpus.fetch-customer (:require [runtara.core :as wf] [hubspot :as hubspot]))
 (defn run [data]
-  (let [customer (hubspot/get-order {:id (:customerId data)} {:connection (:crm data) :timeout-ms 5000})]
+  (let [customer ^{:connection (:crm data) :timeout-ms 5000} (hubspot/get-order {:id (:customerId data)})]
     {:id (:customerId data) :name (:name customer)}))"#,
             ),
             (
@@ -615,14 +606,14 @@ mod tests {
                 "split_nested_and_options",
                 r#"(ns corpus.batch-reserve (:require [runtara.core :as wf] [warehouse :as warehouse]))
 (defn run [data]
-  (let [batches ^{:parallelism 4} (map-indexed (fn [i order] ^{:id "reserve-lines"} (map-indexed (fn [j line] (warehouse/reserve {:sku (:sku line) :orderIdx i :lineIdx j} {:id "reserve-sku"})) (:lines order))) (:orders data))]
+  (let [batches ^{:parallelism 4} (map-indexed (fn [i order] ^{:id "reserve-lines"} (map-indexed (fn [j line] ^{:id "reserve-sku"} (warehouse/reserve {:sku (:sku line) :orderIdx i :lineIdx j})) (:lines order))) (:orders data))]
     {:results batches}))"#,
             ),
             (
                 "while_polling_loop",
                 r#"(ns corpus.poll-job (:require [runtara.core :as wf] [http :as http]))
 (defn run [data]
-  (let [polled ^{:timeout-ms 60000} (loop [prev nil idx 0] (if (and (< idx 5) (not= (:status prev) "done")) (recur (do (wf/delay 2000 {:id "backoff"}) (http/http-request {:url (:jobUrl data)} {:id "check-job"})) (inc idx)) prev))]
+  (let [polled ^{:timeout-ms 60000} (loop [prev nil idx 0] (if (and (< idx 5) (not= (:status prev) "done")) (recur (do ^{:id "backoff"} (wf/delay 2000) ^{:id "check-job"} (http/http-request {:url (:jobUrl data)})) (inc idx)) prev))]
     {:final polled}))"#,
             ),
             (
@@ -631,15 +622,14 @@ mod tests {
 (defn run [data]
   (do
     (wf/log :info "before")
-    ^{:name "Count up"} (loop [n 0] (if (< n 3) (do (wf/log :info "pass" {:id "pass"}) (recur (inc n))) n))))"#,
+    ^{:name "Count up"} (loop [n 0] (if (< n 3) (do ^{:id "pass"} (wf/log :info "pass") (recur (inc n))) n))))"#,
             ),
             (
                 "wait_with_handlers",
                 r#"(ns wf.wait (:require [runtara.core :as wf]))
 (defn run [data]
-  (let [answer (wf/wait-for-signal {:id "approval" :timeout-ms 1000}
-                 {:on-wait (fn [request] (wf/log :info "asked"))
-                  :on-timeout (fn [] {:approved false})})
+  (let [answer ^{:on-wait (fn [request] (wf/log :info "asked"))
+                  :on-timeout (fn [] {:approved false})} (wf/wait-for-signal {:id "approval" :timeout-ms 1000})
         others (wf/wait-for-instances [(:other data)])]
     {:answer answer :others others}))"#,
             ),
@@ -649,7 +639,7 @@ mod tests {
 (defn run [data]
   (let [at (wf/now)
         _ (wf/set-state {:at at})
-        _ (wf/delay 10 {:id "pause" :name "A moment"})
+        _ ^{:id "pause" :name "A moment"} (wf/delay 10)
         state (wf/get-state)
         id (wf/random-uuid)]
     {:state state :id id}))"#,
@@ -659,7 +649,7 @@ mod tests {
                 r#"(ns wf.parent (:require [runtara.core :as wf] [workflow.pricing :as pricing]))
 (defn run [data]
   (let [first (pricing/run {:n 1})]
-    (mapv (fn [n] (pricing/run {:n n} {:id "each-price"})) (:ns data))))"#,
+    (mapv (fn [n] ^{:id "each-price"} (pricing/run {:n n})) (:ns data))))"#,
             ),
         ];
         for (label, source) in cases {
@@ -696,7 +686,7 @@ mod tests {
         let wrapped_in_assoc = r#"(ns wf.assoc (:require [runtara.core :as wf] [http :as http]))
 (defn run [data]
   (let [summary (try
-                  (fn [] (assoc (http/http-request {:url (:url data)} {:id "summary"}) :ok true))
+                  (fn [] (assoc ^{:id "summary"} (http/http-request {:url (:url data)}) :ok true))
                   (fn [err] {:ok false}))]
     {:summary summary}))"#;
         assert_same_steps(

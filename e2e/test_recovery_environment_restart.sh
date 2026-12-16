@@ -222,10 +222,9 @@ SOURCE=$(cat <<LISP
    :inputs {:items {:type :array :description "items to create"}}})
 
 (defn run [data]
-  (let [split ^{:parallelism 1} (map-indexed (fn [idx item] (let [createRow (pg/execute
+  (let [split ^{:parallelism 1} (map-indexed (fn [idx item] (let [createRow ^{:connection "${CONN_ID}"} (pg/execute
                                     {:sql "INSERT INTO recovery_item_e2e (idx) VALUES (\$1) ON CONFLICT (idx) DO NOTHING"
-                                     :params [(:idx item)]}
-                                    {:connection "${CONN_ID}"})
+                                     :params [(:idx item)]})
                         pace (testkit/delay-in-ms {:delay_value ${DELAY_MS}})]
                     {:created (:rows_affected createRow)})) (:items data))]
     {:results split}))

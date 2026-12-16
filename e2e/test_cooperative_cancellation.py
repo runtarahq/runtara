@@ -289,12 +289,11 @@ class TestServer:
 (defn run [data]
   (let [outcome (try
                   (fn []
-                    (http/http-request {:url @FETCH@ :timeout_ms 90000}
-                                       {:id "fetch" :max-retries 3}))
+                    ^{:id "fetch" :max-retries 3} (http/http-request {:url @FETCH@ :timeout_ms 90000}))
                   (fn [err] {:failed true}))]
     (if (:failed outcome)
-      (http/http-request {:url @UNEXPECTED@} {:id "recovery" :max-retries 0})
-      (http/http-request {:url @UNEXPECTED@} {:id "after" :max-retries 0}))))
+      ^{:id "recovery" :max-retries 0} (http/http-request {:url @UNEXPECTED@})
+      ^{:id "after" :max-retries 0} (http/http-request {:url @UNEXPECTED@}))))
 """.replace("@FETCH@", json.dumps(url)).replace("@UNEXPECTED@", unexpected)
         self.api(f"/workflows/{workflow}/update", {"lispSource": source})
         versions = self.api(f"/workflows/{workflow}/versions")

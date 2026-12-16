@@ -169,7 +169,7 @@ SLOW=$(workflow two-engines-slow "$(cat <<'LISP'
    :durable true})
 
 (defn run [data]
-  (wf/delay 20000 {:id "hold"})
+  ^{:id "hold"} (wf/delay 20000)
   {:answer "held"})
 LISP
 )")

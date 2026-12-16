@@ -174,7 +174,7 @@ make_delay_workflow() {
    :durable true${lifetime_cfg}})
 
 (defn run [data]
-  (let [delay (wf/delay ${duration_ms} {:name "Wait"})]
+  (let [delay ^{:name "Wait"} (wf/delay ${duration_ms})]
     {:waited true}))
 LISP
 )

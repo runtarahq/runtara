@@ -311,10 +311,9 @@ SOURCE=$(cat <<LISP
             :endpoint {:type :string :required false}}})
 
 (defn run [data]
-  (let [call (http/http-request {:url (:url data)
+  (let [call ^{:connection "${CONN_ID}"} (http/http-request {:url (:url data)
                                  :method "GET"
-                                 :connection_endpoint (:endpoint data)}
-                                {:connection "${CONN_ID}"})]
+                                 :connection_endpoint (:endpoint data)})]
     {:result call}))
 LISP
 )

@@ -689,7 +689,7 @@ mod tests {
    :state {:stage {:type :string}}})
 
 (defn run [data]
-  (let [_ (wf/set-state {:stage "x"} {:id "bad-state" :retries 3})]
+  (let [_ ^{:id "bad-state" :retries 3} (wf/set-state {:stage "x"})]
     {:ok true}))"#;
         let val_bad: Value = serde_json::from_str(&validate_lisp_workflow_json_with_catalog(
             bad_state_src,
@@ -734,10 +734,10 @@ mod tests {
   (let [tag (format-tag (:orderId data))
         tax (* (:amount data) (:taxRate variables))
         total (+ (:amount data) tax)
-        _ (wf/log :info (str "Order " tag " total=" total) {:id "log-total"})
-        _ (wf/set-state {:stage "processed"} {:id "mark-processed"})
+        _ ^{:id "log-total"} (wf/log :info (str "Order " tag " total=" total))
+        _ ^{:id "mark-processed"} (wf/set-state {:stage "processed"})
         st (wf/get-state)]
-    ^{:id "loop-items"} (map-indexed (fn [idx item] (wf/log :info (str item idx) {:id "loop-log"})) (:items data))))"#;
+    ^{:id "loop-items"} (map-indexed (fn [idx item] ^{:id "loop-log"} (wf/log :info (str item idx))) (:items data))))"#;
 
         let proj_expanded: Value = serde_json::from_str(&project_lisp_flow_graph_json(
             smoke_src,
@@ -896,10 +896,9 @@ mod tests {
   (str "Hello " x))
 
 (defn run [data]
-  (let [ask (wf/wait-for-signal
+  (let [ask ^{:id "ask-1"} (wf/wait-for-signal
               {:message (mk-prompt (:name data))
-               :timeout-ms 60000}
-              {:id "ask-1"})]
+               :timeout-ms 60000})]
     ask))"#;
 
         let sidecar_no_pos = r#"{"schemaVersion":1,"nodes":{"ask-1":{"collapsed":true}}}"#;
@@ -955,7 +954,7 @@ mod tests {
 (defn run [data]
   (let [a   1
         ;; Waits a moment.
-        b (wf/delay 5 {:id "b"})]
+        b ^{:id "b"} (wf/delay 5)]
     {:a a}))"#;
 
         let projected: Value =
@@ -987,10 +986,7 @@ mod tests {
         // around it stay as they were.
         assert_eq!(
             edited["source"].as_str().unwrap(),
-            src.replace(
-                "(wf/delay 5 {:id \"b\"})",
-                "(wf/delay 6\n            {:id \"b\"})"
-            )
+            src.replace("^{:id \"b\"} (wf/delay 5)", "^{:id \"b\"} (wf/delay 6)")
         );
 
         let noted: Value = serde_json::from_str(&apply_lisp_ui_edit_json(

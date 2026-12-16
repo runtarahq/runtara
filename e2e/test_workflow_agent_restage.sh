@@ -258,7 +258,7 @@ PARENT_SOURCE=$(cat <<'LISP'
    :durable true})
 
 (defn run [data]
-  (let [call (nap/run {:ms 1000} {:max-retries 0})]
+  (let [call ^{:max-retries 0} (nap/run {:ms 1000})]
     {:slept (:slept call)}))
 LISP
 )

@@ -10,13 +10,13 @@
 
 (defn run [data]
   (let [written (mapv (fn [item]
+                       ^{:connection "orders_db"}
                        (pg/execute
                          {:sql "INSERT INTO orders (sku, qty) VALUES ($1, $2) ON CONFLICT (sku) DO UPDATE SET qty = EXCLUDED.qty"
-                          :params [(:sku item) (:qty item)]}
-                         {:connection "orders_db"}))
+                          :params [(:sku item) (:qty item)]}))
                      (:items data))
-        summary (pg/query
-                  {:sql "SELECT COUNT(*)::int AS total_orders, COALESCE(SUM(qty), 0)::bigint AS total_qty FROM orders"}
-                  {:connection "orders_db"})]
+        summary ^{:connection "orders_db"}
+                (pg/query
+                  {:sql "SELECT COUNT(*)::int AS total_orders, COALESCE(SUM(qty), 0)::bigint AS total_qty FROM orders"})]
     {:processed (count written)
      :summary (:rows summary)}))

@@ -11,9 +11,9 @@
              :success {:type :boolean}}})
 
 (defn run [data]
-  (let [fetch (http/http-request {:method "GET"
+  (let [fetch ^{:name "Fetch a URL"}
+              (http/http-request {:method "GET"
                                   :url "https://example.com"
-                                  :response_type "text"}
-                                 {:name "Fetch a URL"})]
+                                  :response_type "text"})]
     {:status (:status_code fetch)
      :success (:success fetch)}))

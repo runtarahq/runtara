@@ -90,7 +90,7 @@ pub(crate) fn a_call(
         "(ns agent.test (:require [{agent} :as agent]))\n\
          (def config {{:name \"A test of a capability\"}})\n\
          (defn run [data]\n  \
-         (let [call (agent/{capability} {{{}}} {{:id \"call\" :max-retries 0{connection}}})]\n    \
+         (let [call ^{{:id \"call\" :max-retries 0{connection}}} (agent/{capability} {{{}}})]\n    \
          {{:output call}}))\n",
         inputs.trim_end()
     )
@@ -229,7 +229,7 @@ mod tests {
         assert!(source.contains("[crypto :as agent]"), "{source}");
         assert!(
             source.contains(
-                r#"(agent/hash {"value" (get data "value") "other field" (get data "other field")} {:id "call" :max-retries 0})"#
+                r#"^{:id "call" :max-retries 0} (agent/hash {"value" (get data "value") "other field" (get data "other field")})"#
             ),
             "{source}"
         );

@@ -6,5 +6,5 @@
 
 (defn run [data]
   ;; A step under way when the run parks: a call of an agent that suspends.
-  (let [order (tk/park {:value {:total (:total data)} :wake_at (:wake data)} {:id "order"})]
+  (let [order ^{:id "order"} (tk/park {:value {:total (:total data)} :wake_at (:wake data)})]
     {:version 1 :total (:total (:value order))}))

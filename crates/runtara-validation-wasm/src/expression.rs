@@ -22,7 +22,7 @@
 //! - in form mode, for a schema field's `:visible-when` and `:required-when`,
 //!   any other free name is a field of the form, which is `data`.
 
-use runtara_lisp::pure_expr::{PureExprIr, PureLetBinding, PureLetPattern};
+use runtara_lisp::pure_expr::{PureExprIr, PureExprOp, PureLetBinding, PureLetPattern};
 use runtara_lisp::{EvalContext, lower_pure_expr, parse_expr};
 use serde_json::{Value, json};
 
@@ -57,9 +57,9 @@ pub fn compile(
         )
     })?;
     let mut context = if form {
-        EvalContext::form(Value::Null)
+        EvalContext::form()
     } else {
-        EvalContext::workflow(Value::Null, Value::Null, Value::Null)
+        EvalContext::workflow()
     };
     for name in names {
         context.locals.insert(name.clone(), Value::Null);
@@ -69,12 +69,16 @@ pub fn compile(
     // The lowering binds each name it was given around the expression, to the
     // value the context held for it. The module is compiled once and run with
     // other values, so each is read from the input's `bindings` instead.
-    let from_input = |name: &str| PureExprIr::GetKey {
-        key: name.to_string(),
-        target: Box::new(PureExprIr::Ref {
-            path: "bindings".into(),
-        }),
-        default: None,
+    let from_input = |name: &str| PureExprIr::Call {
+        op: PureExprOp::Get,
+        args: vec![
+            PureExprIr::Ref {
+                path: "bindings".into(),
+            },
+            PureExprIr::Kw {
+                name: name.to_string(),
+            },
+        ],
     };
     if !names.is_empty() {
         match &mut ir {

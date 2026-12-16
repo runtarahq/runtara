@@ -266,13 +266,10 @@ DEFINITION=$(cat <<LISP
   {:name "Tenant SQL"})
 
 (defn run [data]
-  (let [ddl (pg/execute {:sql "CREATE TABLE IF NOT EXISTS optional_db_items (sku TEXT NOT NULL, qty INT NOT NULL)"}
-                        {:connection "${LOCAL}"})
-        add (pg/execute {:sql "INSERT INTO optional_db_items (sku, qty) VALUES (\$1, \$2)"
-                         :params ["A" 5]}
-                        {:connection "${LOCAL}"})
-        total (pg/query {:sql "SELECT COALESCE(SUM(qty), 0)::bigint AS total FROM optional_db_items"}
-                        {:connection "${LOCAL}"})]
+  (let [ddl ^{:connection "${LOCAL}"} (pg/execute {:sql "CREATE TABLE IF NOT EXISTS optional_db_items (sku TEXT NOT NULL, qty INT NOT NULL)"})
+        add ^{:connection "${LOCAL}"} (pg/execute {:sql "INSERT INTO optional_db_items (sku, qty) VALUES (\$1, \$2)"
+                         :params ["A" 5]})
+        total ^{:connection "${LOCAL}"} (pg/query {:sql "SELECT COALESCE(SUM(qty), 0)::bigint AS total FROM optional_db_items"})]
     {:rows (:rows total)}))
 LISP
 )

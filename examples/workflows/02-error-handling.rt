@@ -15,9 +15,9 @@
 (defn run [data]
   (try
     (fn []
-      (let [call (http/http-request {:method "GET"
-                                     :url "https://httpbin.org/status/500"}
-                                    {:name "Call flaky API"})]
+      (let [call ^{:name "Call flaky API"}
+                 (http/http-request {:method "GET"
+                                     :url "https://httpbin.org/status/500"})]
         {:handled false :status (:status_code call)}))
     (fn [err]
       {:handled true

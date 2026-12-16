@@ -14,7 +14,7 @@
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
-use runtara_lisp::ast::{DataType, EffectCallExpr, Expr, LispSchemaField};
+use runtara_lisp::ast::{DataType, EffectCallExpr, Expr, LetPattern, LispSchemaField};
 use runtara_lisp::kernel::{KExpr, Lit};
 use runtara_lisp::{Diagnostic, Span, Spanned};
 use serde_json::Value;
@@ -36,7 +36,9 @@ pub trait StepExpr: Sized + Clone {
     fn as_map(&self) -> Option<Vec<(&str, &Spanned<Self>)>>;
     fn as_vector(&self) -> Option<&[Spanned<Self>]>;
     /// `(fn [params] body)`.
-    fn as_function(&self) -> Option<(&[Spanned<String>], &Spanned<Self>)>;
+    /// A function's parameters, by name (`_` for a wildcard; `None` for one
+    /// that destructures), and its body.
+    fn as_function(&self) -> Option<(Params, &Spanned<Self>)>;
     /// The JSON value of a literal: of nothing that is computed.
     fn as_json(&self) -> Option<Value>;
 }
@@ -57,6 +59,19 @@ fn json_of_parts<E: StepExpr>(expr: &E) -> Option<Value> {
             .map(Value::Array);
     }
     None
+}
+
+/// A function's parameters, by name: `_` for a wildcard, `None` for one that
+/// destructures.
+pub type Params = Vec<Option<Spanned<String>>>;
+
+/// A parameter's name: `_` for a wildcard, `None` for one that destructures.
+fn param_name(param: &LetPattern) -> Option<Spanned<String>> {
+    match param {
+        LetPattern::Ident(name) => Some(name.clone()),
+        LetPattern::Wildcard(span) => Some(Spanned::new("_".to_string(), *span)),
+        LetPattern::Keys { .. } | LetPattern::Vector { .. } => None,
+    }
 }
 
 impl StepExpr for Expr {
@@ -107,9 +122,9 @@ impl StepExpr for Expr {
         }
     }
 
-    fn as_function(&self) -> Option<(&[Spanned<String>], &Spanned<Self>)> {
+    fn as_function(&self) -> Option<(Params, &Spanned<Self>)> {
         match self {
-            Self::Fn { params, body } => Some((params, body)),
+            Self::Fn { params, body } => Some((params.iter().map(param_name).collect(), body)),
             _ => None,
         }
     }
@@ -174,9 +189,12 @@ impl StepExpr for KExpr {
         }
     }
 
-    fn as_function(&self) -> Option<(&[Spanned<String>], &Spanned<Self>)> {
+    fn as_function(&self) -> Option<(Params, &Spanned<Self>)> {
         match self {
-            Self::Fn(lambda) => Some((&lambda.params, &lambda.body)),
+            Self::Fn(lambda) => Some((
+                lambda.params.iter().cloned().map(Some).collect(),
+                &lambda.body,
+            )),
             _ => None,
         }
     }
@@ -499,7 +517,7 @@ fn agent<E: StepExpr>(
         return Err(Diagnostic::error(
             "L022",
             format!(
-                "`{}/{capability_id}` expects 0, 1 (input map), or 2 (input map + options map) arguments",
+                "`{}/{capability_id}` takes its input map, and its options in `^{{...}}` before the call",
                 call.invoke_alias
             ),
             at,
@@ -545,7 +563,7 @@ fn embed<E: StepExpr>(
         return Err(Diagnostic::error(
             "L022",
             format!(
-                "`{}` expects 0, 1 (input map), or 2 (input map + options map) arguments",
+                "`{}` takes its input map, and its options in `^{{...}}` before the call",
                 call.invoke_alias
             ),
             at,
@@ -618,10 +636,8 @@ fn breakpoint_only<E: StepExpr>(
     Ok(breakpoint)
 }
 
-/// The arguments of a call, for a step that takes none. A call with options
-/// and no argument is written with an empty map where an argument would
-/// stand, `(wf/now {} {:id "t"})`, since the language reads a lone map as an
-/// argument: that map is no argument.
+/// The arguments of a call, for a step that takes none: an empty map written
+/// where an argument would stand, `^{:id "t"} (wf/now {})`, is no argument.
 fn arguments<E: StepExpr>(call: &EffectCallExpr<E>) -> &[Spanned<E>] {
     match call.args.as_slice() {
         [placeholder] if placeholder.node.as_map().is_some_and(|map| map.is_empty()) => &[],
@@ -658,10 +674,12 @@ fn wait_for_signal<E: StepExpr>(
             "action" => wait.action = Some(wait_action(value)?),
             "on-wait" => {
                 let clause = match value.node.as_function() {
-                    Some(([signal], body)) => OnWaitClause {
-                        signal_var: signal.clone(),
-                        body: boxed(body),
-                    },
+                    Some((params, body)) if matches!(params.as_slice(), [Some(_)]) => {
+                        OnWaitClause {
+                            signal_var: params[0].clone().expect("matched as named"),
+                            body: boxed(body),
+                        }
+                    }
                     _ => {
                         return Err(Diagnostic::error(
                             "L023",
@@ -676,7 +694,7 @@ fn wait_for_signal<E: StepExpr>(
             // itself, or as a function of nothing that gives it.
             "on-timeout" => {
                 wait.on_timeout = Some(match value.node.as_function() {
-                    Some(([], body)) => boxed(body),
+                    Some((params, body)) if params.is_empty() => boxed(body),
                     Some(_) => {
                         return Err(Diagnostic::error(
                             "L023",
@@ -998,9 +1016,7 @@ pub fn step_of_node(expr: &Expr) -> Option<StepNode<Expr>> {
 /// A wait's `:on-wait (fn [request] body)`, as it stands in the call: the
 /// name and the body are the tree's own, not copies. It is among the call's
 /// options, or among the keys of the one map the wait is written with.
-pub fn on_wait_of<E: StepExpr>(
-    call: &EffectCallExpr<E>,
-) -> Option<(&Spanned<String>, &Spanned<E>)> {
+pub fn on_wait_of<E: StepExpr>(call: &EffectCallExpr<E>) -> Option<(Spanned<String>, &Spanned<E>)> {
     let among_options = call
         .options
         .iter()
@@ -1016,8 +1032,9 @@ pub fn on_wait_of<E: StepExpr>(
             .find(|(key, _)| *key == "on-wait")
             .map(|(_, value)| value)
     };
-    match among_options.or_else(in_the_map)?.node.as_function()? {
-        ([request], body) => Some((request, body)),
+    let (params, body) = among_options.or_else(in_the_map)?.node.as_function()?;
+    match <[_; 1]>::try_from(params) {
+        Ok([Some(request)]) => Some((request, body)),
         _ => None,
     }
 }
@@ -1084,9 +1101,8 @@ mod tests {
     #[test]
     fn an_agent_call_has_its_input_and_its_options() {
         let StepNode::Effect(Effect::Agent(agent)) = step(
-            r#"(http/http-request {:url (:url data) :method "GET"}
-                 {:id "fetch" :name "Fetch" :connection "c-1" :max-retries 2
-                  :retry-delay-ms 500 :timeout-ms (:limit data) :durable false :breakpoint true})"#,
+            r#"^{:id "fetch" :name "Fetch" :connection "c-1" :max-retries 2
+                  :retry-delay-ms 500 :timeout-ms (:limit data) :durable false :breakpoint true} (http/http-request {:url (:url data) :method "GET"})"#,
         ) else {
             panic!()
         };
@@ -1110,11 +1126,11 @@ mod tests {
         };
         assert!(bare.input.is_empty() && bare.max_retries.is_none());
 
-        let error = refused(r#"(http/http-request {:url "u"} {:retries 3})"#);
+        let error = refused(r#"^{:retries 3} (http/http-request {:url "u"})"#);
         assert_eq!(error.code, "L021");
         assert!(error.message.contains("`:retries`"), "{error}");
         assert_eq!(
-            refused(r#"(http/http-request {:url "u"} {:max-retries "many"})"#).code,
+            refused(r#"^{:max-retries "many"} (http/http-request {:url "u"})"#).code,
             "L023"
         );
     }
@@ -1122,7 +1138,7 @@ mod tests {
     #[test]
     fn the_engine_s_own_steps_are_read_with_their_parts() {
         assert!(matches!(
-            step(r#"(wf/delay 1500 {:id "pause"})"#),
+            step(r#"^{:id "pause"} (wf/delay 1500)"#),
             StepNode::Await(Await::Delay(DelayExpr { id: Some(id), .. })) if id == "pause"
         ));
         assert!(matches!(
@@ -1142,14 +1158,14 @@ mod tests {
             }))
         ));
         let StepNode::Effect(Effect::Log(log)) =
-            step(r#"(wf/log :warning "careful" {:context {:n 1}})"#)
+            step(r#"^{:context {:n 1}} (wf/log :warning "careful")"#)
         else {
             panic!()
         };
         assert_eq!(log.level, LispLogLevel::Warning);
         assert_eq!(log.context.keys().collect::<Vec<_>>(), ["n"]);
         let StepNode::Effect(Effect::SetState(state)) =
-            step(r#"(wf/set-state {:stage "done"} {:id "mark"})"#)
+            step(r#"^{:id "mark"} (wf/set-state {:stage "done"})"#)
         else {
             panic!()
         };
@@ -1159,14 +1175,14 @@ mod tests {
             StepNode::Effect(Effect::GetState(_))
         ));
         let StepNode::Await(Await::WaitForInstances(wait)) =
-            step("(wf/wait-for-instances (:ids data) {:mode :any :deadline-ms 60000})")
+            step("^{:mode :any :deadline-ms 60000} (wf/wait-for-instances (:ids data))")
         else {
             panic!()
         };
         assert_eq!(wait.mode, WaitForInstancesMode::Any);
         assert!(wait.deadline_ms.is_some());
         let StepNode::Effect(Effect::EmbedWorkflow(child)) =
-            step("(pricing/run {:n 1} {:version 3 :max-retries 0})")
+            step("^{:version 3 :max-retries 0} (pricing/run {:n 1})")
         else {
             panic!()
         };
@@ -1180,11 +1196,11 @@ mod tests {
         // A step that takes no argument is written with an empty map before
         // its options, which is no argument.
         assert!(matches!(
-            step(r#"(wf/get-state {} {:id "peek"})"#),
+            step(r#"^{:id "peek"} (wf/get-state {})"#),
             StepNode::Effect(Effect::GetState(GetStateExpr { id: Some(id), .. })) if id == "peek"
         ));
         assert!(matches!(
-            step(r#"(wf/now {} {:id "t"})"#),
+            step(r#"^{:id "t"} (wf/now {})"#),
             StepNode::Effect(Effect::Journal(JournalExpr { id: Some(id), bound: None, .. })) if id == "t"
         ));
         assert_eq!(refused("(wf/now 5)").code, "L022");
@@ -1196,16 +1212,15 @@ mod tests {
     #[test]
     fn a_wait_for_a_signal_keeps_its_schema_its_action_and_its_handlers() {
         let StepNode::Await(Await::WaitForSignal(wait)) = step(
-            r#"(wf/wait-for-signal
+            r#"^{:id "approval"
+                  :on-wait (fn [request] (http/notify {:id (:signalId request)}))
+                  :on-timeout (fn [] {:decision "nobody"})} (wf/wait-for-signal
                  {:timeout-ms 86400000
                   :response-schema {:decision {:type :string :required true :enum ["approve" "reject"]}}
                   :action {:key "review"
                            :correlation {:caseId (:caseId data)}
                            :context {:z 1 :a 2}
-                           :context-order [:z :a]}}
-                 {:id "approval"
-                  :on-wait (fn [request] (http/notify {:id (:signalId request)}))
-                  :on-timeout (fn [] {:decision "nobody"})})"#,
+                           :context-order [:z :a]}})"#,
         ) else {
             panic!()
         };
@@ -1229,17 +1244,17 @@ mod tests {
         assert_eq!(wait.id.as_deref(), Some("approval"));
         assert_eq!(wait.include_meta, Some(true));
         let StepNode::Await(Await::WaitForSignal(wait_opt)) =
-            step(r#"(wf/wait-for-signal {:timeout-ms 1000} {:include-meta false})"#)
+            step(r#"^{:include-meta false} (wf/wait-for-signal {:timeout-ms 1000})"#)
         else {
             panic!()
         };
         assert_eq!(wait_opt.include_meta, Some(false));
         assert_eq!(
-            refused("(wf/wait-for-signal {:timeout-ms 1} {:include-meta \"yes\"})").code,
+            refused("^{:include-meta \"yes\"} (wf/wait-for-signal {:timeout-ms 1})").code,
             "L023"
         );
         assert_eq!(
-            refused("(wf/wait-for-signal {:timeout-ms 1} {:on-wait 5})").code,
+            refused("^{:on-wait 5} (wf/wait-for-signal {:timeout-ms 1})").code,
             "L023"
         );
 
@@ -1259,7 +1274,7 @@ mod tests {
     fn the_kernel_s_calls_read_the_same_and_fail_is_an_error_step() {
         let workflow = parse_workflow(
             "(ns demo (:require [runtara.core :as wf] [http :as http]))\n\
-             (defn run [data]\n  (http/http-request {:url (:url data)} {:max-retries 1}))",
+             (defn run [data]\n  ^{:max-retries 1} (http/http-request {:url (:url data)}))",
         )
         .unwrap();
         let kernel = expand(&workflow.body);

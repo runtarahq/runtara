@@ -4427,7 +4427,6 @@ mod tests {
             root_step_id: id.to_string(),
             loop_path: Vec::new(),
             named: true,
-            continuation_of: None,
         })
         .collect();
 
@@ -4585,7 +4584,6 @@ mod tests {
                 root_step_id: "init_step".into(),
                 loop_path: vec![],
                 named: true,
-                continuation_of: None,
             },
             OrderedWorkflowStep {
                 step_id: "my_while".into(),
@@ -4598,7 +4596,6 @@ mod tests {
                 root_step_id: "my_while".into(),
                 loop_path: vec![],
                 named: true,
-                continuation_of: None,
             },
             OrderedWorkflowStep {
                 step_id: "cond_1".into(),
@@ -4611,7 +4608,6 @@ mod tests {
                 root_step_id: "my_while".into(),
                 loop_path: vec![("While".into(), "my_while".into())],
                 named: false,
-                continuation_of: None,
             },
             OrderedWorkflowStep {
                 step_id: "inner_set".into(),
@@ -4624,7 +4620,6 @@ mod tests {
                 root_step_id: "my_while".into(),
                 loop_path: vec![("While".into(), "my_while".into())],
                 named: true,
-                continuation_of: None,
             },
         ];
         // The loop's body is an `if` (continue or end), a Conditional step before the set.

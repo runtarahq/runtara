@@ -199,9 +199,8 @@ def check_parent_variables():
 
     waiting = workflow_source("p1-n3-onwait-parent-var", """(try
     (fn []
-      (let [answer (wf/wait-for-signal
-                     {:timeout-ms 1000}
-                     {:on-wait (fn [signal] (wf/log :info (str "waiting, color " (:color variables))))})]
+      (let [answer ^{:on-wait (fn [signal] (wf/log :info (str "waiting, color " (:color variables))))} (wf/wait-for-signal
+                     {:timeout-ms 1000})]
         {:ok true}))
     (fn [err] {:timedOut (:code err)}))""", COLOR + " :durable true",
                               run_params="[data {:keys [variables]}]")
@@ -218,7 +217,7 @@ def check_parent_variables():
 
 def check_error_context():
     source = workflow_source("p1-a12-error-context", """(try
-    (fn [] (utils/country-name-to-iso-code {:country_name ""} {:max-retries 0 :id "parse"}))
+    (fn [] ^{:max-retries 0 :id "parse"} (utils/country-name-to-iso-code {:country_name ""}))
     (fn [err] {:code (:code err) :message (:message err) :step (:stepId err) :typo (:mesage err)}))""",
                              requires=["utils :as utils"])
     out = run("p1-a12-error-context", source).get("outputs") or {}
@@ -321,7 +320,7 @@ def check_rate_limited_default(refusing_port):
         # Spaced past the connection's own proxy limiter (burst 4).
         for label, extra in [("default", ""), ("maxRetries 3", " :max-retries 3")]:
             source = workflow_source("p1-n2", f"""(try
-    (fn [] (shopify/list-products {{}} {{:connection "{connection}" :retry-delay-ms 700 :id "call"{extra}}}))
+    (fn [] ^{{:connection "{connection}" :retry-delay-ms 700 :id "call"{extra}}} (shopify/list-products {{}}))
     (fn [err] {{:code (:code err)}}))""", ":durable false", requires=["shopify :as shopify"])
             before = COUNTS.get("refused", 0)
             run("p1-n2-" + label.replace(" ", "-"), source)

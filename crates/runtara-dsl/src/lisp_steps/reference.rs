@@ -10,13 +10,13 @@
 /// What `:doc wf` shows: the steps the engine does itself.
 pub fn core_namespace_doc() -> String {
     [
-        "runtara.core — durable workflow primitives (bind each call in `let`, or give it `{:id \"...\"}`).",
+        "runtara.core — durable workflow primitives (bind each call in `let`, or give it `^{:id \"...\"}`).",
         "  Name every step before a long wait (a signal, a wait for instances, a delay of an hour or more): a parked run finds its steps' records by those names, and an unnamed step's changes when a step is added or removed above it (W083).",
         "  (wf/delay ms) — durable sleep",
         "  (wf/now) — epoch ms; (wf/rand) — double in [0,1); (wf/rand-int n) — long in [0,n); (wf/random-uuid) — recorded once, replayed on resume",
-        "  (wf/wait-for-signal {:message \"...\" :response-schema {...} :timeout-ms ms} {:id \"...\" :on-wait (fn [request] ...) :on-timeout (fn [] value)}) — waits for an answer; with no answer by :timeout-ms it gives :on-timeout's value (without one it fails with WAIT_TIMEOUT)",
+        "  ^{:id \"...\" :on-wait (fn [request] ...) :on-timeout (fn [] value)} (wf/wait-for-signal {:message \"...\" :response-schema {...} :timeout-ms ms}) — waits for an answer; with no answer by :timeout-ms it gives :on-timeout's value (without one it fails with WAIT_TIMEOUT)",
         "    :message (any expression, e.g. (str \"Number is \" n)) is what whoever answers is shown; :action {:key \"queue\" :correlation {...} :context {...}} files it in a queue with data for the answerer",
-        "  (wf/wait-for-instances ids {...})",
+        "  ^{...} (wf/wait-for-instances ids)",
         "  (wf/get-state) / (wf/set-state {...}) — needs a :state schema in (def config ...)",
         "  (wf/log :info msg)",
         "  errors are the language's: (try (fn [] body) (fn [err] handler)) / (fail {:category :permanent :code \"...\" :message \"...\"})",
@@ -51,7 +51,7 @@ pub fn language_reference() -> String {
          controlling how bulk run upgrades handle new side-effecting steps), and a `:state` \
          schema, written as `:inputs` is.\n\n\
          ## Steps\n\n\
-         Every call is a durable step: an agent call `(alias/capability {args} {opts})`, and \
+         Every call is a durable step: an agent call `^{opts} (alias/capability {args})`, and \
          the `wf/` steps below, from `(:require [runtara.core :as wf])`. Agent options: \
          `:connection` (a connection id, or an input of type `:connection` such as \
          `(:api data)`), `:timeout-ms`, `:max-retries`, `:retry-delay-ms`, `:id`.\n\n\

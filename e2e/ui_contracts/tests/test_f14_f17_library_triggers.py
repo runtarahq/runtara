@@ -765,9 +765,8 @@ def test_f16_t1_04_workflow_overview_compat(ctx: TestContext) -> None:
     conn = edn(str(conn_id))
     source = workflow_source(
         wf_name,
-        f"""(let [call_api (http/http-request {{:url "https://api.example.com/ok" :method "GET"}}
-                                   {{:connection {conn} :name "Fetch Supplier"}})
-        done (wf/set-state {{:ok true}} {{:name "Done"}})]
+        f"""(let [call_api ^{{:connection {conn} :name "Fetch Supplier"}} (http/http-request {{:url "https://api.example.com/ok" :method "GET"}})
+        done ^{{:name "Done"}} (wf/set-state {{:ok true}})]
     {{:ok true}})""",
         config=":state {:ok {:type :boolean}}",
         requires=("http :as http",),

@@ -375,6 +375,9 @@ pub fn find_ephemeral_disallowed_primitive(wf: &LispWorkflow) -> Option<&'static
 }
 
 fn find_disallowed_in_expr(expr: &Expr) -> Option<&'static str> {
+    if let Some(parts) = super::sugar_parts(expr) {
+        return parts.iter().find_map(|p| find_disallowed_in_expr(&p.node));
+    }
     match expr {
         Expr::Call(call) if matches!(super::step_of(call).kind, super::StepKind::WaitForSignal) => {
             Some("wf/wait-for-signal")
@@ -398,10 +401,8 @@ fn find_disallowed_in_expr(expr: &Expr) -> Option<&'static str> {
                 .and_then(|d| find_disallowed_in_expr(&d.node))
         }),
         Expr::PureCall { args, .. } => args.iter().find_map(|a| find_disallowed_in_expr(&a.node)),
-        Expr::HelperCall { args, inlined, .. } => args
-            .iter()
-            .find_map(|a| find_disallowed_in_expr(&a.node))
-            .or_else(|| find_disallowed_in_expr(&inlined.node)),
+        // A helper is pure: only its arguments may hold a step.
+        Expr::HelperCall { args, .. } => args.iter().find_map(|a| find_disallowed_in_expr(&a.node)),
         Expr::Let { bindings, body } => bindings
             .iter()
             .find_map(|b| find_disallowed_in_expr(&b.value.node))
@@ -627,23 +628,16 @@ fn infer_data_type_from_json(v: &Value) -> DataType {
 
 fn resolve_static_json<'a>(e: &Expr, ctx: &'a ReplSessionContext) -> Option<&'a Value> {
     match e {
-        Expr::Path(path) => {
-            let mut cur: &Value = if path.root == "data" {
-                &ctx.data
+        Expr::Var(name) => {
+            if name == "data" {
+                Some(&ctx.data)
             } else {
-                ctx.locals
-                    .get(&path.root)
-                    .or_else(|| ctx.variables.get(&path.root))?
-            };
-            for seg in &path.segments {
-                cur = cur.get(seg)?;
+                ctx.locals.get(name).or_else(|| ctx.variables.get(name))
             }
-            Some(cur)
         }
         Expr::KeywordLookup { target, key, .. } => {
             resolve_static_json(&target.node, ctx).and_then(|v| v.get(key))
         }
-        Expr::HelperCall { inlined, .. } => resolve_static_json(&inlined.node, ctx),
         _ => None,
     }
 }
@@ -656,10 +650,9 @@ fn infer_data_type_from_expr(e: &Expr, ctx: &ReplSessionContext) -> DataType {
         Expr::Float(_) => DataType::Number,
         Expr::Vector(_) | Expr::Set(_) => DataType::Array,
         Expr::Map(_) => DataType::Object,
-        Expr::Path(_) | Expr::KeywordLookup { .. } => resolve_static_json(e, ctx)
+        Expr::Var(_) | Expr::KeywordLookup { .. } => resolve_static_json(e, ctx)
             .map(infer_data_type_from_json)
             .unwrap_or(DataType::String),
-        Expr::HelperCall { inlined, .. } => infer_data_type_from_expr(&inlined.node, ctx),
         Expr::PureCall { op, .. } => match op {
             PureOp::Add
             | PureOp::Sub
@@ -729,6 +722,9 @@ fn infer_data_type_from_expr(e: &Expr, ctx: &ReplSessionContext) -> DataType {
 }
 
 fn expr_uses_state(expr: &Expr) -> bool {
+    if let Some(parts) = super::sugar_parts(expr) {
+        return parts.iter().any(|p| expr_uses_state(&p.node));
+    }
     match expr {
         Expr::Call(call)
             if matches!(
@@ -749,9 +745,7 @@ fn expr_uses_state(expr: &Expr) -> bool {
                 || default.as_deref().is_some_and(|d| expr_uses_state(&d.node))
         }
         Expr::PureCall { args, .. } => args.iter().any(|a| expr_uses_state(&a.node)),
-        Expr::HelperCall { args, inlined, .. } => {
-            args.iter().any(|a| expr_uses_state(&a.node)) || expr_uses_state(&inlined.node)
-        }
+        Expr::HelperCall { args, .. } => args.iter().any(|a| expr_uses_state(&a.node)),
         Expr::Let { bindings, body } => {
             bindings.iter().any(|b| expr_uses_state(&b.value.node)) || expr_uses_state(&body.node)
         }
@@ -812,6 +806,9 @@ fn expr_uses_state(expr: &Expr) -> bool {
 }
 
 fn expr_needs_durable(expr: &Expr) -> bool {
+    if let Some(parts) = super::sugar_parts(expr) {
+        return parts.iter().any(|p| expr_needs_durable(&p.node));
+    }
     match expr {
         Expr::Call(call)
             if matches!(
@@ -829,9 +826,7 @@ fn expr_needs_durable(expr: &Expr) -> bool {
             items.iter().any(|i| expr_needs_durable(&i.node))
         }
         Expr::Map(entries) => entries.iter().any(|(_, v)| expr_needs_durable(&v.node)),
-        Expr::HelperCall { args, inlined, .. } => {
-            args.iter().any(|a| expr_needs_durable(&a.node)) || expr_needs_durable(&inlined.node)
-        }
+        Expr::HelperCall { args, .. } => args.iter().any(|a| expr_needs_durable(&a.node)),
         Expr::Let { bindings, body } => {
             bindings.iter().any(|b| expr_needs_durable(&b.value.node))
                 || expr_needs_durable(&body.node)
@@ -891,6 +886,12 @@ fn collect_set_state_keys(
     ctx: &ReplSessionContext,
     out: &mut BTreeMap<String, DataType>,
 ) {
+    if let Some(parts) = super::sugar_parts(expr) {
+        for part in parts {
+            collect_set_state_keys(&part.node, ctx, out);
+        }
+        return;
+    }
     match expr {
         Expr::Call(call) if matches!(super::step_of(call).kind, super::StepKind::SetState) => {
             let values = call.args.first().and_then(|values| values.node.as_map());
@@ -909,11 +910,10 @@ fn collect_set_state_keys(
                 collect_set_state_keys(&v.node, ctx, out);
             }
         }
-        Expr::HelperCall { args, inlined, .. } => {
+        Expr::HelperCall { args, .. } => {
             for a in args {
                 collect_set_state_keys(&a.node, ctx, out);
             }
-            collect_set_state_keys(&inlined.node, ctx, out);
         }
         Expr::Let { bindings, body } => {
             for b in bindings {
@@ -1196,24 +1196,24 @@ pub fn build_repl_step_context(
     })
 }
 
-fn terminal_node_id_for_expr(expr: &Expr, ids: &NodeIdMap) -> Option<String> {
-    if let Some(id) = ids.expr_node_ids.get(&(expr as *const Expr)) {
+fn terminal_node_id_for_expr(expr: &Spanned<Expr>, ids: &NodeIdMap) -> Option<String> {
+    if let Some(id) = ids.expr_node_ids.get(&expr.id) {
         return Some(id.clone());
     }
-    match expr {
-        Expr::Let { bindings, body } => terminal_node_id_for_expr(&body.node, ids).or_else(|| {
+    match &expr.node {
+        Expr::Let { bindings, body } => terminal_node_id_for_expr(body, ids).or_else(|| {
             bindings.iter().rev().find_map(|b| {
                 if b.value.node.is_effectful() {
-                    terminal_node_id_for_expr(&b.value.node, ids)
+                    terminal_node_id_for_expr(&b.value, ids)
                 } else {
-                    ids.let_binding_ids.get(&(b as *const LetBinding)).cloned()
+                    ids.let_binding_ids.get(&b.value.id).cloned()
                 }
             })
         }),
         Expr::Do(exprs) => exprs
             .iter()
             .rev()
-            .find_map(|e| terminal_node_id_for_expr(&e.node, ids)),
+            .find_map(|e| terminal_node_id_for_expr(e, ids)),
         _ => None,
     }
 }
@@ -1223,7 +1223,7 @@ fn register_effectful_binding(
     ids: &NodeIdMap,
     scope: &mut BTreeMap<String, ReplScopeBinding>,
 ) {
-    let Some(prod_id) = terminal_node_id_for_expr(&b.value.node, ids) else {
+    let Some(prod_id) = terminal_node_id_for_expr(&b.value, ids) else {
         return;
     };
     if let (LetPattern::Keys { keys, .. }, Expr::Parallel { branches }) =
@@ -1233,7 +1233,7 @@ fn register_effectful_binding(
             let target_id = branches
                 .iter()
                 .find(|br| br.name.node == k.node)
-                .and_then(|br| terminal_node_id_for_expr(&br.value.node, ids))
+                .and_then(|br| terminal_node_id_for_expr(&br.value, ids))
                 .unwrap_or_else(|| prod_id.clone());
             scope.insert(
                 k.node.clone(),
@@ -1272,7 +1272,7 @@ fn tail_scope_in_expr(
                 } else {
                     let b_id = ids
                         .let_binding_ids
-                        .get(&(b as *const LetBinding))
+                        .get(&b.value.id)
                         .cloned()
                         .unwrap_or_else(|| "bind".to_string());
                     for name in b.pattern.bound_names() {
@@ -1297,6 +1297,29 @@ fn tail_scope_in_expr(
     }
 }
 
+/// Put the names `patterns` bind in `scope`, as variables of the form
+/// `producer` (a `try`'s error, a mapping form's item).
+fn scope_vars<'a>(
+    scope: &mut BTreeMap<String, ReplScopeBinding>,
+    patterns: impl IntoIterator<Item = &'a LetPattern>,
+    producer: &str,
+) {
+    for pattern in patterns {
+        for name in pattern.bound_names() {
+            if name != "_" {
+                scope.insert(
+                    name.to_string(),
+                    ReplScopeBinding {
+                        name: name.to_string(),
+                        producer_node_id: producer.to_string(),
+                        kind: DataFlowKind::ScopeVar,
+                    },
+                );
+            }
+        }
+    }
+}
+
 fn find_step_context_in_expr(
     wf: &LispWorkflow,
     ids: &NodeIdMap,
@@ -1305,11 +1328,16 @@ fn find_step_context_in_expr(
     scope: &BTreeMap<String, ReplScopeBinding>,
 ) -> Option<(String, BTreeMap<String, ReplScopeBinding>)> {
     let expr = &spanned.node;
+    if let Some(parts) = super::sugar_parts(expr) {
+        return parts
+            .into_iter()
+            .find_map(|p| find_step_context_in_expr(wf, ids, p, target_id, scope));
+    }
     match expr {
         Expr::Let { bindings, body } => {
             let mut child_scope = scope.clone();
             for b in bindings {
-                if let Some(b_id) = ids.let_binding_ids.get(&(b as *const LetBinding)) {
+                if let Some(b_id) = ids.let_binding_ids.get(&b.value.id) {
                     if b_id == target_id {
                         return Some((format_spanned_expr_in_workflow(wf, &b.value), child_scope));
                     }
@@ -1338,12 +1366,7 @@ fn find_step_context_in_expr(
             .iter()
             .find_map(|e| find_step_context_in_expr(wf, ids, e, target_id, scope)),
         Expr::Parallel { branches } => {
-            if ids
-                .expr_node_ids
-                .get(&(expr as *const Expr))
-                .map(String::as_str)
-                == Some(target_id)
-            {
+            if ids.expr_node_ids.get(&spanned.id).map(String::as_str) == Some(target_id) {
                 return Some((format_spanned_expr_in_workflow(wf, spanned), scope.clone()));
             }
             branches
@@ -1355,12 +1378,7 @@ fn find_step_context_in_expr(
             else_branch,
             ..
         } => {
-            if ids
-                .expr_node_ids
-                .get(&(expr as *const Expr))
-                .map(String::as_str)
-                == Some(target_id)
-            {
+            if ids.expr_node_ids.get(&spanned.id).map(String::as_str) == Some(target_id) {
                 return Some((format_spanned_expr_in_workflow(wf, spanned), scope.clone()));
             }
             find_step_context_in_expr(wf, ids, then_branch, target_id, scope).or_else(|| {
@@ -1372,12 +1390,7 @@ fn find_step_context_in_expr(
         Expr::Case {
             arms, else_branch, ..
         } => {
-            if ids
-                .expr_node_ids
-                .get(&(expr as *const Expr))
-                .map(String::as_str)
-                == Some(target_id)
-            {
+            if ids.expr_node_ids.get(&spanned.id).map(String::as_str) == Some(target_id) {
                 return Some((format_spanned_expr_in_workflow(wf, spanned), scope.clone()));
             }
             arms.iter()
@@ -1389,12 +1402,7 @@ fn find_step_context_in_expr(
                 })
         }
         Expr::Cond { arms, else_branch } => {
-            if ids
-                .expr_node_ids
-                .get(&(expr as *const Expr))
-                .map(String::as_str)
-                == Some(target_id)
-            {
+            if ids.expr_node_ids.get(&spanned.id).map(String::as_str) == Some(target_id) {
                 return Some((format_spanned_expr_in_workflow(wf, spanned), scope.clone()));
             }
             arms.iter()
@@ -1407,13 +1415,13 @@ fn find_step_context_in_expr(
         }
         Expr::Try {
             body,
-            error_var,
+            error_pattern,
             catch_arms,
             else_branch,
         } => {
             let try_id = ids
                 .expr_node_ids
-                .get(&(expr as *const Expr))
+                .get(&spanned.id)
                 .cloned()
                 .unwrap_or_else(|| "try".to_string());
             if try_id == target_id {
@@ -1423,16 +1431,7 @@ fn find_step_context_in_expr(
                 return Some(found);
             }
             let mut catch_scope = scope.clone();
-            if error_var.node != "_" {
-                catch_scope.insert(
-                    error_var.node.clone(),
-                    ReplScopeBinding {
-                        name: error_var.node.clone(),
-                        producer_node_id: try_id,
-                        kind: DataFlowKind::ScopeVar,
-                    },
-                );
-            }
+            scope_vars(&mut catch_scope, [error_pattern], &try_id);
             catch_arms
                 .iter()
                 .find_map(|(_, h)| find_step_context_in_expr(wf, ids, h, target_id, &catch_scope))
@@ -1453,7 +1452,7 @@ fn find_step_context_in_expr(
         {
             let step_id = ids
                 .expr_node_ids
-                .get(&(expr as *const Expr))
+                .get(&spanned.id)
                 .cloned()
                 .unwrap_or_default();
             if step_id == target_id {
@@ -1467,28 +1466,11 @@ fn find_step_context_in_expr(
                         return Some(found);
                     }
                     let mut body_scope = scope.clone();
-                    if s.item_var.node != "_" {
-                        body_scope.insert(
-                            s.item_var.node.clone(),
-                            ReplScopeBinding {
-                                name: s.item_var.node.clone(),
-                                producer_node_id: step_id.clone(),
-                                kind: DataFlowKind::ScopeVar,
-                            },
-                        );
-                    }
-                    if let Some(idx) = &s.index_var
-                        && idx.node != "_"
-                    {
-                        body_scope.insert(
-                            idx.node.clone(),
-                            ReplScopeBinding {
-                                name: idx.node.clone(),
-                                producer_node_id: step_id,
-                                kind: DataFlowKind::ScopeVar,
-                            },
-                        );
-                    }
+                    scope_vars(
+                        &mut body_scope,
+                        std::iter::once(&s.item_pattern).chain(&s.index_pattern),
+                        &step_id,
+                    );
                     find_step_context_in_expr(wf, ids, &s.body, target_id, &body_scope)
                 }
                 Expr::Loop(l) => {
@@ -1573,7 +1555,7 @@ fn find_step_context_in_expr(
             init,
             ..
         } => {
-            if let Some(split_id) = ids.expr_node_ids.get(&(expr as *const Expr)) {
+            if let Some(split_id) = ids.expr_node_ids.get(&spanned.id) {
                 if split_id == target_id {
                     return Some((format_spanned_expr_in_workflow(wf, spanned), scope.clone()));
                 }
@@ -1585,16 +1567,7 @@ fn find_step_context_in_expr(
                     return Some(found);
                 }
                 let mut body_scope = scope.clone();
-                for p in params.iter().filter(|p| p.node != "_") {
-                    body_scope.insert(
-                        p.node.clone(),
-                        ReplScopeBinding {
-                            name: p.node.clone(),
-                            producer_node_id: split_id.clone(),
-                            kind: DataFlowKind::ScopeVar,
-                        },
-                    );
-                }
+                scope_vars(&mut body_scope, params, split_id);
                 return find_step_context_in_expr(wf, ids, body, target_id, &body_scope);
             }
             init.as_deref()
@@ -1729,7 +1702,7 @@ mod tests {
         idx (zipmap (mapv :id standard) standard)
         notices (mapv (fn [f]
                         (try
-                          (fn [] (assoc (conv/reply {:text (:msg f)} {:id "erp-alert"})
+                          (fn [] (assoc ^{:id "erp-alert"} (conv/reply {:text (:msg f)})
                                         :notified true))
                           (fn [err] {:notified false})))
                       standard)]

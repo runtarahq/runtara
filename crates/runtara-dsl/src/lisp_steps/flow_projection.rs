@@ -966,6 +966,123 @@ impl<'a> FlowBuilder<'a> {
         }
     }
 
+    /// A conditional (`if` and the forms that mean one: `when`, `if-not`,
+    /// `if-let` ...) as an `if` node, its branches in its two slots.
+    #[allow(clippy::too_many_arguments)]
+    fn visit_conditional(
+        &mut self,
+        spanned: &Spanned<Expr>,
+        binding_name: Option<&str>,
+        preds: &[IncomingEdge],
+        parent_id: Option<&str>,
+        slot: Option<&str>,
+        cond_str: String,
+        then_branch: &Spanned<Expr>,
+        else_branch: Option<&Spanned<Expr>>,
+    ) -> Vec<IncomingEdge> {
+        let if_id = self
+            .id_map
+            .expr_node_ids
+            .get(&spanned.id)
+            .cloned()
+            .unwrap_or_else(|| "if".to_string());
+        // A conditional is no step of the run.
+        let (rt_id, alt_rt_ids) = (None, Vec::new());
+        let named = self.id_map.is_named(&if_id);
+        let label = binding_name
+            .map(str::to_string)
+            .unwrap_or_else(|| if_id.clone());
+        let mut slot_returns = BTreeMap::new();
+        if let Some(ret) = self.slot_return(&if_id, "then", then_branch) {
+            slot_returns.insert("then".to_string(), ret);
+        }
+        if let Some(el) = else_branch
+            && let Some(ret) = self.slot_return(&if_id, "else", el)
+        {
+            slot_returns.insert("else".to_string(), ret);
+        }
+        let node_idx = self.nodes.len();
+        self.add_node(
+            if_id.clone(),
+            rt_id,
+            alt_rt_ids,
+            named,
+            FlowNodeKind::If,
+            &label,
+            Some(truncate_preview(&cond_str, 48)),
+            spanned.span,
+            parent_id.map(str::to_string),
+            slot.map(str::to_string),
+            false,
+            Vec::new(),
+            slot_returns,
+            FlowNodeDetail::If {
+                cond_expr: cond_str,
+                has_else: else_branch.is_some(),
+            },
+        );
+        self.connect(preds, &if_id);
+
+        let then_pred = IncomingEdge {
+            from: if_id.clone(),
+            kind: FlowEdgeKind::Branch,
+            label: Some("true".to_string()),
+            insert_anchor: Some(InsertAnchor::IntoSlot {
+                container_node_id: if_id.clone(),
+                slot: "then".to_string(),
+            }),
+            collapsed_bindings: Vec::new(),
+        };
+        let mut exits = self.visit(then_branch, None, &[then_pred], Some(&if_id), Some("then"));
+
+        let else_pred = IncomingEdge {
+            from: if_id.clone(),
+            kind: FlowEdgeKind::Branch,
+            label: Some("false".to_string()),
+            insert_anchor: Some(InsertAnchor::IntoSlot {
+                container_node_id: if_id.clone(),
+                slot: "else".to_string(),
+            }),
+            collapsed_bindings: Vec::new(),
+        };
+        if let Some(el) = else_branch {
+            exits.extend(self.visit(el, None, &[else_pred], Some(&if_id), Some("else")));
+        } else {
+            exits.push(else_pred);
+        }
+
+        let children: Vec<String> = self.nodes[node_idx + 1..]
+            .iter()
+            .filter(|n| n.parent_id.as_deref() == Some(if_id.as_str()))
+            .map(|n| n.id.clone())
+            .collect();
+        self.nodes[node_idx].children = children;
+
+        self.finish_branch_merge(if_id, parent_id, slot, exits)
+    }
+
+    /// The value an `if-let` or `when-let` tests, visited where it holds a
+    /// step: it runs before the test.
+    fn visit_tested_binding(
+        &mut self,
+        binding: &LetBinding,
+        preds: &[IncomingEdge],
+        parent_id: Option<&str>,
+        slot: Option<&str>,
+    ) -> Vec<IncomingEdge> {
+        if self.is_expanded(&binding.value.node) {
+            self.visit(
+                &binding.value,
+                binding.pattern.step_name(),
+                preds,
+                parent_id,
+                slot,
+            )
+        } else {
+            preds.to_vec()
+        }
+    }
+
     /// Visit an expression and return outgoing `IncomingEdge`s (carrying per-edge `collapsed_bindings`).
     fn visit(
         &mut self,
@@ -984,9 +1101,7 @@ impl<'a> FlowBuilder<'a> {
                     let b_name = b.pattern.step_name();
                     self.binding_note_keys
                         .insert(b.value.span.start, b.note_key());
-                    if let Some(node_id) =
-                        self.id_map.let_binding_ids.get(&(b as *const LetBinding))
-                    {
+                    if let Some(node_id) = self.id_map.let_binding_ids.get(&b.value.id) {
                         let node_id = node_id.clone();
                         let named = self.id_map.is_named(&node_id);
                         let binding_span = let_binding_span(b);
@@ -1086,7 +1201,7 @@ impl<'a> FlowBuilder<'a> {
                 let par_id = self
                     .id_map
                     .expr_node_ids
-                    .get(&(expr as *const Expr))
+                    .get(&spanned.id)
                     .cloned()
                     .unwrap_or_else(|| "parallel".to_string());
                 let before_idx = self.nodes.len();
@@ -1183,87 +1298,92 @@ impl<'a> FlowBuilder<'a> {
                 then_branch,
                 else_branch,
             } => {
-                let if_id = self
-                    .id_map
-                    .expr_node_ids
-                    .get(&(expr as *const Expr))
-                    .cloned()
-                    .unwrap_or_else(|| "if".to_string());
-                // A conditional is no step of the run.
-                let (rt_id, alt_rt_ids) = (None, Vec::new());
-                let named = self.id_map.is_named(&if_id);
                 let cond_str = format_spanned_expr_in_workflow(self.wf, cond);
-                let label = binding_name
-                    .map(str::to_string)
-                    .unwrap_or_else(|| if_id.clone());
-                let mut slot_returns = BTreeMap::new();
-                if let Some(ret) = self.slot_return(&if_id, "then", then_branch) {
-                    slot_returns.insert("then".to_string(), ret);
-                }
-                if let Some(el) = else_branch
-                    && let Some(ret) = self.slot_return(&if_id, "else", el)
-                {
-                    slot_returns.insert("else".to_string(), ret);
-                }
-                let node_idx = self.nodes.len();
-                self.add_node(
-                    if_id.clone(),
-                    rt_id,
-                    alt_rt_ids,
-                    named,
-                    FlowNodeKind::If,
-                    &label,
-                    Some(truncate_preview(&cond_str, 48)),
-                    spanned.span,
-                    parent_id.map(str::to_string),
-                    slot.map(str::to_string),
-                    false,
-                    Vec::new(),
-                    slot_returns,
-                    FlowNodeDetail::If {
-                        cond_expr: cond_str,
-                        has_else: else_branch.is_some(),
-                    },
-                );
-                self.connect(preds, &if_id);
-
-                let then_pred = IncomingEdge {
-                    from: if_id.clone(),
-                    kind: FlowEdgeKind::Branch,
-                    label: Some("true".to_string()),
-                    insert_anchor: Some(InsertAnchor::IntoSlot {
-                        container_node_id: if_id.clone(),
-                        slot: "then".to_string(),
-                    }),
-                    collapsed_bindings: Vec::new(),
-                };
-                let mut exits =
-                    self.visit(then_branch, None, &[then_pred], Some(&if_id), Some("then"));
-
-                let else_pred = IncomingEdge {
-                    from: if_id.clone(),
-                    kind: FlowEdgeKind::Branch,
-                    label: Some("false".to_string()),
-                    insert_anchor: Some(InsertAnchor::IntoSlot {
-                        container_node_id: if_id.clone(),
-                        slot: "else".to_string(),
-                    }),
-                    collapsed_bindings: Vec::new(),
-                };
-                if let Some(el) = else_branch {
-                    exits.extend(self.visit(el, None, &[else_pred], Some(&if_id), Some("else")));
-                } else {
-                    exits.push(else_pred);
-                }
-
-                let children: Vec<String> = self.nodes[node_idx + 1..]
-                    .iter()
-                    .filter(|n| n.parent_id.as_deref() == Some(if_id.as_str()))
-                    .map(|n| n.id.clone())
-                    .collect();
-                self.nodes[node_idx].children = children;
-
-                self.finish_branch_merge(if_id, parent_id, slot, exits)
+                self.visit_conditional(
+                    spanned,
+                    binding_name,
+                    preds,
+                    parent_id,
+                    slot,
+                    cond_str,
+                    then_branch,
+                    else_branch.as_deref(),
+                )
+            }
+            Expr::When { cond, body } => {
+                let cond_str = format_spanned_expr_in_workflow(self.wf, cond);
+                self.visit_conditional(
+                    spanned,
+                    binding_name,
+                    preds,
+                    parent_id,
+                    slot,
+                    cond_str,
+                    body,
+                    None,
+                )
+            }
+            Expr::WhenNot { cond, body } => {
+                let cond_str = format!("(not {})", format_spanned_expr_in_workflow(self.wf, cond));
+                self.visit_conditional(
+                    spanned,
+                    binding_name,
+                    preds,
+                    parent_id,
+                    slot,
+                    cond_str,
+                    body,
+                    None,
+                )
+            }
+            Expr::IfNot {
+                cond,
+                then_branch,
+                else_branch,
+            } => {
+                let cond_str = format!("(not {})", format_spanned_expr_in_workflow(self.wf, cond));
+                self.visit_conditional(
+                    spanned,
+                    binding_name,
+                    preds,
+                    parent_id,
+                    slot,
+                    cond_str,
+                    then_branch,
+                    else_branch.as_deref(),
+                )
+            }
+            Expr::IfLet {
+                binding,
+                then_branch,
+                else_branch,
+            } => {
+                let preds = self.visit_tested_binding(binding, preds, parent_id, slot);
+                let cond_str = tested_binding_str(self.wf, binding);
+                self.visit_conditional(
+                    spanned,
+                    binding_name,
+                    &preds,
+                    parent_id,
+                    slot,
+                    cond_str,
+                    then_branch,
+                    else_branch.as_deref(),
+                )
+            }
+            Expr::WhenLet { binding, body } => {
+                let preds = self.visit_tested_binding(binding, preds, parent_id, slot);
+                let cond_str = tested_binding_str(self.wf, binding);
+                self.visit_conditional(
+                    spanned,
+                    binding_name,
+                    &preds,
+                    parent_id,
+                    slot,
+                    cond_str,
+                    body,
+                    None,
+                )
             }
             Expr::Case {
                 scrutinee,
@@ -1273,7 +1393,7 @@ impl<'a> FlowBuilder<'a> {
                 let case_id = self
                     .id_map
                     .expr_node_ids
-                    .get(&(expr as *const Expr))
+                    .get(&spanned.id)
                     .cloned()
                     .unwrap_or_else(|| "case".to_string());
                 // A conditional is no step of the run.
@@ -1373,7 +1493,7 @@ impl<'a> FlowBuilder<'a> {
                 let cond_id = self
                     .id_map
                     .expr_node_ids
-                    .get(&(expr as *const Expr))
+                    .get(&spanned.id)
                     .cloned()
                     .unwrap_or_else(|| "cond".to_string());
                 // A conditional is no step of the run.
@@ -1471,14 +1591,15 @@ impl<'a> FlowBuilder<'a> {
             }
             Expr::Try {
                 body,
-                error_var,
+                error_pattern,
                 catch_arms,
                 else_branch,
             } => {
+                let error_var = format_let_pattern_str(error_pattern);
                 let try_id = self
                     .id_map
                     .expr_node_ids
-                    .get(&(expr as *const Expr))
+                    .get(&spanned.id)
                     .cloned()
                     .unwrap_or_else(|| "try".to_string());
                 let before_idx = self.nodes.len();
@@ -1618,7 +1739,7 @@ impl<'a> FlowBuilder<'a> {
                     named,
                     FlowNodeKind::Try,
                     &label,
-                    Some(format!("err: {}", error_var.node)),
+                    Some(format!("err: {error_var}")),
                     spanned.span,
                     parent_id.map(str::to_string),
                     slot.map(str::to_string),
@@ -1626,7 +1747,7 @@ impl<'a> FlowBuilder<'a> {
                     children,
                     slot_returns,
                     FlowNodeDetail::Try {
-                        error_var: error_var.node.clone(),
+                        error_var,
                         catch_arms: catch_summaries,
                         has_else: else_branch.is_some(),
                     },
@@ -1658,7 +1779,7 @@ impl<'a> FlowBuilder<'a> {
                     }
                 ) =>
             {
-                let node_id = self.id_map.expr_node_ids.get(&(expr as *const Expr));
+                let node_id = self.id_map.expr_node_ids.get(&spanned.id);
                 // The compiler names a step as the canvas names its node
                 // (`runtara_lisp_forms::lower` takes a step's id from the same
                 // `runtara_lisp::node_ids`). A `fail` is drawn as a step, and is a
@@ -1893,12 +2014,8 @@ impl<'a> FlowBuilder<'a> {
                 body,
                 collection,
                 init,
-            } if self
-                .id_map
-                .expr_node_ids
-                .contains_key(&(expr as *const Expr)) =>
-            {
-                let id = self.id_map.expr_node_ids[&(expr as *const Expr)].clone();
+            } if self.id_map.expr_node_ids.contains_key(&spanned.id) => {
+                let id = self.id_map.expr_node_ids[&spanned.id].clone();
                 let named = self.id_map.is_named(&id);
                 let label = binding_name
                     .map(str::to_string)
@@ -1923,15 +2040,15 @@ impl<'a> FlowBuilder<'a> {
                         .to_string(),
                         params
                             .get(1)
-                            .map(|p| p.node.clone())
+                            .map(format_let_pattern_str)
                             .unwrap_or_else(|| "_".to_string()),
-                        params.first().map(|p| p.node.clone()),
+                        params.first().map(format_let_pattern_str),
                     ),
                     CollOp::Mapv { lazy } => (
                         if *lazy { "pmap" } else { "mapv" }.to_string(),
                         params
                             .first()
-                            .map(|p| p.node.clone())
+                            .map(format_let_pattern_str)
                             .unwrap_or_else(|| "_".to_string()),
                         None,
                     ),
@@ -1939,7 +2056,7 @@ impl<'a> FlowBuilder<'a> {
                         "mapv".to_string(),
                         params
                             .first()
-                            .map(|p| p.node.clone())
+                            .map(format_let_pattern_str)
                             .unwrap_or_else(|| "_".to_string()),
                         None,
                     ),
@@ -2027,7 +2144,9 @@ impl<'a> FlowBuilder<'a> {
             }
             // Descend into pure wrapper expressions in evaluation order so contained effectful
             // calls / flow constructs are emitted in the enclosing container & slot.
-            Expr::Vector(items) | Expr::Set(items) if self.is_expanded(expr) => {
+            Expr::Vector(items) | Expr::Set(items) | Expr::And(items) | Expr::Or(items)
+                if self.is_expanded(expr) =>
+            {
                 let mut cur_preds = preds.to_vec();
                 for item in items {
                     if self.is_expanded(&item.node) {
@@ -2207,23 +2326,45 @@ pub(crate) fn tail_pure_spanned(
     }
 }
 
+/// What an `if-let` or `when-let` tests, as its condition reads:
+/// `pattern value`.
+fn tested_binding_str(wf: &LispWorkflow, binding: &LetBinding) -> String {
+    format!(
+        "{} {}",
+        format_let_pattern_str(&binding.pattern),
+        format_spanned_expr_in_workflow(wf, &binding.value)
+    )
+}
+
 fn let_binding_span(b: &LetBinding) -> Span {
     b.span()
 }
 
 fn format_let_pattern_str(pattern: &LetPattern) -> String {
     match pattern {
-        LetPattern::Wildcard => "_".to_string(),
+        LetPattern::Wildcard(_) => "_".to_string(),
         LetPattern::Ident(s) => s.node.clone(),
-        LetPattern::Keys { keys, .. } => {
+        LetPattern::Keys { keys, as_name, .. } => {
             let ks: Vec<&str> = keys.iter().map(|k| k.node.as_str()).collect();
-            format!("{{:keys [{}]}}", ks.join(" "))
+            match as_name {
+                Some(a) => format!("{{:keys [{}] :as {}}}", ks.join(" "), a.node),
+                None => format!("{{:keys [{}]}}", ks.join(" ")),
+            }
         }
-        LetPattern::Vector { items, rest } => {
+        LetPattern::Vector {
+            items,
+            rest,
+            as_name,
+            ..
+        } => {
             let mut parts: Vec<String> = items.iter().map(format_let_pattern_str).collect();
             if let Some(r) = rest {
                 parts.push("&".to_string());
                 parts.push(format_let_pattern_str(r));
+            }
+            if let Some(a) = as_name {
+                parts.push(":as".to_string());
+                parts.push(a.node.clone());
             }
             format!("[{}]", parts.join(" "))
         }
@@ -2348,7 +2489,7 @@ fn build_helper_summaries(
     }
     for caller in &wf.helpers {
         let mut direct_callees = Vec::new();
-        collect_helper_calls_in_expr(&caller.body.node, false, &mut direct_callees);
+        collect_helper_calls_in_expr(&caller.body.node, &mut direct_callees);
         let caller_tag = format!("helper:{}", caller.name.node);
         for callee in direct_callees {
             let entry = called_by_map.entry(callee).or_default();
@@ -2373,13 +2514,13 @@ fn build_helper_summaries(
             });
             HelperSummary {
                 name: h.name.node.clone(),
-                params: h.params.iter().map(|p| p.node.clone()).collect(),
+                params: h.params.iter().map(format_let_pattern_str).collect(),
                 span,
                 source_snippet,
                 called_by: called_by_map
                     .remove(h.name.node.as_str())
                     .unwrap_or_default(),
-                can_fail: h.can_fail(),
+                can_fail: h.can_fail_with(&wf.helpers),
                 note: wf.note_at(h.span.start).map(str::to_string),
             }
         })
@@ -2409,11 +2550,12 @@ fn build_effect_step_meta(
                 Parallelism::Bounded(n) => n.get().to_string(),
                 Parallelism::Unlimited => "unlimited".to_string(),
             });
-            let sub = format!("for {} in {}", s.item_var.node, truncate_preview(&coll, 30));
+            let item_var = format_let_pattern_str(&s.item_pattern);
+            let sub = format!("for {} in {}", item_var, truncate_preview(&coll, 30));
             let detail = FlowNodeDetail::Split {
                 syntax,
-                item_var: s.item_var.node.clone(),
-                index_var: s.index_var.as_ref().map(|i| i.node.clone()),
+                item_var,
+                index_var: s.index_pattern.as_ref().map(format_let_pattern_str),
                 collection_expr: coll,
                 parallelism,
                 // The language's mapping form has none of these.
@@ -2671,7 +2813,7 @@ mod tests {
     #[test]
     fn a_node_s_runtime_step_id_is_the_compiler_s() {
         let view = project(
-            "(ns demo.t\n  (:require [runtara.core :as wf]))\n\n(defn run [data]\n  (try\n    (fn [] (wf/delay 10))\n    (fn [e] (wf/log :error \"failed\" {:id \"report\"}))))\n",
+            "(ns demo.t\n  (:require [runtara.core :as wf]))\n\n(defn run [data]\n  (try\n    (fn [] (wf/delay 10))\n    (fn [e] ^{:id \"report\"} (wf/log :error \"failed\"))))\n",
         );
         let ids: Vec<(String, Option<String>)> = view
             .nodes
@@ -2729,10 +2871,10 @@ mod tests {
 
 (defn run [data]
   (do
-    (wf/set-state {:stage "a" :count 1} {:id "first"})
+    ^{:id "first"} (wf/set-state {:stage "a" :count 1})
     (if (:again data)
-      (wf/set-state {:stage "b"} {:id "again"}))
-    (let [s (wf/get-state {} {:id "read"})]
+      ^{:id "again"} (wf/set-state {:stage "b"}))
+    (let [s ^{:id "read"} (wf/get-state {})]
       s)))
 "#,
         );
@@ -2799,7 +2941,7 @@ mod tests {
   (> (:total doc) 200))
 
 (defn run [data]
-  (let [fetch-log (wf/log :info "Fetching pending orders" {:id "fetch-orders"})
+  (let [fetch-log ^{:id "fetch-orders"} (wf/log :info "Fetching pending orders")
         orders (mock-webshop-orders)
         docs (mapv (fn [o]
                      {:sourceId (:orderId o)
@@ -2809,7 +2951,7 @@ mod tests {
                    orders)
         priority-docs (filter priority? docs)
         standard-docs (remove priority? docs)
-        priority-log (wf/log :info (str (count priority-docs) "/" (count standard-docs)) {:id "branch"})
+        priority-log ^{:id "branch"} (wf/log :info (str (count priority-docs) "/" (count standard-docs)))
         results (mapv (fn [doc]
                         (try
                           (fn [] (assoc (mock-erp-update doc)
@@ -2826,22 +2968,20 @@ mod tests {
         total-value (reduce + 0 (mapv :total docs))
         fail-notices (mapv (fn [f]
                             (try
-                              (fn [] (assoc (conv/reply {:text (str "ALERT: " (:orderId f))
-                                                         :replyId (str "alert-" (:orderId f))}
-                                                        {:id "erp-alert"})
+                              (fn [] (assoc ^{:id "erp-alert"} (conv/reply {:text (str "ALERT: " (:orderId f))
+                                                         :replyId (str "alert-" (:orderId f))})
                                     :notified true))
                               (fn [err] {:orderId (:orderId f) :notified false :reason (get err :code "no-conversation")})))
                           failures)
         summary (try
-                  (fn [] (assoc (conv/reply {:text (str "Synced " (count synced))
-                                             :replyId "sync-summary"}
-                                            {:id "summary"})
+                  (fn [] (assoc ^{:id "summary"} (conv/reply {:text (str "Synced " (count synced))
+                                             :replyId "sync-summary"})
                         :notified true))
                   (fn [err] {:notified false :reason (get err :code "no-conversation")}))
-        _ (wf/log :info (str "Notified " (count fail-notices) " " (:notified summary)) {:id "notify-status"})
+        _ ^{:id "notify-status"} (wf/log :info (str "Notified " (count fail-notices) " " (:notified summary)))
         erp-index (zipmap (mapv :erpId synced) synced)]
-    (wf/set-state {:erp erp-index
-                   :failures (zipmap (mapv :orderId failures) failures)} {:id "save-erp"})
+    ^{:id "save-erp"} (wf/set-state {:erp erp-index
+                   :failures (zipmap (mapv :orderId failures) failures)})
     {:processed (count orders)
      :synced (count synced)
      :failed (count failures)

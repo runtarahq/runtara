@@ -5,7 +5,7 @@
 (def config {:name "Step renamed v2"})
 
 (defn run [data]
-  (let [welcome (tk/return-input {:value {:messageId (str "msg:" "Welcome")}} {:id "welcome-email"})
-        _       (wf/delay PAUSE_MS {:id "wait-followup"})
-        follow  (tk/return-input {:value {:messageId (str "msg:" (str "Re: " (:messageId welcome)))}} {:id "send-followup"})]
+  (let [welcome ^{:id "welcome-email"} (tk/return-input {:value {:messageId (str "msg:" "Welcome")}})
+        _       ^{:id "wait-followup"} (wf/delay PAUSE_MS)
+        follow  ^{:id "send-followup"} (tk/return-input {:value {:messageId (str "msg:" (str "Re: " (:messageId welcome)))}})]
     {:welcome (:messageId welcome) :followup (:messageId follow)}))

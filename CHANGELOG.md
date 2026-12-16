@@ -31,6 +31,23 @@ browser's validator.
 
 ### Changed
 
+- **runtara-compiler at `f636135`: a call's options are written before it
+  (breaking).** `^{:id "x" :max-retries 2} (http/http-request {..})` is the
+  one way a call takes options; a map after its arguments is one more
+  argument, and every source, test, example and e2e workflow here is
+  written so (runtara-compiler#13). The language now refuses clashing step
+  IDs (E152) rather than numbering them, a future whose failure nothing reads
+  fails its `let` (W098 warns of one), and metadata on a loop or mapping form
+  with no effect in it (L010). Runtara's kernel and canvas read the new forms
+  of the tree (`when`, `if-let`, `and`, a pattern wherever a name is bound)
+  and expand a `defn-` call with the workflow's helpers; a UI edit gives a
+  future that is a step of its own an `:id` where its binding's name is
+  taken. Whether an effect may suspend is Runtara's to say
+  (`lisp_declarations::may_suspend`), no longer the declaration's. The
+  durable record envelope is version 2, an effect's outcome in the
+  runtime's exact encoding: a record kept before does not read, and a run
+  in flight fails at it. `RunStep.continuationOf` is gone (no step ever had
+  one). Recompile every workflow, and rewrite trailing options maps.
 - **runtara-compiler at `cdc28da`: a step's description says where its ID
   came from.** The compiler's description says `idFrom` (`name` for an ID
   made from an `:id` or a binding, `derived` for one made from what the

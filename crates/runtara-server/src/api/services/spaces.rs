@@ -3722,9 +3722,6 @@ pub(crate) struct OrderedWorkflowStep {
     /// step key). The console shows `step_name` where it is, and words the
     /// step by its kind where it is not.
     pub named: bool,
-    /// The step this one continues, where it is a copy of another made to
-    /// carry on its work; `None` for every step the compiler makes.
-    pub continuation_of: Option<String>,
 }
 
 /// Compute the retry truncation targets starting from 1-based `from_step`:
@@ -4256,8 +4253,8 @@ mod tests {
               (:require [http :as http]))
             (def config {:name "Conns"})
             (defn run [data]
-              (let [_ (http/request {:url "https://a.test"} {:connection "conn_1"})]
-                (mapv (fn [x] (http/request {:url x} {:connection "conn_2"})) (:items data))))
+              (let [_ ^{:connection "conn_1"} (http/request {:url "https://a.test"})]
+                (mapv (fn [x] ^{:connection "conn_2"} (http/request {:url x})) (:items data))))
         "#;
         let inspected = inspect_workflow_full(None, Some(lisp));
         assert!(inspected.step_count >= 2);
@@ -4435,7 +4432,7 @@ mod tests {
               (:require [workflow.wf_child :as child]))
             (def config {:name "Parent Flow"})
             (defn run [data]
-              (child/run {} {:id "handoff"}))
+              ^{:id "handoff"} (child/run {}))
         "#;
         let inspected_parent = inspect_workflow_full(None, Some(parent_lisp));
         assert_eq!(

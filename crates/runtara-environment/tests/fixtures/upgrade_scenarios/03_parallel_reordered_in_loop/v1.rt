@@ -10,5 +10,5 @@
                            b (future (tk/return-input {:value {:messageId (str "msg:Order " id)}}))]
                        {:order (:total @a) :msg (:messageId @b)}))
                    (:ids data))
-        _    (wf/delay PAUSE_MS {:id "wait-batch"})]
+        _    ^{:id "wait-batch"} (wf/delay PAUSE_MS)]
     {:version 1 :rows rows}))

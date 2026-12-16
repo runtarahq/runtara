@@ -230,27 +230,21 @@ SOURCE=$(cat <<LISP
   {:name "pg-sql-rebuild"})
 
 (defn run [data]
-  (let [ddl1 (pg/execute {:sql "CREATE TABLE IF NOT EXISTS stock_snapshots (id SERIAL PRIMARY KEY, sku TEXT NOT NULL, qty INT NOT NULL, age_days INT, created_at TIMESTAMPTZ NOT NULL DEFAULT now())"}
-                         {:connection "${CONN_ID}"})
-        ddl2 (pg/execute {:sql "CREATE TABLE IF NOT EXISTS sku_velocity (sku TEXT PRIMARY KEY, in_stock BIGINT)"}
-                         {:connection "${CONN_ID}"})
-        seed (pg/execute-batch {:atomic true
+  (let [ddl1 ^{:connection "${CONN_ID}"} (pg/execute {:sql "CREATE TABLE IF NOT EXISTS stock_snapshots (id SERIAL PRIMARY KEY, sku TEXT NOT NULL, qty INT NOT NULL, age_days INT, created_at TIMESTAMPTZ NOT NULL DEFAULT now())"})
+        ddl2 ^{:connection "${CONN_ID}"} (pg/execute {:sql "CREATE TABLE IF NOT EXISTS sku_velocity (sku TEXT PRIMARY KEY, in_stock BIGINT)"})
+        seed ^{:connection "${CONN_ID}"} (pg/execute-batch {:atomic true
                                 :statements [{:sql "INSERT INTO stock_snapshots (sku, qty) VALUES (\$1, \$2) RETURNING id"
                                               :params ["A" 5]
                                               :returning true}
                                              {:sql "INSERT INTO stock_snapshots (sku, qty) VALUES (\$1, \$2)"
                                               :params ["A" 0]}
                                              {:sql "INSERT INTO stock_snapshots (sku, qty) VALUES (\$1, \$2)"
-                                              :params ["B" 7]}]}
-                               {:connection "${CONN_ID}"})
+                                              :params ["B" 7]}]})
         first_id (:id (first (:rows (first (:results seed)))))
-        age (pg/execute {:sql "UPDATE stock_snapshots SET age_days = (CURRENT_DATE - created_at::date) WHERE id = \$1"
-                         :params [first_id]}
-                        {:connection "${CONN_ID}"})
-        rebuild (pg/execute {:sql "WITH lock AS (SELECT pg_advisory_xact_lock(hashtext(\$tag\$rebuild:sku_velocity\$tag\$))), del AS (DELETE FROM sku_velocity WHERE (SELECT true FROM lock) RETURNING 1) INSERT INTO sku_velocity (sku, in_stock) SELECT sku, COALESCE(SUM(qty) FILTER (WHERE qty > 0), 0) FROM stock_snapshots WHERE (SELECT count(*) FROM del) >= 0 GROUP BY sku"}
-                            {:connection "${CONN_ID}"})
-        report (pg/query {:sql "SELECT w.win AS win, (array_agg(s.sku ORDER BY s.in_stock DESC))[1] AS top_sku, COUNT(*)::int AS sku_count FROM sku_velocity s CROSS JOIN (VALUES (\$tag\$all\$tag\$)) AS w(win) GROUP BY w.win"}
-                         {:connection "${CONN_ID}"})]
+        age ^{:connection "${CONN_ID}"} (pg/execute {:sql "UPDATE stock_snapshots SET age_days = (CURRENT_DATE - created_at::date) WHERE id = \$1"
+                         :params [first_id]})
+        rebuild ^{:connection "${CONN_ID}"} (pg/execute {:sql "WITH lock AS (SELECT pg_advisory_xact_lock(hashtext(\$tag\$rebuild:sku_velocity\$tag\$))), del AS (DELETE FROM sku_velocity WHERE (SELECT true FROM lock) RETURNING 1) INSERT INTO sku_velocity (sku, in_stock) SELECT sku, COALESCE(SUM(qty) FILTER (WHERE qty > 0), 0) FROM stock_snapshots WHERE (SELECT count(*) FROM del) >= 0 GROUP BY sku"})
+        report ^{:connection "${CONN_ID}"} (pg/query {:sql "SELECT w.win AS win, (array_agg(s.sku ORDER BY s.in_stock DESC))[1] AS top_sku, COUNT(*)::int AS sku_count FROM sku_velocity s CROSS JOIN (VALUES (\$tag\$all\$tag\$)) AS w(win) GROUP BY w.win"})]
     {:aged (:rows_affected age)
      :rebuilt (:rows_affected rebuild)
      :report_rows (:rows report)
@@ -318,8 +312,7 @@ SOURCE=$(cat <<LISP
   {:name "pg-sql-counter"})
 
 (defn run [data]
-  (let [bump (pg/execute {:sql "INSERT INTO sql_counter (id, n) VALUES (1, 1) ON CONFLICT (id) DO UPDATE SET n = sql_counter.n + 1"}
-                         {:connection "${CONN_ID}"})
+  (let [bump ^{:connection "${CONN_ID}"} (pg/execute {:sql "INSERT INTO sql_counter (id, n) VALUES (1, 1) ON CONFLICT (id) DO UPDATE SET n = sql_counter.n + 1"})
         pace (testkit/delay-in-ms {:delay_value 20000})]
     {:bumped (:rows_affected bump)}))
 LISP

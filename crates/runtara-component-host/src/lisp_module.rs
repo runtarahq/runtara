@@ -32,9 +32,6 @@ pub struct ModuleStep {
     /// step is bound to), not from what the step does: the description's
     /// `idFrom` is `name`. It says nothing of a name to show, which is `name`.
     pub id_from_name: bool,
-    /// The step this one continues, where it is a copy of another made to
-    /// carry on its work. The compiler makes no such copy.
-    pub continuation_of: Option<String>,
     /// The effect the step calls (`namespace/member`), where it is a call;
     /// `None` for a step that calls none itself (a loop, a mapping form).
     pub effect: Option<String>,
@@ -243,7 +240,6 @@ impl ModuleDescription {
                     Some(from) => from == "name",
                     None => step["named"].as_bool().unwrap_or(false),
                 },
-                continuation_of: step["continuationOf"].as_str().map(str::to_string),
                 effect: step["effect"].as_str().map(str::to_string),
                 // Fail closed for a description written before these were:
                 // used, and caught.

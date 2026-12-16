@@ -492,8 +492,8 @@ EMB_PARENT_SOURCE=$(cat <<LISP
   {:name "Embed Wait Parent"})
 
 (defn run [data]
-  (let [embed1 (child/run {} {:version :latest})
-        embed2 (child/run {} {:version :latest})]
+  (let [embed1 ^{:version :latest} (child/run {})
+        embed2 ^{:version :latest} (child/run {})]
     {:first (:decision embed1) :second (:decision embed2)}))
 LISP
 )
@@ -669,12 +669,11 @@ STARTER_SOURCE=$(cat <<'LISP'
    :inputs {:child {:type :string :required true}}})
 
 (defn run [data]
-  (let [start (control/start {:workflowId (:child data)
+  (let [started ^{:max-retries 0} (control/start {:workflowId (:child data)
                               :runLabel "from-agent"
                               :parentClosePolicy "leave_running"
-                              :inputs {:data {} :variables {}}}
-                             {:max-retries 0})]
-    {:instanceId (:instanceId start)}))
+                              :inputs {:data {} :variables {}}})]
+    {:instanceId (:instanceId started)}))
 LISP
 )
 RESP=$(api_post "/workflows/${STARTER_ID}/update" "$(lisp_body "${STARTER_SOURCE}")")

@@ -193,7 +193,7 @@ CHILD_SOURCE=$(cat <<'LISP'
    :inputs {:ms {:type :integer :required true}}})
 
 (defn run [data]
-  (wf/delay (:ms data) {:id "nap"})
+  ^{:id "nap"} (wf/delay (:ms data))
   {:slept (:ms data)})
 LISP
 )
@@ -239,7 +239,7 @@ SPLIT_SOURCE=$(cat <<'LISP'
    :inputs {:items {:type :array :required true}}})
 
 (defn run [data]
-  (let [split ^{:parallelism 4} (map-indexed (fn [idx item] (let [call (nap/run {:ms (:ms item)} {:max-retries 0})]
+  (let [split ^{:parallelism 4} (map-indexed (fn [idx item] (let [call ^{:max-retries 0} (nap/run {:ms (:ms item)})]
                     {:slept (:slept call)})) (:items data))]
     {:results split}))
 LISP

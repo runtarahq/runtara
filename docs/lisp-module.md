@@ -54,7 +54,7 @@ before the change may need its spellings updated:
 |---|---|---|
 | Catching an error | `(wf/try (fn [] ..) (fn [err] ..))` | `(try (fn [] ..) (fn [err] ..))` |
 | Raising one | `(wf/fail {..})` | `(fail {..})`, a function |
-| A wait's handlers | Keys of the wait's map | Options of the call: `(wf/wait-for-signal {..} {:id "x" :on-wait (fn [request] ..)})` |
+| A wait's handlers | Keys of the wait's map | Options of the call: `^{:id "x" :on-wait (fn [request] ..)} (wf/wait-for-signal {..})` |
 | A mapping form's options | Batch size, retries and more | `:id`, `:name`, `:parallelism`, `:timeout-ms` |
 | `runtara.core` | Known to the language | Required like any namespace: `[runtara.core :as wf]` |
 
@@ -66,6 +66,24 @@ the summaries and the step rules pass over as they pass over a `let`); a
 and `sort-by`; a computed key in a map literal; and `str/chars`. The
 reference an author is given (`lisp_steps::reference`) ends with the
 language's own, which describes them.
+
+The revision of 2026-12-16 (runtara-compiler #13) gave step metadata one
+syntax: a call's options are written before it, `^{:id "x" :max-retries 2}
+(http/http-request {..})`, and a map after a call's arguments is one more
+argument. `when`, `if-not`, `if-let`, `when-let`, `and` and `or` are forms
+of the tree of their own (Runtara's kernel expands them as the compiler
+does, the canvas draws the conditionals as an `if`), a pattern may stand
+wherever a name is bound (`fn` and `defn-` parameters, a `try`'s error, a
+mapping form's item, `:as`), and a `defn-` call is inlined when a workflow
+is expanded with its helpers (`kernel::expand_with_helpers`). Step IDs
+that clash are refused (E152) where they were numbered, so an edit gives a
+future that is a step of its own an `:id` where its binding's name is taken.
+A future whose failure nothing reads fails its `let` when the `let` ends
+(W098 warns of one). Whether an effect may suspend is no longer the
+language's to know: Runtara says so to the runtime module
+(`lisp_declarations::may_suspend`). Every durable record holds the
+runtime's exact encoding (envelope version 2), an effect's outcome too; a
+record of version 1 is refused.
 
 ## What works
 
@@ -649,14 +667,12 @@ number or depends on where the step is: two steps that would have one ID do
 not compile, and an unnamed call to an effect named `start` or `finish` is
 named with its namespace too (`control-start`). The description
 says of each step where its ID came from (`idFrom`: `name` for an `:id` or a
-binding, `derived` for what the step does) and which step it continues
-(`continuationOf`, which the compiler never sets). A description an image
-kept from before `idFrom` says it as `named`, and is read so. W083 warns of a
+binding, `derived` for what the step does). A description an image kept
+from before `idFrom` says it as `named`, and is read so. W083 warns of a
 step whose ID is derived. The `/steps` view gives `RunStep.named`, which is
 whether the author gave the step a name to show: a `:name`, wherever its
-call stands, or an ID from `:id` or a binding (`lisp_module_steps.rs`); and
-`RunStep.continuationOf`. The console reads them and guesses nothing from an
-ID's shape.
+call stands, or an ID from `:id` or a binding (`lisp_module_steps.rs`). The
+console reads it and guesses nothing from an ID's shape.
 
 Nothing mirrors the compiler. The compiler's description names every step
 of the module, in order, with its kind, its name and the steps whose passes

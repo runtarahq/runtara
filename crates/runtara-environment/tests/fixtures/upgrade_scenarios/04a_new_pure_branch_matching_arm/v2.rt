@@ -8,8 +8,8 @@
   ;; New pure guard before the wait: for normal amounts, replay takes v1's arm.
   (let [fraud? (> (:amount data) 10000)
         charge (if fraud?
-                 (tk/return-input {:value {:chargeId "held"}} {:id "flag-fraud"})
-                 (tk/return-input {:value {:chargeId (str "ch-" (:amount data))}} {:id "charge-deposit"}))
-        _      (wf/delay PAUSE_MS {:id "wait-ship"})
-        ship   (tk/return-input {:value {:trackingId (str "trk-" (:chargeId charge))}} {:id "create-shipment"})]
+                 ^{:id "flag-fraud"} (tk/return-input {:value {:chargeId "held"}})
+                 ^{:id "charge-deposit"} (tk/return-input {:value {:chargeId (str "ch-" (:amount data))}}))
+        _      ^{:id "wait-ship"} (wf/delay PAUSE_MS)
+        ship   ^{:id "create-shipment"} (tk/return-input {:value {:trackingId (str "trk-" (:chargeId charge))}})]
     {:fraud fraud? :charge (:chargeId charge) :shipment (:trackingId ship)}))

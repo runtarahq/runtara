@@ -126,16 +126,16 @@
 
         ;; The workflows the scope admits.
         found (if (:scope data)
-                (control/list-workflows {:scope (:scope data)} {:id "tools"})
+                ^{:id "tools"} (control/list-workflows {:scope (:scope data)})
                 {:workflows []})
         workflows (:workflows found)
         tools (vec (concat (mapv workflow-def workflows) (mapcat mcp-defs servers)))
 
         ;; The conversation so far.
         loaded (if memory
+                 ^{:id "memory-load" :connection (:connection memory)}
                  (pg/query {:sql "SELECT messages, version FROM ai_agent_memory WHERE conversation_id = $1"
-                            :params [(:conversationId memory)]}
-                           {:id "memory-load" :connection (:connection memory)})
+                            :params [(:conversationId memory)]})
                  {:rows []})
         history (or (:messages (first (:rows loaded))) [])
 
@@ -143,7 +143,9 @@
         ^{:id "turns"}
         (loop [state {:chat_history history :iterations 0 :tool_call_log [] :pending []}
                turns 0]
-          (let [turn (ai/chat-turn
+          (let [turn ^{:id "turn" :connection (:llm data) :max-retries 0
+                       :timeout-ms (+ turn-timeout 5000)}
+                     (ai/chat-turn
                       {:system_prompt (:system data)
                        :user_prompt (if (= turns 0) (:user data) "")
                        :model (:model data)
@@ -153,9 +155,7 @@
                        :chat_history (:chat_history state)
                        :iterations (:iterations state)
                        :tool_call_log (:tool_call_log state)
-                       :pending_tool_results (:pending state)}
-                      {:id "turn" :connection (:llm data) :max-retries 0
-                       :timeout-ms (+ turn-timeout 5000)})]
+                       :pending_tool_results (:pending state)})]
             (if (= (:action turn) "complete")
               turn
               (let [asked (or (:tool_calls turn) [])
@@ -171,37 +171,34 @@
                               (cond
                                 (and m (= (:op m) "search"))
                                 {:id (:tool_call_id call)
-                                 :content (try (fn [] (mcp/mcp-tool-search {:query (:query args) :limit (:limit args)}
-                                                                           {:id "mcp-search" :connection (:connection (:server m))}))
+                                 :content (try (fn [] ^{:id "mcp-search" :connection (:connection (:server m))} (mcp/mcp-tool-search {:query (:query args) :limit (:limit args)}))
                                                (fn [failure] failure))}
                                 m
                                 {:id (:tool_call_id call)
-                                 :content (try (fn [] (mcp/mcp-tool-invoke {:tool_name (:tool_name args) :args (:args args)}
-                                                                           {:id "mcp-invoke" :connection (:connection (:server m))}))
+                                 :content (try (fn [] ^{:id "mcp-invoke" :connection (:connection (:server m))} (mcp/mcp-tool-invoke {:tool_name (:tool_name args) :args (:args args)}))
                                                (fn [failure] failure))}
                                 ;; Only a workflow the scope admitted is started:
                                 ;; a model may name one it was not offered.
                                 w
                                 {:id (:tool_call_id call)
-                                 :started (try (fn [] (control/start {:workflowId (:workflowId w)
+                                 :started (try (fn [] ^{:id "tool-start" :max-retries 5}
+                                                      (control/start {:workflowId (:workflowId w)
                                                                       :inputs {:data args :variables {}}
                                                                       :runLabel (str "turn-" turns "-" (:tool_call_id call))
                                                                       :parentClosePolicy "cancel"
                                                                       :executionTimeoutMs tool-active
-                                                                      :permissions (tool-permissions data)}
-                                                                     {:id "tool-start" :max-retries 5}))
+                                                                      :permissions (tool-permissions data)}))
                                                (fn [failure] {:failed failure}))}
                                 :else
                                 {:id (:tool_call_id call)
                                  :content {:error (str "No tool named " called)}})))
                           asked)
                     started (filter (fn [r] (some? (:instanceId (:started r)))) dispatched)
-                    waited (wf/wait-for-instances (mapv (fn [r] (:instanceId (:started r))) started)
-                                                  {:id "tools-wait" :deadline-ms tool-deadline})
+                    waited ^{:id "tools-wait" :deadline-ms tool-deadline} (wf/wait-for-instances (mapv (fn [r] (:instanceId (:started r))) started))
                     ;; A deadline leaves tools running: they are stopped.
                     _ ^{:id "stragglers"}
                     (mapv (fn [id]
-                            (try (fn [] (control/cancel {:instanceId id :graceMs 0} {:id "tool-cancel"}))
+                            (try (fn [] ^{:id "tool-cancel"} (control/cancel {:instanceId id :graceMs 0}))
                                  (fn [failure] failure)))
                           (or (:remaining waited) []))
                     by-instance (zipmap (mapv :instanceId (:finished waited)) (:finished waited))
@@ -222,23 +219,23 @@
         ;; then adds its own messages to that one's, once.
         said (kept (:chat_history final) max-messages)
         saved (if memory
+                ^{:id "memory-save" :connection (:connection memory)}
                 (pg/execute {:sql "INSERT INTO ai_agent_memory (conversation_id, messages, version) VALUES ($1, $2, 1) ON CONFLICT (conversation_id) DO UPDATE SET messages = EXCLUDED.messages, version = ai_agent_memory.version + 1 WHERE ai_agent_memory.version = $3"
                              :params [(:conversationId memory)
                                       {:type "json" :value said}
-                                      (or (:version (first (:rows loaded))) 0)]}
-                            {:id "memory-save" :connection (:connection memory)})
+                                      (or (:version (first (:rows loaded))) 0)]})
                 {:rows_affected 0})
         resaved (if (and memory (= (:rows_affected saved) 0))
-                  (let [again (pg/query {:sql "SELECT messages, version FROM ai_agent_memory WHERE conversation_id = $1"
-                                         :params [(:conversationId memory)]}
-                                        {:id "memory-reload" :connection (:connection memory)})
+                  (let [again ^{:id "memory-reload" :connection (:connection memory)}
+                              (pg/query {:sql "SELECT messages, version FROM ai_agent_memory WHERE conversation_id = $1"
+                                         :params [(:conversationId memory)]})
                         theirs (or (:messages (first (:rows again))) [])
                         ours (drop (count history) (:chat_history final))]
+                    ^{:id "memory-save-again" :connection (:connection memory)}
                     (pg/execute {:sql "UPDATE ai_agent_memory SET messages = $2, version = version + 1 WHERE conversation_id = $1 AND version = $3"
                                  :params [(:conversationId memory)
                                           {:type "json" :value (kept (vec (concat theirs ours)) max-messages)}
-                                          (or (:version (first (:rows again))) 0)]}
-                                {:id "memory-save-again" :connection (:connection memory)}))
+                                          (or (:version (first (:rows again))) 0)]}))
                   saved)]
     {:response (:response final)
      :iterations (:iterations final)

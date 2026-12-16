@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use runtara_lisp::ast::{EffectCallExpr, Expr, LispSchemaField, MapKey, PureOp};
+use runtara_lisp::ast::{EffectCallExpr, Expr, LetPattern, LispSchemaField, MapKey, PureOp};
 use runtara_lisp::sexpr::SExpr;
 use runtara_lisp::{Span, Spanned};
 use serde_json::Value;
@@ -490,15 +490,6 @@ impl<'a> Parts<'a> {
             }
         }
         options.extend(wanted.into_iter().flatten());
-        // An options map that was written empty stays; and one must be
-        // written, if only empty, when the last of several arguments is a
-        // map: the language would read that map as the options.
-        let stood_empty = self.original.has_options
-            && self.original.id.is_none()
-            && self.original.name.is_none()
-            && self.original.options.is_empty();
-        let read_as_options =
-            args.len() >= 2 && matches!(args.last().map(|a| &a.node), Some(Expr::Map(_)));
         EffectCallExpr {
             namespace,
             member: member.to_string(),
@@ -507,7 +498,6 @@ impl<'a> Parts<'a> {
             id: self.id,
             name: self.name,
             options,
-            has_options: stood_empty || read_as_options,
         }
     }
 }
@@ -650,7 +640,7 @@ pub fn write_step(step: &StepNode<Expr>, original: &EffectCallExpr) -> Expr {
             }
             if let Some(clause) = &wait.on_wait {
                 let function = Expr::Fn {
-                    params: vec![clause.signal_var.clone()],
+                    params: vec![LetPattern::Ident(clause.signal_var.clone())],
                     body: clause.body.clone(),
                 };
                 let written = kept(parts.written("on-wait"), function);
@@ -661,7 +651,7 @@ pub fn write_step(step: &StepNode<Expr>, original: &EffectCallExpr) -> Expr {
                 // it; a new one is the function.
                 let stands = parts.written("on-timeout").filter(|written| {
                     match written.node.as_function() {
-                        Some(([], body)) => body == &**value,
+                        Some((params, body)) if params.is_empty() => body == &**value,
                         Some(_) => false,
                         None => *written == &**value,
                     }
@@ -786,15 +776,24 @@ mod tests {
         step_of_expr(&workflow.body).unwrap_or_else(|| panic!("no step: {:?}", workflow.body.node))
     }
 
-    /// A step's debug text with where each part is in the source left out:
-    /// two steps that say the same have the same one.
+    /// A step's debug text with where each part is in the source, and which
+    /// node of the tree it is, left out: two steps that say the same have the
+    /// same one.
     fn said(step: &StepNode) -> String {
         let text = format!("{step:?}");
         let mut out = String::new();
         let mut rest = text.as_str();
-        while let Some(start) = rest.find("Span {") {
+        loop {
+            let span = rest.find("Span {");
+            let node = rest.find("NodeId(");
+            let (start, close) = match (span, node) {
+                (Some(s), Some(n)) if n < s => (n, ')'),
+                (Some(s), _) => (s, '}'),
+                (None, Some(n)) => (n, ')'),
+                (None, None) => break,
+            };
             out.push_str(&rest[..start]);
-            let end = rest[start..].find('}').expect("a span closes");
+            let end = rest[start..].find(close).expect("it closes");
             rest = &rest[start + end + 1..];
         }
         out.push_str(rest);
@@ -831,7 +830,6 @@ mod tests {
                 id: None,
                 name: None,
                 options: Vec::new(),
-                has_options: false,
             }),
             _ => Expr::Nil,
         };
@@ -844,38 +842,36 @@ mod tests {
     }
 
     const STEPS: &[&str] = &[
-        r#"(http/http-request {:url (:url data) :method "GET"}
-             {:id "fetch" :name "Fetch" :connection "c-1" :max-retries 2
-              :retry-delay-ms 500 :timeout-ms (:limit data) :durable false :breakpoint true})"#,
+        r#"^{:id "fetch" :name "Fetch" :connection "c-1" :max-retries 2
+              :retry-delay-ms 500 :timeout-ms (:limit data) :durable false :breakpoint true} (http/http-request {:url (:url data) :method "GET"})"#,
         "(http/ping)",
-        r#"(http/ping {} {:id "ping"})"#,
-        r#"(pricing/run {:n 1 :sku (:sku data)} {:id "price" :version 3 :max-retries 0})"#,
-        "(pricing/run {:n 1} {:version :latest})",
-        r#"(wf/delay 1500 {:id "pause" :breakpoint true})"#,
+        r#"^{:id "ping"} (http/ping {})"#,
+        r#"^{:id "price" :version 3 :max-retries 0} (pricing/run {:n 1 :sku (:sku data)})"#,
+        "^{:version :latest} (pricing/run {:n 1})",
+        r#"^{:id "pause" :breakpoint true} (wf/delay 1500)"#,
         "(wf/delay (:ms data))",
         "(wf/now)",
         "(wf/rand)",
-        r#"(wf/rand-int 10 {:id "roll"})"#,
+        r#"^{:id "roll"} (wf/rand-int 10)"#,
         "(wf/random-uuid)",
-        r#"(wf/set-state {:stage "done" :n (:n data)} {:id "mark" :name "Mark"})"#,
-        r#"(wf/get-state {} {:id "peek"})"#,
+        r#"^{:id "mark" :name "Mark"} (wf/set-state {:stage "done" :n (:n data)})"#,
+        r#"^{:id "peek"} (wf/get-state)"#,
         "(wf/get-state)",
-        r#"(wf/log :warning (str "careful " (:n data)) {:id "note" :context {:n 1 :b (:b data)}})"#,
+        r#"^{:id "note" :context {:n 1 :b (:b data)}} (wf/log :warning (str "careful " (:n data)))"#,
         r#"(wf/log :info "plain")"#,
-        r#"(wf/wait-for-signal
-             {:timeout-ms 86400000
-              :response-schema {:decision {:type :string :required true :enum ["approve" "reject"]}
-                                :amount {:type :number :min 1 :description "How much"}}
-              :action {:key "review" :correlation {:caseId (:caseId data)} :context {:n 1} :context-order [:n]}}
-             {:id "approval"
+        r#"^{:id "approval"
               :name "Approval"
               :on-wait (fn [request] (http/notify {:id (:signalId request)}))
               :on-timeout (fn [] {:decision "nobody"})
               :include-meta true
-              :breakpoint true})"#,
+              :breakpoint true} (wf/wait-for-signal
+             {:timeout-ms 86400000
+              :response-schema {:decision {:type :string :required true :enum ["approve" "reject"]}
+                                :amount {:type :number :min 1 :description "How much"}}
+              :action {:key "review" :correlation {:caseId (:caseId data)} :context {:n 1} :context-order [:n]}})"#,
         r#"(wf/wait-for-signal {:id "approval" :timeout-ms 1000 :include-meta true})"#,
         "(wf/wait-for-signal)",
-        r#"(wf/wait-for-instances (:ids data) {:id "all" :mode :any :deadline-ms 60000})"#,
+        r#"^{:id "all" :mode :any :deadline-ms 60000} (wf/wait-for-instances (:ids data))"#,
         "(wf/wait-for-instances (:ids data))",
         r#"(fail {:code "TOO_MANY" :message (str "n=" (:n data)) :category :transient
                  :severity "warning" :context {:n (:n data)} :id "stop" :breakpoint true})"#,
@@ -901,36 +897,34 @@ mod tests {
         // A wait's limit in its one map; its id and its handlers among its
         // options, the answer when nobody answers as a function.
         let text = written_anew(
-            r#"(wf/wait-for-signal {:timeout-ms 5}
-                 {:id "approval" :on-timeout {:decision "nobody"}
-                  :on-wait (fn [r] (http/notify {:id (:signalId r)}))})"#,
+            r#"^{:id "approval" :on-timeout {:decision "nobody"}
+                  :on-wait (fn [r] (http/notify {:id (:signalId r)}))} (wf/wait-for-signal {:timeout-ms 5})"#,
         );
         let step = text.split("(defn run [data]\n").nth(1).unwrap();
         assert_eq!(
             step.split_whitespace().collect::<Vec<_>>().join(" "),
-            "(wf/wait-for-signal {:timeout-ms 5} {:id \"approval\" \
+            "^{:id \"approval\" \
              :on-wait (fn [r] (http/notify {:id (:signalId r)})) \
-             :on-timeout (fn [] {:decision \"nobody\"})}))"
+             :on-timeout (fn [] {:decision \"nobody\"})} (wf/wait-for-signal {:timeout-ms 5}))"
         );
-        // A step that takes no argument has none written; the language
-        // writes the empty map its options need before them.
-        let text = written_anew(r#"(wf/get-state {} {:id "peek"})"#);
-        assert!(text.contains("(wf/get-state {}"), "{text}");
-        // A log line whose message is a map keeps an options map, which the
-        // language would otherwise take the message for.
-        let text = round_trips("(wf/log :info {:n 1} {})");
+        // A step that takes no argument has none written: its options are
+        // before it.
+        let text = written_anew(r#"^{:id "peek"} (wf/get-state {})"#);
+        assert!(text.contains(r#"^{:id "peek"} (wf/get-state))"#), "{text}");
+        // A log line whose message is a map is written as it stands: no
+        // argument is ever read as the options.
+        let text = round_trips("(wf/log :info {:n 1})");
         let step = text.split("(defn run [data]\n").nth(1).unwrap();
         assert_eq!(
             step.split_whitespace().collect::<Vec<_>>().join(" "),
-            "(wf/log :info {:n 1} {}))"
+            "(wf/log :info {:n 1}))"
         );
     }
 
     #[test]
     fn a_changed_step_keeps_what_the_change_left() {
         let original = workflow(
-            r#"(http/http-request {:url (:url data) :method "GET"}
-                 {:timeout-ms 3000 :id "fetch" :max-retries 2})"#,
+            r#"^{:timeout-ms 3000 :id "fetch" :max-retries 2} (http/http-request {:url (:url data) :method "GET"})"#,
         );
         let StepNode::Effect(Effect::Agent(mut agent)) = read(&original) else {
             panic!()
@@ -950,8 +944,7 @@ mod tests {
         let step = text.split("(defn run [data]\n").nth(1).unwrap();
         assert_eq!(
             step.split_whitespace().collect::<Vec<_>>().join(" "),
-            "(http/http-request {:url (:url data) :method \"GET\" :body 1} \
-             {:id \"fetch\" :max-retries 5 :durable false}))"
+            "^{:id \"fetch\" :max-retries 5 :durable false} (http/http-request {:url (:url data) :method \"GET\" :body 1}))"
         );
     }
 

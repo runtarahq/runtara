@@ -114,12 +114,14 @@ impl RuntaraForms<'_> {
     ///
     /// ```text
     /// step
-    ///   loop [last, attempt] while attempt = 0 or last is the retry marker
-    ///     group, on error e:
-    ///       if attempt < max and e may be retried
-    ///         delay; give the retry marker
-    ///       else fail e
-    ///     body: the call
+    ///   loop [attempt 0]
+    ///     let last = group, on error e:
+    ///                  if attempt < max and e may be retried
+    ///                    delay; give the retry marker
+    ///                  else fail e
+    ///                body: the call
+    ///     if last is the retry marker: recur (attempt + 1)
+    ///     else last
     /// ```
     fn retried(&self, call: &FormCall<'_>, rate_limited: bool) -> Result<GExpr, LowerError> {
         let max = value_option(
@@ -191,6 +193,7 @@ impl RuntaraForms<'_> {
             effect: EffectName::new(CORE_NAMESPACE, "delay"),
             input: Box::new(GExpr::map([("durationMs", delay)])),
             options: None,
+            span: None,
         });
         let on_failure = when(
             when(
@@ -215,32 +218,46 @@ impl RuntaraForms<'_> {
             ),
             lit(json!(false)),
         );
-        Ok(call.as_step(GExpr::Loop {
-            prev: "__last".to_string(),
-            index: Some("__attempt".to_string()),
-            condition: Box::new(when(
-                op(PureExprOp::Eq, vec![local("__attempt"), lit(json!(0))]),
-                lit(json!(true)),
-                marked,
-            )),
-            limit: None,
-            // The attempt is no step of its own: the step is the call, and
-            // an error it ends with names that step.
-            body: Box::new(GExpr::Group {
-                step: None,
-                handler: Some(Handler {
-                    error: "__failure".to_string(),
-                    body: Box::new(on_failure),
-                }),
-                body: Box::new(attempt),
+        // The attempt is no step of its own: the step is the call, and an
+        // error it ends with names that step.
+        let attempted = GExpr::Group {
+            step: None,
+            handler: Some(Handler {
+                error: "__failure".to_string(),
+                body: Box::new(on_failure),
             }),
+            body: Box::new(attempt),
+        };
+        // Each attempt is a pass of the loop, and an entry in the path of
+        // the calls in it.
+        Ok(call.as_step(GExpr::Loop {
+            bindings: vec![GBinding {
+                pattern: GPattern::Ident {
+                    name: "__attempt".to_string(),
+                },
+                value: lit(json!(0)),
+            }],
+            body: Box::new(GExpr::Let {
+                bindings: vec![GBinding {
+                    pattern: GPattern::Ident {
+                        name: "__last".to_string(),
+                    },
+                    value: attempted,
+                }],
+                body: Box::new(when(
+                    marked,
+                    GExpr::Recur {
+                        args: vec![op(PureExprOp::Add, vec![local("__attempt"), lit(json!(1))])],
+                    },
+                    local("__last"),
+                )),
+            }),
+            track_path: true,
         }))
     }
 }
 
-/// The prefix of the namespace a child workflow is required under:
-/// `[workflow.<id> :as child]`.
-pub const WORKFLOW_NAMESPACE_PREFIX: &str = "workflow.";
+pub use crate::lisp_declarations::WORKFLOW_NAMESPACE_PREFIX;
 
 impl RuntaraForms<'_> {
     /// A child workflow run in place: its body, with the call's input where
@@ -336,6 +353,7 @@ impl RuntaraForms<'_> {
                 effect: EffectName::new(CORE_NAMESPACE, "wait-request"),
                 input: wait.input.clone(),
                 options: None,
+                span: wait.span,
             });
             body = GExpr::Let {
                 bindings: vec![
@@ -603,11 +621,10 @@ mod tests {
         let with_handlers = lower_source(
             r#"(ns demo.wait (:require [runtara.core :as wf]))
 (defn run [_]
-  (wf/wait-for-signal
+  ^{:on-wait (fn [req] req)
+     :on-timeout (fn [] {:decision "nobody"})} (wf/wait-for-signal
     {:timeout-ms 1000
-     :action {:key "review" :context {:z 1 :a 2 :m 3}}}
-    {:on-wait (fn [req] req)
-     :on-timeout (fn [] {:decision "nobody"})}))"#,
+     :action {:key "review" :context {:z 1 :a 2 :m 3}}}))"#,
         );
         let calls = wait_calls(&with_handlers);
         assert_eq!(calls.len(), 2);
@@ -671,9 +688,8 @@ mod tests {
         let dynamic_input = lower_source(
             r#"(ns demo.wait (:require [runtara.core :as wf]))
 (defn run [data]
-  (wf/wait-for-signal
-    (assoc data :timeout-ms 1000)
-    {:on-timeout {:decision "auto"}}))"#,
+  ^{:on-timeout {:decision "auto"}}
+  (wf/wait-for-signal (assoc data :timeout-ms 1000)))"#,
         );
         let calls = wait_calls(&dynamic_input);
         assert!(matches!(
@@ -780,9 +796,8 @@ mod tests {
         let options_timeout = lower_source(
             r#"(ns demo.wait (:require [runtara.core :as wf]))
 (defn run [_]
-  (wf/wait-for-signal
-    {:timeout-ms 1000}
-    {:on-timeout (fn [] {:decision "auto"})}))"#,
+  ^{:on-timeout (fn [] {:decision "auto"})} (wf/wait-for-signal
+    {:timeout-ms 1000}))"#,
         );
         let calls = wait_calls(&options_timeout);
         assert_eq!(calls.len(), 1);

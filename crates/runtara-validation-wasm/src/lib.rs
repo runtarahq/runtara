@@ -1022,8 +1022,8 @@ mod tests {
 (def config {{:name "catalog-test"}})
 
 (defn run [data]
-  (let [a (http/http-request {{}} {{:id "fetch" :connection "conn"}})
-        b (other/{capability_id} {{}} {{:id "other"}})]
+  (let [a ^{{:id "fetch" :connection "conn"}} (http/http-request {{}})
+        b ^{{:id "other"}} (other/{capability_id} {{}})]
     {{:a a :b b}}))"#
         )
     }

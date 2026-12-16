@@ -463,7 +463,7 @@ async fn a_wait_for_instances_settles_from_its_mock() {
    :inputs {:ids {:type :array :required true}}})
 
 (defn run [data]
-  (let [settled (wf/wait-for-instances (:ids data) {:mode :all})]
+  (let [settled ^{:mode :all} (wf/wait-for-instances (:ids data))]
     {:resolution (:resolution settled)
      :outputs (mapv (fn [f] (:output f)) (:finished settled))}))"#,
         )
@@ -515,7 +515,7 @@ async fn a_delay_completes_at_once() {
 
 (defn run [_]
   (let [before (wf/now)
-        _ (wf/delay 3600000 {:id "pause"})
+        _ ^{:id "pause"} (wf/delay 3600000)
         after (wf/now)]
     {:before before :after after}))"#,
         )

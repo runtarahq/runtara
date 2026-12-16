@@ -304,19 +304,17 @@ reader_source() {
    :durable true})
 
 (defn run [data]
-  (let [start (control/start {:workflowId "${CHILD_WF}"
+  (let [started ^{:max-retries 0} (control/start {:workflowId "${CHILD_WF}"
                               :runLabel "reader-child"
                               :parentClosePolicy "cancel"
                               :inputs {:data {:order "o-7" :dueAt "2026-10-01T00:00:00Z"}
-                                       :variables {}}}
-                             {:max-retries 0})
+                                       :variables {}}})
         settle (wf/delay 4000)
-        q (control/query {:state [{:field "stage" :op "eq" :value "approval"}]
+        q ^{:max-retries 0} (control/query {:state [{:field "stage" :op "eq" :value "approval"}]
                           :sortBy "created_at"
                           :order "asc"
-                          :pageSize 10}
-                         {:max-retries 0})
-        g (control/get-state {:instanceId (:instanceId start)} {:max-retries 0})]
+                          :pageSize 10})
+        g ^{:max-retries 0} (control/get-state {:instanceId (:instanceId started)})]
     {:total (:total q)
      :order (get-in g [:state :order])
      :version (get-in g [:instance :version])}))
@@ -334,7 +332,7 @@ prying_source() {
   {:name "state-prying"})
 
 (defn run [data]
-  (let [g (control/get-state {:instanceId "${A2}"} {:max-retries 0})]
+  (let [g ^{:max-retries 0} (control/get-state {:instanceId "${A2}"})]
     {:order (get-in g [:state :order])}))
 LISP
 }
@@ -372,8 +370,8 @@ parent_source() {
   {:name "state-parent"})
 
 (defn run [data]
-  (let [loop-run (loop-child/run {} {:version :latest})
-        split-run (split-child/run {:items ["a" "b" "c"]} {:version :latest})]
+  (let [loop-run ^{:version :latest} (loop-child/run {})
+        split-run ^{:version :latest} (split-child/run {:items ["a" "b" "c"]})]
     {:trail (:trail loop-run) :last (:last split-run)}))
 LISP
 }

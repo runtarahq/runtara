@@ -16,8 +16,8 @@ use std::num::NonZeroU32;
 
 use runtara_lisp::ast::{
     CaseLiteral, DataParam, DataType, EffectCallExpr, Expr, LetBinding, LetPattern, LispHelper,
-    LispSchemaField, LispVariable, LispWorkflow, LoopExpr, MapKey, ParallelBinding, PathExpr,
-    PureOp, RequireKind, RequireSpec, SplitExpr, SplitSyntax,
+    LispSchemaField, LispVariable, LispWorkflow, LoopExpr, MapKey, ParallelBinding, PureOp,
+    RequireKind, RequireSpec, SplitExpr, SplitSyntax, SurfaceForm,
 };
 use runtara_lisp::node_ids::{NodeIdMap, is_futures_let};
 use runtara_lisp::parse::{
@@ -27,6 +27,7 @@ use runtara_lisp::parse::{
     parse_schema_condition_str,
 };
 use runtara_lisp::sexpr::SExpr;
+use runtara_lisp::span::NodeId;
 use runtara_lisp::{Diagnostic, Span, Spanned};
 use runtara_lisp_analysis::notes::ResolvedRun;
 use runtara_lisp_analysis::splice::{SpliceOutcome, splice};
@@ -599,9 +600,10 @@ pub(crate) fn edit_tree(source: &str, edit: UiEdit) -> Result<EditedTree, Diagno
     let base = source.len() + 1;
     // Sugar written in the edit's fragments is recorded like the source's, so it prints as
     // written too; fragment spans start past the source, so they never meet an original key.
-    let (applied, fragments) = runtara_lisp::parse::recording_surface(|| {
-        runtara_lisp::lexer::with_span_base(base, || apply_edit_to_workflow(&mut wf, edit))
-    });
+    WRITTEN.with(|written| written.borrow_mut().clear());
+    let applied =
+        runtara_lisp::lexer::with_span_base(base, || apply_edit_to_workflow(&mut wf, edit));
+    let fragments = WRITTEN.with(|written| std::mem::take(&mut *written.borrow_mut()));
     applied.map_err(|mut d| {
         if d.span.start >= base {
             d.span.start -= base;
@@ -609,8 +611,8 @@ pub(crate) fn edit_tree(source: &str, edit: UiEdit) -> Result<EditedTree, Diagno
         }
         d
     })?;
-    for (key, forms) in fragments.0 {
-        wf.surface.0.entry(key).or_default().extend(forms);
+    for (key, form) in fragments {
+        wf.surface.0.entry(key).or_default().push(form);
     }
 
     let anchors = runtara_lisp_analysis::format::note_anchors(&wf);
@@ -1219,6 +1221,10 @@ fn apply_edit_to_workflow(wf: &mut LispWorkflow, edit: UiEdit) -> Result<(), Dia
 enum AstHop {
     LetBinding(usize),
     LetBody,
+    /// The value an `if-let` or `when-let` binds and tests.
+    TestedValue,
+    /// An argument of `and` or `or`.
+    LogicItem(usize),
     DoItem(usize),
     ParallelBranch(usize),
     IfThen,
@@ -1271,8 +1277,9 @@ enum AstHop {
 
 #[derive(Debug, Clone, Copy)]
 enum TargetPtr {
-    Binding(*const LetBinding),
-    Expr(*const Expr),
+    /// A `let` binding, by its value's node.
+    Binding(NodeId),
+    Expr(NodeId),
 }
 
 fn resolve_target_path(wf: &LispWorkflow, target_id: &str) -> Result<Vec<AstHop>, Diagnostic> {
@@ -1309,7 +1316,7 @@ fn resolve_target_path(wf: &LispWorkflow, target_id: &str) -> Result<Vec<AstHop>
     };
 
     let mut path = Vec::new();
-    if find_ptr_path(&wf.body.node, target_ptr, &mut path) {
+    if find_ptr_path(&wf.body, target_ptr, &mut path) {
         Ok(path)
     } else {
         Err(Diagnostic::error(
@@ -1320,13 +1327,14 @@ fn resolve_target_path(wf: &LispWorkflow, target_id: &str) -> Result<Vec<AstHop>
     }
 }
 
-fn find_ptr_path(expr: &Expr, target: TargetPtr, path: &mut Vec<AstHop>) -> bool {
-    if let TargetPtr::Expr(ptr) = target
-        && std::ptr::eq(expr, ptr)
+fn find_ptr_path(spanned: &Spanned<Expr>, target: TargetPtr, path: &mut Vec<AstHop>) -> bool {
+    if let TargetPtr::Expr(id) = target
+        && spanned.id == id
     {
         return true;
     }
-    let under = |hop: AstHop, child: &Expr, path: &mut Vec<AstHop>| {
+    let expr = &spanned.node;
+    let under = |hop: AstHop, child: &Spanned<Expr>, path: &mut Vec<AstHop>| {
         path.push(hop);
         if find_ptr_path(child, target, path) {
             return true;
@@ -1338,53 +1346,77 @@ fn find_ptr_path(expr: &Expr, target: TargetPtr, path: &mut Vec<AstHop>) -> bool
         Expr::Let { bindings, body } => {
             for (i, b) in bindings.iter().enumerate() {
                 path.push(AstHop::LetBinding(i));
-                if let TargetPtr::Binding(ptr) = target
-                    && std::ptr::eq(b, ptr)
+                if let TargetPtr::Binding(id) = target
+                    && b.value.id == id
                 {
                     return true;
                 }
-                if find_ptr_path(&b.value.node, target, path) {
+                if find_ptr_path(&b.value, target, path) {
                     return true;
                 }
                 path.pop();
             }
-            under(AstHop::LetBody, &body.node, path)
+            under(AstHop::LetBody, body, path)
         }
         Expr::Do(exprs) => exprs
             .iter()
             .enumerate()
-            .any(|(i, e)| under(AstHop::DoItem(i), &e.node, path)),
+            .any(|(i, e)| under(AstHop::DoItem(i), e, path)),
         Expr::Parallel { branches } => branches
             .iter()
             .enumerate()
-            .any(|(i, br)| under(AstHop::ParallelBranch(i), &br.value.node, path)),
+            .any(|(i, br)| under(AstHop::ParallelBranch(i), &br.value, path)),
         Expr::If {
             then_branch,
             else_branch,
             ..
+        }
+        | Expr::IfNot {
+            then_branch,
+            else_branch,
+            ..
         } => {
-            under(AstHop::IfThen, &then_branch.node, path)
+            under(AstHop::IfThen, then_branch, path)
                 || else_branch
                     .as_ref()
-                    .is_some_and(|el| under(AstHop::IfElse, &el.node, path))
+                    .is_some_and(|el| under(AstHop::IfElse, el, path))
         }
+        Expr::When { body, .. } | Expr::WhenNot { body, .. } => under(AstHop::IfThen, body, path),
+        Expr::IfLet {
+            binding,
+            then_branch,
+            else_branch,
+        } => {
+            under(AstHop::TestedValue, &binding.value, path)
+                || under(AstHop::IfThen, then_branch, path)
+                || else_branch
+                    .as_ref()
+                    .is_some_and(|el| under(AstHop::IfElse, el, path))
+        }
+        Expr::WhenLet { binding, body } => {
+            under(AstHop::TestedValue, &binding.value, path) || under(AstHop::IfThen, body, path)
+        }
+        Expr::And(items) | Expr::Or(items) => items
+            .iter()
+            .enumerate()
+            .any(|(i, item)| under(AstHop::LogicItem(i), item, path)),
         Expr::Case {
             arms, else_branch, ..
         } => {
             arms.iter()
                 .enumerate()
-                .any(|(i, (_, arm))| under(AstHop::CaseArm(i), &arm.node, path))
+                .any(|(i, (_, arm))| under(AstHop::CaseArm(i), arm, path))
                 || else_branch
                     .as_ref()
-                    .is_some_and(|el| under(AstHop::CaseElse, &el.node, path))
+                    .is_some_and(|el| under(AstHop::CaseElse, el, path))
         }
         Expr::Cond { arms, else_branch } => {
             arms.iter()
                 .enumerate()
-                .any(|(i, (_, arm))| under(AstHop::CondArm(i), &arm.node, path))
+                .any(|(i, (_, arm))| under(AstHop::CondArm(i), arm, path))
                 || else_branch
                     .as_ref()
-                    .is_some_and(|el| under(AstHop::CondElse, &el.node, path))
+                    .is_some_and(|el| under(AstHop::CondElse, el, path))
         }
         Expr::Try {
             body,
@@ -1392,76 +1424,76 @@ fn find_ptr_path(expr: &Expr, target: TargetPtr, path: &mut Vec<AstHop>) -> bool
             else_branch,
             ..
         } => {
-            under(AstHop::TryBody, &body.node, path)
+            under(AstHop::TryBody, body, path)
                 || catch_arms
                     .iter()
                     .enumerate()
-                    .any(|(i, (_, h))| under(AstHop::TryCatch(i), &h.node, path))
+                    .any(|(i, (_, h))| under(AstHop::TryCatch(i), h, path))
                 || else_branch
                     .as_ref()
-                    .is_some_and(|el| under(AstHop::TryElse, &el.node, path))
+                    .is_some_and(|el| under(AstHop::TryElse, el, path))
         }
         Expr::Split(s) => {
-            under(AstHop::SplitCollection, &s.collection.node, path)
+            under(AstHop::SplitCollection, &s.collection, path)
                 || s.timeout_ms
                     .as_ref()
-                    .is_some_and(|t| under(AstHop::SplitTimeout, &t.node, path))
-                || under(AstHop::SplitBody, &s.body.node, path)
+                    .is_some_and(|t| under(AstHop::SplitTimeout, t, path))
+                || under(AstHop::SplitBody, &s.body, path)
         }
         Expr::Loop(w) => {
             w.bindings
                 .iter()
                 .enumerate()
-                .any(|(i, b)| under(AstHop::LoopBinding(i), &b.value.node, path))
+                .any(|(i, b)| under(AstHop::LoopBinding(i), &b.value, path))
                 || w.timeout_ms
                     .as_ref()
-                    .is_some_and(|t| under(AstHop::LoopTimeout, &t.node, path))
-                || under(AstHop::WhileBody, &w.body.node, path)
+                    .is_some_and(|t| under(AstHop::LoopTimeout, t, path))
+                || under(AstHop::WhileBody, &w.body, path)
         }
         Expr::Recur(args) => args
             .iter()
             .enumerate()
-            .any(|(i, a)| under(AstHop::RecurArg(i), &a.node, path)),
+            .any(|(i, a)| under(AstHop::RecurArg(i), a, path)),
         Expr::Call(call) => {
             call.args
                 .iter()
                 .enumerate()
-                .any(|(i, a)| under(AstHop::CallArg(i), &a.node, path))
+                .any(|(i, a)| under(AstHop::CallArg(i), a, path))
                 || call
                     .options
                     .iter()
                     .enumerate()
-                    .any(|(i, (_, v))| under(AstHop::CallOption(i), &v.node, path))
+                    .any(|(i, (_, v))| under(AstHop::CallOption(i), v, path))
         }
-        Expr::Fn { body, .. } => under(AstHop::FnBody, &body.node, path),
+        Expr::Fn { body, .. } => under(AstHop::FnBody, body, path),
         Expr::Vector(items) => items
             .iter()
             .enumerate()
-            .any(|(i, item)| under(AstHop::VectorItem(i), &item.node, path)),
+            .any(|(i, item)| under(AstHop::VectorItem(i), item, path)),
         Expr::Set(items) => items
             .iter()
             .enumerate()
-            .any(|(i, item)| under(AstHop::SetItem(i), &item.node, path)),
+            .any(|(i, item)| under(AstHop::SetItem(i), item, path)),
         Expr::Map(entries) => entries
             .iter()
             .enumerate()
-            .any(|(i, (_, v))| under(AstHop::MapValue(i), &v.node, path)),
+            .any(|(i, (_, v))| under(AstHop::MapValue(i), v, path)),
         Expr::KeywordLookup {
             target, default, ..
         } => {
-            under(AstHop::KeywordLookupTarget, &target.node, path)
+            under(AstHop::KeywordLookupTarget, target, path)
                 || default
                     .as_ref()
-                    .is_some_and(|d| under(AstHop::KeywordLookupDefault, &d.node, path))
+                    .is_some_and(|d| under(AstHop::KeywordLookupDefault, d, path))
         }
         Expr::PureCall { args, .. } => args
             .iter()
             .enumerate()
-            .any(|(i, a)| under(AstHop::PureCallArg(i), &a.node, path)),
+            .any(|(i, a)| under(AstHop::PureCallArg(i), a, path)),
         Expr::HelperCall { args, .. } => args
             .iter()
             .enumerate()
-            .any(|(i, a)| under(AstHop::HelperCallArg(i), &a.node, path)),
+            .any(|(i, a)| under(AstHop::HelperCallArg(i), a, path)),
         Expr::Coll {
             init,
             collection,
@@ -1469,9 +1501,9 @@ fn find_ptr_path(expr: &Expr, target: TargetPtr, path: &mut Vec<AstHop>) -> bool
             ..
         } => {
             init.as_ref()
-                .is_some_and(|i| under(AstHop::CollInit, &i.node, path))
-                || under(AstHop::CollCollection, &collection.node, path)
-                || under(AstHop::CollBody, &body.node, path)
+                .is_some_and(|i| under(AstHop::CollInit, i, path))
+                || under(AstHop::CollCollection, collection, path)
+                || under(AstHop::CollBody, body, path)
         }
         _ => false,
     }
@@ -1484,8 +1516,26 @@ fn hop_into(cur: &Expr, hop: AstHop) -> Option<&Spanned<Expr>> {
         (Expr::Let { body, .. }, AstHop::LetBody) => body,
         (Expr::Do(exprs), AstHop::DoItem(i)) => exprs.get(i)?,
         (Expr::Parallel { branches }, AstHop::ParallelBranch(i)) => &branches.get(i)?.value,
-        (Expr::If { then_branch, .. }, AstHop::IfThen) => then_branch,
-        (Expr::If { else_branch, .. }, AstHop::IfElse) => else_branch.as_deref()?,
+        (
+            Expr::If { then_branch, .. }
+            | Expr::IfNot { then_branch, .. }
+            | Expr::IfLet { then_branch, .. },
+            AstHop::IfThen,
+        ) => then_branch,
+        (
+            Expr::When { body, .. } | Expr::WhenNot { body, .. } | Expr::WhenLet { body, .. },
+            AstHop::IfThen,
+        ) => body,
+        (
+            Expr::If { else_branch, .. }
+            | Expr::IfNot { else_branch, .. }
+            | Expr::IfLet { else_branch, .. },
+            AstHop::IfElse,
+        ) => else_branch.as_deref()?,
+        (Expr::IfLet { binding, .. } | Expr::WhenLet { binding, .. }, AstHop::TestedValue) => {
+            &binding.value
+        }
+        (Expr::And(items) | Expr::Or(items), AstHop::LogicItem(i)) => items.get(i)?,
         (Expr::Case { arms, .. }, AstHop::CaseArm(i)) => &arms.get(i)?.1,
         (Expr::Case { else_branch, .. }, AstHop::CaseElse) => else_branch.as_deref()?,
         (Expr::Cond { arms, .. }, AstHop::CondArm(i)) => &arms.get(i)?.1,
@@ -1532,8 +1582,26 @@ fn expr_at_path_mut<'a>(
             (Expr::Parallel { branches }, AstHop::ParallelBranch(i)) => {
                 &mut branches.get_mut(i)?.value
             }
-            (Expr::If { then_branch, .. }, AstHop::IfThen) => then_branch.as_mut(),
-            (Expr::If { else_branch, .. }, AstHop::IfElse) => else_branch.as_deref_mut()?,
+            (
+                Expr::If { then_branch, .. }
+                | Expr::IfNot { then_branch, .. }
+                | Expr::IfLet { then_branch, .. },
+                AstHop::IfThen,
+            ) => then_branch.as_mut(),
+            (
+                Expr::When { body, .. } | Expr::WhenNot { body, .. } | Expr::WhenLet { body, .. },
+                AstHop::IfThen,
+            ) => body.as_mut(),
+            (
+                Expr::If { else_branch, .. }
+                | Expr::IfNot { else_branch, .. }
+                | Expr::IfLet { else_branch, .. },
+                AstHop::IfElse,
+            ) => else_branch.as_deref_mut()?,
+            (Expr::IfLet { binding, .. } | Expr::WhenLet { binding, .. }, AstHop::TestedValue) => {
+                &mut binding.value
+            }
+            (Expr::And(items) | Expr::Or(items), AstHop::LogicItem(i)) => items.get_mut(i)?,
             (Expr::Case { arms, .. }, AstHop::CaseArm(i)) => &mut arms.get_mut(i)?.1,
             (Expr::Case { else_branch, .. }, AstHop::CaseElse) => else_branch.as_deref_mut()?,
             (Expr::Cond { arms, .. }, AstHop::CondArm(i)) => &mut arms.get_mut(i)?.1,
@@ -1578,10 +1646,13 @@ fn direct_binding_name_at_path(root: &Expr, path: &[AstHop]) -> Option<String> {
     match (cur, last) {
         (Expr::Let { bindings, .. }, AstHop::LetBinding(i)) => bindings
             .get(i)
-            .and_then(|b| b.pattern.single_name())
+            .and_then(|b| b.pattern.step_name())
             .map(str::to_string),
         (Expr::Parallel { branches }, AstHop::ParallelBranch(i)) => {
             branches.get(i).map(|b| b.name.node.clone())
+        }
+        (Expr::IfLet { binding, .. } | Expr::WhenLet { binding, .. }, AstHop::TestedValue) => {
+            binding.pattern.step_name().map(str::to_string)
         }
         _ => None,
     }
@@ -1593,7 +1664,10 @@ fn binding_name_at_path(root: &Expr, path: &[AstHop]) -> Option<String> {
     for &hop in path {
         match (cur, hop) {
             (Expr::Let { bindings, .. }, AstHop::LetBinding(i)) => {
-                bn = bindings.get(i)?.pattern.single_name().map(str::to_string);
+                bn = bindings.get(i)?.pattern.step_name().map(str::to_string);
+            }
+            (Expr::IfLet { binding, .. } | Expr::WhenLet { binding, .. }, AstHop::TestedValue) => {
+                bn = binding.pattern.step_name().map(str::to_string);
             }
             (Expr::Do(exprs), AstHop::DoItem(i)) => {
                 if i + 1 != exprs.len() {
@@ -1747,9 +1821,22 @@ fn on_wait_body_mut(call: &mut EffectCallExpr) -> Option<&mut Spanned<Expr>> {
     }
 }
 
+/// Every step ID `wf` has, as the language gives them: a step that keeps no record (a log
+/// line) has one too, and so does a multi-step future (a branch step named after its
+/// binding), which no step of the source carries. No two steps may share one.
+fn collect_workflow_step_ids(wf: &LispWorkflow, out: &mut HashSet<String>) {
+    collect_used_step_ids(&wf.body.node, None, out);
+    out.extend(
+        runtara_lisp::node_ids::step_ids(wf)
+            .into_values()
+            .map(|step| step.id),
+    );
+}
+
 fn collect_used_step_ids(expr: &Expr, binding_name: Option<&str>, out: &mut HashSet<String>) {
+    // Every step's ID counts, one that keeps no record (a log line) too: no two steps may
+    // share one.
     if is_step(expr)
-        && keeps_checkpoint(expr)
         && let Some(id) = explicit_id(expr).or(binding_name)
     {
         out.insert(id.to_string());
@@ -1983,7 +2070,7 @@ fn ensure_updated_step_checkpoint_id(wf: &mut LispWorkflow, path: &[AstHop]) {
     }
     let mut target_node = std::mem::replace(&mut target.node, Expr::Nil);
     let mut used_ids = HashSet::new();
-    collect_used_step_ids(&wf.body.node, None, &mut used_ids);
+    collect_workflow_step_ids(wf, &mut used_ids);
     collect_ids_within(&target_node, &mut used_ids);
     if binding_name
         .as_deref()
@@ -2305,9 +2392,32 @@ fn parse_reqs_with_defaults(reqs: &[RequireSpec]) -> Vec<RequireSpec> {
     out
 }
 
+thread_local! {
+    /// The forms an edit's fragments were written as, by the span of what each parsed to.
+    static WRITTEN: std::cell::RefCell<Vec<((usize, usize), SurfaceForm)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
 fn parse_expr_in_wf(wf: &LispWorkflow, src: &str) -> Result<Spanned<Expr>, Diagnostic> {
     let reqs = parse_reqs_with_defaults(&wf.requires);
-    parse_expr_with_requires_and_helpers(src, &reqs, &wf.helpers, None)
+    let parsed = parse_expr_with_requires_and_helpers(src, &reqs, &wf.helpers, None)?;
+    // A fragment prints as it was written (`->>` stays `->>`) while its tree is unchanged. A
+    // call or a mapping form that is a step prints from its fields, its options as metadata.
+    if !matches!(parsed.node, Expr::Call(_) | Expr::Split(_))
+        && let Ok(sexpr) = runtara_lisp::sexpr::parse_single_sexpr(src)
+        && matches!(sexpr.node, runtara_lisp::sexpr::SExpr::List(_))
+    {
+        WRITTEN.with(|written| {
+            written.borrow_mut().push((
+                (parsed.span.start, parsed.span.end),
+                SurfaceForm {
+                    sexpr,
+                    expanded: parsed.node.clone(),
+                },
+            ))
+        });
+    }
+    Ok(parsed)
 }
 
 /// A child workflow's version, as an edit gives it: `latest`, `:latest`, or a version number.
@@ -2403,6 +2513,17 @@ fn ensure_requires_for_expr(reqs: &mut Vec<RequireSpec>, expr: &Expr) {
 
 fn scan_expr_requires(expr: &Expr, needs_core: &mut bool, needs_str: &mut bool) {
     match expr {
+        Expr::When { .. }
+        | Expr::WhenNot { .. }
+        | Expr::IfNot { .. }
+        | Expr::IfLet { .. }
+        | Expr::WhenLet { .. }
+        | Expr::And(_)
+        | Expr::Or(_) => {
+            for part in super::sugar_parts(expr).unwrap_or_default() {
+                scan_expr_requires(&part.node, needs_core, needs_str);
+            }
+        }
         Expr::PureCall { op, args } => {
             if matches!(
                 op,
@@ -2423,11 +2544,11 @@ fn scan_expr_requires(expr: &Expr, needs_core: &mut bool, needs_str: &mut bool) 
                 scan_expr_requires(&a.node, needs_core, needs_str);
             }
         }
-        Expr::HelperCall { args, inlined, .. } => {
+        // A helper already stands in the workflow, with what it requires.
+        Expr::HelperCall { args, .. } => {
             for a in args {
                 scan_expr_requires(&a.node, needs_core, needs_str);
             }
-            scan_expr_requires(&inlined.node, needs_core, needs_str);
         }
         Expr::Vector(items) | Expr::Set(items) | Expr::Do(items) | Expr::Recur(items) => {
             for i in items {
@@ -2554,7 +2675,7 @@ fn scan_expr_requires(expr: &Expr, needs_core: &mut bool, needs_str: &mut bool) 
         | Expr::Float(_)
         | Expr::Str(_)
         | Expr::Keyword(_)
-        | Expr::Path(_) => {}
+        | Expr::Var(_) => {}
     }
 }
 
@@ -2629,6 +2750,53 @@ fn ensure_workflow_require_alias(reqs: &mut Vec<RequireSpec>, child_workflow_id:
 // Insert / Delete / Move Handlers
 // ============================================================================
 
+/// The pattern a name read for a form's variable binds: `_` binds nothing.
+fn ident_pattern(name: Spanned<String>) -> LetPattern {
+    if name.node == "_" {
+        LetPattern::Wildcard(name.span)
+    } else {
+        LetPattern::Ident(name)
+    }
+}
+
+/// A future an edit adds: `name (future value)`. A future that is more than one step is a
+/// step of its own, named after its binding: where another step has that ID, the future is
+/// given one of its own (`^{:id "name-2"} (future ...)`).
+fn new_future(
+    name: Spanned<String>,
+    value: Spanned<Expr>,
+    used_ids: &mut HashSet<String>,
+) -> ParallelBinding {
+    let id = (!is_one_step_future(&value.node)).then(|| {
+        let mut id = name.node.clone();
+        let mut n = 2usize;
+        while used_ids.contains(&id) {
+            id = format!("{}-{n}", name.node);
+            n += 1;
+        }
+        used_ids.insert(id.clone());
+        id
+    });
+    ParallelBinding {
+        form_span: value.span,
+        id: id.filter(|id| *id != name.node),
+        name,
+        value,
+        step_name: None,
+        timeout_ms: None,
+    }
+}
+
+/// Whether a future's body is the one step the future is (`(future (agent/call ...))`),
+/// rather than a step of its own around others.
+fn is_one_step_future(body: &Expr) -> bool {
+    match body {
+        Expr::Do(items) if items.len() == 1 => is_one_step_future(&items[0].node),
+        Expr::Try { body, .. } => is_one_step_future(&body.node),
+        other => other.is_effect_step(),
+    }
+}
+
 fn build_let_binding(
     wf: &LispWorkflow,
     binding_name: Option<String>,
@@ -2636,7 +2804,7 @@ fn build_let_binding(
 ) -> Result<LetBinding, Diagnostic> {
     let reqs = parse_reqs_with_defaults(&wf.requires);
     let pattern = match binding_name.as_deref().map(str::trim) {
-        None | Some("") | Some("_") => LetPattern::Wildcard,
+        None | Some("") | Some("_") => LetPattern::Wildcard(Span::default()),
         Some(pat_str) => parse_let_pattern_str(pat_str, &reqs, &wf.helpers)?,
     };
     Ok(LetBinding {
@@ -2661,19 +2829,13 @@ fn prepend_binding_to_expr(target: &mut Spanned<Expr>, binding: LetBinding) {
 }
 
 fn expr_from_binding(b: LetBinding) -> Spanned<Expr> {
-    if matches!(b.pattern, LetPattern::Wildcard) {
+    if matches!(b.pattern, LetPattern::Wildcard(_)) {
         return b.value;
     }
     let tail = if let Some(name) = b.pattern.single_name() {
-        Expr::Path(PathExpr {
-            root: name.to_string(),
-            segments: Vec::new(),
-        })
+        Expr::Var(name.to_string())
     } else if let Some(first) = b.pattern.bound_names().first() {
-        Expr::Path(PathExpr {
-            root: (*first).to_string(),
-            segments: Vec::new(),
-        })
+        Expr::Var((*first).to_string())
     } else {
         Expr::Nil
     };
@@ -2694,33 +2856,28 @@ fn wrap_tail_with_binding(
     let mut old = std::mem::replace(&mut target.node, Expr::Nil);
     materialize_inherited_step_ids(&mut old, None, used_ids);
     let old_spanned = Spanned::new(old, target.span);
-    if matches!(new_binding.pattern, LetPattern::Wildcard) && new_binding.value.node.is_effectful()
+    if matches!(new_binding.pattern, LetPattern::Wildcard(_))
+        && new_binding.value.node.is_effectful()
     {
         target.node = Expr::Let {
             bindings: vec![LetBinding {
-                pattern: LetPattern::Wildcard,
+                pattern: LetPattern::Wildcard(Span::default()),
                 value: old_spanned,
             }],
             body: Box::new(new_binding.value),
         };
     } else {
         let tail = if let Some(name) = new_binding.pattern.single_name() {
-            Expr::Path(PathExpr {
-                root: name.to_string(),
-                segments: Vec::new(),
-            })
+            Expr::Var(name.to_string())
         } else if let Some(first) = new_binding.pattern.bound_names().first() {
-            Expr::Path(PathExpr {
-                root: (*first).to_string(),
-                segments: Vec::new(),
-            })
+            Expr::Var((*first).to_string())
         } else {
             Expr::Nil
         };
         target.node = Expr::Let {
             bindings: vec![
                 LetBinding {
-                    pattern: LetPattern::Wildcard,
+                    pattern: LetPattern::Wildcard(Span::default()),
                     value: old_spanned,
                 },
                 new_binding,
@@ -2742,7 +2899,7 @@ fn handle_insert_at(
     ensure_requires_for_expr(&mut wf.requires, &new_expr.node);
     let mut new_binding = build_let_binding(wf, binding_name, new_expr)?;
     let mut used_ids = HashSet::new();
-    collect_used_step_ids(&wf.body.node, None, &mut used_ids);
+    collect_workflow_step_ids(wf, &mut used_ids);
     let new_bn = new_binding.pattern.single_name().map(str::to_string);
     ensure_valid_checkpoint_ids_for_new_subtree(
         &mut new_binding.value.node,
@@ -2816,26 +2973,20 @@ fn handle_insert_at(
                             let mut old = std::mem::replace(&mut body.node, Expr::Nil);
                             materialize_inherited_step_ids(&mut old, None, &mut used_ids);
                             bindings.push(LetBinding {
-                                pattern: LetPattern::Wildcard,
+                                pattern: LetPattern::Wildcard(Span::default()),
                                 value: Spanned::new(old, body.span),
                             });
-                            if matches!(new_binding.pattern, LetPattern::Wildcard)
+                            if matches!(new_binding.pattern, LetPattern::Wildcard(_))
                                 && new_binding.value.node.is_effectful()
                             {
                                 **body = new_binding.value;
                             } else {
                                 let tail = if let Some(name) = new_binding.pattern.single_name() {
-                                    Expr::Path(PathExpr {
-                                        root: name.to_string(),
-                                        segments: Vec::new(),
-                                    })
+                                    Expr::Var(name.to_string())
                                 } else if let Some(first) =
                                     new_binding.pattern.bound_names().first()
                                 {
-                                    Expr::Path(PathExpr {
-                                        root: (*first).to_string(),
-                                        segments: Vec::new(),
-                                    })
+                                    Expr::Var((*first).to_string())
                                 } else {
                                     Expr::Nil
                                 };
@@ -3045,7 +3196,10 @@ fn insert_into_container_slot(
                     "on-wait".to_string(),
                     Spanned::new(
                         Expr::Fn {
-                            params: vec![Spanned::new("signal".to_string(), Span::default())],
+                            params: vec![LetPattern::Ident(Spanned::new(
+                                "signal".to_string(),
+                                Span::default(),
+                            ))],
                             body: Box::new(expr_from_binding(new_binding)),
                         },
                         Span::default(),
@@ -3204,7 +3358,7 @@ fn handle_move_binding(
                 let involves_last = a + 1 == len || b + 1 == len;
                 let mut used_ids = HashSet::new();
                 if involves_last {
-                    collect_used_step_ids(&wf.body.node, None, &mut used_ids);
+                    collect_workflow_step_ids(wf, &mut used_ids);
                 }
                 let parent = expr_at_path_mut(&mut wf.body, parent_path).ok_or_else(|| {
                     Diagnostic::error("L041", "parent `do` not found", Span::default())
@@ -4115,7 +4269,7 @@ fn handle_update_control_expr(
     let error_var_parsed = patch
         .error_var
         .as_deref()
-        .map(|s| parse_ident_str(s, "error variable"))
+        .map(|s| parse_ident_str(s, "error variable").map(ident_pattern))
         .transpose()?;
     let catch_conds_parsed = patch
         .catch_conds
@@ -4148,12 +4302,12 @@ fn handle_update_control_expr(
     let item_var_parsed = patch
         .item_var
         .as_deref()
-        .map(|s| parse_ident_str(s, "item variable"))
+        .map(|s| parse_ident_str(s, "item variable").map(ident_pattern))
         .transpose()?;
     let index_var_patch = match patch.index_var {
         None => None,
         Some(None) => Some(None),
-        Some(Some(s)) => Some(Some(parse_ident_str(&s, "index variable")?)),
+        Some(Some(s)) => Some(Some(ident_pattern(parse_ident_str(&s, "index variable")?))),
     };
     let collection_parsed = patch
         .collection_expr
@@ -4305,13 +4459,13 @@ fn handle_update_control_expr(
                 }
             }
             Expr::Try {
-                error_var,
+                error_pattern,
                 catch_arms,
                 else_branch,
                 ..
             } => {
                 if let Some(ev) = error_var_parsed {
-                    *error_var = ev;
+                    *error_pattern = ev;
                 }
                 if let Some(conds) = catch_conds_parsed {
                     if conds.len() != catch_arms.len() {
@@ -4380,7 +4534,7 @@ fn handle_update_control_expr(
                     }
                     let mut taken_branches = std::mem::take(branches);
                     let mut used_ids = HashSet::new();
-                    collect_used_step_ids(&wf.body.node, None, &mut used_ids);
+                    collect_workflow_step_ids(wf, &mut used_ids);
                     for br in &taken_branches {
                         collect_used_step_ids(&br.value.node, None, &mut used_ids);
                     }
@@ -4407,10 +4561,10 @@ fn handle_update_control_expr(
             }
             Expr::Split(s) => {
                 if let Some(iv) = item_var_parsed {
-                    s.item_var = iv;
+                    s.item_pattern = iv;
                 }
                 if let Some(idx_opt) = index_var_patch {
-                    s.index_var = idx_opt;
+                    s.index_pattern = idx_opt;
                 }
                 if let Some(coll) = collection_parsed {
                     *s.collection = coll;
@@ -4533,14 +4687,14 @@ fn handle_update_binding_expr(
         std::mem::replace(
             &mut bindings[idx],
             LetBinding {
-                pattern: LetPattern::Wildcard,
+                pattern: LetPattern::Wildcard(Span::default()),
                 value: Spanned::new(Expr::Nil, Span::default()),
             },
         )
     };
 
     let mut used_ids = HashSet::new();
-    collect_used_step_ids(&wf.body.node, None, &mut used_ids);
+    collect_workflow_step_ids(wf, &mut used_ids);
 
     if let Some(pat) = parsed_pattern {
         saved_binding.pattern = pat;
@@ -4567,7 +4721,7 @@ fn handle_update_return_expr(wf: &mut LispWorkflow, expr_source: &str) -> Result
     let new_expr = parse_expr_in_wf(wf, expr_source)?;
     ensure_requires_for_expr(&mut wf.requires, &new_expr.node);
     let mut used_ids = HashSet::new();
-    collect_used_step_ids(&wf.body.node, None, &mut used_ids);
+    collect_workflow_step_ids(wf, &mut used_ids);
     replace_tail_return_expr(&mut wf.body, new_expr, &mut used_ids);
     Ok(())
 }
@@ -4599,7 +4753,7 @@ fn replace_tail_return_expr(
             ensure_valid_checkpoint_ids_for_new_subtree(&mut new_expr.node, None, used_ids);
             target.node = Expr::Let {
                 bindings: vec![LetBinding {
-                    pattern: LetPattern::Wildcard,
+                    pattern: LetPattern::Wildcard(Span::default()),
                     value: Spanned::new(old, target.span),
                 }],
                 body: Box::new(new_expr),
@@ -4637,7 +4791,7 @@ fn handle_wrap_in_if(
     let orig_span = target.span;
     let mut original = std::mem::replace(&mut target.node, Expr::Nil);
     let mut used_ids = HashSet::new();
-    collect_used_step_ids(&wf.body.node, None, &mut used_ids);
+    collect_workflow_step_ids(wf, &mut used_ids);
     if let Some(el) = &else_expr {
         collect_explicit_step_ids(&el.node, &mut used_ids);
     }
@@ -4709,7 +4863,7 @@ fn handle_wrap_in_try(
     let mut original = std::mem::replace(&mut target.node, Expr::Nil);
     let orig_span = target.span;
     let mut used_ids = HashSet::new();
-    collect_used_step_ids(&wf.body.node, None, &mut used_ids);
+    collect_workflow_step_ids(wf, &mut used_ids);
     collect_used_step_ids(&original, None, &mut used_ids);
     for (_, handler) in &catch_arms {
         collect_explicit_step_ids(&handler.node, &mut used_ids);
@@ -4741,7 +4895,7 @@ fn handle_wrap_in_try(
     })?;
     target.node = Expr::Try {
         body: Box::new(Spanned::new(original, orig_span)),
-        error_var: err_ident,
+        error_pattern: ident_pattern(err_ident),
         catch_arms,
         else_branch,
     };
@@ -4780,7 +4934,7 @@ fn handle_wrap_in_split(
     let mut original = std::mem::replace(&mut target.node, Expr::Nil);
     let orig_span = target.span;
     let mut used_ids = HashSet::new();
-    collect_used_step_ids(&wf.body.node, None, &mut used_ids);
+    collect_workflow_step_ids(wf, &mut used_ids);
     collect_used_step_ids(&original, None, &mut used_ids);
     materialize_inherited_step_ids(&mut original, None, &mut used_ids);
     // `(mapv (fn [item] ...) coll)`, or `map-indexed` with an index.
@@ -4793,8 +4947,8 @@ fn handle_wrap_in_split(
         id: None,
         name: None,
         syntax,
-        item_var: item_ident,
-        index_var: index_ident,
+        item_pattern: ident_pattern(item_ident),
+        index_pattern: index_ident.map(ident_pattern),
         collection: Box::new(collection),
         parallelism: None,
         timeout_ms: None,
@@ -4862,7 +5016,7 @@ fn handle_wrap_in_while(
     let mut original = std::mem::replace(&mut target.node, Expr::Nil);
     let orig_span = target.span;
     let mut used_ids = HashSet::new();
-    collect_used_step_ids(&wf.body.node, None, &mut used_ids);
+    collect_workflow_step_ids(wf, &mut used_ids);
     collect_used_step_ids(&original, None, &mut used_ids);
     materialize_inherited_step_ids(&mut original, None, &mut used_ids);
     // `(loop [prev nil idx 0] (if (and (< idx max) cond) (recur step (inc idx)) prev))`: the
@@ -4870,12 +5024,7 @@ fn handle_wrap_in_while(
     let idx_ident = index_ident.unwrap_or_else(|| Spanned::new("idx".to_string(), Span::default()));
     let max = max_iter.map(|m| m.get()).unwrap_or(10);
     let at = |e: Expr| Spanned::new(e, orig_span);
-    let path_of = |name: &str| {
-        at(Expr::Path(PathExpr {
-            root: name.to_string(),
-            segments: Vec::new(),
-        }))
-    };
+    let path_of = |name: &str| at(Expr::Var(name.to_string()));
     let under_max = at(Expr::PureCall {
         op: PureOp::Lt,
         args: vec![path_of(&idx_ident.node), at(Expr::Int(i64::from(max)))],
@@ -4999,7 +5148,7 @@ fn handle_wrap_in_parallel(
     let mut original = std::mem::replace(&mut target.node, Expr::Nil);
     let orig_span = target.span;
     let mut used_ids = HashSet::new();
-    collect_used_step_ids(&wf.body.node, None, &mut used_ids);
+    collect_workflow_step_ids(wf, &mut used_ids);
     collect_used_step_ids(&original, None, &mut used_ids);
     collect_explicit_step_ids(&b2_expr.node, &mut used_ids);
 
@@ -5015,14 +5164,8 @@ fn handle_wrap_in_parallel(
     })?;
     target.node = futures_let(
         vec![
-            ParallelBinding {
-                name: b1,
-                value: Spanned::new(original, orig_span),
-            },
-            ParallelBinding {
-                name: b2,
-                value: b2_expr,
-            },
+            new_future(b1, Spanned::new(original, orig_span), &mut used_ids),
+            new_future(b2, b2_expr, &mut used_ids),
         ],
         orig_span,
     );
@@ -5352,7 +5495,7 @@ fn handle_unwrap_container(
         }
     };
     let mut used_ids = HashSet::new();
-    collect_used_step_ids(&wf.body.node, None, &mut used_ids);
+    collect_workflow_step_ids(wf, &mut used_ids);
     collect_used_step_ids(&inner.node, None, &mut used_ids);
     if binding_name.is_none() {
         materialize_inherited_step_ids(&mut inner.node, None, &mut used_ids);
@@ -5393,7 +5536,7 @@ fn handle_add_parallel_branch(
     };
 
     let mut used_ids = HashSet::new();
-    collect_used_step_ids(&wf.body.node, None, &mut used_ids);
+    collect_workflow_step_ids(wf, &mut used_ids);
     let wrapped = group_is_wrapped(wf, &path);
 
     let target = expr_at_path_mut(&mut wf.body, &path).ok_or_else(|| {
@@ -5428,10 +5571,11 @@ fn handle_add_parallel_branch(
     // The new branch has no place in the source yet. Its name was read from text of its own, so
     // the position it carries would name some other construct of this source.
     val_expr.span = Span::default();
-    branches.push(ParallelBinding {
-        name: Spanned::new(name_ident.node, Span::default()),
-        value: val_expr,
-    });
+    branches.push(new_future(
+        Spanned::new(name_ident.node, Span::default()),
+        val_expr,
+        &mut used_ids,
+    ));
     refresh_futures_let(wf, &path, wrapped);
     Ok(())
 }
@@ -5502,7 +5646,7 @@ fn handle_add_cond_arm(
     ensure_requires_for_expr(&mut wf.requires, &body_expr.node);
 
     let mut used_ids = HashSet::new();
-    collect_used_step_ids(&wf.body.node, None, &mut used_ids);
+    collect_workflow_step_ids(wf, &mut used_ids);
 
     let target = expr_at_path_mut(&mut wf.body, &path).ok_or_else(|| {
         Diagnostic::error(
@@ -5539,7 +5683,7 @@ fn handle_add_case_arm(
     ensure_requires_for_expr(&mut wf.requires, &body_expr.node);
 
     let mut used_ids = HashSet::new();
-    collect_used_step_ids(&wf.body.node, None, &mut used_ids);
+    collect_workflow_step_ids(wf, &mut used_ids);
 
     let target = expr_at_path_mut(&mut wf.body, &path).ok_or_else(|| {
         Diagnostic::error(
@@ -5582,7 +5726,7 @@ fn handle_add_try_catch_arm(
     ensure_requires_for_expr(&mut wf.requires, &handler_expr.node);
 
     let mut used_ids = HashSet::new();
-    collect_used_step_ids(&wf.body.node, None, &mut used_ids);
+    collect_workflow_step_ids(wf, &mut used_ids);
 
     let target = expr_at_path_mut(&mut wf.body, &path).ok_or_else(|| {
         Diagnostic::error(
@@ -5941,7 +6085,7 @@ fn handle_upsert_helper(
                 Span::default(),
             ));
         }
-        parsed_params.push(p_ident);
+        parsed_params.push(ident_pattern(p_ident));
     }
 
     let lookup_name = previous_name.unwrap_or(&name_ident.node);
@@ -6018,13 +6162,13 @@ fn handle_upsert_helper(
 
 fn rename_helper_calls_in_let_pattern(pattern: &mut LetPattern, old_name: &str, new_name: &str) {
     match pattern {
-        LetPattern::Wildcard | LetPattern::Ident(_) => {}
+        LetPattern::Wildcard(_) | LetPattern::Ident(_) => {}
         LetPattern::Keys { defaults, .. } => {
             for def in defaults.values_mut() {
                 rename_helper_calls_in_expr(&mut def.node, old_name, new_name);
             }
         }
-        LetPattern::Vector { items, rest } => {
+        LetPattern::Vector { items, rest, .. } => {
             for item in items {
                 rename_helper_calls_in_let_pattern(item, old_name, new_name);
             }
@@ -6073,19 +6217,14 @@ fn rename_helper_calls_in_expr(expr: &mut Expr, old_name: &str, new_name: &str) 
         | Expr::Float(_)
         | Expr::Str(_)
         | Expr::Keyword(_)
-        | Expr::Path(_) => {}
-        Expr::HelperCall {
-            name,
-            args,
-            inlined,
-        } => {
+        | Expr::Var(_) => {}
+        Expr::HelperCall { name, args } => {
             if name == old_name {
                 *name = new_name.to_string();
             }
             for a in args {
                 rename_helper_calls_in_expr(&mut a.node, old_name, new_name);
             }
-            rename_helper_calls_in_expr(&mut inlined.node, old_name, new_name);
         }
         Expr::Vector(items) | Expr::Set(items) | Expr::Do(items) | Expr::Recur(items) => {
             for i in items {
@@ -6138,11 +6277,42 @@ fn rename_helper_calls_in_expr(expr: &mut Expr, old_name: &str, new_name: &str) 
             cond,
             then_branch,
             else_branch,
+        }
+        | Expr::IfNot {
+            cond,
+            then_branch,
+            else_branch,
         } => {
             rename_helper_calls_in_expr(&mut cond.node, old_name, new_name);
             rename_helper_calls_in_expr(&mut then_branch.node, old_name, new_name);
             if let Some(el) = else_branch {
                 rename_helper_calls_in_expr(&mut el.node, old_name, new_name);
+            }
+        }
+        Expr::When { cond, body } | Expr::WhenNot { cond, body } => {
+            rename_helper_calls_in_expr(&mut cond.node, old_name, new_name);
+            rename_helper_calls_in_expr(&mut body.node, old_name, new_name);
+        }
+        Expr::IfLet {
+            binding,
+            then_branch,
+            else_branch,
+        } => {
+            rename_helper_calls_in_let_pattern(&mut binding.pattern, old_name, new_name);
+            rename_helper_calls_in_expr(&mut binding.value.node, old_name, new_name);
+            rename_helper_calls_in_expr(&mut then_branch.node, old_name, new_name);
+            if let Some(el) = else_branch {
+                rename_helper_calls_in_expr(&mut el.node, old_name, new_name);
+            }
+        }
+        Expr::WhenLet { binding, body } => {
+            rename_helper_calls_in_let_pattern(&mut binding.pattern, old_name, new_name);
+            rename_helper_calls_in_expr(&mut binding.value.node, old_name, new_name);
+            rename_helper_calls_in_expr(&mut body.node, old_name, new_name);
+        }
+        Expr::And(items) | Expr::Or(items) => {
+            for i in items {
+                rename_helper_calls_in_expr(&mut i.node, old_name, new_name);
             }
         }
         Expr::Case {
