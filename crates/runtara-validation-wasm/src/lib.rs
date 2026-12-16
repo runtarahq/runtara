@@ -305,18 +305,6 @@ pub fn compile_expression(
         .map_err(|refusal| JsValue::from_str(&to_json_string(&refusal)))
 }
 
-/// Return the runtime variables a workflow may read, as
-/// `{"variables": [{"name", "description"}]}`: the DSL's
-/// `PUBLIC_RUNTIME_VARIABLES`, which the editor's built-in variables must cover.
-#[wasm_bindgen(js_name = getPublicRuntimeVariablesJson)]
-pub fn get_public_runtime_variables_json() -> String {
-    let variables: Vec<Value> = runtara_dsl::PUBLIC_RUNTIME_VARIABLES
-        .iter()
-        .map(|(name, description)| json!({ "name": name, "description": description }))
-        .collect();
-    to_json_string(&json!({ "variables": variables }))
-}
-
 fn init_agent_catalog_into(
     slot: &mut Option<Arc<runtara_dsl::agent_meta::AgentCatalog>>,
     agents_json: &str,
@@ -594,23 +582,6 @@ fn to_json_string<T: Serialize>(value: &T) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn public_runtime_variables_are_the_dsls() {
-        let value: Value = serde_json::from_str(&get_public_runtime_variables_json()).unwrap();
-        let names: Vec<&str> = value["variables"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|variable| variable["name"].as_str().unwrap())
-            .collect();
-        let dsl: Vec<&str> = runtara_dsl::PUBLIC_RUNTIME_VARIABLES
-            .iter()
-            .map(|(name, _)| *name)
-            .collect();
-        assert_eq!(names, dsl);
-        assert!(value["variables"][0]["description"].is_string());
-    }
 
     const FORM_DEFINITION_JSON: &str = r#"{
         "schemaVersion": 1,

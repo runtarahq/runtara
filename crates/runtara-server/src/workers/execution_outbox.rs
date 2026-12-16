@@ -1137,16 +1137,46 @@ impl ExecutionOutbox {
         reason: &str,
         grace_ms: u64,
     ) -> Result<AdmissionCancel, ExecutionOutboxError> {
+        self.cancel_admitted(tenant_id, instance_id, reason, grace_ms, true)
+            .await
+    }
+
+    /// Cancel a run of any kind still in admission, as [`cancel_request`]
+    /// does a child: a top-level run the runtime does not hold yet is stopped
+    /// here, and never launches. Only a child's outcome is published.
+    ///
+    /// [`cancel_request`]: Self::cancel_request
+    pub async fn cancel_in_admission(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+        reason: &str,
+        grace_ms: u64,
+    ) -> Result<AdmissionCancel, ExecutionOutboxError> {
+        self.cancel_admitted(tenant_id, instance_id, reason, grace_ms, false)
+            .await
+    }
+
+    async fn cancel_admitted(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+        reason: &str,
+        grace_ms: u64,
+        children_only: bool,
+    ) -> Result<AdmissionCancel, ExecutionOutboxError> {
         let reason = truncate_reason(reason.to_owned());
         let grace_ms = i64::try_from(grace_ms).unwrap_or(i64::MAX).min(3_600_000);
         let request_id = sqlx::query_scalar::<_, Uuid>(
             r#"
             SELECT request_id FROM execution_requests
-            WHERE tenant_id = $1 AND instance_id = $2 AND parent_instance_id IS NOT NULL
+            WHERE tenant_id = $1 AND instance_id = $2
+              AND (parent_instance_id IS NOT NULL OR NOT $3)
             "#,
         )
         .bind(tenant_id)
         .bind(instance_id)
+        .bind(children_only)
         .fetch_optional(&self.pool)
         .await?;
         let Some(request_id) = request_id else {
@@ -1171,8 +1201,12 @@ impl ExecutionOutbox {
                     UPDATE execution_requests
                     SET state = 'cancelled',
                         terminal_reason = cancel_reason,
-                        outcome = 'cancelled',
-                        outcome_reason = cancel_reason,
+                        -- A child's outcome is published to its parent; a
+                        -- top-level run has none to publish.
+                        outcome = CASE WHEN parent_instance_id IS NOT NULL
+                            THEN 'cancelled' END,
+                        outcome_reason = CASE WHEN parent_instance_id IS NOT NULL
+                            THEN cancel_reason END,
                         updated_at = NOW()
                     WHERE request_id = $1
                     "#,

@@ -866,7 +866,7 @@ def test_f24_t1_03_submit_note_boundaries_0_and_2000(ctx: TestContext) -> None:
     id="F24-T1-04",
     tier=1,
     feature="F24",
-    description="submit on multi-field Form Decision persists structured payload and Answered label",
+    description="submit on multi-field Form Decision persists structured payload, labelled by its decision field",
 )
 def test_f24_t1_04_submit_form_decision(ctx: TestContext) -> None:
     setup = ensure_org_dimensions_and_spaces(ctx)
@@ -894,7 +894,8 @@ def test_f24_t1_04_submit_form_decision(ctx: TestContext) -> None:
     assert dec["answer"]["kind"] == "form"
     assert dec["bulk"] is False
     assert dec["answered"]["value"] == payload
-    assert dec["answered"]["label"] == "Answered"
+    # A form is labelled by what its `decision` field chose.
+    assert dec["answered"]["label"] == "Reject"
 
 
 @test(

@@ -397,6 +397,17 @@ for tenant in "${TENANT}" "${SECOND_TENANT}"; do
     ) >>"${TEST_LOG}" 2>&1
 done
 
+# Without an identity provider every caller, and every API key it issues, acts
+# as `local`. Seat it as the primary tenant's owner, as a self-hosted install
+# seats its first owner, so the tenant has a member to list, assign and queue.
+(
+    cd "${TEST_DATA_DIR}"
+    exec env -i PATH="${PATH}" HOME="${HOME}" \
+        RUNTARA_SERVER_DATABASE_URL="${SERVER_DB_URL}" \
+        "${RUNTARA_SERVER_BIN}" members add --tenant "${TENANT}" --subject local \
+        --email ui-contracts-owner@example.com --name "UI Contracts Owner" --role owner
+) >>"${TEST_LOG}" 2>&1
+
 
 print_step "Starting isolated runtara-server on 127.0.0.1:${SERVER_PORT}..."
 (
@@ -486,6 +497,17 @@ SET id = gen_random_uuid(),
     key_hash = '${SECOND_KEY_HASH}',
     jti = gen_random_uuid()::text;
 INSERT INTO public.api_keys SELECT * FROM k;
+SQL
+
+# The seated owner works in the workspace's top space (and so in every space
+# under it), as one invited to that space would: decisions that wait on a
+# space's team reach it. Reading the workspace makes its top space.
+TOP_SPACE_ID="$(curl -fsS -H "Authorization: Bearer ${OWNER_TOKEN}" \
+    "${BASE_URL}/api/runtime/${TENANT}/workspace" \
+    | python3 -c 'import json,sys; print(json.load(sys.stdin)["data"]["topSpaceId"])')"
+docker exec -i "${PG_CONTAINER}" psql -U postgres -d runtara_server -v ON_ERROR_STOP=1 >/dev/null <<SQL
+UPDATE public.workspace_members SET space_ids = jsonb_build_array('${TOP_SPACE_ID}')
+WHERE org_id = '${TENANT}' AND user_id = 'local';
 SQL
 
 print_step "Executing ui_contracts test suite..."

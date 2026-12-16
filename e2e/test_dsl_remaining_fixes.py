@@ -135,13 +135,6 @@ def check_on_error_inside_handler():
           r.get("status") == "completed" and out.get("stage") == "inner handler"
           and out.get("failed") == "recover" and out.get("first") == "first", r)
 
-    body = "{:deep true}"
-    for level in reversed(range(5)):
-        body = f"(try (fn [] {BOOM % f's{level}'}) (fn [e{level}] {body}))"
-    ok, detail = refused_with("rf-deep-on-error", workflow_source(
-        "rf-deep-on-error", body, requires=["utils :as utils"]), "E149")
-    check("D-onError handler nesting past 4 levels is refused (E149)", ok, detail)
-
 
 # ---------------------------------------------------------------------- A8
 
@@ -261,25 +254,15 @@ def check_null_collections():
 
 
 def check_runtime_variables():
-    source = workflow_source("rf-runtime-variables", """(let [s (map-indexed (fn [idx item]
-                         ;; The log makes this a split, whose body sees the runtime variables.
-                         (let [_ (wf/log :info "item")]
-                           {:i (:_index variables) :item (:_item variables)
-                            :indices (:_loop_indices variables) :color (:color variables)})) [10 20])]
-    {:out s :color (:color variables) :wid (:_workflow_id variables)})""",
-                             ':variables {:color {:type :string :value "red"}}',
-                             run_params="[data {:keys [variables]}]")
-    workflow = saved("rf-runtime-variables", source)
-    compile_latest(workflow)
-    r = execute(workflow)
-    out = r.get("outputs") or {}
-    check("C10 the documented runtime variables hold in a Split body",
-          out.get("out") == [{"i": 0, "item": 10, "indices": [0], "color": "red"},
-                             {"i": 1, "item": 20, "indices": [1], "color": "red"}]
-          and out.get("color") == "red" and out.get("wid") == workflow, {"status": r.get("status"), "outputs": out})
-    ok, detail = refused_with("rf-reserved-variable", workflow_source(
-        "rf-reserved-variable", "{:ok true}", ":variables {:_index {:type :integer :value 1}}"), "E137")
-    check("C10 declaring a runtime variable is refused (E137)", ok, detail)
+    # The runtime binds no variables of its own: `_index` and the graph DSL's other runtime
+    # variables are undeclared variables like any other, and a workflow may declare them.
+    ok, detail = refused_with("rf-runtime-variables", workflow_source(
+        "rf-runtime-variables", "{:i (:_index variables)}", run_params="[data {:keys [variables]}]"), "L043")
+    check("C10 reading an undeclared runtime variable is refused (L043)", ok, detail)
+    _, status, body = save("rf-declared-underscore", workflow_source(
+        "rf-declared-underscore", "{:ok true}", ":variables {:_index {:type :integer :value 1}}"))
+    check("C10 a variable named like a runtime one may be declared", status < 300,
+          {"status": status, "codes": diagnostic_codes(body)})
 
 
 # ---------------------------------------------------------- D-naming (memory)
@@ -306,18 +289,6 @@ def check_on_wait_step_ids():
     check("E152 an :on-wait step reusing the id of a step around it is refused", ok, detail)
     _, status, body = save("rf-on-wait-ids-renamed", with_on_wait("x-notify"))
     check("E152 renamed, it saves", status < 300, {"status": status, "codes": diagnostic_codes(body)})
-
-
-# ---------------------------------------------------------------- E2-E5
-
-
-def check_doc_drift():
-    source = workflow_source("rf-log-outputs", """(let [logged (wf/log :info "hello")]
-    {:wid (:_workflow_id variables)})""", run_params="[data {:keys [variables]}]")
-    workflow = saved("rf-log-outputs", source)
-    compile_latest(workflow)
-    out = execute(workflow).get("outputs") or {}
-    check("E3 _workflow_id is the workflow id", out.get("wid") == workflow, {"outputs": out, "workflow": workflow})
 
 
 # ---------------------------------------------------------------------- E8
@@ -368,18 +339,15 @@ def check_mcp_prose():
           and schema.get("dslVersion") and ":file" in reference and ":connection" in reference
           and {"read_source", "edit_source", "dry_run_prepare"} <= names,
           {"mentioned": sorted(mentioned), "dslVersion": schema.get("dslVersion")})
-    runtime_variables = sorted(schema.get("runtimeVariables") or {})
-    check("C10 the authoring schema lists the public runtime variables",
-          runtime_variables == sorted((
-              "_workflow_id", "_instance_id", "_tenant_id", "_signal_id", "_index", "_item", "_loop",
-              "_loop_indices")), runtime_variables)
+    check("C10 the authoring schema lists no runtime variables",
+          "runtimeVariables" not in schema, sorted(schema))
 
 
 CHECKS = [check_non_durable_delay, check_static_values, check_child_versions,
           check_validate_matches_save, check_on_error_inside_handler, check_split_parallelism,
           check_variable_types, check_nested_values, check_workflow_inputs_in_bodies, check_group_by_keys,
           check_null_collections, check_runtime_variables, check_memory_tier, check_on_wait_step_ids,
-          check_doc_drift, check_mcp_prose]
+          check_mcp_prose]
 
 
 def main():

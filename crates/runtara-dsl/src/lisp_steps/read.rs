@@ -312,6 +312,28 @@ fn data_type(name: &str) -> Option<DataType> {
     })
 }
 
+/// The options a step's schema field reads: those of the language's schema
+/// fields but its conditions, which a step's schema does not read.
+const SCHEMA_FIELD_OPTIONS: [&str; 17] = [
+    "type",
+    "description",
+    "required",
+    "nullable",
+    "default",
+    "example",
+    "items",
+    "enum",
+    "integration",
+    "properties",
+    "label",
+    "placeholder",
+    "order",
+    "format",
+    "min",
+    "max",
+    "pattern",
+];
+
 /// A schema field from the literal that describes it.
 pub(super) fn schema_field(value: &Value, at: Span) -> Result<LispSchemaField, Diagnostic> {
     let object = value.as_object().ok_or_else(|| {
@@ -330,6 +352,19 @@ pub(super) fn schema_field(value: &Value, at: Span) -> Result<LispSchemaField, D
                 at,
             ));
         }
+    }
+    if let Some(other) = object
+        .keys()
+        .find(|key| !SCHEMA_FIELD_OPTIONS.contains(&key.as_str()))
+    {
+        return Err(unknown("schema field", other, at, &SCHEMA_FIELD_OPTIONS));
+    }
+    if object.get("enum").is_some_and(|values| !values.is_array()) {
+        return Err(Diagnostic::error(
+            "L023",
+            "`:enum` must be a vector of literal values",
+            at,
+        ));
     }
     Ok(LispSchemaField {
         field_type,
@@ -1092,6 +1127,27 @@ mod tests {
         let mut steps = steps_of(body);
         assert_eq!(steps.len(), 1, "{body}");
         steps.remove(0).unwrap_or_else(|d| panic!("{d}\n{body}"))
+    }
+
+    /// A wait's response schema reads the options of a schema field and no
+    /// other: what it would not read is refused, not ignored.
+    #[test]
+    fn a_response_schema_refuses_what_a_field_does_not_read() {
+        let wait = |field: &str| {
+            steps_of(&format!(
+                "(let [w (wf/wait-for-signal {{:timeout-ms 1000 :response-schema {{:decision {field}}}}})] w)"
+            ))
+            .remove(0)
+        };
+        let unknown = wait(r#"{:type :string :enum ["a"] :enum-options [{:value "a"}]}"#)
+            .expect_err("an unknown option is refused");
+        assert_eq!(unknown.code, "L021", "{unknown}");
+        assert!(unknown.message.contains(":enum-options"), "{unknown}");
+        let not_a_vector =
+            wait(r#"{:type :string :enum "a"}"#).expect_err("a non-vector `:enum` is refused");
+        assert_eq!(not_a_vector.code, "L023", "{not_a_vector}");
+        wait(r#"{:type :string :enum ["a" "b"] :label "Decision" :required true}"#)
+            .expect("a field of known options reads");
     }
 
     fn refused(body: &str) -> Diagnostic {

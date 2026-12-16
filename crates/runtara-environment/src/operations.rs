@@ -587,7 +587,7 @@ impl InstanceRepository {
              JOIN images img ON img.image_id = ii.image_id \
              WHERE i.tenant_id = $1 \
                AND ie.subtype = $2 \
-               AND (CASE WHEN ie.subtype = $2 THEN convert_from(ie.payload, 'UTF8')::json ->> $4 END) = 'EmbedWorkflow' \
+               AND starts_with((CASE WHEN ie.subtype = $2 THEN convert_from(ie.payload, 'UTF8')::json ->> $4 END), $6) \
                AND (CASE WHEN ie.subtype = $2 THEN convert_from(ie.payload, 'UTF8')::json ->> $3 END) IS NOT NULL \
                AND i.created_at >= $5 \
              GROUP BY 1, 2",
@@ -597,6 +597,9 @@ impl InstanceRepository {
         .bind(vocabulary.correlation_key())
         .bind(vocabulary.kind_key())
         .bind(window_start_utc)
+        // A call of another workflow's `run` is its step's kind
+        // (`workflow.<id>/run`).
+        .bind(runtara_dsl::lisp_steps::WORKFLOW_NAMESPACE_PREFIX)
         .fetch_all(&mut *tx)
         .await?;
 
@@ -776,7 +779,7 @@ pub struct SpaceRuntimeTelemetry {
     pub open_decisions: Vec<RuntimeOpenDecision>,
     /// Cross-workflow handoffs recorded today.
     pub handoffs_today: Vec<RuntimeHandoffCount>,
-    /// Executed `EmbedWorkflow` step runs recorded today per `(workflow_id, step_id)`.
+    /// Executed calls of another workflow recorded today per `(workflow_id, step_id)`.
     #[serde(default)]
     pub embed_step_runs_today: Vec<RuntimeEmbedStepCount>,
     /// Hourly run counts mapped into caller-provided UTC bucket indices.
@@ -841,12 +844,12 @@ pub struct RuntimeHandoffCount {
     pub count_today: i64,
 }
 
-/// Count of executed `EmbedWorkflow` step handoffs recorded today for `(workflow_id, step_id)`.
+/// Count of executed calls of another workflow recorded today for `(workflow_id, step_id)`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RuntimeEmbedStepCount {
     /// Parent workflow ID.
     pub workflow_id: String,
-    /// Step ID of the `EmbedWorkflow` step.
+    /// Step ID of the call.
     pub step_id: String,
     /// Number of runs today that executed that step.
     pub count_today: i64,

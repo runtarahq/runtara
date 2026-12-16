@@ -47,7 +47,7 @@ fn check(wf: &LispWorkflow) -> Vec<Diagnostic> {
         wf,
         &ValidationOptions {
             effects: None,
-            runtime_variables: crate::RUNTIME_VARIABLE_NAMES,
+            runtime_variables: &[],
             forms: Some(&read_by_runtara),
         },
     );

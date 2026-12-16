@@ -5,13 +5,16 @@ workflows written as Lisp source (DSL 4.0).
 Covers B5/N3 (parent variables in bodies), N2 (rate-limited retry default),
 A12 (the error context in a `try` handler), D-typos (an unknown schema
 option is refused), A9 (input defaults and nullable) and B1 (one
-condition semantics; `:required-when` enforced on an answer), as recorded in
-docs/dsl-audit-2026-10-14.md.
+condition semantics), as recorded in docs/dsl-audit-2026-10-14.md. A step's
+schema reads no `:required-when` (only the workflow's own schemas do), so
+the audit's conditional answer field has no Lisp counterpart here.
 
 RUNTARA_API_URL defaults to http://127.0.0.1:7041/api/runtime. The server must
 be a test instance started with RUNTARA_PROXY_ALLOWED_HOSTS=127.0.0.1 and
 RUNTARA_PROXY_ALLOW_HTTP_HOSTS=127.0.0.1, so connections can reach the
-in-process stub this script starts. Creates uniquely named workflows and a
+in-process stub this script starts, and with the runtara-integrations
+release staged beside its components (N2 makes a `shopify_access_token`
+connection). Creates uniquely named workflows and a
 connection with made-up test credentials, deleted at the end; never reads
 credentials.
 """
@@ -266,46 +269,12 @@ def check_conditions():
     out = run("p1-b1-conditions", workflow_source("p1-b1-conditions", CONDITIONS,
                                                    requires=["runtara.string :as str"])).get("outputs") or {}
     status, repl = call("POST", "/repl/eval", {"source": CONDITIONS})
-    expected = {"eqStrNum": False, "eqParsed": True, "gtNum": True, "count": True, "float": True,
+    # Numbers are IEEE doubles: 0.30000000000000004 is not 0.3, in a run or in the REPL.
+    expected = {"eqStrNum": False, "eqParsed": True, "gtNum": True, "count": True, "float": False,
                 "intFloat": True, "includes": True}
     check("B1 a compiled run and the REPL give the same condition answers",
           out == expected and status == 200 and (repl or {}).get("value") == expected,
           {"run": out, "repl": (repl or {}).get("value")})
-
-    source = workflow_source("p1-b1-required-when", """(let [answer (wf/wait-for-signal
-                 {:timeout-ms 120000
-                  :response-schema {:amount {:type :number :required true}
-                                    :note {:type :string
-                                           :required-when (fn [r] (= (:amount r) 5))}}})]
-    {:note (:note answer)})""", ":durable true")
-    workflow = saved("p1-b1-required-when", source)
-    compile_latest(workflow)
-    _, body = call("POST", f"/workflows/{workflow}/execute", {"inputs": {"data": {}, "variables": {}}})
-    instance = body["data"]["instanceId"]
-    request = None
-    for _ in range(60):
-        _, pending = call("GET", f"/workflows/{workflow}/instances/{instance}/pending-input")
-        items = (pending or {}).get("data") if isinstance(pending, dict) else None
-        if isinstance(items, dict):
-            items = items.get("items") or items.get("content") or items.get("pendingInputs") or [items]
-        if items and (items[0].get("requestId") or items[0].get("signalId")):
-            request = items[0].get("requestId") or items[0].get("signalId")
-            break
-        time.sleep(1)
-    answer = lambda payload: call("POST", f"/signals/{instance}",
-                                  {"requestId": request, "operationId": uuid.uuid4().hex, "payload": payload})[0]
-    without_note, with_note = answer({"amount": 5.0}), answer({"amount": 5.0, "note": "checked"})
-    final = None
-    for _ in range(60):
-        _, inst = call("GET", f"/workflows/instances/{instance}")
-        d = (inst or {}).get("data") or {}
-        if d.get("status") in ("completed", "failed"):
-            final = d
-            break
-        time.sleep(0.5)
-    check(":required-when rejects {amount: 5.0} without the note the form requires",
-          without_note == 400 and with_note < 300 and final and final.get("outputs", {}).get("note") == "checked",
-          {"without_note": without_note, "with_note": with_note, "status": (final or {}).get("status")})
 
 
 def check_rate_limited_default(refusing_port):

@@ -7,9 +7,9 @@
 # workflow that could later reach the async start,
 # resume, or wake paths through a narrowing conversion.
 #
-# Prereqs: a reachable Postgres (host psql or runtara-dev-postgres container)
-# and a built runtara-server binary. No runtime/Valkey is required: this is a
-# server-side persistence-boundary test, and embedded Environment is disabled.
+# Prereqs: a reachable Postgres (host psql or runtara-dev-postgres container),
+# docker (an isolated Valkey) and a built runtara-server binary. A save is
+# validated on a runner, so the server runs with one (e2e/lib/runner.sh).
 
 set -euo pipefail
 
@@ -32,7 +32,10 @@ POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-GueUkDKea0CjKP4Rn5Bk0FDV}"
 PG_CONTAINER="${PG_CONTAINER:-runtara-dev-postgres}"
 
 TEST_DB="execution_timeout_e2e_${$}"
+TEST_DB_RUNTIME="execution_timeout_e2e_runtime_${$}"
 TEST_PORT_PUBLIC="${TEST_PORT_PUBLIC:-17790}"
+TEST_VALKEY_PORT="${TEST_VALKEY_PORT:-16390}"
+VALKEY_CONTAINER=""
 TEST_LOG="$(mktemp -t runtara_execution_timeout_e2e_XXXXXX)"
 SERVER_PID=""
 TENANT="execution_timeout_e2e"
@@ -41,6 +44,7 @@ RUNTARA_SERVER_BIN="${RUNTARA_SERVER_BIN:-${PROJECT_ROOT}/target/debug/runtara-s
 source "$(dirname "${BASH_SOURCE[0]}")/lib/runner.sh"
 RUNTARA_AGENT_COMPONENTS_DIR="${RUNTARA_AGENT_COMPONENTS_DIR:-${PROJECT_ROOT}/target/wasm32-wasip2/release}"
 SERVER_DB_URL="postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${TEST_DB}"
+RUNTIME_DB_URL="postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${TEST_DB_RUNTIME}"
 API="http://127.0.0.1:${TEST_PORT_PUBLIC}/api/runtime"
 
 if command -v psql >/dev/null 2>&1 && PGPASSWORD="${POSTGRES_PASSWORD}" psql -U "${POSTGRES_USER}" -h "${POSTGRES_HOST}" -p "${POSTGRES_PORT}" -d postgres -c 'SELECT 1' >/dev/null 2>&1; then
@@ -59,6 +63,10 @@ cleanup() {
         wait "${SERVER_PID}" 2>/dev/null || true
     fi
     psql_quiet -d postgres -c "DROP DATABASE IF EXISTS ${TEST_DB} WITH (FORCE)" >/dev/null 2>&1 || true
+    psql_quiet -d postgres -c "DROP DATABASE IF EXISTS ${TEST_DB_RUNTIME} WITH (FORCE)" >/dev/null 2>&1 || true
+    if [ -n "${VALKEY_CONTAINER}" ]; then
+        docker rm -f "${VALKEY_CONTAINER}" >/dev/null 2>&1 || true
+    fi
     if [ "${result}" -ne 0 ]; then
         echo "--- server log tail ---"
         tail -40 "${TEST_LOG}" || true
@@ -70,14 +78,14 @@ trap cleanup EXIT
 
 start_server() {
     RUNTARA_SERVER_DATABASE_URL="${SERVER_DB_URL}" \
+    RUNTARA_DATABASE_URL="${RUNTIME_DB_URL}" \
     TENANT_ID="${TENANT}" \
     SERVER_HOST=127.0.0.1 \
     SERVER_PORT="${TEST_PORT_PUBLIC}" \
-    RUNTARA_EMBEDDED=false \
     RUNTARA_AGENT_COMPONENTS_DIR="${RUNTARA_AGENT_COMPONENTS_DIR}" \
     RUNTARA_MCP_SESSION_STORE=local \
-    VALKEY_HOST="${VALKEY_HOST:-127.0.0.1}" \
-    VALKEY_PORT="${VALKEY_PORT:-6379}" \
+    VALKEY_HOST=127.0.0.1 \
+    VALKEY_PORT="${TEST_VALKEY_PORT}" \
     RUNTARA_DEFAULT_EXECUTION_TIMEOUT_SECS=120 \
     RUNTARA_MAX_EXECUTION_TIMEOUT_SECS=300 \
     AUTH_PROVIDER=local \
@@ -155,8 +163,16 @@ echo '==============================================================='
 [ -d "${RUNTARA_AGENT_COMPONENTS_DIR}" ] || fail "missing ${RUNTARA_AGENT_COMPONENTS_DIR}; run scripts/build-agent-components.sh"
 command -v jq >/dev/null 2>&1 || fail 'jq is required'
 
-step 'Creating isolated server database...'
+step "Starting isolated Valkey on :${TEST_VALKEY_PORT}..."
+VALKEY_CONTAINER=$(docker run -d --rm -p "${TEST_VALKEY_PORT}:6379" valkey/valkey:8-alpine)
+for _ in {1..20}; do
+    if (echo > "/dev/tcp/127.0.0.1/${TEST_VALKEY_PORT}") 2>/dev/null; then break; fi
+    sleep 0.5
+done
+
+step 'Creating isolated server and runtime databases...'
 psql_quiet -d postgres -c "CREATE DATABASE ${TEST_DB}" >/dev/null
+psql_quiet -d postgres -c "CREATE DATABASE ${TEST_DB_RUNTIME}" >/dev/null
 
 step 'Starting server with default=120s and maximum=300s...'
 start_server

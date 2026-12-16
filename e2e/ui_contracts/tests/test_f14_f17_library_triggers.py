@@ -15,7 +15,7 @@ from ui_contracts.tests._helpers_m3 import (
     build_template_d1_choice_decision_source,
     create_compile_execute_workflow,
     create_sealed_http_bearer_connection,
-    create_sealed_stripe_connection,
+    create_sealed_api_key_connection,
     create_workflow,
     ensure_org_dimensions_and_spaces,
     execute_workflow,
@@ -98,11 +98,11 @@ WORKFLOW_SUMMARY_KEYS = (
 def test_f14_t1_01_offer_create_with_space_and_tags(ctx: TestContext) -> None:
     setup = ensure_org_dimensions_and_spaces(ctx)
     tags = [setup.tag_space_id] if setup.tag_space_id else []
-    title = f"Stripe Offer {uid()}"
+    title = f"ApiKey Offer {uid()}"
     req: dict[str, Any] = {
         "title": title,
-        "integrationId": "stripe_api_key",
-        "connectionParameters": {"secret_key": f"sk_test_{uid()}"},
+        "integrationId": "http_api_key",
+        "connectionParameters": {"api_key": f"key_test_{uid()}", "base_url": "https://api.example.com"},
         "spaceId": setup.primary_space_id,
         "tags": tags,
     }
@@ -116,7 +116,7 @@ def test_f14_t1_01_offer_create_with_space_and_tags(ctx: TestContext) -> None:
     )
     assert offer_body.get("connectionId"), f"Expected connectionId in offer response: {offer_body!r}"
 
-    conn_id, _ = create_sealed_stripe_connection(
+    conn_id, _ = create_sealed_api_key_connection(
         ctx,
         title=title,
         space_id=setup.primary_space_id,
@@ -143,8 +143,8 @@ def test_f14_t1_01_offer_create_with_space_and_tags(ctx: TestContext) -> None:
 def test_f14_t1_02_default_top_space_when_omitted(ctx: TestContext) -> None:
     ws = get_workspace(ctx.client)
     top_space_id = str(ws["topSpaceId"])
-    title = f"Stripe Top {uid()}"
-    conn_id, _ = create_sealed_stripe_connection(ctx, title=title)
+    title = f"ApiKey Top {uid()}"
+    conn_id, _ = create_sealed_api_key_connection(ctx, title=title)
 
     sum_res = ctx.client.get(
         ctx.client.runtime_path("/connections"),
@@ -171,7 +171,7 @@ def test_f14_t1_03_summary_filters_and_sorting(ctx: TestContext) -> None:
     tags = [setup.tag_space_id] if setup.tag_space_id else []
     prefix = f"f14flt-{uid()}"
 
-    c_parent, _ = create_sealed_stripe_connection(
+    c_parent, _ = create_sealed_api_key_connection(
         ctx,
         title=f"{prefix}-Alpha",
         space_id=setup.primary_space_id,
@@ -364,7 +364,7 @@ def test_f14_t1_05_connection_overview_compat(ctx: TestContext) -> None:
     description="Legacy GET /connections without view=summary preserves plain {success, connections, count} shape",
 )
 def test_f14_t1_06_legacy_connections_list_preserved(ctx: TestContext) -> None:
-    conn_id, _ = create_sealed_stripe_connection(ctx)
+    conn_id, _ = create_sealed_api_key_connection(ctx)
     res = ctx.client.get(ctx.client.runtime_path("/connections"))
     res.assert_status(200)
     body = res.json_body
@@ -411,16 +411,16 @@ def test_f14_t2_02_validation_errors_422(ctx: TestContext) -> None:
             "invalid_title",
             {
                 "title": "",
-                "integrationId": "stripe_api_key",
-                "connectionParameters": {"secret_key": {"$entered": True}},
+                "integrationId": "http_api_key",
+                "connectionParameters": {"api_key": {"$entered": True}, "base_url": "https://api.example.com"},
             },
         ),
         (
             "invalid_title",
             {
                 "title": "x" * 61,
-                "integrationId": "stripe_api_key",
-                "connectionParameters": {"secret_key": {"$entered": True}},
+                "integrationId": "http_api_key",
+                "connectionParameters": {"api_key": {"$entered": True}, "base_url": "https://api.example.com"},
             },
         ),
         (
@@ -435,8 +435,8 @@ def test_f14_t2_02_validation_errors_422(ctx: TestContext) -> None:
             "secret_not_sealed",
             {
                 "title": f"PlainSecret {uid()}",
-                "integrationId": "stripe_api_key",
-                "connectionParameters": {"secret_key": "sk_plain_readable_secret"},
+                "integrationId": "http_api_key",
+                "connectionParameters": {"api_key": "plain_readable_key", "base_url": "https://api.example.com"},
             },
         ),
     ]
@@ -462,8 +462,8 @@ def test_f14_t2_02_validation_errors_422(ctx: TestContext) -> None:
         ctx.client.runtime_path("/connections/offer"),
         json_body={
             "title": boundary_title,
-            "integrationId": "stripe_api_key",
-            "connectionParameters": {"secret_key": {"$entered": True}},
+            "integrationId": "http_api_key",
+            "connectionParameters": {"api_key": {"$entered": True}, "base_url": "https://api.example.com"},
         },
     )
     ok_offer.assert_status(200)
@@ -477,14 +477,14 @@ def test_f14_t2_02_validation_errors_422(ctx: TestContext) -> None:
 )
 def test_f14_t2_03_duplicate_title_409_and_malformed_json_400(ctx: TestContext) -> None:
     dup_title = f"DupConn-{uid()}"
-    create_sealed_stripe_connection(ctx, title=dup_title)
+    create_sealed_api_key_connection(ctx, title=dup_title)
 
     dup_offer = ctx.client.post(
         ctx.client.runtime_path("/connections/offer"),
         json_body={
             "title": dup_title,
-            "integrationId": "stripe_api_key",
-            "connectionParameters": {"secret_key": {"$entered": True}},
+            "integrationId": "http_api_key",
+            "connectionParameters": {"api_key": {"$entered": True}, "base_url": "https://api.example.com"},
         },
     )
     dup_offer.assert_error_shape(
@@ -523,7 +523,7 @@ def test_f14_t2_04_missing_connection_404(ctx: TestContext) -> None:
 )
 def test_f14_t2_05_readonly_key_scope_enforced(ctx: TestContext) -> None:
     ro = require_readonly_client(ctx)
-    conn_id, _ = create_sealed_stripe_connection(ctx)
+    conn_id, _ = create_sealed_api_key_connection(ctx)
 
     r_get = ro.get(ro.runtime_path("/connections"), query={"view": "summary"})
     r_get.assert_status(200)
@@ -532,8 +532,8 @@ def test_f14_t2_05_readonly_key_scope_enforced(ctx: TestContext) -> None:
         ro.runtime_path("/connections/offer"),
         json_body={
             "title": f"RO-{uid()}",
-            "integrationId": "stripe_api_key",
-            "connectionParameters": {"secret_key": {"$entered": True}},
+            "integrationId": "http_api_key",
+            "connectionParameters": {"api_key": {"$entered": True}, "base_url": "https://api.example.com"},
         },
     )
     assert_scope_denied(r_offer)
@@ -542,8 +542,8 @@ def test_f14_t2_05_readonly_key_scope_enforced(ctx: TestContext) -> None:
         ro.runtime_path("/connections"),
         json_body={
             "title": f"RO-{uid()}",
-            "integrationId": "stripe_api_key",
-            "connectionParameters": {"secret_key": {"$entered": True}},
+            "integrationId": "http_api_key",
+            "connectionParameters": {"api_key": {"$entered": True}, "base_url": "https://api.example.com"},
         },
     )
     assert_scope_denied(r_create)
@@ -560,7 +560,7 @@ def test_f14_t2_05_readonly_key_scope_enforced(ctx: TestContext) -> None:
 )
 def test_f14_t2_06_cross_tenant_isolation(ctx: TestContext) -> None:
     title = f"TenantIso-{uid()}"
-    conn_id, _ = create_sealed_stripe_connection(ctx, title=title)
+    conn_id, _ = create_sealed_api_key_connection(ctx, title=title)
     other = ctx.other_tenant_client
 
     list_res = other.get(other.runtime_path("/connections"), query={"view": "summary", "q": title})
@@ -1140,8 +1140,8 @@ def test_f17_t1_04_app_trigger_pending_connection_and_resolution(ctx: TestContex
         json_body={
             "spaceId": setup.primary_space_id,
             "source": "app",
-            "app": "Stripe",
-            "name": f"Stripe Events {uid()}",
+            "app": "HTTP",
+            "name": f"Http Events {uid()}",
         },
     ).assert_envelope_ok(201)
     trig_id = str(start["id"])
@@ -1158,13 +1158,13 @@ def test_f17_t1_04_app_trigger_pending_connection_and_resolution(ctx: TestContex
     for pc in pending_conns:
         ctx.add_cleanup(lambda cid=str(pc["id"]): safe_delete_connection(ctx.client, cid))
 
-    # Create a real sealed Stripe connection in the same space
-    create_sealed_stripe_connection(ctx, space_id=setup.primary_space_id)
+    # Create a real sealed API-key connection in the same space
+    create_sealed_api_key_connection(ctx, space_id=setup.primary_space_id)
 
     ctx.client.post(ctx.client.runtime_path(f"/triggers/{trig_id}/sample"), json_body={}).assert_status(202)
     created = ctx.client.post(
         ctx.client.runtime_path(f"/triggers/{trig_id}/workflow"),
-        json_body={"name": f"Stripe Flow {uid()}", "open": True},
+        json_body={"name": f"Http Flow {uid()}", "open": True},
     ).assert_envelope_ok(201)
     wf_id = str(created["workflow"]["id"])
     run_id = str(created["runId"])

@@ -139,6 +139,12 @@ def test_f18_t1_02_executions_show_filter(ctx: TestContext) -> None:
         space_id=setup.primary_space_id,
         wait_for_status="running",
     )
+    # A queued run also reads as running; pause the run once its delay parks it.
+    poll_instance(
+        ctx.client,
+        r_paused,
+        lambda d: d.get("executionPhase") == "suspended" or d.get("suspensionReason") == "sleeping",
+    )
     ctx.client.post(ctx.client.runtime_path(f"/workflows/instances/{r_paused}/pause"), json_body={}).assert_status(200)
     poll_instance_status(ctx.client, r_paused, "paused")
 
@@ -437,7 +443,7 @@ def test_f18_t2_03_search_caps_at_8_and_empty_match(ctx: TestContext) -> None:
         ctx.client.runtime_path("/search"),
         query={"q": f"__no_match_{uid()}__"},
     ).assert_envelope_ok(200)
-    assert empty == {"spaces": [], "workflows": [], "runs": []}
+    assert empty == {"spaces": [], "workflows": [], "connections": [], "runs": []}
 
 
 @test(
@@ -569,8 +575,10 @@ def test_f19_t1_02_steps_default_ascending(ctx: TestContext) -> None:
     res.assert_live_cursor()
     data = res.assert_envelope_ok(200)
     steps = data["steps"]
-    assert [s["number"] for s in steps] == [1, 2, 3, 4, 5]
-    for step in steps[:3]:
+    # `init-state`, `main-finish`, then the untaken branch's `alt-log` and
+    # `alt-finish`: a conditional is no step of its own.
+    assert [s["number"] for s in steps] == [1, 2, 3, 4]
+    for step in steps[:2]:
         assert step["status"] == "completed"
         assert step["startedAt"] is not None
         assert isinstance(step["durationMs"], int) and step["durationMs"] >= 0
@@ -600,7 +608,7 @@ def test_f19_t1_03_steps_include_unreached_not_run(ctx: TestContext) -> None:
         ctx.client.runtime_path(f"/workflows/{wf_id}/instances/{run_id}/steps")
     ).assert_envelope_ok(200)
     by_id = {s["stepId"]: s for s in data["steps"]}
-    for unreached_id in ("alt_log", "alt_finish"):
+    for unreached_id in ("alt-log", "alt-finish"):
         step = by_id[unreached_id]
         assert step["status"] == "not_run"
         assert step["startedAt"] is None
@@ -635,7 +643,7 @@ def test_f19_t1_04_steps_explicit_sort_desc(ctx: TestContext) -> None:
     )
     res.assert_live_cursor()
     steps = res.assert_envelope_ok(200)["steps"]
-    assert [s["number"] for s in steps] == [5, 4, 3, 2, 1]
+    assert [s["number"] for s in steps] == [4, 3, 2, 1]
 
 
 @test(
@@ -806,7 +814,7 @@ def test_f19_t2_05_steps_pagination_limit_offset(ctx: TestContext) -> None:
     assert data["limit"] == 2
     assert data["offset"] == 1
     assert data["count"] == 2
-    assert data["totalCount"] == 5
+    assert data["totalCount"] == 4
     assert [s["number"] for s in data["steps"]] == [2, 3]
 
 

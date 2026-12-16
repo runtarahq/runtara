@@ -427,6 +427,9 @@ async fn tenant_instance(
         .ok_or_else(|| ExecutionError::NotFound(format!("Instance not found: {instance_id}")))
 }
 
+/// Why a Stop from the API stops a run.
+const STOP_REASON: &str = "Stopped by runtara-server";
+
 /// Cancel an instance of `tenant_id`, forcing the stop after `grace_seconds`
 /// (0-3600) with `reason`. Shared by the public API and control `cancel`.
 pub async fn stop_for(
@@ -558,29 +561,6 @@ fn validate_instance_uuid(instance_id: &str) -> Result<(), ExecutionError> {
             "Invalid instance ID. Instance ID must be a valid UUID".to_string(),
         )
     })
-}
-
-/// Inject `_workflow_id` into the inputs' variables to ensure cache key isolation.
-///
-/// This prevents cache key collisions when different workflows have EmbedWorkflow steps
-/// with the same step_id calling the same child workflow. The workflow_id becomes part
-/// of the cache key prefix, ensuring each workflow's child executions are isolated.
-fn inject_workflow_id(inputs: Value, workflow_id: &str) -> Value {
-    let mut inputs = inputs;
-    if let Some(obj) = inputs.as_object_mut() {
-        // Get or create variables object
-        let variables = obj
-            .entry("variables")
-            .or_insert_with(|| serde_json::json!({}));
-
-        if let Some(vars_obj) = variables.as_object_mut() {
-            vars_obj.insert(
-                "_workflow_id".to_string(),
-                serde_json::Value::String(workflow_id.to_string()),
-            );
-        }
-    }
-    inputs
 }
 
 fn is_runtime_instance_not_found(error: &crate::runtime_client::RuntimeError) -> bool {
@@ -1608,8 +1588,8 @@ impl ExecutionEngine {
         let label_policy = ready.label_policy;
 
         // Inputs are already in canonical format {"data": {...}, "variables": {...}}
-        // from the API layer - inject _workflow_id for cache key isolation
-        let workflow_input = inject_workflow_id(event.inputs.clone(), &event.workflow_id);
+        // from the API layer.
+        let workflow_input = event.inputs.clone();
 
         // Resolve `connections: "declared"` against the concrete workflow
         // version's statically referenced connection IDs before persisting on
@@ -3102,6 +3082,60 @@ impl ExecutionEngine {
     // =========================================================================
 
     /// Stop a running instance of `tenant_id`.
+    /// Stop a run the runtime does not hold: one still in admission is
+    /// cancelled there and never launches; one Environment has just accepted
+    /// is stopped there. `missing` is the runtime's not-found, kept for a run
+    /// that is in neither.
+    async fn stop_in_admission(
+        &self,
+        client: &RuntimeClient,
+        tenant_id: &str,
+        instance_id: &str,
+        missing: String,
+    ) -> Result<StopOutcome, ExecutionError> {
+        use crate::workers::execution_outbox::AdmissionCancel;
+        let grace_ms = u64::from(crate::runtime_client::DEFAULT_STOP_GRACE_SECONDS) * 1000;
+        let cancelled = self
+            .outbox
+            .cancel_in_admission(tenant_id, instance_id, STOP_REASON, grace_ms)
+            .await
+            .map_err(|e| {
+                ExecutionError::DatabaseError(format!("Failed to cancel a queued run: {e}"))
+            })?;
+        let queued = "queued".to_string();
+        Ok(match cancelled {
+            AdmissionCancel::Cancelled => StopOutcome::Stopped {
+                previous_status: queued,
+                effect: CommandEffect::Applied,
+            },
+            // Launching: the cancel is applied once the launch is accepted, or
+            // here if it comes back to admission.
+            AdmissionCancel::IntentStored => StopOutcome::Stopped {
+                previous_status: queued,
+                effect: CommandEffect::Requested,
+            },
+            // Environment accepted it meanwhile: the runtime holds it now.
+            AdmissionCancel::Accepted => {
+                stop_for(
+                    client,
+                    tenant_id,
+                    instance_id,
+                    crate::runtime_client::DEFAULT_STOP_GRACE_SECONDS,
+                    STOP_REASON,
+                )
+                .await?
+            }
+            AdmissionCancel::AlreadyEnded { state } => StopOutcome::AlreadyStopped {
+                status: if state == "cancelled" {
+                    state
+                } else {
+                    "failed".to_string()
+                },
+            },
+            AdmissionCancel::NotFound => return Err(ExecutionError::NotFound(missing)),
+        })
+    }
+
     pub async fn stop(
         &self,
         tenant_id: &str,
@@ -3121,14 +3155,23 @@ impl ExecutionEngine {
         } else {
             Vec::new()
         };
-        let outcome = stop_for(
+        let outcome = match stop_for(
             client,
             tenant_id,
             instance_id,
             crate::runtime_client::DEFAULT_STOP_GRACE_SECONDS,
-            "Stopped by runtara-server",
+            STOP_REASON,
         )
-        .await?;
+        .await
+        {
+            // The runtime does not hold the run yet: it is still in admission,
+            // where a Stop cancels it (it shows as running there too).
+            Err(ExecutionError::NotFound(missing)) => {
+                self.stop_in_admission(client, tenant_id, instance_id, missing)
+                    .await?
+            }
+            other => other?,
+        };
         if matches!(outcome, StopOutcome::Stopped { .. })
             && let Some((engine_arc, bus)) = self.live_handles()
         {

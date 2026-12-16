@@ -887,7 +887,7 @@ def test_f04_t1_04_runs_state_and_query_schemas(ctx: TestContext) -> None:
     id="F04-T1-05",
     tier=1,
     feature="F04",
-    description="DSL F05/F06 schemas (SchemaField.enumOptions, EnumOption, WaitForSignalActionConfig) present",
+    description="DSL F05/F06 schemas (SchemaField.enumOptions, EnumOption) present",
 )
 def test_f04_t1_05_dsl_schemas_present(ctx: TestContext) -> None:
     doc = ctx.client.get(ctx.client.raw_path(ctx.config.openapi_path), include_auth=False).json_body
@@ -897,10 +897,9 @@ def test_f04_t1_05_dsl_schemas_present(ctx: TestContext) -> None:
     enum_opt_props = schemas["EnumOption"]["properties"]
     for prop in ("value", "label", "description"):
         assert prop in enum_opt_props, f"EnumOption missing {prop!r}"
-
-    action_props = schemas["WaitForSignalActionConfig"]["properties"]
-    for prop in ("warning", "assignee", "onTimeout"):
-        assert prop in action_props, f"WaitForSignalActionConfig missing {prop!r}"
+    # A wait's options are written in the workflow's source (`wf/wait-for-signal`),
+    # not in a schema of their own.
+    assert "WaitForSignalActionConfig" not in schemas
 
 
 @test(
