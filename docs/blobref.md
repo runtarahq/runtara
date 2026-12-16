@@ -6,7 +6,7 @@ This document designs end-to-end **`BlobRef`** support for Runtara: opaque, tena
 
 ---
 
-## 1. Problem Statement & Grounded Codebase Ceilings (R1)
+## 1. Problem Statement & Grounded Codebase Ceilings
 
 ### 1.1 The Document, PDF, and Scan Processing Problem
 
@@ -50,30 +50,9 @@ Every path, symbol, and constant below was verified directly against the current
 
 ---
 
-## 2. Competitor Comparison & Architectural Lessons (R2)
+## 2. Hybrid Storage Model, `BlobRef` Handle & `run_blobs` Lifecycle
 
-All limits and mechanisms below are verified against primary vendor documentation:
-
-| Platform | Verified Payload / State Limits | Large Payload & Blob Mechanism | Trade-offs & Concrete Lessons for Runtara | Primary Sources |
-|---|---|---|---|---|
-| **Temporal** | **2 MB** per individual payload (Workflow/Activity input & output); **4 MB** gRPC message & Event History transaction limit (fixed on Temporal Cloud). | **Claim Check pattern** via custom `PayloadCodec` / `DataConverter` offloading to external storage (e.g., S3), paired with a **Codec Server** (external HTTP `/decode` service called by Web UI/CLI). | **Lesson:** Durable execution history must stay free of raw blobs, and UI inspection requires a trusted server-side resolver so storage keys never reach clients.<br>**Trade-off:** Temporal's Codec Server is a separate operator-managed service; Runtara's `engine` already owns `seal` and storage access and can mint short-lived origin-safe preview URLs or proxy streams via `api` directly. | [Temporal Blob Size Limit](https://docs.temporal.io/troubleshooting/blob-size-limit-error), [Claim Check Pattern](https://docs.temporal.io/develop/go/data-encryption#claim-check-pattern), [Codec Server](https://docs.temporal.io/production-deployment/data-encryption) |
-| **Trigger.dev** | **3 MB** single trigger payload & per batch item; **10 MB** max task output. | **Transparent S3/R2 Auto-Offload**: SDK offloads trigger/batch payloads **>128 KB** before API ingress; payloads/outputs **>512 KB** persist in object storage instead of DB; `runs.retrieve()` returns `payloadPresignedUrl` / `outputPresignedUrl`. | **Lesson:** Dual-threshold auto-offload (small payloads inline, larger payloads offloaded at ingress) keeps DB rows lean, and presigned URLs avoid double-proxying reads through API servers.<br>**Trade-off:** Trigger.dev auto-hydrates payloads into Node worker memory on task start. Auto-hydrating 20–100 MB into Runtara's 256 MiB WASM guest would OOM; Runtara must keep `BlobRef` **lazy and opaque** inside WASM and stream only on the host. | [Trigger.dev Limits](https://trigger.dev/docs/limits) |
-| **Inngest** | **256 KiB** event (Free) / **3 MiB** event (Pro/Business); **4 MiB** single `step.run` return; **32 MiB** total cumulative function run state (`output_too_large`). | **Explicit Reference Passing**: Prohibits large payloads in events/step outputs; users must upload to S3/object storage externally and pass `s3_uri` or IDs between steps. | **Lesson:** Cumulative run-state limits (32 MiB) parallel Runtara's checkpoint and `instance_events` growth across `Split`/`While` loops over documents.<br>**Trade-off:** Pure DIY S3 leaves TTL cleanup, retry idempotency, tenant isolation, and HITL preview UX to every workflow author. Runtara solves this natively via `run_blobs` + Tier 1 zero-config scratch storage. | [Inngest Usage Limits](https://www.inngest.com/docs/usage-limits) |
-| **Windmill** | **10 GiB** workspace storage quota (Community; unlimited Enterprise); **no per-file S3 size cap**; **20 s** download timeout for `s3object` parameters. | **Workspace Object Storage + `S3Object` type**: `s3object` handles pass between steps and are hydrated by the worker into memory/disk before script execution. | **Lesson:** Typing file pointers as first-class workspace references decouples workflow graphs from storage configuration.<br>**Trade-off:** Worker-side hydration bounded by a 20 s download timeout breaks on large files or memory-constrained workers. Runtara's host-mediated streaming (extending `docs/sftp.md` Option B) handles multi-hundred-MB transfers with ~64 KiB buffers. | [Windmill Object Storage](https://www.windmill.dev/docs/core_concepts/object_storage_in_windmill) |
-| **n8n** | Bounded by worker RAM in `default`/`database` mode; unbounded disk/bucket in `filesystem`/`s3` mode. | **`N8N_DEFAULT_BINARY_DATA_MODE`** (`filesystem`, `s3`, `database`, `azure`). Multi-worker queue mode requires shared NFS for `filesystem` or self-hosted **Business and Enterprise** plans for `s3`. Cleanup relies on bucket lifecycle rules. | **Lesson:** Local `filesystem` mode breaks horizontally scaled multi-worker/intake topologies without shared storage; object storage is mandatory for multi-node deployments.<br>**Trade-off:** Blind S3 bucket TTL rules risk deleting files still needed by multi-day HITL approvals or keeping stale PII too long. Runtara's `run_blobs` ledger pins blobs to live/parked run state. | [n8n Binary Data Mode](https://docs.n8n.io/hosting/scaling/binary-data/) |
-| **AWS Step Functions** | **256 KiB** strict state input/output limit (`States.DataLimitExceeded`). | **Claim Check Pattern** (`{bucket, key}`) + **Distributed Map** (`ItemReader` reads S3 objects natively; `ResultWriter` writes child outputs to S3). | **Lesson:** Control-plane orchestration works best when the host plane ingests/streams bulk objects without materializing bytes in state history.<br>**Trade-off:** Raw `{bucket, key}` handles couple workflows to AWS topology and break multi-tenant portability. Runtara's opaque `{"$runtaraBlob": ...}` handle isolates tenants and stays portable across scratch and BYO backends. | [Step Functions Quotas](https://docs.aws.amazon.com/step-functions/latest/dg/limits-overview.html), [Distributed Map](https://docs.aws.amazon.com/step-functions/latest/dg/use-dist-map.html) |
-
-### Key Synthesis for Runtara
-
-1. **Lazy & opaque inside WASM, streaming on the host**: Unlike Trigger.dev or Windmill (which hydrate files into task memory), Runtara's WASM sandbox (`runtara-run`) has no filesystem, no sockets, and a 256 MiB default memory ceiling. `BlobRef` stays an ~200-byte JSON object inside WASM and only materializes on the `engine` host (or is passed to AI/storage providers host-side).
-2. **Zero-config Tier 1 + Enterprise BYO Tier 2**: Combining Inngest/Temporal portability with Windmill's workspace storage model avoids forcing every user to provision S3 before running their first PDF workflow, while letting enterprises route all `BlobRef`s into their own sealed bucket with zero `.rt` changes.
-3. **Run-lifecycle pinning over blind bucket TTLs**: Unlike n8n's bucket-only pruning, Runtara's runtime DB already tracks `pending`/`running`/`suspended` instances (`db_cleanup_worker.rs`), making run-aware blob pinning straightforward.
-
----
-
-## 3. Hybrid Storage Model, `BlobRef` Handle & `run_blobs` Lifecycle (R3)
-
-### 3.1 Canonical Opaque `BlobRef` Handle Shape
+### 2.1 Canonical Opaque `BlobRef` Handle Shape
 
 Every `BlobRef` carried in workflow inputs, step inputs/outputs, `trigger_event` payloads, `checkpoints`, `instance_state`, `DecisionDto`, or `dry_run` mocks uses the canonical sentinel shape:
 
@@ -103,7 +82,7 @@ Every `BlobRef` carried in workflow inputs, step inputs/outputs, `trigger_event`
 - **Auto-offload threshold**: At API/intake ingress (`256 KiB`, matching `Caps::receipt_body_bytes`), legacy inline `file` inputs ≥ 256 KiB are automatically offloaded to `BlobStore` on `engine` and replaced with a `BlobRef` before `TriggerEvent` / `ExecutionRequest` persistence. Inputs strictly below 256 KiB may remain inline or use `BlobRef` directly via the direct upload API.
 - `validate_inputs` (`crates/runtara-dsl/src/input_validation.rs`) validates both the legacy `FileData` shape and the `BlobRef` shape (`$runtaraBlob` prefix, non-negative integer `sizeBytes`, 64-hex `sha256` when present).
 
-### 3.2 Hybrid Storage Model
+### 2.2 Hybrid Storage Model
 
 #### Tier 1 — Platform-Managed Ephemeral Scratch Store (Zero-Config Default)
 - **Backend (`object_store = "0.14"`)**: Reuses the `object_store` driver stack already proven in `crates/runtara-artifact-store/Cargo.toml` (`s3://`, `gs://`, `az://`, `file:///`), configured via **`RUNTARA_BLOB_STORE_URL`** (falling back to `file://${DATA_DIR}/run-blobs` in single-node dev).
@@ -111,7 +90,7 @@ Every `BlobRef` carried in workflow inputs, step inputs/outputs, `trigger_event`
   - **Role guard (`crates/runtara-server/src/roles.rs`)**: `RUNTARA_BLOB_STORE_URL` MUST be added to **both** `NOT_FOR_THE_API` and `NOT_FOR_INTAKE`. Only `Role::Engine` reads or writes the scratch store.
 - **Strict key layout**:
   - Default unique-per-blob key: `<tenant_segment>/blobs/<blob_id>` (where `<tenant_segment>` is a sanitized/hashed tenant path segment with no `..` or cross-tenant collision). Unique keys prevent one blob's expiry or deletion from racing with another blob's creation.
-  - Optional within-tenant content-addressed dedup: `<tenant_segment>/sha256/<sha256>` (only when explicitly enabled per deployment, and **never** deduplicated globally across tenants—preventing cross-tenant existence side-channels and ensuring clean tenant offboarding; governed by the shared-key GC invariant in §3.4).
+  - Optional within-tenant content-addressed dedup: `<tenant_segment>/sha256/<sha256>` (only when explicitly enabled per deployment, and **never** deduplicated globally across tenants—preventing cross-tenant existence side-channels and ensuring clean tenant offboarding; governed by the shared-key GC invariant in §2.4).
 - **Encryption at rest**:
   - **V1**: Bucket/store-managed **SSE-KMS** (`object_store` AWS/GCP/Azure KMS headers / bucket default encryption).
   - **Future `seal` DEK envelope extension (explicit trade-off)**: As verified in `crates/runtara-connections/Cargo.toml` (`seal` rev `1b2402b5`) and `crates/runtara-connections/src/sealed/mod.rs`, `SealClient` currently exposes `offer`/`admit`/`seal`/`send`/`connect_ssh`/`presign`/`verify`, and does **not** expose an arbitrary blob DEK `wrap_key`/`unwrap_key` RPC under `keyset_for_tenant(tenant_id)`. Adding per-tenant DEK wrapping in `seal` is a clean future cryptographic upgrade for customer-managed wrapping keys, **with an explicit architectural trade-off**: objects encrypted with a `seal`-wrapped DEK on the server **cannot** use direct client-to-bucket presigned PUT/GET URLs (clients would receive ciphertext) and **cannot** be passed via AWS Bedrock `source.s3Location` (Bedrock requires plain/SSE-KMS S3 objects). Therefore, Tier 1 V1 uses SSE-KMS + strict `<tenant_segment>/` isolation, and any future `seal` DEK envelope mode must route uploads/downloads/Bedrock through `engine` streaming rather than direct presigning.
@@ -137,7 +116,7 @@ Every `BlobRef` carried in workflow inputs, step inputs/outputs, `trigger_event`
   - **Workspace-level `BlobStore` backing vs explicit workflow connections**: `tenant_blob_config.connection_id` is a workspace-level infrastructure binding resolved **host-side** by `BlobHost` under `tenant_id`; workflows do **not** declare `tenant_blob_config.connection_id` in `RunPermissions.connections` (`ConnectionsPermission::Declared`), preserving zero-code-change Tier 1 → Tier 2 portability. By contrast, explicit workflow-supplied connections (e.g., `http/download-to-blob`'s target HTTP connection, `sftp/transfer-to-blob`'s SFTP connection, `s3/put-blob`'s explicit S3 connection, or `docs/sftp.md` Option B's `sftp/transfer-to-storage` explicit `storage_connection_id`) **always** enforce `LaunchSlot` `check_connection_permission` in `RunPermissions.connections`.
   - When a tenant switches their workspace storage config from `platform_scratch` to `byo_connection` (or rotates to a new bucket), existing in-flight `BlobRef`s continue resolving via their recorded `run_blobs` binding, while newly created blobs land in the new backend—with zero `.rt` workflow edits.
 
-### 3.3 PostgreSQL `run_blobs` & `tenant_blob_usage` RLS Schema
+### 2.3 PostgreSQL `run_blobs` & `tenant_blob_usage` RLS Schema
 
 Place `run_blobs` and `tenant_blob_usage` in the **runtime database** (`crates/runtara-store-postgres/migrations/postgresql/064_run_blobs.sql`, forward migration after `063_instance_permissions.sql`), because blob lifetimes are coupled to `instances(instance_id)`, checkpoints, step retries, HITL waits, and `Engine::replay`.
 
@@ -213,7 +192,7 @@ CREATE POLICY tenant_blob_usage_tenant_policy ON tenant_blob_usage
   - If an earlier attempt crashed in `uploading`, the retry cleans up/overwrites the uncommitted staging object and transitions atomically to `ready` once `size_bytes` and `sha256` match.
 - Platform scratch reads verify streaming SHA-256 against `run_blobs.sha256` (mirroring `ObjectArtifactStore::get` integrity checks in `crates/runtara-artifact-store/src/object.rs`) and fail with `BLOB_CORRUPT` on mismatch.
 
-### 3.4 Operational Guardrails
+### 2.4 Operational Guardrails
 
 #### 1. Active / Parked HITL Run Pinning & Cleanup Safety
 - Workflows parked on `wf/wait-for-signal`, `wf/wait-for-instances`, `wf/delay`, or `pause` sit in `suspended` status indefinitely (`crates/runtara-environment/src/execution_timeout.rs`).
@@ -245,7 +224,7 @@ CREATE POLICY tenant_blob_usage_tenant_policy ON tenant_blob_usage
   - **If shared keys are ever enabled** (e.g., optional within-tenant `<tenant_segment>/sha256/<sha256>` dedup): `BlobGcWorker` **MUST** acquire a per-`(tenant_id, sha256)` (or per-`(tenant_id, object_key)`) PostgreSQL advisory lock (`pg_advisory_xact_lock` / key lock) held **across both** the DB zero-reference check (`state IN ('uploading', 'ready', 'pinned')`) and the `object_store::delete` call itself—preventing a concurrent dedup insert from reusing the object key between the DB check and the object-store delete.
 
 #### 4. `Engine::replay`, Step Retry (`retry_instance`), and `DryRunSetup` / `DryRunHost`
-- **`Engine::replay`**: Before cloning `inputs` into a new `instance_id`, `engine` walks input JSON for `"$runtaraBlob"` handles, verifies every referenced blob belongs to `tenant_id` and is in `ready`/`pinned` state (failing fast with `BLOB_EXPIRED` if already GC'd), and pins the referenced blob to the new `instance_id` (via `run_blob_pins` + extending `expires_at`, or via refcounted alias rows under the §3.4(3) advisory-lock invariant).
+- **`Engine::replay`**: Before cloning `inputs` into a new `instance_id`, `engine` walks input JSON for `"$runtaraBlob"` handles, verifies every referenced blob belongs to `tenant_id` and is in `ready`/`pinned` state (failing fast with `BLOB_EXPIRED` if already GC'd), and pins the referenced blob to the new `instance_id` (via `run_blob_pins` + extending `expires_at`, or via refcounted alias rows under the §2.4(3) advisory-lock invariant).
 - **Step retry (`retry_instance` / `prepare_retry_from_step`)**: Blobs produced by steps *before* `from_step` remain pinned to the run; blobs produced *at or after* `from_step` are unpinned / eligible for normal expiry while the re-executed steps run idempotently under their deterministic `idempotency_key`.
 - **`DryRunSetup` & `DryRunHost` (`crates/runtara-component-host/src/dry_run/mod.rs`, `crates/runtara-dsl/src/lisp_steps/dry_run.rs`)**:
   - `DryRunSetup` adds optional `blob_fixtures: BTreeMap<String, DryRunBlobFixture>` (small inline base64/UTF-8 test fixtures scoped strictly in memory or ephemeral dry-run prefix for the duration of the dry run, or read-only validation of an existing tenant-owned `BlobRef`).
@@ -254,9 +233,9 @@ CREATE POLICY tenant_blob_usage_tenant_policy ON tenant_blob_usage
 
 ---
 
-## 4. Zero-Copy Host-Mediated Streaming & Cross-Component Design (R4)
+## 3. Zero-Copy Host-Mediated Streaming & Cross-Component Design
 
-### 4.1 Architecture & Trust Boundaries
+### 3.1 Architecture & Trust Boundaries
 
 Extending `docs/sftp.md` Option B, `BlobHost` (`crates/runtara-component-host`) and `NativeBlobHost` (`crates/runtara-server`, engine role only) mediate all blob I/O on the host behind `/v1/blobs/*`:
 
@@ -278,7 +257,7 @@ BlobHost / SftpHost / OutboundHttpHost (Role::Engine ONLY)
 Tier 1 (RUNTARA_BLOB_STORE_URL via object_store)  OR  Tier 2 (seal → BYO S3 / Azure / GCS)
 ```
 
-### 4.2 Generalizing `docs/sftp.md` Option B Across Bridges
+### 3.2 Generalizing `docs/sftp.md` Option B Across Bridges
 
 #### 1. HTTP ↔ Blob Streaming via `seal`
 - **Workflow API endpoints (`crates/runtara-workflow-api`)**:
@@ -355,7 +334,7 @@ Tier 1 (RUNTARA_BLOB_STORE_URL via object_store)  OR  Tier 2 (seal → BYO S3 / 
 
 ---
 
-## 5. Sibling-Repository Boundary Contracts (R4)
+## 4. Sibling-Repository Boundary Contracts
 
 `runtara` owns the runtime, `BlobRef` lifecycle, host streaming, and platform agents. Sibling repositories interact strictly across the following interface contracts:
 
@@ -376,7 +355,7 @@ Tier 1 (RUNTARA_BLOB_STORE_URL via object_store)  OR  Tier 2 (seal → BYO S3 / 
 
 ---
 
-## 6. Phased Implementation Plan
+## 5. Phased Implementation Plan
 
 ### Phase 1 — Core `BlobRef` Contract, `run_blobs` RLS Ledger & Hybrid `BlobStore` Foundation
 - **Touchpoints (`runtara`)**:
