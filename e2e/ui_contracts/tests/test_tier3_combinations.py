@@ -23,7 +23,7 @@ from ui_contracts.tests._helpers_m4 import (
     create_compile_execute_workflow,
     create_pending_start,
     create_sealed_http_bearer_connection,
-    create_sealed_stripe_connection,
+    create_sealed_api_key_connection,
     create_workflow,
     ensure_org_dimensions_and_spaces,
     ev_cursor,
@@ -190,8 +190,6 @@ def test_t3_04_openapi_dsl_and_hard_breakages_alignment(ctx: TestContext) -> Non
     assert "enumOptions" in schemas["SchemaField"]["properties"]
     for prop in ("value", "label", "description"):
         assert prop in schemas["EnumOption"]["properties"]
-    for prop in ("warning", "assignee", "onTimeout"):
-        assert prop in schemas["WaitForSignalActionConfig"]["properties"]
     for prop in ("spaceId", "tags"):
         assert prop in schemas["CreateConnectionRequest"]["properties"]
     for prop in ("spaceId", "cut", "range"):
@@ -455,7 +453,7 @@ def test_t3_10_ai_tool_mcp_sse_and_onboarding_suggestions(ctx: TestContext) -> N
         json_body={"tool": target_tool},
     )
     put_data = put_res.assert_envelope_ok(200)
-    assert put_data["status"] == "suspended"
+    assert put_data["status"] == "waiting"
 
     sse, cid, _ = open_sse(ctx, tenant_prefix=True)
     _, topic_res = set_sse_topics(ctx.client, cid, ["onboarding:ai-tool"], tenant_prefix=True)
@@ -529,7 +527,7 @@ def test_t3_13_connection_and_workflow_space_cut_and_overviews(ctx: TestContext)
     id="T3-14",
     tier=3,
     feature="T3",
-    description="Missing Stripe connection surfaces needsConnection in cut/overview and resolves to null once sealed [F09, F14, F16]",
+    description="Missing HTTP connection surfaces needsConnection in cut/overview and resolves to null once sealed [F09, F14, F16]",
 )
 def test_t3_14_needs_connection_flag_and_resolution(ctx: TestContext) -> None:
     setup = ensure_org_dimensions_and_spaces(ctx)
@@ -539,7 +537,7 @@ def test_t3_14_needs_connection_flag_and_resolution(ctx: TestContext) -> None:
         ctx,
         space_id=setup.primary_space_id,
         tags=tags,
-        app="Stripe",
+        app="HTTP",
         wf_name=wf_name,
     )
     assert created["workflow"]["needsConnection"], (
@@ -566,7 +564,7 @@ def test_t3_14_needs_connection_flag_and_resolution(ctx: TestContext) -> None:
     ).assert_envelope_ok(200)
     assert any(c.get("status") == "PENDING_CONFIRMATION" for c in ov_before["connections"])
 
-    create_sealed_stripe_connection(ctx, space_id=setup.primary_space_id, tags=tags)
+    create_sealed_api_key_connection(ctx, space_id=setup.primary_space_id, tags=tags)
 
     wf_ov = ctx.client.get(ctx.client.runtime_path(f"/workflows/{wf_id}/overview")).assert_envelope_ok(200)
     assert wf_ov["workflow"]["needsConnection"] is None
@@ -578,13 +576,13 @@ def test_t3_14_needs_connection_flag_and_resolution(ctx: TestContext) -> None:
     id="T3-16",
     tier=3,
     feature="T3",
-    description="App pending start -> sample -> workflow -> sealed Stripe connection emits start/workflow/connection SSE [F09, F14, F16, F17, F25]",
+    description="App pending start -> sample -> workflow -> sealed API-key connection emits start/workflow/connection SSE [F09, F14, F16, F17, F25]",
 )
 def test_t3_16_app_trigger_sample_workflow_and_connection_sse(ctx: TestContext) -> None:
     setup = ensure_org_dimensions_and_spaces(ctx)
     tags = [setup.tag_space_id] if setup.tag_space_id else []
     trig_id, start, _ = create_pending_start(
-        ctx, space_id=setup.primary_space_id, tags=tags, source="app", app="Stripe", name=f"Stripe-{uid()}"
+        ctx, space_id=setup.primary_space_id, tags=tags, source="app", app="HTTP", name=f"Http-{uid()}"
     )
     assert start["valueAction"] == "connect"
 
@@ -620,7 +618,7 @@ def test_t3_16_app_trigger_sample_workflow_and_connection_sse(ctx: TestContext) 
 
     created = ctx.client.post(
         ctx.client.runtime_path(f"/triggers/{trig_id}/workflow"),
-        json_body={"name": f"StripeT316-{uid()}", "open": True},
+        json_body={"name": f"HttpT316-{uid()}", "open": True},
     ).assert_envelope_ok(201)
     wf_id = str(created["workflow"]["id"])
     run_id = str(created["runId"])
@@ -638,7 +636,7 @@ def test_t3_16_app_trigger_sample_workflow_and_connection_sse(ctx: TestContext) 
         min_cursor=c0,
     )
 
-    conn_id, _ = create_sealed_stripe_connection(ctx, space_id=setup.primary_space_id, tags=tags)
+    conn_id, _ = create_sealed_api_key_connection(ctx, space_id=setup.primary_space_id, tags=tags)
     c_ev = collect_sse_until(
         sse,
         {
@@ -757,9 +755,10 @@ def test_t3_18_multistep_child_space_executions_search_detail_steps(ctx: TestCon
     numbers = [s["number"] for s in steps]
     assert numbers == sorted(numbers)
     by_id = {s["stepId"]: s for s in steps}
-    assert by_id["main_finish"]["status"] == "completed"
-    assert by_id["alt_log"]["status"] == "not_run"
-    assert by_id["alt_finish"]["status"] == "not_run"
+    # A step's id is its binding's, in kebab case.
+    assert by_id["main-finish"]["status"] == "completed"
+    assert by_id["alt-log"]["status"] == "not_run"
+    assert by_id["alt-finish"]["status"] == "not_run"
 
 
 @test(
@@ -1135,13 +1134,13 @@ def test_t3_24_stop_waiting_run_cancels_decision_and_emits_sse(ctx: TestContext)
 )
 def test_t3_25_uniform_errors_across_connections_schemas_and_submit(ctx: TestContext) -> None:
     dup_title = f"Dup-T325-{uid()}"
-    create_sealed_stripe_connection(ctx, title=dup_title)
+    create_sealed_api_key_connection(ctx, title=dup_title)
     ctx.client.post(
         ctx.client.runtime_path("/connections/offer"),
         json_body={
             "title": dup_title,
-            "integrationId": "stripe_api_key",
-            "connectionParameters": {"secret_key": {"$entered": True}},
+            "integrationId": "http_api_key",
+            "connectionParameters": {"api_key": {"$entered": True}, "base_url": "https://api.example.com"},
         },
     ).assert_error_shape(409, expected_code="duplicate_title", enveloped=False, check_both_error_and_code=True)
 

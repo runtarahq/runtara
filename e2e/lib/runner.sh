@@ -74,3 +74,18 @@ WRAP
     export RUNTARA_E2E_RUNNER_WRAPPED=1 RUNTARA_E2E_RUNNER_LOG="${_runner_dir}/executor.log"
     unset _runner_root _runner_target _runner_server _runner_unsandboxed
 fi
+
+# SIGKILL a server started through the wrapper above, as a crashed host loses
+# it: the runtara-server, its runtara-executor and their runs die with it.
+# SIGKILL reaches only the process it is sent to, and the wrapper cannot pass
+# it on, so a bare `kill -9` of the wrapper's pid leaves the real server
+# running (still holding its engine membership). The tree is killed deepest
+# first, then the wrapper.
+kill_server_hard() {
+    local pid="$1" child
+    [ -n "${pid}" ] || return 0
+    for child in $(pgrep -P "${pid}" 2>/dev/null); do
+        kill_server_hard "${child}"
+    done
+    kill -9 "${pid}" 2>/dev/null || true
+}

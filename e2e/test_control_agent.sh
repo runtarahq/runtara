@@ -149,7 +149,7 @@ stop_server() {
 
 crash_server() {
     if [ -n "${SERVER_PID}" ]; then
-        kill -9 "${SERVER_PID}" 2>/dev/null || true
+        kill_server_hard "${SERVER_PID}" 2>/dev/null || true
         wait "${SERVER_PID}" 2>/dev/null || true
         SERVER_PID=""
         # A killed engine cannot leave the engine membership: its row stays

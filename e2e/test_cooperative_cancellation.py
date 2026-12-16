@@ -184,6 +184,7 @@ class TestServer:
         # Construct isolated DB endpoints in memory; never print or persist them.
         database_url = lambda name: "postgresql://postgres@127.0.0.1:" + str(pg_port) + "/" + name
         env = {name: os.environ[name] for name in ["PATH", "HOME", "TMPDIR"] if name in os.environ}
+        (self.directory / "artifacts").mkdir()
         env.update({
             # The server refuses to start without one; a throwaway key per run.
             "RUNTARA_SEAL_WRAPPING_KEY": base64.b64encode(os.urandom(32)).decode(),
@@ -196,6 +197,9 @@ class TestServer:
             "SERVER_HOST": "127.0.0.1",
             "RUNTARA_AGENT_COMPONENTS_DIR": str(self.args.components.resolve()),
             "DATA_DIR": str(self.directory / "data"), "OTEL_SDK_DISABLED": "true",
+            # Engines on one database share their artifacts: the peers this
+            # starts join the owner only with a store every engine reads.
+            "RUNTARA_ARTIFACT_STORE_URL": (self.directory / "artifacts").resolve().as_uri(),
             "RUNTARA_PROXY_ALLOWED_HOSTS": "127.0.0.1", "MAX_CONCURRENT_EXECUTIONS": "2",
             "RUST_LOG": "warn",
         })
@@ -365,8 +369,11 @@ class TestServer:
             assert state["reason"] != "aborted", "emergency abort cannot establish cooperative cleanup"
             assert call["requests"] == 1, "cancellation retried the request"
             assert self.fixture.unexpected_calls == 0, "cancellation ran success or error continuation"
-            status, _ = self.request(path, {}, base=stop_base)
-            assert status == 200, ("duplicate Stop must remain idempotent", status)
+            # A run that has ended is no longer live: a second Stop changes
+            # nothing, and says so (409 `not_live`, as for any ended run).
+            status, body = self.request(path, {}, base=stop_base)
+            assert status == 409 and (body or {}).get("code") == "not_live", (
+                "duplicate Stop must change nothing", status, body)
             assert self.state(ident)["launches"] == state["launches"], "duplicate Stop relaunched workflow"
             print(f"PASS authenticated {mode} cancellation cross_owner={cross_owner} ({time.monotonic()-started:.3f}s); auth rejection and duplicate Stop", flush=True)
             if peer:
