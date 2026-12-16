@@ -6,7 +6,13 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from ui_contracts.runner import TestContext, test
-from ui_contracts.tests._helpers_m2 import WorkflowSource, workflow_source
+from ui_contracts.tests._helpers_m2 import (
+    WorkflowSource,
+    create_workflow_with_cleanup,
+    diagnostic_codes,
+    update_workflow_source,
+    workflow_source,
+)
 from ui_contracts.tests._helpers_m3 import (
     LocalStepServer,
     build_template_d1_choice_decision_source,
@@ -32,15 +38,16 @@ from ui_contracts.tests._helpers_m4 import (
 )
 
 
-def _build_duplicate_subgraph_step_source(name: str) -> WorkflowSource:
-    """Workflow where root step 1 AND the split body's step both have step id `dup`."""
+def _build_duplicate_subgraph_step_source(name: str, inner: str = "dup") -> WorkflowSource:
+    """Workflow whose root step is `dup` and whose split body's step is `inner`: by default
+    `dup` as well, which is refused (E152)."""
     return workflow_source(
         name,
         """(let [dup ^{:name "Root Dup HTTP" :max-retries 0} (http/http-request {:method "GET" :url (:step1Url data) :timeout_ms 5000})
-        split_1 ^{:name "Split Dup Container" :parallelism 1} (map-indexed (fn [idx item] (let [dup ^{:name "Subgraph Dup HTTP" :max-retries 0} (http/http-request {:method "GET" :url item :timeout_ms 5000})]
-                      (:body dup))) (:items data))
-        finish ^{:name "Final Output"} (wf/set-state {:done true})]
-    {:rootDup (:body dup) :splitDup split_1})""",
+        split_1 ^{:name "Split Dup Container" :parallelism 1} (map-indexed (fn [idx item] (let [INNER ^{:name "Subgraph Dup HTTP" :max-retries 0} (http/http-request {:method "GET" :url item :timeout_ms 5000})]
+                      (:body INNER))) (:items data))
+        done ^{:name "Final Output"} (wf/set-state {:done true})]
+    {:rootDup (:body dup) :splitDup split_1})""".replace("INNER", inner),
         config=""":inputs {:step1Url {:type :string :required true}
             :items {:type :array :required true}}
    :state {:done {:type :boolean}}""",
@@ -148,16 +155,24 @@ def test_t5_02_attached_trigger_crud_emits_workflow_changed_sse(ctx: TestContext
     id="T5-03",
     tier=3,
     feature="F21",
-    description="Duplicate step_id across root and Split subgraph isolates step summaries, failedStep, and retry truncation",
+    description="A step id reused in a Split body is refused (E152); with its own id the body's step keeps its summary, failedStep and retry truncation apart from the root's",
 )
 def test_t5_03_duplicate_step_id_subgraph_retry_and_summaries(ctx: TestContext) -> None:
     setup = ensure_org_dimensions_and_spaces(ctx)
+    refused = update_workflow_source(
+        ctx.client,
+        create_workflow_with_cleanup(ctx, name=f"wf-dupref-{uid()}")["id"],
+        _build_duplicate_subgraph_step_source(f"wf-dupref-{uid()}"),
+        expected_status=400,
+    )
+    assert "E152" in diagnostic_codes(refused.json_body), refused.text[:400]
+
     srv = LocalStepServer(fail_step2=True).start(ctx)
     wf_id, _, run_id, detail = create_compile_execute_workflow(
         ctx,
         ctx.client,
         name=f"wf-dupsub-{uid()}",
-        source=_build_duplicate_subgraph_step_source(f"wf-dupsub-{uid()}"),
+        source=_build_duplicate_subgraph_step_source(f"wf-dupsub-{uid()}", inner="item_dup"),
         space_id=setup.primary_space_id,
         inputs_data={"step1Url": srv.url("/step1"), "items": [srv.url("/step2")]},
         wait_for_status="failed",
@@ -165,7 +180,7 @@ def test_t5_03_duplicate_step_id_subgraph_retry_and_summaries(ctx: TestContext) 
     assert (
         srv.step1_hits == 1 and srv.step2_hits == 1
     ), f"expected hits=(1, 1), got ({srv.step1_hits}, {srv.step2_hits}); detail={detail}"
-    assert detail.get("failedStep") == 3, f"expected failedStep=3 (subgraph dup), got {detail.get('failedStep')}"
+    assert detail.get("failedStep") == 3, f"expected failedStep=3 (the body's step), got {detail.get('failedStep')}"
 
     steps = ctx.client.get(
         ctx.client.runtime_path(f"/workflows/{wf_id}/instances/{run_id}/steps")
@@ -174,15 +189,16 @@ def test_t5_03_duplicate_step_id_subgraph_retry_and_summaries(ctx: TestContext) 
     assert steps[0]["stepId"] == "dup"
     assert steps[0]["status"] == "completed"
     assert steps[0].get("iterationStats") is None, f"root step 0 must not inherit loop iterationStats: {steps[0]}"
-    assert steps[1]["stepId"] == "split_1"
+    # A step's id is its binding's, in kebab case.
+    assert steps[1]["stepId"] == "split-1"
     assert steps[1]["status"] == "failed"
-    assert steps[2]["stepId"] == "dup"
+    assert steps[2]["stepId"] == "item-dup"
     assert steps[2]["status"] == "failed"
     assert steps[2].get("iterationStats") == {"total": 1, "completed": 0, "failed": 1}
-    assert steps[3]["stepId"] == "finish"
+    assert steps[3]["stepId"] == "done"
     assert steps[3]["status"] == "not_run"
 
-    # Fix subgraph failure and retry from step 2 (split_1): root 'dup' must stay checkpointed!
+    # Fix subgraph failure and retry from step 2 (split-1): root 'dup' must stay checkpointed!
     srv.fail_step2 = False
     ctx.client.post(
         ctx.client.runtime_path(f"/workflows/instances/{run_id}/retry"),
@@ -192,7 +208,7 @@ def test_t5_03_duplicate_step_id_subgraph_retry_and_summaries(ctx: TestContext) 
     finished = poll_instance_status(ctx.client, run_id, "completed")
     assert finished["failedStep"] is None
     assert srv.step1_hits == 1, f"root step 'dup' must NOT re-execute on retry fromStep=2; hits={srv.step1_hits}"
-    assert srv.step2_hits == 2, f"subgraph step 'dup' should re-execute cleanly; hits={srv.step2_hits}"
+    assert srv.step2_hits == 2, f"the body's step should re-execute cleanly; hits={srv.step2_hits}"
 
     steps_after = ctx.client.get(
         ctx.client.runtime_path(f"/workflows/{wf_id}/instances/{run_id}/steps")

@@ -58,6 +58,7 @@ runtara-core = { path = "../runtara-core", version = "0.0.0" }
 # the plug writes one.
 runtara-plug-durable = { workspace = true }
 runtara-artifact-store = { path = "../runtara-artifact-store" }
+runtara-blobs = { path = "../runtara-blobs" }
 runtara-store-postgres = { path = "../runtara-store-postgres" }
 
 # The server's side of the workflow API runs reach (api_launches, runtime host)

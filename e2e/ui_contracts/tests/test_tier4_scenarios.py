@@ -20,7 +20,7 @@ from ui_contracts.tests._helpers_m4 import (
     create_compile_execute_workflow,
     create_pending_start,
     create_sealed_http_bearer_connection,
-    create_sealed_stripe_connection,
+    create_sealed_api_key_connection,
     create_space,
     create_workflow,
     ensure_org_dimensions_and_spaces,
@@ -160,7 +160,7 @@ def test_t4_02_ai_tool_onboarding_and_live_mcp_connection(ctx: TestContext) -> N
     put_res.assert_live_cursor()
     put_data = put_res.assert_envelope_ok(200)
     assert put_data["tool"] == target_tool
-    assert put_data["status"] == "suspended"
+    assert put_data["status"] == "waiting"
 
     sse, cid, _ = open_sse(ctx)
     _, topic_res = set_sse_topics(ctx.client, cid, ["onboarding:ai-tool"])
@@ -290,7 +290,7 @@ def test_t4_03_new_workflow_from_real_http_trigger_capture(ctx: TestContext) -> 
     id="T4-04",
     tier=4,
     feature="T4",
-    description="New Workflow from Sample Injection & App Trigger Connection: PENDING_CONFIRMATION -> needsConnection -> sealed Stripe -> null [F14, F16, F17, F25]",
+    description="New Workflow from Sample Injection & App Trigger Connection: PENDING_CONFIRMATION -> needsConnection -> sealed API-key -> null [F14, F16, F17, F25]",
 )
 def test_t4_04_new_workflow_from_sample_and_app_trigger_connection(ctx: TestContext) -> None:
     setup = ensure_org_dimensions_and_spaces(ctx)
@@ -306,8 +306,8 @@ def test_t4_04_new_workflow_from_sample_and_app_trigger_connection(ctx: TestCont
         ctx,
         space_id=setup.primary_space_id,
         source="app",
-        app="Stripe",
-        name=f"Stripe-{uid()}",
+        app="HTTP",
+        name=f"Http-{uid()}",
     )
     assert start["valueAction"] == "connect"
 
@@ -315,7 +315,7 @@ def test_t4_04_new_workflow_from_sample_and_app_trigger_connection(ctx: TestCont
     assert pending_ids, f"Expected PENDING_CONFIRMATION connection in {setup.primary_space_id}"
 
     ctx.client.post(ctx.client.runtime_path(f"/triggers/{trig_id}/sample"), json_body={}).assert_status(202)
-    wf_name = f"StripeT404-{uid()}"
+    wf_name = f"HttpT404-{uid()}"
     created = ctx.client.post(
         ctx.client.runtime_path(f"/triggers/{trig_id}/workflow"),
         json_body={"name": wf_name, "open": True},
@@ -326,7 +326,7 @@ def test_t4_04_new_workflow_from_sample_and_app_trigger_connection(ctx: TestCont
     ctx.add_cleanup(lambda: safe_stop_instance(ctx.client, run_id))
     assert isinstance(created["workflow"]["needsConnection"], str) and created["workflow"]["needsConnection"]
 
-    conn_id, _ = create_sealed_stripe_connection(ctx, space_id=setup.primary_space_id)
+    conn_id, _ = create_sealed_api_key_connection(ctx, space_id=setup.primary_space_id)
     conn_ev = collect_sse_until(
         sse,
         {
@@ -988,7 +988,7 @@ def test_t4_13_multi_tenant_isolation_and_readonly_scope_sweep(ctx: TestContext)
 
     # Create primary fixtures with LIFO cleanup
     conn_title = f"IsoConn-{uid()}"
-    conn_id, _ = create_sealed_stripe_connection(ctx, title=conn_title, space_id=setup.primary_space_id)
+    conn_id, _ = create_sealed_api_key_connection(ctx, title=conn_title, space_id=setup.primary_space_id)
     trig_id, _, _ = create_pending_start(
         ctx, space_id=setup.primary_space_id, source="request", name=f"IsoTrig-{uid()}"
     )
@@ -1039,8 +1039,8 @@ def test_t4_13_multi_tenant_isolation_and_readonly_scope_sweep(ctx: TestContext)
             ro.runtime_path("/connections/offer"),
             {
                 "title": f"RO-{uid()}",
-                "integrationId": "stripe_api_key",
-                "connectionParameters": {"secret_key": {"$entered": True}},
+                "integrationId": "http_api_key",
+                "connectionParameters": {"api_key": {"$entered": True}, "base_url": "https://api.example.com"},
             },
         ),
         ("DELETE", ro.runtime_path(f"/connections/{conn_id}"), None),

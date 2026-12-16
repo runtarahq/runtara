@@ -233,6 +233,12 @@ pub trait RuntimeHost: Send + Sync {
     fn run_state_override(&self) -> Option<Arc<dyn crate::run_state_host::RunStateHost>> {
         None
     }
+    /// Optional per-launch read-only [`crate::blob_host::BlobHost`] override
+    /// (used by dry runs so blob fixture reads stay in memory and never mutate
+    /// production `run_blobs`).
+    fn blob_host_override(&self) -> Option<Arc<dyn crate::blob_host::BlobHost>> {
+        None
+    }
     /// When `Some`, registers the workflow API launch as a standalone test/REPL
     /// launch (`ApiLaunches::begin_test`) with this control policy rather than a
     /// durable run launch.

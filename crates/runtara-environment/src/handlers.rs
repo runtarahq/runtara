@@ -752,6 +752,14 @@ pub async fn handle_start_instance(
     // dispatcher reads this committed value later; it never retains request
     // memory while it waits for a runner slot.
     let input = request.input.unwrap_or(serde_json::json!({}));
+    let input_blob_ids = match runtara_dsl::blob_ref::collect_blob_ids(&input) {
+        Ok(ids) => ids,
+        Err(error) => {
+            return Ok(StartInstanceResponse::rejected(
+                StartRejection::InvalidRequest(format!("invalid BlobRef in inputs: {error}")),
+            ));
+        }
+    };
     let input_for_storage = enrich_input_for_storage(input.clone(), &image);
     let input_bytes = serde_json::to_vec(&input_for_storage).ok();
 
@@ -840,6 +848,27 @@ pub async fn handle_start_instance(
 
     match repository.claim_initial(initial).await {
         Ok(InitialLaunchOutcome::Enqueued(launch)) => {
+            if !input_blob_ids.is_empty() {
+                use runtara_core::persistence::blobs::{BlobLedger, DEFAULT_BLOB_TTL_HOURS};
+                let ledger = runtara_store_postgres::PostgresPersistence::new(state.pool.clone());
+                let expires_at =
+                    chrono::Utc::now() + chrono::Duration::hours(DEFAULT_BLOB_TTL_HOURS as i64);
+                if let Err(err) = ledger
+                    .bind_or_pin_blobs_for_instance(
+                        &request_tenant_id,
+                        &instance_id,
+                        &input_blob_ids,
+                        expires_at,
+                    )
+                    .await
+                {
+                    warn!(
+                        instance_id = %instance_id,
+                        error = %err,
+                        "Failed to bind/pin input BlobRefs on instance launch"
+                    );
+                }
+            }
             state.launch_notifier.notify_one();
             info!(
                 instance_id = %instance_id,
@@ -849,6 +878,27 @@ pub async fn handle_start_instance(
             Ok(StartInstanceResponse::accepted(instance_id, false))
         }
         Ok(InitialLaunchOutcome::Waiting(launch)) => {
+            if !input_blob_ids.is_empty() {
+                use runtara_core::persistence::blobs::{BlobLedger, DEFAULT_BLOB_TTL_HOURS};
+                let ledger = runtara_store_postgres::PostgresPersistence::new(state.pool.clone());
+                let expires_at =
+                    chrono::Utc::now() + chrono::Duration::hours(DEFAULT_BLOB_TTL_HOURS as i64);
+                if let Err(err) = ledger
+                    .bind_or_pin_blobs_for_instance(
+                        &request_tenant_id,
+                        &instance_id,
+                        &input_blob_ids,
+                        expires_at,
+                    )
+                    .await
+                {
+                    warn!(
+                        instance_id = %instance_id,
+                        error = %err,
+                        "Failed to bind/pin input BlobRefs on waiting instance launch"
+                    );
+                }
+            }
             // Created, and queued once the label's holder ends: an accepted
             // start, though not occupying runner/admission capacity while it
             // waits (like a suspended run).

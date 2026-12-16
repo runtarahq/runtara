@@ -301,6 +301,9 @@ impl ProviderRunner {
         if let Some(sftp) = services.sftp {
             let _ = launches.set_sftp(sftp);
         }
+        if let Some(blobs) = services.blobs {
+            let _ = launches.set_blobs(blobs);
+        }
         if let Some(resolver) = services.connections {
             let _ = launches.set_connection_resolver(resolver);
         }

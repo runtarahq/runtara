@@ -574,6 +574,10 @@ impl Persistence for PostgresPersistence {
         Some(self)
     }
 
+    fn blobs(&self) -> Option<&dyn runtara_core::persistence::blobs::BlobLedger> {
+        Some(self)
+    }
+
     async fn set_shared_child_steps(
         &self,
         instance_id: &str,

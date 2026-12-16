@@ -210,7 +210,7 @@ impl ControlChildrenPublisher {
                 // there, with the intent's own reason and grace.
                 "queued" | "delivered" => self
                     .outbox
-                    .cancel_request(
+                    .cancel_in_admission(
                         &pending.tenant_id,
                         &pending.child.instance_id,
                         pending

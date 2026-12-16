@@ -120,6 +120,7 @@ fn setup(mocks: Value) -> DryRunSetup {
         unmocked: UnmockedMode::Error,
         capabilities: BTreeMap::new(),
         child_workflows: BTreeMap::new(),
+        blob_fixtures: BTreeMap::new(),
     }
 }
 

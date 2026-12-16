@@ -1120,6 +1120,120 @@ pub async fn presign(
         .map_err(|e| Error::Transport(format!("presign decode: {e}")))
 }
 
+/// `GET /v1/blobs/{blobId}/meta`: fetch validated `BlobRef` metadata without bytes.
+pub async fn blob_meta(blob_id: &str) -> Result<runtara_workflow_api::WireBlobRef, Error> {
+    let path = format!("{}/meta", id_path("/v1/blobs", blob_id));
+    let response = call("GET", &path, &[], None).await?;
+    serde_json::from_slice(&response.body)
+        .map_err(|e| Error::Transport(format!("blob meta decode: {e}")))
+}
+
+/// `POST /v1/blobs/from-http`: stream an outbound HTTP response directly into `BlobStore`.
+pub async fn blob_from_http(
+    request: &runtara_workflow_api::BlobFromHttpRequest,
+) -> Result<runtara_workflow_api::BlobFromHttpResponse, Error> {
+    let body = serde_json::to_vec(request)
+        .map_err(|e| Error::Transport(format!("blob from-http encode: {e}")))?;
+    let response = call(
+        "POST",
+        "/v1/blobs/from-http",
+        &[("content-type", "application/json")],
+        Some(body),
+    )
+    .await?;
+    serde_json::from_slice(&response.body)
+        .map_err(|e| Error::Transport(format!("blob from-http decode: {e}")))
+}
+
+/// `POST /v1/blobs/{blobId}/to-http`: stream a stored blob to an outbound HTTP destination.
+pub async fn blob_to_http(
+    blob_id: &str,
+    request: &runtara_workflow_api::BlobToHttpRequest,
+) -> Result<runtara_workflow_api::BlobToHttpResponse, Error> {
+    let path = format!("{}/to-http", id_path("/v1/blobs", blob_id));
+    let body = serde_json::to_vec(request)
+        .map_err(|e| Error::Transport(format!("blob to-http encode: {e}")))?;
+    let response = call(
+        "POST",
+        &path,
+        &[("content-type", "application/json")],
+        Some(body),
+    )
+    .await?;
+    serde_json::from_slice(&response.body)
+        .map_err(|e| Error::Transport(format!("blob to-http decode: {e}")))
+}
+
+/// `POST /v1/blobs/from-s3`: stream an S3 object directly into `BlobStore`.
+pub async fn blob_from_s3(
+    request: &runtara_workflow_api::BlobFromS3Request,
+) -> Result<runtara_workflow_api::WireBlobRef, Error> {
+    let body = serde_json::to_vec(request)
+        .map_err(|e| Error::Transport(format!("blob from-s3 encode: {e}")))?;
+    let response = call(
+        "POST",
+        "/v1/blobs/from-s3",
+        &[("content-type", "application/json")],
+        Some(body),
+    )
+    .await?;
+    serde_json::from_slice(&response.body)
+        .map_err(|e| Error::Transport(format!("blob from-s3 decode: {e}")))
+}
+
+/// `POST /v1/blobs/{blobId}/to-s3`: stream a stored blob to an S3 object.
+pub async fn blob_to_s3(
+    blob_id: &str,
+    request: &runtara_workflow_api::BlobToS3Request,
+) -> Result<runtara_workflow_api::BlobToS3Response, Error> {
+    let path = format!("{}/to-s3", id_path("/v1/blobs", blob_id));
+    let body = serde_json::to_vec(request)
+        .map_err(|e| Error::Transport(format!("blob to-s3 encode: {e}")))?;
+    let response = call(
+        "POST",
+        &path,
+        &[("content-type", "application/json")],
+        Some(body),
+    )
+    .await?;
+    serde_json::from_slice(&response.body)
+        .map_err(|e| Error::Transport(format!("blob to-s3 decode: {e}")))
+}
+
+/// `POST /v1/blobs/ai-document`: analyze one or more `BlobRef` documents via host-side AI hydration.
+pub async fn blob_ai_document(
+    request: &runtara_workflow_api::BlobAiDocumentRequest,
+) -> Result<runtara_workflow_api::BlobAiDocumentResponse, Error> {
+    let body = serde_json::to_vec(request)
+        .map_err(|e| Error::Transport(format!("blob ai-document encode: {e}")))?;
+    let response = call(
+        "POST",
+        "/v1/blobs/ai-document",
+        &[("content-type", "application/json")],
+        Some(body),
+    )
+    .await?;
+    serde_json::from_slice(&response.body)
+        .map_err(|e| Error::Transport(format!("blob ai-document decode: {e}")))
+}
+
+/// `POST /v1/blobs/pdf`: execute a bounded host-side PDF operation on a `BlobRef`.
+pub async fn blob_pdf(
+    request: &runtara_workflow_api::BlobPdfRequest,
+) -> Result<runtara_workflow_api::BlobPdfResponse, Error> {
+    let body = serde_json::to_vec(request)
+        .map_err(|e| Error::Transport(format!("blob pdf encode: {e}")))?;
+    let response = call(
+        "POST",
+        "/v1/blobs/pdf",
+        &[("content-type", "application/json")],
+        Some(body),
+    )
+    .await?;
+    serde_json::from_slice(&response.body)
+        .map_err(|e| Error::Transport(format!("blob pdf decode: {e}")))
+}
+
 /// `GET /v1/time/sleep`: wait `ms`, keeping the run's resources; the host
 /// shows the run waiting in process meanwhile. Dropping the call ends the
 /// wait. When the host cannot hold it, the wait runs on the guest's own

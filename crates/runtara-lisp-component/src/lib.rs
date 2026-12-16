@@ -99,6 +99,10 @@ mod step_inputs {
     pub(crate) const MAX_STEP_INPUT_BYTES: usize = 32 * 1024;
     /// Maximum byte length for any individual string inside `step_debug_start.inputs`.
     const MAX_STEP_INPUT_STRING_BYTES: usize = 4 * 1024;
+    /// Maximum total serialized byte size for captured `step_debug_end.outputs`.
+    pub(crate) const MAX_STEP_OUTPUT_BYTES: usize = 256 * 1024;
+    /// Maximum byte length for any individual string inside `step_debug_end.outputs`.
+    const MAX_STEP_OUTPUT_STRING_BYTES: usize = 32 * 1024;
     /// Maximum number of Unicode scalar values kept in a truncated string preview.
     pub(crate) const STEP_INPUT_STRING_PREVIEW_CHARS: usize = 256;
 
@@ -138,26 +142,72 @@ mod step_inputs {
         })
     }
 
-    fn truncate_large_strings(value: &mut serde_json::Value) {
+    fn truncate_large_strings_with_limit(value: &mut serde_json::Value, max_string_bytes: usize) {
         match value {
             serde_json::Value::String(s) => {
-                if s.len() > MAX_STEP_INPUT_STRING_BYTES {
+                if s.len() > max_string_bytes {
                     *value = truncated_string_value(s);
                 }
             }
             serde_json::Value::Array(items) => {
                 for item in items {
-                    truncate_large_strings(item);
+                    truncate_large_strings_with_limit(item, max_string_bytes);
                 }
             }
             serde_json::Value::Object(map) => {
+                // Always preserve canonical BlobRef objects untruncated.
+                if map.contains_key(runtara_dsl::blob_ref::BLOB_REF_SENTINEL_KEY) {
+                    return;
+                }
                 for (_, v) in map.iter_mut() {
-                    truncate_large_strings(v);
+                    truncate_large_strings_with_limit(v, max_string_bytes);
                 }
             }
             serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {
             }
         }
+    }
+
+    fn truncate_large_strings(value: &mut serde_json::Value) {
+        truncate_large_strings_with_limit(value, MAX_STEP_INPUT_STRING_BYTES);
+    }
+
+    /// Bound `step_debug_end` outputs so oversized inline blobs cannot exhaust
+    /// `EventBudget` or bloat `instance_events`, while preserving canonical
+    /// `{"$runtaraBlob": ...}` handles untruncated.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub(crate) fn bound_step_outputs(mut value: serde_json::Value) -> serde_json::Value {
+        let original_bytes = json_byte_len(&value);
+        if original_bytes <= MAX_STEP_OUTPUT_BYTES {
+            return value;
+        }
+        let blob_ids = runtara_dsl::blob_ref::collect_blob_ids_lossy(&value);
+        truncate_large_strings_with_limit(&mut value, MAX_STEP_OUTPUT_STRING_BYTES);
+        if json_byte_len(&value) <= MAX_STEP_OUTPUT_BYTES {
+            return value;
+        }
+        let keys = match &value {
+            serde_json::Value::Object(map) => map
+                .keys()
+                .take(64)
+                .cloned()
+                .map(serde_json::Value::String)
+                .collect(),
+            _ => Vec::new(),
+        };
+        let mut summary = serde_json::Map::new();
+        summary.insert("_truncated".to_string(), serde_json::Value::Bool(true));
+        summary.insert(
+            "originalBytes".to_string(),
+            serde_json::json!(original_bytes),
+        );
+        if !keys.is_empty() {
+            summary.insert("keys".to_string(), serde_json::Value::Array(keys));
+        }
+        if !blob_ids.is_empty() {
+            summary.insert("blobIds".to_string(), serde_json::json!(blob_ids));
+        }
+        serde_json::Value::Object(summary)
     }
 
     fn build_compact_input_summary(
@@ -850,9 +900,11 @@ mod module {
                 self.durable.group_exit(group, outcome);
             }
             let outputs = match outcome {
-                GroupOutcome::Value(outcome) => group_outcome_json(outcome),
+                GroupOutcome::Value(outcome) => {
+                    crate::step_inputs::bound_step_outputs(group_outcome_json(outcome))
+                }
                 GroupOutcome::Error(error) => {
-                    json!({"_error": true, "error": group_outcome_json(error)})
+                    json!({"_error": true, "error": crate::step_inputs::bound_step_outputs(group_outcome_json(error))})
                 }
             };
             self.report_step(group, "step_debug_end", None, None, Some(outputs));

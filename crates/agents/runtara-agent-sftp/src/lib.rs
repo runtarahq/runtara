@@ -971,6 +971,246 @@ pub async fn transfer_from_storage(
 }
 
 // ============================================================================
+// BlobRef Streaming Capabilities (`transfer-to-blob`, `transfer-from-blob`)
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize, CapabilityInput)]
+pub struct TransferToBlobInput {
+    #[field(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub _connection: Option<RawConnection>,
+    #[field(
+        display_name = "Source Path",
+        description = "Remote SFTP file path to stream"
+    )]
+    pub source_path: String,
+    #[serde(default)]
+    #[field(
+        display_name = "Filename",
+        description = "Optional filename override for the BlobRef"
+    )]
+    pub filename: Option<String>,
+    #[serde(default)]
+    #[field(
+        display_name = "Content Type",
+        description = "Optional MIME media type"
+    )]
+    pub content_type: Option<String>,
+    #[serde(default)]
+    #[field(
+        display_name = "Max Bytes",
+        description = "Optional maximum transfer size in bytes"
+    )]
+    pub max_bytes: Option<u64>,
+    #[serde(default)]
+    #[field(
+        display_name = "Idempotency Key",
+        description = "Optional idempotency key for retry deduplication"
+    )]
+    pub idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, CapabilityOutput)]
+pub struct TransferToBlobOutput {
+    #[field(
+        display_name = "Source Path",
+        description = "Canonical remote SFTP path transferred"
+    )]
+    pub source_path: String,
+    #[field(
+        display_name = "Blob",
+        description = "Canonical opaque BlobRef JSON object ({ \"$runtaraBlob\", \"filename\", \"contentType\", \"sizeBytes\", \"sha256\" })"
+    )]
+    pub blob: serde_json::Value,
+}
+
+async fn run_transfer_to_blob<C: SftpClient>(
+    client: &C,
+    input: TransferToBlobInput,
+) -> Result<TransferToBlobOutput, AgentError> {
+    let connection_id = require_connection_id(&input._connection)?;
+    let resp = client
+        .call(
+            connection_id,
+            SftpRequest::TransferToBlob(runtara_sftp_contract::TransferToBlobRequest {
+                source_path: input.source_path,
+                filename: input.filename,
+                content_type: input.content_type,
+                max_bytes: input.max_bytes,
+                idempotency_key: input.idempotency_key,
+            }),
+        )
+        .await
+        .map_err(map_sftp_error)?;
+    match resp {
+        SftpResponse::TransferToBlob(r) => {
+            let blob = runtara_dsl::BlobRef {
+                blob_id: r.blob_id,
+                filename: r.filename,
+                content_type: r.content_type,
+                size_bytes: r.size_bytes,
+                sha256: Some(r.sha256),
+            }
+            .to_value();
+            Ok(TransferToBlobOutput {
+                source_path: r.source_path,
+                blob,
+            })
+        }
+        _ => Err(AgentError::permanent(
+            "SFTP_PROTOCOL_ERROR",
+            "unexpected SFTP response variant for transfer-to-blob",
+        )),
+    }
+}
+
+#[capability(
+    id = "transfer-to-blob",
+    module = "sftp",
+    display_name = "Transfer File to BlobRef",
+    description = "Stream a remote SFTP file directly into Runtara BlobStore on the host without loading file bytes into WASM memory, returning an opaque BlobRef.",
+    side_effects = false,
+    idempotent = true
+)]
+pub async fn transfer_to_blob(
+    input: TransferToBlobInput,
+) -> Result<TransferToBlobOutput, AgentError> {
+    run_transfer_to_blob(&HostSftpClient, input).await
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, CapabilityInput)]
+pub struct TransferFromBlobInput {
+    #[field(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub _connection: Option<RawConnection>,
+    #[field(
+        display_name = "Blob",
+        description = "Canonical BlobRef object ({ \"$runtaraBlob\": \"blob_...\" }) or blob ID string"
+    )]
+    pub blob: serde_json::Value,
+    #[field(
+        display_name = "Destination Path",
+        description = "Remote SFTP destination file path"
+    )]
+    pub destination_path: String,
+    #[serde(default)]
+    #[field(
+        display_name = "Mode",
+        description = "Write mode: overwrite (default), create_new, or append"
+    )]
+    pub mode: Option<String>,
+    #[serde(default)]
+    #[field(
+        display_name = "Create Parents",
+        description = "Create missing parent directories"
+    )]
+    pub create_parents: bool,
+    #[serde(default = "default_true_flag")]
+    #[field(
+        display_name = "Atomic",
+        description = "Stream to temp sibling and atomically rename (default: true)"
+    )]
+    pub atomic: bool,
+    #[serde(default)]
+    #[field(
+        display_name = "Max Bytes",
+        description = "Optional maximum transfer size in bytes"
+    )]
+    pub max_bytes: Option<u64>,
+}
+
+fn default_true_flag() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, CapabilityOutput)]
+pub struct TransferFromBlobOutput {
+    #[field(display_name = "Blob ID", description = "Source blob identifier")]
+    pub blob_id: String,
+    #[field(
+        display_name = "Destination Path",
+        description = "Canonical remote SFTP path written"
+    )]
+    pub destination_path: String,
+    #[field(
+        display_name = "Bytes Transferred",
+        description = "Exact bytes written"
+    )]
+    pub bytes_transferred: u64,
+    #[field(
+        display_name = "SHA-256",
+        description = "SHA-256 hex digest of transferred bytes"
+    )]
+    pub sha256: String,
+}
+
+fn extract_sftp_blob_id(val: &serde_json::Value) -> Result<String, AgentError> {
+    if let Some(s) = val.as_str() {
+        return Ok(s.to_owned());
+    }
+    if let Some(id) = val
+        .as_object()
+        .and_then(|o| o.get(runtara_dsl::blob_ref::BLOB_REF_SENTINEL_KEY))
+        .and_then(serde_json::Value::as_str)
+    {
+        return Ok(id.to_owned());
+    }
+    Err(AgentError::permanent(
+        "INVALID_BLOB_REF",
+        "expected a canonical BlobRef object {\"$runtaraBlob\": \"blob_...\"} or blob ID string",
+    ))
+}
+
+async fn run_transfer_from_blob<C: SftpClient>(
+    client: &C,
+    input: TransferFromBlobInput,
+) -> Result<TransferFromBlobOutput, AgentError> {
+    let connection_id = require_connection_id(&input._connection)?;
+    let blob_id = extract_sftp_blob_id(&input.blob)?;
+    let mode = parse_write_mode(input.mode.as_deref())?;
+    let resp = client
+        .call(
+            connection_id,
+            SftpRequest::TransferFromBlob(runtara_sftp_contract::TransferFromBlobRequest {
+                blob_id,
+                destination_path: input.destination_path,
+                mode,
+                create_parents: input.create_parents,
+                atomic: input.atomic,
+                max_bytes: input.max_bytes,
+            }),
+        )
+        .await
+        .map_err(map_sftp_error)?;
+    match resp {
+        SftpResponse::TransferFromBlob(r) => Ok(TransferFromBlobOutput {
+            blob_id: r.blob_id,
+            destination_path: r.destination_path,
+            bytes_transferred: r.bytes_transferred,
+            sha256: r.sha256,
+        }),
+        _ => Err(AgentError::permanent(
+            "SFTP_PROTOCOL_ERROR",
+            "unexpected SFTP response variant for transfer-from-blob",
+        )),
+    }
+}
+
+#[capability(
+    id = "transfer-from-blob",
+    module = "sftp",
+    display_name = "Transfer File from BlobRef",
+    description = "Stream a stored BlobRef directly onto an SFTP server on the host without loading file bytes into WASM memory.",
+    side_effects = true,
+    idempotent = false
+)]
+pub async fn transfer_from_blob(
+    input: TransferFromBlobInput,
+) -> Result<TransferFromBlobOutput, AgentError> {
+    run_transfer_from_blob(&HostSftpClient, input).await
+}
+
+// ============================================================================
 // AgentInfo assembler (host-only)
 // ============================================================================
 
@@ -991,6 +1231,8 @@ pub fn agent_info() -> runtara_dsl::agent_meta::AgentInfo {
         &__CAPABILITY_META_DELETE,
         &__CAPABILITY_META_TRANSFER_TO_STORAGE,
         &__CAPABILITY_META_TRANSFER_FROM_STORAGE,
+        &__CAPABILITY_META_TRANSFER_TO_BLOB,
+        &__CAPABILITY_META_TRANSFER_FROM_BLOB,
     ];
 
     let input_types: HashMap<&'static str, &'static InputTypeMeta> = [
@@ -1009,6 +1251,8 @@ pub fn agent_info() -> runtara_dsl::agent_meta::AgentInfo {
             "TransferFromStorageInput",
             &__INPUT_META_TransferFromStorageInput,
         ),
+        ("TransferToBlobInput", &__INPUT_META_TransferToBlobInput),
+        ("TransferFromBlobInput", &__INPUT_META_TransferFromBlobInput),
     ]
     .into_iter()
     .collect();
@@ -1029,6 +1273,11 @@ pub fn agent_info() -> runtara_dsl::agent_meta::AgentInfo {
         (
             "TransferFromStorageOutput",
             &__OUTPUT_META_TransferFromStorageOutput,
+        ),
+        ("TransferToBlobOutput", &__OUTPUT_META_TransferToBlobOutput),
+        (
+            "TransferFromBlobOutput",
+            &__OUTPUT_META_TransferFromBlobOutput,
         ),
     ]
     .into_iter()
@@ -1074,7 +1323,9 @@ runtara_agent_macro::agent_component!(
         rename,
         delete,
         transfer_to_storage,
-        transfer_from_storage
+        transfer_from_storage,
+        transfer_to_blob,
+        transfer_from_blob
     ]
 );
 
@@ -1133,6 +1384,8 @@ mod tests {
                 "delete",
                 "transfer-to-storage",
                 "transfer-from-storage",
+                "transfer-to-blob",
+                "transfer-from-blob",
             ]
         );
     }

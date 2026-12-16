@@ -65,6 +65,9 @@ pub enum UserContent {
     /// Result from a tool call (sent back to the model).
     #[serde(rename = "tool_result")]
     ToolResult(ToolResult),
+    /// Reference to a host-stored document (`BlobRef`) hydrated on the host.
+    #[serde(rename = "document")]
+    Document(DocumentRef),
 }
 
 impl UserContent {
@@ -80,6 +83,24 @@ impl UserContent {
             content,
         })
     }
+
+    /// Create a host-stored document reference.
+    pub fn document(doc: DocumentRef) -> Self {
+        UserContent::Document(doc)
+    }
+}
+
+/// Lightweight pointer to a host-stored document (`BlobRef`), keeping raw file
+/// bytes out of WASM guest memory and conversation checkpoints.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentRef {
+    pub blob_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filename: Option<String>,
+    pub content_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_range: Option<(u32, u32)>,
 }
 
 impl From<String> for UserContent {

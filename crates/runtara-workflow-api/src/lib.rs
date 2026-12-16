@@ -13,6 +13,7 @@
 //! definition of every header, error code and body.
 
 mod binding;
+mod blobs;
 mod connections;
 mod control;
 pub mod dry_run;
@@ -28,6 +29,12 @@ mod tasks;
 mod wake;
 
 pub use binding::Binding;
+pub use blobs::{
+    BlobAiDocumentInput, BlobAiDocumentRequest, BlobAiDocumentResponse, BlobFromHttpRequest,
+    BlobFromHttpResponse, BlobFromS3Request, BlobPdfOperation, BlobPdfRequest, BlobPdfResponse,
+    BlobToHttpRequest, BlobToHttpResponse, BlobToS3Request, BlobToS3Response, BlobUploadBodyMode,
+    WireBlobRef,
+};
 pub use connections::{
     ConnectionTarget, OutboundDestination, OutboundFailure, OutboundMeta, PresignRequest,
     PresignResponse, SqlOperation,

@@ -731,6 +731,60 @@ fn default_path_style() -> Option<bool> {
 }
 
 // ============================================================================
+// Google Cloud Storage (GCS) Connection Type
+// ============================================================================
+
+/// Parameters for Google Cloud Storage via the XML S3-interoperability API (HMAC keys).
+#[derive(Debug, Deserialize, ConnectionParams)]
+#[connection(
+    integration_id = "gcs",
+    display_name = "Google Cloud Storage",
+    description = "Connect to Google Cloud Storage using sealed HMAC interoperability keys",
+    category = "storage"
+)]
+pub struct GcsParams {
+    /// GCS HMAC Access ID (e.g., `GOOG1...`)
+    #[field(
+        display_name = "HMAC Access ID",
+        description = "Google Cloud Storage HMAC Access ID (service account or user HMAC key)",
+        placeholder = "GOOG1E...",
+        trim
+    )]
+    pub access_key_id: String,
+
+    /// GCS HMAC Secret Key (sealed inside `seal`)
+    #[field(
+        display_name = "HMAC Secret",
+        description = "Google Cloud Storage HMAC secret key (signed per request inside seal)",
+        secret,
+        trim
+    )]
+    pub secret_access_key: String,
+
+    /// Optional custom GCS endpoint (defaults to https://storage.googleapis.com)
+    #[serde(default)]
+    #[field(
+        display_name = "Endpoint",
+        description = "Optional custom GCS XML API endpoint (defaults to https://storage.googleapis.com)",
+        placeholder = "https://storage.googleapis.com"
+    )]
+    pub endpoint: Option<String>,
+
+    /// GCS region for SigV4 signing (defaults to `auto`)
+    #[serde(default = "default_gcs_region")]
+    #[field(
+        display_name = "Region",
+        description = "Signing region for GCS XML API requests (defaults to auto)",
+        default = "auto"
+    )]
+    pub region: String,
+}
+
+fn default_gcs_region() -> String {
+    "auto".to_string()
+}
+
+// ============================================================================
 // MCP (Model Context Protocol) Connection Type
 // ============================================================================
 

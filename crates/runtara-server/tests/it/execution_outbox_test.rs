@@ -1533,3 +1533,74 @@ async fn relay_still_finds_a_request_another_process_committed_by_its_backstop_p
     let _: () = redis.del(&stream_key).await.expect("remove test stream");
     cleanup(&pool, &tenant_id).await;
 }
+
+/// A Stop of a top-level run the runtime does not hold yet cancels it in
+/// admission: the run never launches, its reservation is released, and it has
+/// no outcome to publish (only a child's goes to its parent). The child-only
+/// cancel still does not see it.
+#[tokio::test]
+async fn a_queued_top_level_run_is_cancelled_in_admission() {
+    use runtara_server::workers::execution_outbox::AdmissionCancel;
+    let db = test_db().await;
+    let pool = db.pool.clone();
+    let tenant_id = format!("outbox-stop-queued-{}", Uuid::new_v4());
+    let outbox = ExecutionOutbox::with_policy(pool.clone(), policy());
+    let instance = Uuid::new_v4();
+    let accepted = outbox
+        .enqueue(
+            &tenant_id,
+            &event(&tenant_id, instance),
+            &source_idempotency_key("http-api", "stop-queued"),
+            4,
+        )
+        .await
+        .expect("commit source request");
+    assert_eq!(reserved_count(&pool, &tenant_id).await, 1);
+    let id = instance.to_string();
+
+    assert_eq!(
+        outbox
+            .cancel_request(&tenant_id, &id, "stop", 5_000)
+            .await
+            .unwrap(),
+        AdmissionCancel::NotFound,
+        "the child-only cancel must not see a top-level run"
+    );
+    assert_eq!(
+        outbox
+            .cancel_in_admission(&tenant_id, &id, "Stopped", 5_000)
+            .await
+            .unwrap(),
+        AdmissionCancel::Cancelled
+    );
+    let (state, outcome): (String, Option<String>) =
+        sqlx::query_as("SELECT state, outcome FROM execution_requests WHERE request_id = $1")
+            .bind(accepted.request_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!((state.as_str(), outcome), ("cancelled", None));
+    assert_eq!(reserved_count(&pool, &tenant_id).await, 0);
+    assert!(
+        !matches!(
+            outbox
+                .claim_for_launch(accepted.request_id, &tenant_id, &id, "worker")
+                .await
+                .unwrap(),
+            DurableLaunchClaim::Claimed
+        ),
+        "a cancelled run must not launch"
+    );
+    // A second Stop finds it ended.
+    assert_eq!(
+        outbox
+            .cancel_in_admission(&tenant_id, &id, "Stopped", 5_000)
+            .await
+            .unwrap(),
+        AdmissionCancel::AlreadyEnded {
+            state: "cancelled".into()
+        }
+    );
+
+    cleanup(&pool, &tenant_id).await;
+}

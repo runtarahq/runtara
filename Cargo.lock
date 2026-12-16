@@ -5278,6 +5278,8 @@ dependencies = [
  "runtara-ai",
  "runtara-dsl",
  "runtara-http",
+ "runtara-workflow-api",
+ "runtara-workflow-sdk",
  "serde",
  "serde_json",
  "tokio",
@@ -5293,6 +5295,7 @@ dependencies = [
  "runtara-agent-control",
  "runtara-agent-http",
  "runtara-agent-mcp",
+ "runtara-agent-pdf",
  "runtara-agent-postgres",
  "runtara-agent-s3-storage",
  "runtara-agent-sftp",
@@ -5337,6 +5340,8 @@ dependencies = [
  "runtara-agent-macro",
  "runtara-dsl",
  "runtara-http",
+ "runtara-workflow-api",
+ "runtara-workflow-sdk",
  "serde",
  "serde_json",
  "strum",
@@ -5383,6 +5388,20 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "wit-bindgen 0.58.0",
+]
+
+[[package]]
+name = "runtara-agent-pdf"
+version = "0.0.0"
+dependencies = [
+ "runtara-agent-kit",
+ "runtara-agent-macro",
+ "runtara-dsl",
+ "runtara-workflow-api",
+ "runtara-workflow-sdk",
+ "serde",
+ "serde_json",
  "wit-bindgen 0.58.0",
 ]
 
@@ -5506,6 +5525,24 @@ dependencies = [
  "tokio",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "runtara-blobs"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "futures",
+ "object_store",
+ "reqwest 0.13.4",
+ "runtara-dsl",
+ "rustls",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
 ]
 
 [[package]]
@@ -5712,6 +5749,7 @@ dependencies = [
  "reqwest 0.12.28",
  "runtara-ai",
  "runtara-artifact-store",
+ "runtara-blobs",
  "runtara-component-host",
  "runtara-connections",
  "runtara-core",
@@ -5974,9 +6012,11 @@ dependencies = [
  "croner",
  "dashmap",
  "dotenvy",
+ "flate2",
  "futures",
  "hex",
  "hmac 0.12.1",
+ "http-body",
  "http-body-util",
  "jsonwebtoken",
  "lettre",
@@ -5998,6 +6038,7 @@ dependencies = [
  "runtara-agent-suspension",
  "runtara-ai",
  "runtara-artifact-store",
+ "runtara-blobs",
  "runtara-component-host",
  "runtara-connections",
  "runtara-control-contract",
@@ -6028,6 +6069,7 @@ dependencies = [
  "thiserror 1.0.69",
  "tokio",
  "tokio-rustls",
+ "tokio-util",
  "tonic",
  "tower",
  "tower-http",

@@ -1103,6 +1103,207 @@ pub async fn storage_generate_presigned_url(
 }
 
 // ============================================================================
+// Capabilities 11 & 12: Host-Streamed BlobRef Bridges (`get-blob`, `put-blob`)
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize, CapabilityInput)]
+pub struct GetBlobInput {
+    #[field(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub _connection: Option<RawConnection>,
+    #[field(display_name = "Bucket", description = "Source S3 bucket name")]
+    pub bucket: String,
+    #[field(display_name = "Key", description = "Source S3 object key")]
+    pub key: String,
+    #[serde(default)]
+    #[field(
+        display_name = "Filename",
+        description = "Optional filename metadata override"
+    )]
+    pub filename: Option<String>,
+    #[serde(default)]
+    #[field(
+        display_name = "Content Type",
+        description = "Optional MIME type override"
+    )]
+    pub content_type: Option<String>,
+    #[serde(default)]
+    #[field(
+        display_name = "Max Bytes",
+        description = "Maximum allowed object size in bytes"
+    )]
+    pub max_bytes: Option<u64>,
+    #[serde(default)]
+    #[field(
+        display_name = "Idempotency Key",
+        description = "Optional idempotency key for retry deduplication"
+    )]
+    pub idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, CapabilityOutput)]
+pub struct GetBlobOutput {
+    #[field(
+        display_name = "Blob",
+        description = "Canonical opaque BlobRef JSON object"
+    )]
+    pub blob: serde_json::Value,
+}
+
+#[capability(
+    id = "get-blob",
+    module = "s3-storage",
+    display_name = "Get Object as BlobRef",
+    description = "Stream an S3 object directly into Runtara BlobStore on the host without buffering file bytes in WASM memory, returning an opaque BlobRef.",
+    side_effects = false,
+    idempotent = true
+)]
+pub async fn storage_get_blob(input: GetBlobInput) -> Result<GetBlobOutput, AgentError> {
+    let conn = require_connection(&input._connection)?;
+    let connection_id = Some(conn.connection_id.trim())
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| {
+            AgentError::permanent(
+                "S3_MISSING_CONNECTION_ID",
+                "S3 connection is missing connection_id",
+            )
+        })?;
+    let req = runtara_workflow_api::BlobFromS3Request {
+        connection_id: connection_id.to_owned(),
+        bucket: input.bucket,
+        key: input.key,
+        filename: input.filename,
+        content_type: input.content_type,
+        max_bytes: input.max_bytes,
+        idempotency_key: input.idempotency_key,
+    };
+
+    #[cfg(target_arch = "wasm32")]
+    {
+        let blob = runtara_workflow_sdk::blob_from_s3(&req)
+            .await
+            .map_err(|e| AgentError::transient("S3_GET_BLOB_FAILED", e.to_string()))?;
+        let blob_val = serde_json::to_value(&blob)
+            .map_err(|e| AgentError::permanent("S3_BLOB_ENCODE", e.to_string()))?;
+        Ok(GetBlobOutput { blob: blob_val })
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = req;
+        Err(AgentError::permanent(
+            "HOST_REQUIRED",
+            "get-blob requires a component host",
+        ))
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, CapabilityInput)]
+pub struct PutBlobInput {
+    #[field(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub _connection: Option<RawConnection>,
+    #[field(
+        display_name = "Blob",
+        description = "Canonical BlobRef object ({ \"$runtaraBlob\": \"blob_...\" }) or blob ID string"
+    )]
+    pub blob: serde_json::Value,
+    #[field(display_name = "Bucket", description = "Destination S3 bucket name")]
+    pub bucket: String,
+    #[field(display_name = "Key", description = "Destination S3 object key")]
+    pub key: String,
+    #[serde(default)]
+    #[field(
+        display_name = "Content Type",
+        description = "Optional MIME type override"
+    )]
+    pub content_type: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, CapabilityOutput)]
+pub struct PutBlobOutput {
+    #[field(display_name = "Bucket", description = "Destination bucket name")]
+    pub bucket: String,
+    #[field(display_name = "Key", description = "Destination object key")]
+    pub key: String,
+    #[field(
+        display_name = "Size (bytes)",
+        description = "Exact byte size transferred"
+    )]
+    pub size_bytes: u64,
+    #[field(display_name = "SHA-256", description = "Lowercase hex SHA-256 digest")]
+    pub sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[field(display_name = "ETag", description = "S3 object ETag")]
+    pub etag: Option<String>,
+}
+
+fn parse_blob_id(val: &serde_json::Value) -> Result<String, AgentError> {
+    if let Some(s) = val.as_str() {
+        return Ok(s.to_owned());
+    }
+    if let Some(id) = val
+        .as_object()
+        .and_then(|o| o.get(runtara_dsl::blob_ref::BLOB_REF_SENTINEL_KEY))
+        .and_then(serde_json::Value::as_str)
+    {
+        return Ok(id.to_owned());
+    }
+    Err(AgentError::permanent(
+        "INVALID_BLOB_REF",
+        "expected a canonical BlobRef object {\"$runtaraBlob\": \"blob_...\"} or blob ID string",
+    ))
+}
+
+#[capability(
+    id = "put-blob",
+    module = "s3-storage",
+    display_name = "Put BlobRef to Object",
+    description = "Stream a stored BlobRef directly to S3 on the host (single PUT or 5 MiB multipart) without loading file bytes into WASM memory.",
+    side_effects = true,
+    idempotent = false
+)]
+pub async fn storage_put_blob(input: PutBlobInput) -> Result<PutBlobOutput, AgentError> {
+    let conn = require_connection(&input._connection)?;
+    let connection_id = Some(conn.connection_id.trim())
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| {
+            AgentError::permanent(
+                "S3_MISSING_CONNECTION_ID",
+                "S3 connection is missing connection_id",
+            )
+        })?;
+    let blob_id = parse_blob_id(&input.blob)?;
+    let req = runtara_workflow_api::BlobToS3Request {
+        connection_id: connection_id.to_owned(),
+        bucket: input.bucket,
+        key: input.key,
+        content_type: input.content_type,
+    };
+
+    #[cfg(target_arch = "wasm32")]
+    {
+        let resp = runtara_workflow_sdk::blob_to_s3(&blob_id, &req)
+            .await
+            .map_err(|e| AgentError::transient("S3_PUT_BLOB_FAILED", e.to_string()))?;
+        Ok(PutBlobOutput {
+            bucket: resp.bucket,
+            key: resp.key,
+            size_bytes: resp.size_bytes,
+            sha256: resp.sha256,
+            etag: resp.etag,
+        })
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = (blob_id, req);
+        Err(AgentError::permanent(
+            "HOST_REQUIRED",
+            "put-blob requires a component host",
+        ))
+    }
+}
+
+// ============================================================================
 // AgentInfo assembler (host-only; the wasm binary doesn't need it)
 // ============================================================================
 
@@ -1129,6 +1330,8 @@ pub fn agent_info() -> runtara_dsl::agent_meta::AgentInfo {
         &__CAPABILITY_META_STORAGE_DELETE_FILE,
         &__CAPABILITY_META_STORAGE_COPY_FILE,
         &__CAPABILITY_META_STORAGE_GENERATE_PRESIGNED_URL,
+        &__CAPABILITY_META_STORAGE_GET_BLOB,
+        &__CAPABILITY_META_STORAGE_PUT_BLOB,
     ];
 
     let input_types: HashMap<&'static str, &'static InputTypeMeta> = [
@@ -1172,6 +1375,8 @@ pub fn agent_info() -> runtara_dsl::agent_meta::AgentInfo {
             "GeneratePresignedUrlInput",
             &__INPUT_META_GeneratePresignedUrlInput as &InputTypeMeta,
         ),
+        ("GetBlobInput", &__INPUT_META_GetBlobInput as &InputTypeMeta),
+        ("PutBlobInput", &__INPUT_META_PutBlobInput as &InputTypeMeta),
     ]
     .into_iter()
     .collect();
@@ -1217,6 +1422,14 @@ pub fn agent_info() -> runtara_dsl::agent_meta::AgentInfo {
             "GeneratePresignedUrlOutput",
             &__OUTPUT_META_GeneratePresignedUrlOutput as &OutputTypeMeta,
         ),
+        (
+            "GetBlobOutput",
+            &__OUTPUT_META_GetBlobOutput as &OutputTypeMeta,
+        ),
+        (
+            "PutBlobOutput",
+            &__OUTPUT_META_PutBlobOutput as &OutputTypeMeta,
+        ),
     ]
     .into_iter()
     .collect();
@@ -1261,5 +1474,7 @@ runtara_agent_macro::agent_component!(
         storage_delete_file,
         storage_copy_file,
         storage_generate_presigned_url,
+        storage_get_blob,
+        storage_put_blob,
     ],
 );

@@ -184,20 +184,26 @@ def safe_delete_trigger(client: ApiClient, trigger_id: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-def create_sealed_stripe_connection(
+def create_sealed_api_key_connection(
     ctx: TestContext,
     *,
     title: str | None = None,
     space_id: str | None = None,
     tags: list[str] | None = None,
-    secret_key: str | None = None,
+    api_key: str | None = None,
     register_cleanup: bool = True,
 ) -> tuple[str, dict[str, Any]]:
-    """Create a `stripe_api_key` connection via `ctx.seal_helper.create`."""
+    """Create an `http_api_key` connection via `ctx.seal_helper.create`.
+
+    An app trigger named `HTTP` is the app this connection serves: an app
+    matches a connection whose type starts with its key (`http_`)."""
     req: dict[str, Any] = {
-        "title": title or f"Stripe {uid()}",
-        "integrationId": "stripe_api_key",
-        "connectionParameters": {"secret_key": secret_key or f"sk_test_{uid()}"},
+        "title": title or f"API Key {uid()}",
+        "integrationId": "http_api_key",
+        "connectionParameters": {
+            "api_key": api_key or f"key_test_{uid()}",
+            "base_url": "https://api.example.com",
+        },
     }
     if space_id is not None:
         req["spaceId"] = space_id
@@ -255,10 +261,12 @@ def create_sealed_http_bearer_connection(
 
 
 def build_finish_source(name: str = "wf-finish") -> WorkflowSource:
-    """A workflow with one recorded step (`finish`, a set-state) that finishes with `{:ok true}`."""
+    """A workflow with one recorded step (`done`, a set-state) that finishes with `{:ok true}`.
+
+    `finish` (like `start`) is the workflow's own node, so no step may take that id."""
     return workflow_source(
         name,
-        """(let [finish ^{:name "Finish"} (wf/set-state {:ok true})]
+        """(let [done ^{:name "Finish"} (wf/set-state {:ok true})]
     {:ok true})""",
         config=":state {:ok {:type :boolean}}",
     )
@@ -274,8 +282,9 @@ def build_error_source(name: str = "wf-error", code: str = "E2E_FAILURE") -> Wor
 
 
 def build_template_a_multistep_source(name: str = "wf-multistep") -> WorkflowSource:
-    """Template A: `init_state` -> `if :takeMain` (step `cond_1`) -> `main_finish` (true) /
-    `alt_log` -> `alt_finish` (false): five steps, three on the main path."""
+    """Template A: `init-state` -> `if :takeMain` -> `main-finish` (true) / `alt-log` ->
+    `alt-finish` (false): four steps, two on the main path. A step's id is its binding's in
+    kebab case, and the conditional is no step of its own."""
     return workflow_source(
         name,
         """(let [init_state ^{:name "Initialize Order State"} (wf/set-state {:order (:order data) :stage "checked"})]

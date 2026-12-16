@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use bytes::Bytes;
-use http_body_util::Full;
+use http_body_util::{Full, combinators::UnsyncBoxBody};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::CryptoProvider;
@@ -433,6 +433,30 @@ pub const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(
 /// A client that verifies its peer's certificate against `server_name`,
 /// whatever host it connects to.
 pub fn client(config: ClientConfig, server_name: &str) -> Result<Client, String> {
+    let name = ServerName::try_from(server_name.to_owned())
+        .map_err(|_| format!("{server_name} is not a name a certificate can be for"))?;
+    let mut tcp = hyper_util::client::legacy::connect::HttpConnector::new();
+    tcp.enforce_http(false);
+    tcp.set_connect_timeout(Some(CONNECT_TIMEOUT));
+    let connector = hyper_rustls::HttpsConnectorBuilder::new()
+        .with_tls_config(config)
+        .https_only()
+        .with_server_name_resolver(hyper_rustls::FixedServerNameResolver::new(name))
+        .enable_http2()
+        .wrap_connector(tcp);
+    Ok(hyper_util::client::legacy::Client::builder(TokioExecutor::new()).build(connector))
+}
+
+/// An HTTP/2 client over mutual TLS for streaming request bodies (e.g., blob
+/// uploads exceeding the buffered operation limit).
+pub type StreamClient = hyper_util::client::legacy::Client<
+    hyper_rustls::HttpsConnector<hyper_util::client::legacy::connect::HttpConnector>,
+    UnsyncBoxBody<Bytes, std::io::Error>,
+>;
+
+/// A streaming HTTP/2 client over mutual TLS that verifies its peer's certificate
+/// against `server_name`.
+pub fn stream_client(config: ClientConfig, server_name: &str) -> Result<StreamClient, String> {
     let name = ServerName::try_from(server_name.to_owned())
         .map_err(|_| format!("{server_name} is not a name a certificate can be for"))?;
     let mut tcp = hyper_util::client::legacy::connect::HttpConnector::new();

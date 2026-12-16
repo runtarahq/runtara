@@ -19,6 +19,7 @@ runtara-agent-ai-tools = { path = "../agents/runtara-agent-ai-tools" }
 runtara-agent-control = { path = "../agents/runtara-agent-control" }
 runtara-agent-http = { path = "../agents/runtara-agent-http" }
 runtara-agent-mcp = { path = "../agents/runtara-agent-mcp" }
+runtara-agent-pdf = { path = "../agents/runtara-agent-pdf" }
 runtara-agent-postgres = { path = "../agents/runtara-agent-postgres" }
 runtara-agent-s3-storage = { path = "../agents/runtara-agent-s3-storage" }
 runtara-agent-sftp = { path = "../agents/runtara-agent-sftp" }

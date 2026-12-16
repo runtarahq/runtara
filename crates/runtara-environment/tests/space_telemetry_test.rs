@@ -217,3 +217,80 @@ async fn a_runs_end_is_read_back_as_the_decisions_it_closed() {
         .await
         .unwrap();
 }
+
+/// A call of another workflow's `run` is counted by its step, for the space's
+/// handoffs: its step's kind is `workflow.<id>/run`. Other steps are not.
+#[tokio::test]
+async fn a_call_of_another_workflow_is_counted_as_its_step() {
+    let admin = PgPool::connect(&url()).await.unwrap();
+    let name = format!("space_telemetry_{}", Uuid::new_v4().simple());
+    sqlx::query(&format!("CREATE DATABASE {name}"))
+        .execute(&admin)
+        .await
+        .unwrap();
+    let options: PgConnectOptions = url().parse().unwrap();
+    let pool = PgPool::connect_with(options.database(&name)).await.unwrap();
+    runtara_environment::migrations::run(&pool)
+        .await
+        .expect("migrations");
+
+    let tenant = "acme";
+    sqlx::query(
+        "INSERT INTO images (image_id, tenant_id, name, binary_path) VALUES ('img', $1, 'orders:1', '/x')",
+    )
+    .bind(tenant)
+    .execute(&pool)
+    .await
+    .unwrap();
+    for (step_id, step_type) in [("handoff", "workflow.billing/run"), ("note", "SetState")] {
+        let run = Uuid::new_v4().to_string();
+        sqlx::query(
+            "INSERT INTO instances (instance_id, tenant_id, status) \
+             VALUES ($1, $2, 'completed'::instance_status)",
+        )
+        .bind(&run)
+        .bind(tenant)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO instance_images (instance_id, image_id, tenant_id) VALUES ($1, 'img', $2)",
+        )
+        .bind(&run)
+        .bind(tenant)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO instance_events (instance_id, event_type, subtype, payload) \
+             VALUES ($1, 'custom'::instance_event_type, 'step_debug_start', $2)",
+        )
+        .bind(&run)
+        .bind(
+            json!({"step_id": step_id, "step_type": step_type})
+                .to_string()
+                .into_bytes(),
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    let now = chrono::Utc::now();
+    let telemetry = InstanceRepository::new(pool.clone())
+        .space_runtime_telemetry(tenant, now - chrono::Duration::days(1), &[])
+        .await
+        .expect("telemetry reads");
+    let counted: Vec<(String, String, i64)> = telemetry
+        .embed_step_runs_today
+        .iter()
+        .map(|c| (c.workflow_id.clone(), c.step_id.clone(), c.count_today))
+        .collect();
+    assert_eq!(counted, [("orders".to_owned(), "handoff".to_owned(), 1)]);
+
+    pool.close().await;
+    sqlx::query(&format!("DROP DATABASE {name}"))
+        .execute(&admin)
+        .await
+        .unwrap();
+}

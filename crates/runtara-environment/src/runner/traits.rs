@@ -453,12 +453,12 @@ pub struct HostedRun {
 
 /// One capability's schemas and side-effect flag, for a dry run.
 pub use runtara_component_host::dry_run::DryRunCapability;
-/// One dry run: its mocks, clock and what it knows of capabilities.
-pub use runtara_component_host::dry_run::DryRunSetup;
 /// One effect a dry run answered or passed.
 pub use runtara_component_host::dry_run::DryRunTraceEntry;
 /// How a dry run answers what it was not given a mock for.
 pub use runtara_component_host::dry_run::UnmockedMode;
+/// One dry run: its mocks, clock and what it knows of capabilities.
+pub use runtara_component_host::dry_run::{DryRunBlobFixture, DryRunSetup};
 
 /// The code of a dry run that kept parking after every wait was ended.
 pub const DRY_RUN_PARKED: &str = "DRY_RUN_PARKED";

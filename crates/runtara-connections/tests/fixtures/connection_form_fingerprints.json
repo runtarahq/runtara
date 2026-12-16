@@ -18,6 +18,12 @@
     "fnv1a64": "3407e879c18588ab"
   },
   {
+    "integrationId": "gcs",
+    "fieldCount": 4,
+    "serializedBytes": 1460,
+    "fnv1a64": "8d8987b13a0bd517"
+  },
+  {
     "integrationId": "gemini_api_key",
     "fieldCount": 1,
     "serializedBytes": 536,

@@ -244,6 +244,10 @@ async fn dispatch_op(
                 "streaming storage transfers require a StorageTransferBackend",
             ))
         }
+        SftpRequest::TransferToBlob(_) | SftpRequest::TransferFromBlob(_) => Err(SftpError::new(
+            SftpErrorCode::Unsupported,
+            "streaming blob transfers require a BlobTransferBackend",
+        )),
     }
 }
 

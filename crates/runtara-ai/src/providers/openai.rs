@@ -601,6 +601,13 @@ fn message_to_openai(msg: &Message) -> Vec<Value> {
                             "text": t.text,
                         }));
                     }
+                    UserContent::Document(doc) => {
+                        let label = doc.filename.as_deref().unwrap_or(&doc.blob_id);
+                        text_parts.push(json!({
+                            "type": "text",
+                            "text": format!("[Document: {label} ({}, blob_id={})]", doc.content_type, doc.blob_id),
+                        }));
+                    }
                 }
             }
 

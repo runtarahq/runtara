@@ -177,6 +177,14 @@ browser's validator.
 
 ### Removed
 
+- **Runtime variables.** The runtime binds no variables of its own: `_index`,
+  `_item`, `_workflow_id` and the graph DSL's other runtime variables are
+  gone, with `runtara-dsl`'s `PUBLIC_RUNTIME_VARIABLES`, the validator's
+  `getPublicRuntimeVariablesJson`, the MCP authoring schema's
+  `runtimeVariables`, and the `_workflow_id` the engine added to a run's
+  input. Reading one is reading an undeclared variable (L043); a workflow may
+  declare a variable of such a name. The rule that refused `try` handlers
+  nested past four levels (E149) is gone too.
 - **Microsoft Teams.** The `teams` agent, the `teams_bot` connection type,
   and the per-request endpoint reference (`endpoint_ref`: a signed binding
   that moved a request's base URL to a Bot Connector conversation) are
@@ -303,6 +311,15 @@ browser's validator.
   call under way to stop, which closes its request, acknowledges the cancel
   and stops, so the run ends cancelled within about a second. The calls are
   given up, not failed: no `try` handler runs for them.
+- **A step's schema refuses what it does not read.** A wait's
+  `:response-schema` field with an option a schema field has no use for
+  (`:enum-options`) is refused (L021), and an `:enum` that is not a vector
+  (L023), as the language refuses them in a workflow's own schemas; both were
+  ignored.
+- **A space counts the calls of another workflow it hands work to.** A call
+  of `workflow.<id>/run` runs in the caller's run, and its step's kind is the
+  call: `handoffsToday` counted steps of the retired `EmbedWorkflow` kind,
+  and so none.
 - **A Lisp step's reported outputs are plain JSON.** The runtime hands a
   step's outcome to the plug in its exact encoding, and since
   runtara-compiler `d0bb497` its error too. `step_debug_end` reported those

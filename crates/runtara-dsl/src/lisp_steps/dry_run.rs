@@ -583,7 +583,13 @@ fn example_from_field(field: &OutputField, depth: usize) -> Value {
 
 fn scalar_example(type_name: &str, items: Option<&FieldTypeInfo>, depth: usize) -> Value {
     match type_name.to_ascii_lowercase().as_str() {
-        "string" | "file" | "connection" => json!(""),
+        "string" | "connection" => json!(""),
+        "file" => json!({
+            "$runtaraBlob": "blob_00000000000000000000000000000000",
+            "filename": "example.pdf",
+            "contentType": "application/pdf",
+            "sizeBytes": 0
+        }),
         "integer" | "int" | "long" => json!(0),
         "number" | "double" | "float" => json!(0.0),
         "boolean" | "bool" => json!(false),

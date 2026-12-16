@@ -538,16 +538,10 @@ pub(crate) fn control_agent_reference() -> serde_json::Value {
 /// answers: Runtara's part, then the language's, the namespace docs the
 /// REPL's `:doc` shows included.
 pub(crate) fn workflow_authoring_schema() -> serde_json::Value {
-    let runtime_variables: serde_json::Map<String, serde_json::Value> =
-        runtara_dsl::PUBLIC_RUNTIME_VARIABLES
-            .iter()
-            .map(|(name, meaning)| ((*name).to_string(), (*meaning).into()))
-            .collect();
     serde_json::json!({
         "schema": "workflow-language",
         "dslVersion": runtara_dsl::DSL_VERSION,
         "reference": runtara_dsl::lisp_steps::reference::language_reference(),
-        "runtimeVariables": runtime_variables,
         "controlAgent": control_agent_reference(),
     })
 }
@@ -1110,7 +1104,8 @@ mod tests {
             runtara_dsl::lisp_steps::reference::language_reference()
         );
         assert!(reference.contains("edit_source"));
-        assert!(schema["runtimeVariables"].is_object());
+        // The runtime binds no variables of its own a workflow could read.
+        assert!(schema.get("runtimeVariables").is_none());
     }
 
     #[test]

@@ -246,6 +246,59 @@ pub struct TransferFromStorageResponse {
     pub sha256: String,
 }
 
+/// Host-side streaming transfer from SFTP directly into Runtara's workspace
+/// `BlobStore` (Tier 1 scratch or Tier 2 BYO), returning canonical `BlobRef` metadata.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TransferToBlobRequest {
+    pub source_path: String,
+    #[serde(default)]
+    pub filename: Option<String>,
+    #[serde(default)]
+    pub content_type: Option<String>,
+    #[serde(default)]
+    pub max_bytes: Option<u64>,
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransferToBlobResponse {
+    pub source_path: String,
+    pub blob_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filename: Option<String>,
+    pub content_type: String,
+    pub size_bytes: u64,
+    pub sha256: String,
+}
+
+/// Host-side streaming transfer from a stored `BlobRef` directly into a remote SFTP path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TransferFromBlobRequest {
+    pub blob_id: String,
+    pub destination_path: String,
+    #[serde(default)]
+    pub mode: WriteMode,
+    #[serde(default)]
+    pub create_parents: bool,
+    #[serde(default = "default_true")]
+    pub atomic: bool,
+    #[serde(default)]
+    pub max_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransferFromBlobResponse {
+    pub blob_id: String,
+    pub destination_path: String,
+    pub bytes_transferred: u64,
+    pub sha256: String,
+}
+
 /// Tagged SFTP operation dispatched over `POST /v1/sftp/call`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -259,6 +312,8 @@ pub enum SftpRequest {
     Delete(DeleteRequest),
     TransferToStorage(TransferToStorageRequest),
     TransferFromStorage(TransferFromStorageRequest),
+    TransferToBlob(TransferToBlobRequest),
+    TransferFromBlob(TransferFromBlobRequest),
 }
 
 impl SftpRequest {
@@ -274,6 +329,8 @@ impl SftpRequest {
             Self::Delete(_) => "delete",
             Self::TransferToStorage(_) => "transfer_to_storage",
             Self::TransferFromStorage(_) => "transfer_from_storage",
+            Self::TransferToBlob(_) => "transfer_to_blob",
+            Self::TransferFromBlob(_) => "transfer_from_blob",
         }
     }
 
@@ -302,6 +359,8 @@ pub enum SftpResponse {
     Delete(DeleteResponse),
     TransferToStorage(TransferToStorageResponse),
     TransferFromStorage(TransferFromStorageResponse),
+    TransferToBlob(TransferToBlobResponse),
+    TransferFromBlob(TransferFromBlobResponse),
 }
 
 /// Stable error classification shared across host, workflow API, and WASM agent.

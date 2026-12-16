@@ -1,0 +1,25 @@
+[package]
+name = "runtara-agent-pdf"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Host-backed PDF inspection, text extraction, and page splitting over BlobRefs — WebAssembly Component"
+keywords = ["wasm", "component", "agent", "pdf", "blob"]
+categories = ["wasm"]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wit-bindgen = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+runtara-agent-macro = { workspace = true }
+runtara-dsl = { workspace = true }
+runtara-agent-kit = { workspace = true }
+runtara-workflow-api = { path = "../../runtara-workflow-api" }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+runtara-workflow-sdk = { path = "../../runtara-workflow-sdk" }

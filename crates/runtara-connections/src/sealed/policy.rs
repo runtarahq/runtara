@@ -845,7 +845,8 @@ fn holds(params: &Value, name: &str) -> bool {
 /// The proxy hashes the body and says so (`caller_hash`), so a body of any
 /// size is signed without seal holding it.
 fn aws_secrets(integration_id: &str, params: &Value) -> Option<Vec<Secret>> {
-    let storage = integration_id == "s3_compatible";
+    let storage = integration_id == "s3_compatible" || integration_id == "gcs";
+    let is_gcs = integration_id == "gcs";
     // The two types name the same parameters differently, and each reads the
     // other's names too.
     let (key_field, token_field) = if storage {
@@ -860,8 +861,13 @@ fn aws_secrets(integration_id: &str, params: &Value) -> Option<Vec<Secret>> {
         )
     };
     let access_key_id = first_string_param(params, &["access_key_id", "aws_access_key_id"])?;
-    let region = first_string_param(params, &["region", "aws_region"])
-        .unwrap_or_else(|| "us-east-1".to_owned());
+    let region = first_string_param(params, &["region", "aws_region"]).unwrap_or_else(|| {
+        if is_gcs {
+            "auto".to_owned()
+        } else {
+            "us-east-1".to_owned()
+        }
+    });
     let endpoint = filled(params, "endpoint").map(normalize_endpoint);
 
     // Each host signed for, and the service it is there. An AWS key is
@@ -871,7 +877,13 @@ fn aws_secrets(integration_id: &str, params: &Value) -> Option<Vec<Secret>> {
     // signature good for the one request. Storage is one service.
     let destinations: Vec<(String, Option<&str>)> = if storage {
         vec![(
-            endpoint.unwrap_or_else(|| format!("https://s3.{region}.amazonaws.com")),
+            endpoint.unwrap_or_else(|| {
+                if is_gcs {
+                    "https://storage.googleapis.com".to_owned()
+                } else {
+                    format!("https://s3.{region}.amazonaws.com")
+                }
+            }),
             Some("s3"),
         )]
     } else {
@@ -1827,7 +1839,7 @@ fn secrets_for(
                 plain: Vec::new(),
             }]),
         }]),
-        "aws_credentials" | "s3_compatible" => aws_secrets(integration_id, params),
+        "aws_credentials" | "s3_compatible" | "gcs" => aws_secrets(integration_id, params),
         "postgres" => Some(vec![Secret {
             field: PG_URL_FIELD,
             usage: Usage::Postgres(postgres_target(params)?),
@@ -2317,6 +2329,7 @@ pub const SEALABLE_TYPES: &[&str] = &[
     "mcp",
     "aws_credentials",
     "s3_compatible",
+    "gcs",
     "http_mtls",
     "microsoft_entra_client_credentials",
     "http_oauth2_client_credentials",
@@ -2786,7 +2799,7 @@ mod tests {
     fn this_seal_can_seal(integration_id: &str) -> bool {
         match integration_id {
             "aws_credentials" => seal_takes_amz_target(),
-            "s3_compatible" => seal_copies_from_any_bucket(),
+            "s3_compatible" | "gcs" => seal_copies_from_any_bucket(),
             _ => true,
         }
     }

@@ -46,6 +46,10 @@ pub mod run_label;
 /// Within-tenant run permission sets and monotonic narrowing.
 pub mod run_permissions;
 
+/// Canonical opaque `BlobRef` handle for out-of-band binary objects.
+pub mod blob_ref;
+pub use blob_ref::BlobRef;
+
 /// Deterministic decision request ID helper.
 #[cfg(feature = "decision-id")]
 pub mod decision_id;
@@ -60,59 +64,6 @@ pub mod paths;
 pub mod pure_expr {
     pub use runtara_lisp::pure_expr::*;
 }
-/// Variable names the runtime binds itself: identity, iteration and scope
-/// bookkeeping. Authored variables (declared or Split/While
-/// `config.variables`) must not use them, or they would shadow the real
-/// values; validation rejects them (E137) and the compiler and runtime drop
-/// them. Other `_`-prefixed names, such as a legacy `_cache_key_prefix`
-/// namespace, are not reserved.
-pub const RUNTIME_VARIABLE_NAMES: &[&str] = &[
-    "_workflow_id",
-    "_instance_id",
-    "_tenant_id",
-    "_signal_id",
-    "_index",
-    "_item",
-    "_loop",
-    "_loop_indices",
-    "_loop_path",
-    "_scope_id",
-    "_parent_scope_id",
-    "_manifest_graph_path",
-    "_input_envelope",
-    "_workflow_inputs",
-];
-
-/// The runtime-owned variables a workflow may read, with what each holds.
-/// The other [`RUNTIME_VARIABLE_NAMES`] are scope and durability bookkeeping
-/// and carry no stable meaning for authors. A While body also binds the
-/// legacy `_previousOutputs`, the same value as `loop.outputs`.
-pub const PUBLIC_RUNTIME_VARIABLES: &[(&str, &str)] = &[
-    ("_workflow_id", "ID of the running workflow"),
-    ("_instance_id", "ID of this run"),
-    ("_tenant_id", "Tenant the run belongs to"),
-    (
-        "_signal_id",
-        "Inside a WaitForSignal onWait graph: the signal being waited for",
-    ),
-    (
-        "_index",
-        "Inside a Split or While body: the innermost iteration's index, from 0",
-    ),
-    (
-        "_item",
-        "Inside a Split body: the current item (the body's `data`); inside a While in a Split, that Split's item",
-    ),
-    (
-        "_loop",
-        "Inside a While body: `{index, outputs}` of the current iteration, as `loop.*`; inside a Split in a While, that While's",
-    ),
-    (
-        "_loop_indices",
-        "Inside any Split or While body: the index of every enclosing iteration, outermost first",
-    ),
-];
-
 // Agent capability metadata types for runtime introspection
 pub mod agent_meta;
 
@@ -388,16 +339,6 @@ mod tests {
         assert_eq!(serde_json::to_value(tier).unwrap(), serde_json::json!("XL"));
         let tier: MemoryTier = serde_json::from_value(serde_json::json!("M")).unwrap();
         assert_eq!(tier, MemoryTier::M);
-    }
-
-    #[test]
-    fn public_runtime_variables_are_reserved() {
-        for (name, _) in PUBLIC_RUNTIME_VARIABLES {
-            assert!(
-                RUNTIME_VARIABLE_NAMES.contains(name),
-                "{name} is not reserved"
-            );
-        }
     }
 
     #[test]
