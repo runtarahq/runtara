@@ -48,6 +48,7 @@ fn encode(request: RequestBuilder) -> Result<(OutboundMeta, Option<Vec<u8>>), Ht
             max_response_bytes: request.max_response_bytes,
             has_body: body.is_some(),
             stream: false,
+            blobs: request.blobs,
         },
         body,
     ))

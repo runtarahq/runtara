@@ -142,7 +142,7 @@ pub enum BlobSourceKind {
     Sftp,
     /// Host-streamed S3 transfer (`s3/get-blob`).
     S3,
-    /// Derived output created by a host-side agent/utility (e.g. `pdf/split-pages`).
+    /// Derived output created by a host-side agent or utility.
     AgentOutput,
     /// Ephemeral dry-run fixture.
     DryRunFixture,

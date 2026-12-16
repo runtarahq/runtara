@@ -10,8 +10,7 @@
 //! All ledger operations run under `runtara_store_postgres::tenant_scope::scoped`,
 //! and all external storage/HTTP/AI calls keep credentials inside `seal`.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -39,20 +38,14 @@ use runtara_core::persistence::blobs::{
 use runtara_dsl::blob_ref::{BlobRef, validate_blob_id};
 use runtara_store_postgres::tenant_scope::scoped;
 use runtara_workflow_api::{
-    ApiError, BlobAiDocumentRequest, BlobAiDocumentResponse, BlobFromHttpRequest,
-    BlobFromHttpResponse, BlobFromS3Request, BlobPdfOperation, BlobPdfRequest, BlobPdfResponse,
-    BlobToHttpRequest, BlobToHttpResponse, BlobToS3Request, BlobToS3Response, BlobUploadBodyMode,
-    ErrorCode, OutboundDestination, WireBlobRef,
+    ApiError, BlobFromHttpRequest, BlobFromHttpResponse, BlobFromS3Request, BlobToHttpRequest,
+    BlobToHttpResponse, BlobToS3Request, BlobToS3Response, BlobUploadBodyMode, ErrorCode,
+    OutboundDestination, WireBlobRef,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 use sqlx::PgPool;
-use tokio::sync::Semaphore;
-
-use crate::api::services::pdf_ops::{
-    MAX_PDF_INPUT_BYTES, PdfOpError, extract_text_pdf, inspect_pdf, split_pdf_pages,
-};
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -64,14 +57,6 @@ const STORAGE_PART_TIMEOUT_MS: u64 = 120_000;
 const MAX_TO_HTTP_RESPONSE_BYTES: u64 = 4 * 1024 * 1024;
 /// Default short TTL for presigned GET and preview capability tokens (60 s).
 const PREVIEW_TOKEN_TTL_SECS: i64 = 60;
-/// Bedrock Converse `document.source.bytes` hard ceiling (4.5 MiB).
-pub const BEDROCK_DOCUMENT_BYTES_LIMIT: u64 = 4_500_000;
-/// Anthropic / OpenAI / Gemini safe inline base64 document cutoff (32 MiB raw).
-const MAX_AI_INLINE_DOCUMENT_BYTES: u64 = 32 * 1024 * 1024;
-/// Maximum concurrent host-side PDF operations per tenant.
-const MAX_CONCURRENT_PDF_PER_TENANT: usize = 4;
-/// Wall-clock timeout for a bounded PDF operation (`docs/blobref.md` §4.2(4)).
-const PDF_OP_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Active/executable MIME types that MUST NEVER be rendered inline on a raw
 /// presigned GET URL and MUST carry `Content-Disposition: attachment` on
@@ -402,7 +387,6 @@ pub struct NativeBlobService {
     quota: BlobQuotaConfig,
     preview_secret: Vec<u8>,
     preview_origin: Option<String>,
-    pdf_permits: Mutex<HashMap<String, Arc<Semaphore>>>,
 }
 
 impl NativeBlobService {
@@ -422,7 +406,6 @@ impl NativeBlobService {
             quota,
             preview_secret: preview_secret_from_env(),
             preview_origin: preview_origin_from_env(),
-            pdf_permits: Mutex::default(),
         }
     }
 
@@ -494,17 +477,6 @@ impl NativeBlobService {
             .ok_or_else(|| BlobServiceError::Unavailable {
                 message: "blob ledger is not bound (runtime database unavailable)".into(),
             })
-    }
-
-    fn pdf_semaphore(&self, tenant: &str) -> Arc<Semaphore> {
-        let mut map = self
-            .pdf_permits
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        Arc::clone(
-            map.entry(tenant.to_owned())
-                .or_insert_with(|| Arc::new(Semaphore::new(MAX_CONCURRENT_PDF_PER_TENANT))),
-        )
     }
 
     // ------------------------------------------------------------------
@@ -2190,30 +2162,16 @@ impl BlobHost for NativeBlobService {
         })
     }
 
-    async fn ai_document(
+    async fn read(
         &self,
         ctx: &BlobContext,
-        request: BlobAiDocumentRequest,
-    ) -> Result<BlobAiDocumentResponse, ApiError> {
-        if request.documents.is_empty() {
-            return Err(ApiError::domain(
-                "AI_DOCUMENT_MISSING",
-                ErrorCode::Invalid,
-                "at least one BlobRef document is required",
-            ));
-        }
-
-        let provider = request.provider.trim().to_ascii_lowercase();
-        let mut hydrated_docs: Vec<(BlobRecord, Bytes)> =
-            Vec::with_capacity(request.documents.len());
-        for doc in &request.documents {
-            validate_blob_id(&doc.blob_id)
-                .map_err(|m| ApiError::domain("BLOB_INVALID_ID", ErrorCode::Invalid, m))?;
-            let ledger = self.ledger()?;
-            let record = scoped(
-                &ctx.tenant_id,
-                ledger.get_blob(&ctx.tenant_id, &doc.blob_id),
-            )
+        blob_id: &str,
+        max_bytes: u64,
+    ) -> Result<Bytes, ApiError> {
+        validate_blob_id(blob_id)
+            .map_err(|m| ApiError::domain("BLOB_INVALID_ID", ErrorCode::Invalid, m))?;
+        let ledger = self.ledger()?;
+        let record = scoped(&ctx.tenant_id, ledger.get_blob(&ctx.tenant_id, blob_id))
             .await
             .map_err(BlobServiceError::from)?
             .filter(|r| r.state.is_readable())
@@ -2221,538 +2179,20 @@ impl BlobHost for NativeBlobService {
                 ApiError::domain(
                     "BLOB_NOT_FOUND",
                     ErrorCode::NotFound,
-                    format!("document blob {} not found or expired", doc.blob_id),
+                    format!("blob {blob_id} not found or expired"),
                 )
             })?;
-
-            // Enforce provider-specific hard limits cleanly before buffering bytes.
-            if provider == "bedrock" && record.size_bytes > BEDROCK_DOCUMENT_BYTES_LIMIT {
-                return Err(ApiError::domain(
-                    "AI_DOCUMENT_TOO_LARGE",
-                    ErrorCode::Invalid,
-                    format!(
-                        "Bedrock Converse document.source.bytes limit is 4.5 MB ({} bytes); \
-                         blob {} is {} bytes. Use pdf/split-pages to chunk the PDF or configure \
-                         same-account S3 s3Location.",
-                        BEDROCK_DOCUMENT_BYTES_LIMIT, record.blob_id, record.size_bytes
-                    ),
-                ));
-            }
-            if record.size_bytes > MAX_AI_INLINE_DOCUMENT_BYTES {
-                return Err(ApiError::domain(
-                    "AI_DOCUMENT_TOO_LARGE",
-                    ErrorCode::Invalid,
-                    format!(
-                        "document blob {} ({} bytes) exceeds inline AI document hydration cap ({} bytes); \
-                         use pdf/split-pages to chunk it first",
-                        record.blob_id, record.size_bytes, MAX_AI_INLINE_DOCUMENT_BYTES
-                    ),
-                ));
-            }
-            let bytes = self
-                .read_bytes_for_record(&record, MAX_AI_INLINE_DOCUMENT_BYTES)
-                .await?;
-            hydrated_docs.push((record, bytes));
-        }
-
-        if provider == "bedrock" && hydrated_docs.len() > 5 {
+        if record.size_bytes > max_bytes {
             return Err(ApiError::domain(
-                "AI_DOCUMENT_TOO_LARGE",
-                ErrorCode::Invalid,
-                "Bedrock Converse supports at most 5 documents per request",
+                "BLOB_TOO_LARGE",
+                ErrorCode::TooLarge,
+                format!(
+                    "blob {blob_id} is {} bytes, over the {max_bytes} bytes a request may carry",
+                    record.size_bytes
+                ),
             ));
         }
-
-        let b64 = base64::engine::general_purpose::STANDARD;
-        let (url, aws_service, extra_headers, payload) = match provider.as_str() {
-            "anthropic" => {
-                let mut content = Vec::new();
-                for (rec, bytes) in &hydrated_docs {
-                    content.push(json!({
-                        "type": "document",
-                        "source": {
-                            "type": "base64",
-                            "media_type": rec.content_type,
-                            "data": b64.encode(bytes),
-                        }
-                    }));
-                }
-                content.push(json!({"type": "text", "text": request.prompt}));
-                let mut body = json!({
-                    "model": request.model,
-                    "max_tokens": request.max_tokens.unwrap_or(4096),
-                    "messages": [{"role": "user", "content": content}]
-                });
-                if let Some(ref sys) = request.system_prompt {
-                    body["system"] = json!(sys);
-                }
-                if let Some(temp) = request.temperature {
-                    body["temperature"] = json!(temp);
-                }
-                (
-                    "/v1/messages".to_owned(),
-                    None,
-                    vec![("anthropic-version".into(), "2023-06-01".into())],
-                    body,
-                )
-            }
-            "gemini" => {
-                let mut parts = Vec::new();
-                for (rec, bytes) in &hydrated_docs {
-                    parts.push(json!({
-                        "inline_data": {
-                            "mime_type": rec.content_type,
-                            "data": b64.encode(bytes),
-                        }
-                    }));
-                }
-                parts.push(json!({"text": request.prompt}));
-                let mut body = json!({
-                    "contents": [{"role": "user", "parts": parts}]
-                });
-                if let Some(ref sys) = request.system_prompt {
-                    body["systemInstruction"] = json!({"parts": [{"text": sys}]});
-                }
-                let mut gen_cfg = serde_json::Map::new();
-                if let Some(max_t) = request.max_tokens {
-                    gen_cfg.insert("maxOutputTokens".into(), json!(max_t));
-                }
-                if let Some(temp) = request.temperature {
-                    gen_cfg.insert("temperature".into(), json!(temp));
-                }
-                if let Some(ref schema) = request.response_schema {
-                    gen_cfg.insert("responseMimeType".into(), json!("application/json"));
-                    gen_cfg.insert("responseSchema".into(), schema.clone());
-                }
-                if !gen_cfg.is_empty() {
-                    body["generationConfig"] = Value::Object(gen_cfg);
-                }
-                (
-                    format!("/v1beta/models/{}:generateContent", request.model),
-                    None,
-                    vec![],
-                    body,
-                )
-            }
-            "openai" => {
-                let mut content = Vec::new();
-                for (i, (rec, bytes)) in hydrated_docs.iter().enumerate() {
-                    let filename = rec
-                        .filename
-                        .clone()
-                        .unwrap_or_else(|| format!("document-{i}.pdf"));
-                    let data_uri =
-                        format!("data:{};base64,{}", rec.content_type, b64.encode(bytes));
-                    content.push(json!({
-                        "type": "file",
-                        "file": {
-                            "filename": filename,
-                            "file_data": data_uri,
-                        }
-                    }));
-                }
-                content.push(json!({"type": "text", "text": request.prompt}));
-                let mut messages = Vec::new();
-                if let Some(ref sys) = request.system_prompt {
-                    messages.push(json!({"role": "system", "content": sys}));
-                }
-                messages.push(json!({"role": "user", "content": content}));
-                let mut body = json!({
-                    "model": request.model,
-                    "messages": messages,
-                });
-                if let Some(max_t) = request.max_tokens {
-                    body["max_completion_tokens"] = json!(max_t);
-                }
-                if let Some(temp) = request.temperature {
-                    body["temperature"] = json!(temp);
-                }
-                if let Some(ref schema) = request.response_schema {
-                    body["response_format"] = json!({
-                        "type": "json_schema",
-                        "json_schema": {
-                            "name": "document_extraction",
-                            "strict": true,
-                            "schema": schema,
-                        }
-                    });
-                }
-                ("/v1/chat/completions".to_owned(), None, vec![], body)
-            }
-            "bedrock" => {
-                let mut content = Vec::new();
-                for (i, (rec, bytes)) in hydrated_docs.iter().enumerate() {
-                    let fmt = match rec.content_type.as_str() {
-                        "application/pdf" => "pdf",
-                        "text/csv" => "csv",
-                        "text/plain" => "txt",
-                        "text/markdown" => "md",
-                        "text/html" => "html",
-                        _ => "pdf",
-                    };
-                    let doc_name = rec
-                        .filename
-                        .as_deref()
-                        .unwrap_or("document")
-                        .chars()
-                        .map(|c| {
-                            if c.is_ascii_alphanumeric() || c == '-' {
-                                c
-                            } else {
-                                '-'
-                            }
-                        })
-                        .take(40)
-                        .collect::<String>();
-                    content.push(json!({
-                        "document": {
-                            "format": fmt,
-                            "name": format!("{doc_name}-{i}"),
-                            "source": { "bytes": b64.encode(bytes) }
-                        }
-                    }));
-                }
-                content.push(json!({"text": request.prompt}));
-                let mut body = json!({
-                    "messages": [{"role": "user", "content": content}]
-                });
-                if let Some(ref sys) = request.system_prompt {
-                    body["system"] = json!([{"text": sys}]);
-                }
-                let mut inf = serde_json::Map::new();
-                if let Some(max_t) = request.max_tokens {
-                    inf.insert("maxTokens".into(), json!(max_t));
-                }
-                if let Some(temp) = request.temperature {
-                    inf.insert("temperature".into(), json!(temp));
-                }
-                if !inf.is_empty() {
-                    body["inferenceConfig"] = Value::Object(inf);
-                }
-                (
-                    format!("/model/{}/converse", urlencoding::encode(&request.model)),
-                    Some("bedrock".into()),
-                    vec![],
-                    body,
-                )
-            }
-            other => {
-                return Err(ApiError::domain(
-                    "AI_TOOLS_UNSUPPORTED_PROVIDER",
-                    ErrorCode::Invalid,
-                    format!("unsupported AI document provider '{other}'"),
-                ));
-            }
-        };
-
-        let mut headers = vec![("Content-Type".into(), "application/json".into())];
-        headers.extend(extra_headers);
-        let body_bytes = serde_json::to_vec(&payload)
-            .map_err(|e| ApiError::new(ErrorCode::Unavailable, e.to_string()))?;
-
-        let resp = self
-            .outbound_http
-            .request(
-                &OutboundContext {
-                    tenant_id: ctx.tenant_id.clone(),
-                    instance_id: ctx.instance_id.clone(),
-                },
-                RequestOptions {
-                    destination: Destination::Connection(ConnectionDestination {
-                        connection_id: request.connection_id,
-                        url,
-                        endpoint: None,
-                        ai_provider: Some(provider.clone()),
-                        aws_service,
-                    }),
-                    method: "POST".into(),
-                    headers,
-                    body: Some(body_bytes),
-                    timeout_ms: Some(120_000),
-                    max_response_bytes: Some(4 * 1024 * 1024),
-                },
-            )
-            .await
-            .map_err(map_outbound_err)?;
-
-        if !(200..300).contains(&resp.status) {
-            let preview = String::from_utf8_lossy(&resp.body);
-            let short = if preview.len() > 500 {
-                &preview[..500]
-            } else {
-                &preview
-            };
-            return Err(ApiError::domain(
-                "AI_PROVIDER_ERROR",
-                ErrorCode::Unavailable,
-                format!("provider {provider} returned HTTP {}: {short}", resp.status),
-            ));
-        }
-
-        let json_resp: Value = serde_json::from_slice(&resp.body).map_err(|e| {
-            ApiError::domain(
-                "AI_INVALID_RESPONSE",
-                ErrorCode::Unavailable,
-                format!("invalid JSON response from {provider}: {e}"),
-            )
-        })?;
-
-        let (text, usage, finish_reason, model_out) = match provider.as_str() {
-            "anthropic" => {
-                let text = json_resp["content"]
-                    .as_array()
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|b| b.get("text").and_then(Value::as_str))
-                            .collect::<Vec<_>>()
-                            .join("")
-                    })
-                    .unwrap_or_default();
-                (
-                    text,
-                    json_resp.get("usage").cloned(),
-                    json_resp["stop_reason"].as_str().map(str::to_owned),
-                    json_resp["model"]
-                        .as_str()
-                        .unwrap_or(&request.model)
-                        .to_owned(),
-                )
-            }
-            "gemini" => {
-                let text = json_resp["candidates"][0]["content"]["parts"]
-                    .as_array()
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|p| p.get("text").and_then(Value::as_str))
-                            .collect::<Vec<_>>()
-                            .join("")
-                    })
-                    .unwrap_or_default();
-                (
-                    text,
-                    json_resp.get("usageMetadata").cloned(),
-                    json_resp["candidates"][0]["finishReason"]
-                        .as_str()
-                        .map(str::to_owned),
-                    request.model.clone(),
-                )
-            }
-            "openai" => {
-                let text = json_resp["choices"][0]["message"]["content"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_owned();
-                (
-                    text,
-                    json_resp.get("usage").cloned(),
-                    json_resp["choices"][0]["finish_reason"]
-                        .as_str()
-                        .map(str::to_owned),
-                    json_resp["model"]
-                        .as_str()
-                        .unwrap_or(&request.model)
-                        .to_owned(),
-                )
-            }
-            "bedrock" => {
-                let text = json_resp["output"]["message"]["content"]
-                    .as_array()
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|b| b.get("text").and_then(Value::as_str))
-                            .collect::<Vec<_>>()
-                            .join("")
-                    })
-                    .unwrap_or_default();
-                (
-                    text,
-                    json_resp.get("usage").cloned(),
-                    json_resp["stopReason"].as_str().map(str::to_owned),
-                    request.model.clone(),
-                )
-            }
-            _ => unreachable!(),
-        };
-
-        let structured = if request.response_schema.is_some() {
-            serde_json::from_str::<Value>(&text).ok()
-        } else {
-            None
-        };
-
-        Ok(BlobAiDocumentResponse {
-            text,
-            structured,
-            model: model_out,
-            usage,
-            finish_reason,
-        })
-    }
-
-    async fn pdf(
-        &self,
-        ctx: &BlobContext,
-        request: BlobPdfRequest,
-    ) -> Result<BlobPdfResponse, ApiError> {
-        validate_blob_id(&request.blob_id)
-            .map_err(|m| ApiError::domain("BLOB_INVALID_ID", ErrorCode::Invalid, m))?;
-
-        let sem = self.pdf_semaphore(&ctx.tenant_id);
-        let _permit = tokio::time::timeout(Duration::from_secs(10), sem.acquire_owned())
-            .await
-            .map_err(|_| {
-                ApiError::domain(
-                    "PDF_BUSY",
-                    ErrorCode::Unavailable,
-                    "timed out waiting for a PDF worker slot",
-                )
-            })?
-            .map_err(|_| ApiError::new(ErrorCode::Unavailable, "PDF semaphore closed"))?;
-
-        let ledger = self.ledger()?;
-        let record = scoped(
-            &ctx.tenant_id,
-            ledger.get_blob(&ctx.tenant_id, &request.blob_id),
-        )
-        .await
-        .map_err(BlobServiceError::from)?
-        .filter(|r| r.state.is_readable())
-        .ok_or_else(|| {
-            ApiError::domain(
-                "BLOB_NOT_FOUND",
-                ErrorCode::NotFound,
-                format!("PDF blob {} not found or expired", request.blob_id),
-            )
-        })?;
-
-        let bytes = self
-            .read_bytes_for_record(&record, MAX_PDF_INPUT_BYTES.min(self.quota.max_file_bytes))
-            .await?;
-
-        let map_pdf_err = |e: PdfOpError| ApiError::domain(e.code, ErrorCode::Invalid, e.message);
-
-        match request.operation {
-            BlobPdfOperation::Inspect => {
-                let info = tokio::time::timeout(
-                    PDF_OP_TIMEOUT,
-                    tokio::task::spawn_blocking(move || inspect_pdf(&bytes)),
-                )
-                .await
-                .map_err(|_| {
-                    ApiError::domain(
-                        "PDF_TIMEOUT",
-                        ErrorCode::Unavailable,
-                        "PDF inspect timed out",
-                    )
-                })?
-                .map_err(|e| {
-                    ApiError::new(ErrorCode::Unavailable, format!("PDF worker panicked: {e}"))
-                })?
-                .map_err(map_pdf_err)?;
-                Ok(BlobPdfResponse {
-                    page_count: info.page_count,
-                    size_bytes: info.size_bytes,
-                    pdf_version: info.pdf_version,
-                    encrypted: info.encrypted,
-                    text: None,
-                    pages_text: Vec::new(),
-                    chunks: Vec::new(),
-                })
-            }
-            BlobPdfOperation::ExtractText {
-                start_page,
-                end_page,
-            } => {
-                let (info, pages_text) = tokio::time::timeout(
-                    PDF_OP_TIMEOUT,
-                    tokio::task::spawn_blocking(move || {
-                        extract_text_pdf(&bytes, start_page, end_page)
-                    }),
-                )
-                .await
-                .map_err(|_| {
-                    ApiError::domain(
-                        "PDF_TIMEOUT",
-                        ErrorCode::Unavailable,
-                        "PDF extract timed out",
-                    )
-                })?
-                .map_err(|e| {
-                    ApiError::new(ErrorCode::Unavailable, format!("PDF worker panicked: {e}"))
-                })?
-                .map_err(map_pdf_err)?;
-                let joined = pages_text.join("\n\n");
-                Ok(BlobPdfResponse {
-                    page_count: info.page_count,
-                    size_bytes: info.size_bytes,
-                    pdf_version: info.pdf_version,
-                    encrypted: info.encrypted,
-                    text: Some(joined),
-                    pages_text,
-                    chunks: Vec::new(),
-                })
-            }
-            BlobPdfOperation::SplitPages {
-                pages_per_chunk,
-                max_output_blobs,
-                idempotency_prefix,
-            } => {
-                let (info, chunk_pdfs) = tokio::time::timeout(
-                    PDF_OP_TIMEOUT,
-                    tokio::task::spawn_blocking(move || {
-                        split_pdf_pages(&bytes, pages_per_chunk, max_output_blobs)
-                    }),
-                )
-                .await
-                .map_err(|_| {
-                    ApiError::domain("PDF_TIMEOUT", ErrorCode::Unavailable, "PDF split timed out")
-                })?
-                .map_err(|e| {
-                    ApiError::new(ErrorCode::Unavailable, format!("PDF worker panicked: {e}"))
-                })?
-                .map_err(map_pdf_err)?;
-
-                let base_name = record
-                    .filename
-                    .as_deref()
-                    .unwrap_or("document.pdf")
-                    .trim_end_matches(".pdf");
-                let mut chunks = Vec::with_capacity(chunk_pdfs.len());
-                for (idx, chunk_bytes) in chunk_pdfs.into_iter().enumerate() {
-                    let part_idx = idx + 1;
-                    let idem = idempotency_prefix
-                        .as_deref()
-                        .map(|p| format!("{p}:chunk:{part_idx}"));
-                    let stream = futures::stream::once(async move {
-                        Ok::<Bytes, std::io::Error>(Bytes::from(chunk_bytes))
-                    })
-                    .boxed();
-                    let child = self
-                        .store_stream_for_run(
-                            &ctx.tenant_id,
-                            ctx.instance_id.as_deref(),
-                            BlobSourceKind::AgentOutput,
-                            Some(format!("{base_name}-part-{part_idx}.pdf")),
-                            "application/pdf".into(),
-                            Some(self.quota.max_file_bytes),
-                            idem,
-                            stream,
-                        )
-                        .await?;
-                    chunks.push(wire_blob_ref(&child));
-                }
-
-                Ok(BlobPdfResponse {
-                    page_count: info.page_count,
-                    size_bytes: info.size_bytes,
-                    pdf_version: info.pdf_version,
-                    encrypted: info.encrypted,
-                    text: None,
-                    pages_text: Vec::new(),
-                    chunks,
-                })
-            }
-        }
+        Ok(self.read_bytes_for_record(&record, max_bytes).await?)
     }
 }
 

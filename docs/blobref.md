@@ -300,23 +300,12 @@ Tier 1 (RUNTARA_BLOB_STORE_URL via object_store)  OR  Tier 2 (seal → BYO S3 / 
     - When using `file:///` local scratch (where `ObjectArtifactStore::signer` is `None`), unknown streaming length, or `seal`-enveloped mode, `uploadUrl` points to `PUT /api/runtime/blobs/{blobId}/content` on `api` (with `DefaultBodyLimit::disable()` + streaming byte cap), which streams `axum::body::Body` over mTLS `Transport::send_streamed` to `engine` without full-body buffering.
   - `POST /api/runtime/blobs/{blobId}/commit`: `engine` verifies the object via `HEAD` (verifying `actual_size == declared_size` and `<= per_file_cap`, plus streaming SHA-256 on scratch), reconciles `tenant_blob_usage`, transitions `uploading` → `ready`, and returns the canonical `BlobRef`.
 
-#### 4. Native Document / PDF Support in `runtara-ai` & `runtara-agent-ai-tools` + Bounded PDF Tooling
-- **Current verified baseline**: `crates/runtara-ai/src/features.rs` only defines `Chat`, `VisionToText`, `Embeddings`, `ImageGeneration`, `ImageEditing`; `crates/runtara-ai/src/message.rs` `UserContent` only has `Text` and `ToolResult`; and `vision_to_text` in `crates/agents/runtara-agent-ai-tools/src/lib.rs` only handles base64/URL images.
-- **Verified primary provider document/PDF limits**:
+#### 4. Documents for models
 
-| Provider | Native Document Wire Shape | Verified Size & Page Limits | Host Hydration Strategy (using Phase 3 streaming `seal` / chunked adapters) |
-|---|---|---|---|
-| **Anthropic** (`/v1/messages`) | `{"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": ...}}` or `source.type = "file"` (`file_id` via Files API) | **128 MB** max request (1P) / **20–32 MB** (partner clouds); **100 pages** (<1M context) or **600 pages** (1M context); Files API up to **500 MB** | ≤ 16 MiB raw: host splices base64 JSON block into `seal` outbound body. > 16 MiB or multi-turn: host streams blob via Phase 3 streaming `seal` `SendRequest` / multipart to Anthropic Files API and injects `file_id`. |
-| **Google Gemini** (`generateContent`) | `inline_data` (`mime_type: "application/pdf"`, base64) or `file_data` (`file_uri` via Gemini Files API) | **50 MB** per PDF, up to **1,000 pages**; inline recommended **< 20 MB**; Files API stages up to **2 GB** for **48 hours** | ≤ 15 MiB raw: host splices `inline_data`. > 15 MiB or multi-turn: host uploads via Gemini Files API resumable/chunked upload through `seal` and references `file_uri`. |
-| **OpenAI** (`chat/completions` / `responses`) | `{"type": "file", "file": {"filename": ..., "file_data": "data:application/pdf;base64,..."}}` or `file_id` via `/v1/files` | **100 pages** max; **~32–50 MB** total request size (PDF-only in Chat Completions; +33% base64 overhead) | ≤ 16 MiB raw: host splices `file_data`. > 16 MiB or multi-turn: host uploads via `/v1/files` through streaming `seal` `SendRequest` and passes `file_id`. |
-| **AWS Bedrock** (`Converse` / `ConverseStream`) | `document` block with `source.bytes` or `source.s3Location` (`s3://bucket/key`) | **`source.bytes` capped at 4.5 MB** per document (max **5 documents** per request); `s3Location` works for larger S3 docs (incompatible with Bedrock citations) | ≤ 4.5 MB: host splices `bytes` (raw in AWS JSON/SDK shape). > 4.5 MB: use `s3Location` only if BYO/same-account SSE-KMS S3 is configured; otherwise split via bounded PDF tool (`pdf/split-pages`). |
-
-- **Host-side AI hydration (zero WASM buffering)**:
-  - Extend `runtara-ai` with `Feature::Document` and `UserContent::Document(DocumentRef)` (carrying `BlobRef`, optional page range, and extraction/citation options).
-  - Add a host-side AI blob hydration path (either `POST /v1/http` blob-template splicing or a dedicated `/v1/ai/document` host endpoint on `BlobHost` / `OutboundHttpHost`) so `runtara-agent-ai-tools` passes `{ connection_id, model, prompt, documents: [BlobRef] }` to the host, and `engine` streams/base64-encodes or uploads to the provider's Files API directly through `seal` without buffering 20–50 MB inside WASM.
-- **Optional bounded host-side PDF utility (`pdf/inspect`, `pdf/split-pages`, `pdf/extract-text`, `pdf/render-pages`)**:
-  - Runs on the **host** (or a dedicated sandboxed PDF worker binary under Landlock/seccomp with memory/CPU `rlimit`s, **never** inside `runtara-run` guest linear memory), reading input `BlobRef`s and writing output page-chunk/PNG `BlobRef`s directly to `BlobStore`.
-  - Bounded by strict ceilings: max input size (`256 MiB`), max pages (`1,000`), max output blobs per call (`100`), worker timeout (`60 s`), and per-tenant concurrency semaphore—allowing workflows to chunk 100+ page scans into ≤ 4.5 MB / ≤ 10-page batches for Bedrock, OpenAI, or Anthropic.
+A model reads a `BlobRef` through `runtara-ai`: each provider builds its own
+native document block, and the host fills the blob's bytes into the request
+as it is sent. Runtara does not parse, split, render or OCR documents. See
+`docs/ai-documents.md`.
 
 #### 5. HITL Console Previews on a Safe / Separate Origin (`RUNTARA_BLOB_PREVIEW_ORIGIN`)
 - `DecisionDto`, `step_events`, and `GetOutput` surface `BlobRef` objects; raw base64 is never embedded in decision payloads.
@@ -423,16 +412,8 @@ Tier 1 (RUNTARA_BLOB_STORE_URL via object_store)  OR  Tier 2 (seal → BYO S3 / 
   - `roles::tests::the_compose_overlay_grants_what_the_role_files_grant` passes.
   - `DryRunHost` test with `blob_fixtures` and mock `BlobRef` outputs confirming zero mutation of production `run_blobs`.
 
-### Phase 5 — Native Document / PDF Support in `runtara-ai` / `runtara-agent-ai-tools` & Bounded PDF Tooling
-- **Touchpoints (`runtara`)**:
-  - `crates/runtara-ai/src/features.rs`, `message.rs`, `providers/{anthropic,gemini,openai,bedrock}.rs`: Add `Feature::Document` and `UserContent::Document(DocumentRef)`; implement provider-specific native document blocks and Files API / `s3Location` selection against verified limits (Anthropic 100–600 pages / 128 MB, Gemini 50 MB / 1,000 pages, OpenAI 100 pages / ~32–50 MB, Bedrock 4.5 MB / 5 docs inline or `s3Location`).
-  - `crates/runtara-component-host` / `crates/runtara-workflow-api`: Host-side AI blob hydration so `runtara-agent-ai-tools` submits `BlobRef` handles and the host injects base64 or uploads to provider Files API via `seal` without buffering PDFs in WASM.
-  - `crates/agents/runtara-agent-ai-tools/src/lib.rs`: Add document-capable analysis/extraction capabilities accepting `BlobRef` (and updating `runtara-agent-bundle-emit/tests/expanded_schema_digests.txt`).
-  - Optional `crates/agents/runtara-agent-pdf` (or capabilities on `runtara-agent-utils` backed by a bounded host-side PDF service registered in `runtara-agent-bundle-emit`): `pdf/inspect` (page count, size), `pdf/split-pages` (`BlobRef` → `Vec<BlobRef>`), `pdf/extract-text`, `pdf/render-pages`, executing outside `runtara-run` guest memory under strict page/CPU/memory/output caps.
-- **Failure & Edge-Case Handling**:
-  - Sending a >4.5 MB PDF to Bedrock `source.bytes` fails cleanly with a structured permanent error (`AI_DOCUMENT_TOO_LARGE`) recommending `pdf/split-pages` or `s3Location`, rather than failing mid-request or overflowing WASM memory.
-  - Corrupt/encrypted/zip-bomb PDFs hit worker CPU/memory/page caps (`MAX_PDF_PAGES = 1,000`, worker `rlimit` + timeout) without crashing the `engine` process.
-- **Verification / Acceptance Tests**:
-  - `runtara-ai` conformance & serialization tests (`Feature::Document`, `UserContent::Document`, all four provider payload builders).
-  - `cargo test -p runtara-agent-bundle-emit` (`UPDATE_SCHEMA_DIGESTS=1` updated) and `scripts/build-agent-components.sh`.
-  - Integration test: 20 MiB multi-page PDF uploaded as `BlobRef` → `pdf/split-pages` → routed to mock Anthropic/OpenAI/Gemini/Bedrock endpoints via host hydration under 256 MiB WASM guest limit.
+### Phase 5 — Documents for models
+
+Replaced by `docs/ai-documents.md`: documents are read through `runtara-ai`'s
+providers, with the host filling in a blob's bytes, and there are no PDF
+utilities.

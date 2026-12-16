@@ -111,11 +111,13 @@ impl CompletionModel for GeminiCompletionModel {
         Box<dyn std::future::Future<Output = Result<CompletionResponse, CompletionError>> + 'a>,
     > {
         Box::pin(async move {
+            let blobs = crate::documents::blob_ids(&request);
             let mut response = self
                 .http_request(
                     self.build_request_body(request)?,
                     "streamGenerateContent?alt=sse",
                 )
+                .blobs(blobs)
                 .call_streamed_async()
                 .await
                 .map_err(|e| CompletionError::HttpError(e.to_string()))?;
@@ -222,7 +224,10 @@ impl GeminiCompletionModel {
         &self,
         request: CompletionRequest,
     ) -> Result<runtara_http::RequestBuilder, CompletionError> {
-        Ok(self.http_request(self.build_request_body(request)?, "generateContent"))
+        let blobs = crate::documents::blob_ids(&request);
+        Ok(self
+            .http_request(self.build_request_body(request)?, "generateContent")
+            .blobs(blobs))
     }
 
     fn http_request(&self, body: Value, method: &str) -> runtara_http::RequestBuilder {
@@ -281,6 +286,7 @@ impl GeminiCompletionModel {
         &self,
         request: CompletionRequest,
     ) -> Result<Value, CompletionError> {
+        crate::documents::check(crate::documents::Wire::Gemini, &request)?;
         let contents = messages_to_contents(request.chat_history.iter().chain([&request.prompt]));
         if contents.is_empty() {
             return Err(CompletionError::RequestError(
@@ -546,10 +552,7 @@ fn messages_to_contents<'a>(messages: impl Iterator<Item = &'a Message>) -> Vec<
                             }
                         }
                         UserContent::Document(doc) => {
-                            let label = doc.filename.as_deref().unwrap_or(&doc.blob_id);
-                            parts.push(json!({
-                                "text": format!("[Document: {label} ({}, blob_id={})]", doc.content_type, doc.blob_id)
-                            }));
+                            parts.push(crate::documents::gemini_part(doc));
                         }
                     }
                 }

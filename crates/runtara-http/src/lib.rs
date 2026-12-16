@@ -44,6 +44,7 @@ pub struct RequestBuilder {
     pub(crate) ai_provider: Option<String>,
     pub(crate) aws_service: Option<String>,
     pub(crate) max_response_bytes: Option<u64>,
+    pub(crate) blobs: Vec<String>,
 
     #[cfg(feature = "native")]
     pub(crate) agent: Option<ureq::Agent>,
@@ -167,6 +168,7 @@ impl RequestBuilder {
             ai_provider: None,
             aws_service: None,
             max_response_bytes: None,
+            blobs: Vec::new(),
 
             #[cfg(feature = "native")]
             agent: None,
@@ -224,6 +226,14 @@ impl RequestBuilder {
     /// Select the AWS service used for outgoing request signing.
     pub fn aws_service(mut self, value: &str) -> Self {
         self.aws_service = Some(value.to_owned());
+        self
+    }
+
+    /// Name the blobs whose base64 the body carries at their markers
+    /// (`runtara_dsl::blob_ref::blob_base64_marker`). The host fills them in
+    /// as it sends the request through a connection.
+    pub fn blobs(mut self, blob_ids: Vec<String>) -> Self {
+        self.blobs = blob_ids;
         self
     }
 

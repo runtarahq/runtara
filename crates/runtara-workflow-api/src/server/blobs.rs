@@ -8,8 +8,7 @@ use bytes::Bytes;
 
 use super::{Failure, WorkflowApiState, binding_of};
 use crate::{
-    ApiError, BlobAiDocumentRequest, BlobFromHttpRequest, BlobFromS3Request, BlobPdfRequest,
-    BlobToHttpRequest, BlobToS3Request, ErrorCode,
+    ApiError, BlobFromHttpRequest, BlobFromS3Request, BlobToHttpRequest, BlobToS3Request, ErrorCode,
 };
 
 fn json_ok<T: serde::Serialize>(value: &T) -> Result<Response, Failure> {
@@ -93,38 +92,5 @@ pub(super) async fn post_blob_to_s3(
     let req: BlobToS3Request = serde_json::from_slice(&body)
         .map_err(|e| ApiError::new(ErrorCode::Invalid, format!("blob to-s3 request: {e}")))?;
     let resp = state.backend.blob_to_s3(&binding, &blob_id, req).await?;
-    json_ok(&resp)
-}
-
-pub(super) async fn post_blob_ai_document(
-    State(state): State<WorkflowApiState>,
-    request: Request,
-) -> Result<Response, Failure> {
-    let binding = binding_of(&request)?;
-    let body = to_bytes(request.into_body(), state.caps.request_body_bytes)
-        .await
-        .map_err(|_| {
-            ApiError::new(
-                ErrorCode::TooLarge,
-                "blob ai-document request is over the cap",
-            )
-        })?;
-    let req: BlobAiDocumentRequest = serde_json::from_slice(&body)
-        .map_err(|e| ApiError::new(ErrorCode::Invalid, format!("blob ai-document request: {e}")))?;
-    let resp = state.backend.blob_ai_document(&binding, req).await?;
-    json_ok(&resp)
-}
-
-pub(super) async fn post_blob_pdf(
-    State(state): State<WorkflowApiState>,
-    request: Request,
-) -> Result<Response, Failure> {
-    let binding = binding_of(&request)?;
-    let body = to_bytes(request.into_body(), state.caps.request_body_bytes)
-        .await
-        .map_err(|_| ApiError::new(ErrorCode::TooLarge, "blob pdf request is over the cap"))?;
-    let req: BlobPdfRequest = serde_json::from_slice(&body)
-        .map_err(|e| ApiError::new(ErrorCode::Invalid, format!("blob pdf request: {e}")))?;
-    let resp = state.backend.blob_pdf(&binding, req).await?;
     json_ok(&resp)
 }

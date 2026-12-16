@@ -2,15 +2,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Native host-mediated blob service behind `/v1/blobs/*`.
 //!
-//! All raw binary streaming (HTTP download/upload, S3 get/put, AI document
-//! hydration, bounded PDF operations) executes on the engine host under this
+//! All raw binary streaming (HTTP download/upload, S3 get/put, a blob's bytes
+//! filled into an outbound request) executes on the engine host under this
 //! trait so bytes never enter `runtara-run` WASM linear memory.
 
 use std::sync::Arc;
 
 use runtara_workflow_api::{
-    ApiError, BlobAiDocumentRequest, BlobAiDocumentResponse, BlobFromHttpRequest,
-    BlobFromHttpResponse, BlobFromS3Request, BlobPdfRequest, BlobPdfResponse, BlobToHttpRequest,
+    ApiError, BlobFromHttpRequest, BlobFromHttpResponse, BlobFromS3Request, BlobToHttpRequest,
     BlobToHttpResponse, BlobToS3Request, BlobToS3Response, ErrorCode, WireBlobRef,
 };
 
@@ -54,17 +53,15 @@ pub trait BlobHost: Send + Sync {
         request: BlobToS3Request,
     ) -> Result<BlobToS3Response, ApiError>;
 
-    async fn ai_document(
+    /// A readable blob of the run's tenant, whole, if it is at most
+    /// `max_bytes`: for filling it into an outbound request
+    /// (`docs/ai-documents.md`). A blob of another tenant is not found.
+    async fn read(
         &self,
         ctx: &BlobContext,
-        request: BlobAiDocumentRequest,
-    ) -> Result<BlobAiDocumentResponse, ApiError>;
-
-    async fn pdf(
-        &self,
-        ctx: &BlobContext,
-        request: BlobPdfRequest,
-    ) -> Result<BlobPdfResponse, ApiError>;
+        blob_id: &str,
+        max_bytes: u64,
+    ) -> Result<bytes::Bytes, ApiError>;
 }
 
 /// Resolve the host `BlobHost` and construct an authoritative [`BlobContext`] for a run.

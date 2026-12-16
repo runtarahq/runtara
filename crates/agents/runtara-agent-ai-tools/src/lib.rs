@@ -793,6 +793,7 @@ pub async fn chat_completion(
         model_id: input.model.clone(),
         system_prompt: input.system_prompt.clone(),
         user_prompt: input.user_prompt.clone(),
+        documents: Vec::new(),
         chat_history,
         tools,
         temperature: input.temperature,
@@ -900,6 +901,12 @@ pub struct ChatTurnInput {
     )]
     #[serde(default)]
     pub user_prompt: String,
+    #[field(
+        display_name = "Documents",
+        description = "Documents the model reads with the first turn's prompt: BlobRefs, PDFs or images. They stay in the conversation by reference."
+    )]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub documents: Vec<Value>,
     #[field(
         display_name = "Tools",
         description = "Tool definitions advertised to the model"
@@ -1036,6 +1043,14 @@ pub async fn chat_turn(input: ChatTurnInput) -> Result<ChatTurnOutput, AgentErro
 
     let iterations = input.iterations + 1;
     let is_first = iterations == 1;
+    let documents = if is_first {
+        document_refs(None, &input.documents)?
+    } else {
+        Vec::new()
+    };
+    if !documents.is_empty() {
+        require_feature(connection, Feature::Document, input.model.as_deref())?;
+    }
 
     let req = runtara_ai::CompletionInvokeRequest {
         integration_id: connection.integration_id.clone(),
@@ -1054,6 +1069,7 @@ pub async fn chat_turn(input: ChatTurnInput) -> Result<ChatTurnOutput, AgentErro
         } else {
             String::new()
         },
+        documents: documents.clone(),
         chat_history: history.clone(),
         tools,
         temperature: input.temperature,
@@ -1068,8 +1084,20 @@ pub async fn chat_turn(input: ChatTurnInput) -> Result<ChatTurnOutput, AgentErro
         .map_err(|e| completion_error("AI_TURN_COMPLETION_FAILED", e))?;
 
     // Record the user message (first turn only) then the assistant message.
+    // Its documents stay in the conversation by reference.
     if is_first {
-        history.push(Message::user(&input.user_prompt));
+        if documents.is_empty() {
+            history.push(Message::user(&input.user_prompt));
+        } else {
+            let mut content: Vec<UserContent> =
+                documents.into_iter().map(UserContent::Document).collect();
+            if !input.user_prompt.trim().is_empty() {
+                content.push(UserContent::text(&input.user_prompt));
+            }
+            history.push(Message::User {
+                content: OneOrMany::many(content).expect("documents are not empty"),
+            });
+        }
     }
 
     build_chat_turn_output(
@@ -1264,6 +1292,7 @@ pub async fn summarize_memory(
                         summary preserving key facts."
             .to_string(),
         user_prompt: summary_prompt,
+        documents: Vec::new(),
         chat_history: Vec::new(),
         tools: Vec::new(),
         temperature: None,
@@ -2458,6 +2487,7 @@ fn structured_response(text: &str, schema: &Value) -> Result<Value, AgentError> 
 /// credentials, an unknown model) is permanent; any other failure is
 /// transient. Both keep `code`.
 fn completion_error(code: &str, failure: runtara_ai::CompletionFailure) -> AgentError {
+    let code = failure.code.unwrap_or(code);
     if failure.permanent {
         return AgentError::permanent(code, failure.message);
     }
@@ -3115,10 +3145,15 @@ fn with_connections(info: &mut runtara_dsl::agent_meta::CapabilityInfo) {
 }
 
 // ============================================================================
-// Capability 9: Analyze Document (Host-Hydrated BlobRef -> Provider Document Block)
+// Capability 9: Analyze Document (documents read by the provider itself)
 // ============================================================================
+//
+// One completion through `runtara-ai`, whose provider writes each document as
+// its own native block; the host fills the blob's bytes into the request as
+// it is sent (`docs/ai-documents.md`). Runtara does not parse, split or OCR a
+// document: what the provider cannot take fails before it is sent.
 
-#[derive(Debug, Clone, Serialize, Deserialize, CapabilityInput)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize, CapabilityInput)]
 #[capability_input(display_name = "Analyze Document Input")]
 pub struct AnalyzeDocumentInput {
     #[field(skip)]
@@ -3127,14 +3162,14 @@ pub struct AnalyzeDocumentInput {
 
     #[field(
         display_name = "Document",
-        description = "Single canonical BlobRef ({ \"$runtaraBlob\": \"blob_...\" }) or blob ID string"
+        description = "A document to read: a BlobRef ({\"$runtaraBlob\": \"blob_...\", \"contentType\": ..., \"sizeBytes\": ...}), a PDF or an image"
     )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document: Option<Value>,
 
     #[field(
         display_name = "Documents",
-        description = "List of canonical BlobRef objects or blob ID strings to analyze together"
+        description = "Documents to read together: BlobRefs, PDFs or images"
     )]
     #[serde(default)]
     pub documents: Vec<Value>,
@@ -3154,22 +3189,15 @@ pub struct AnalyzeDocumentInput {
     pub system_prompt: Option<String>,
 
     #[field(
-        display_name = "Provider",
-        description = "Optional LLM provider override (inferred from connection when omitted)"
-    )]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub provider: Option<String>,
-
-    #[field(
         display_name = "Model",
-        description = "Model identifier (defaults to the connection's default document-capable model)"
+        description = "Model identifier (defaults to the connection's default model)"
     )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
 
     #[field(
         display_name = "Output Schema",
-        description = "Optional JSON Schema for structured extraction output"
+        description = "Optional JSON Schema the answer must follow; the answer is validated against it"
     )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_schema: Option<Value>,
@@ -3179,80 +3207,80 @@ pub struct AnalyzeDocumentInput {
         description = "Maximum response tokens to generate"
     )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_tokens: Option<u32>,
+    pub max_tokens: Option<i64>,
 
     #[field(
         display_name = "Temperature",
         description = "Sampling temperature (0.0 for deterministic extraction)"
     )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub temperature: Option<f32>,
+    pub temperature: Option<f64>,
+
+    #[field(
+        display_name = "Timeout (ms)",
+        description = "Per-attempt timeout of the provider call, in milliseconds",
+        example = "180000"
+    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, CapabilityOutput)]
 #[capability_output(display_name = "Analyze Document Output")]
 pub struct AnalyzeDocumentOutput {
-    #[field(display_name = "Text", description = "Model response text")]
+    #[field(display_name = "Text", description = "The model's answer")]
     pub text: String,
 
     #[field(
         display_name = "Structured Output",
-        description = "Parsed JSON output when output_schema was provided"
+        description = "The answer as JSON, validated against output_schema, when one was given"
     )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub structured_output: Option<Value>,
 
-    #[field(display_name = "Model", description = "Model identifier used")]
-    pub model: String,
-
-    #[field(display_name = "Usage", description = "Provider token usage metadata")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub usage: Option<Value>,
-
     #[field(
-        display_name = "Finish Reason",
-        description = "Provider stop/finish reason"
+        display_name = "Model",
+        description = "Model identifier reported by the provider (or the requested model)"
     )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub finish_reason: Option<String>,
+    pub model: Option<String>,
+
+    #[field(display_name = "Usage", description = "Token usage, when reported")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Value>,
 }
 
-fn parse_doc_input(val: &Value) -> Result<runtara_workflow_api::BlobAiDocumentInput, AgentError> {
-    if let Some(id) = val.as_str() {
-        return Ok(runtara_workflow_api::BlobAiDocumentInput {
-            blob_id: id.to_owned(),
-            filename: None,
-            content_type: None,
-        });
+/// A document part from a BlobRef. Its type and size come with the
+/// reference: they are what the provider's limits are checked against.
+fn document_ref(value: &Value) -> Result<runtara_ai::message::DocumentRef, AgentError> {
+    match runtara_dsl::blob_ref::BlobRef::from_value(value) {
+        Some(Ok(blob)) => Ok(runtara_ai::message::DocumentRef {
+            blob_id: blob.blob_id,
+            filename: blob.filename,
+            content_type: blob.content_type,
+            size_bytes: Some(blob.size_bytes),
+        }),
+        Some(Err(message)) => Err(AgentError::permanent("INVALID_BLOB_REF", message)),
+        None => Err(AgentError::permanent(
+            "INVALID_BLOB_REF",
+            "a document is a BlobRef object {\"$runtaraBlob\": \"blob_...\", \"contentType\": ..., \"sizeBytes\": ...}",
+        )),
     }
-    if let Some(obj) = val.as_object()
-        && let Some(id) = obj
-            .get(runtara_dsl::blob_ref::BLOB_REF_SENTINEL_KEY)
-            .and_then(Value::as_str)
-    {
-        return Ok(runtara_workflow_api::BlobAiDocumentInput {
-            blob_id: id.to_owned(),
-            filename: obj
-                .get("filename")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-            content_type: obj
-                .get("contentType")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-        });
-    }
-    Err(AgentError::permanent(
-        "INVALID_BLOB_REF",
-        "expected a canonical BlobRef object {\"$runtaraBlob\": \"blob_...\"} or blob ID string",
-    ))
+}
+
+/// The document parts of `document` and `documents`, in that order.
+fn document_refs(
+    one: Option<&Value>,
+    many: &[Value],
+) -> Result<Vec<runtara_ai::message::DocumentRef>, AgentError> {
+    one.into_iter().chain(many).map(document_ref).collect()
 }
 
 #[capability(
     id = "analyze-document",
     module = "ai_tools",
     display_name = "Analyze Document",
-    description = "Analyze one or more PDF or document BlobRefs using native provider document blocks (Anthropic, Gemini, OpenAI, Bedrock) hydrated host-side without buffering file bytes in WASM.",
+    description = "Ask a model about one or more documents (PDFs or images, as BlobRefs), read by the provider itself. With an output schema, the answer is validated against it.",
     side_effects = true,
     idempotent = false,
     rate_limited = true,
@@ -3263,75 +3291,60 @@ pub async fn analyze_document(
 ) -> Result<AnalyzeDocumentOutput, AgentError> {
     let connection = require_connection(input._connection.as_ref())?;
     require_feature(connection, Feature::Document, input.model.as_deref())?;
-    let provider = provider_for_call(input.provider.as_deref().unwrap_or(""), connection)?;
+    require_provider_for_connection(connection)?;
 
-    let mut docs = Vec::new();
-    if let Some(ref single) = input.document {
-        docs.push(parse_doc_input(single)?);
-    }
-    for item in &input.documents {
-        docs.push(parse_doc_input(item)?);
-    }
-    if docs.is_empty() {
+    let documents = document_refs(input.document.as_ref(), &input.documents)?;
+    if documents.is_empty() {
         return Err(AgentError::permanent(
             "MISSING_DOCUMENT",
             "provide at least one BlobRef in `document` or `documents`",
         ));
     }
+    if input.prompt.trim().is_empty() {
+        return Err(AgentError::permanent(
+            "AI_TOOLS_INVALID_INPUT",
+            "a prompt is required",
+        ));
+    }
 
-    let model = match provider {
-        PROVIDER_OPENAI => {
-            openai_family_model(input.model.as_ref(), connection, DEFAULT_OPENAI_MODEL)?
-        }
-        PROVIDER_BEDROCK => {
-            let m = input
-                .model
-                .clone()
-                .unwrap_or_else(|| DEFAULT_BEDROCK_MODEL.to_string());
-            require_feature(connection, Feature::Document, Some(&m))?;
-            m
-        }
-        PROVIDER_GEMINI => gemini_model_id(input.model.as_deref(), DEFAULT_GEMINI_MODEL),
-        PROVIDER_ANTHROPIC => input
-            .model
-            .clone()
-            .unwrap_or_else(|| runtara_ai::defaults::DEFAULT_ANTHROPIC_MODEL.to_string()),
-        other => return Err(unsupported_provider(other)),
-    };
-
-    let req = runtara_workflow_api::BlobAiDocumentRequest {
+    let req = runtara_ai::CompletionInvokeRequest {
+        integration_id: connection.integration_id.clone(),
+        conn_params: connection.parameters.clone(),
         connection_id: connection.connection_id.clone(),
-        provider: provider.to_string(),
-        model,
-        prompt: input.prompt,
-        system_prompt: input.system_prompt,
-        documents: docs,
-        max_tokens: input.max_tokens,
+        model_id: input.model.clone(),
+        system_prompt: input.system_prompt.clone().unwrap_or_default(),
+        user_prompt: input.prompt.clone(),
+        documents,
+        chat_history: Vec::new(),
+        tools: Vec::new(),
         temperature: input.temperature,
-        response_schema: input.output_schema,
+        max_tokens: input.max_tokens.map(|v| v.max(0) as u64),
+        output_schema_json: serialize_output_schema(input.output_schema.as_ref())?,
+        timeout_ms: input.timeout_ms,
     };
+    let response = runtara_ai::run_completion_async(req)
+        .await
+        .map_err(|e| completion_error("AI_DOCUMENT_FAILED", e))?;
+    analyze_document_output(response, input.output_schema.as_ref())
+}
 
-    #[cfg(target_arch = "wasm32")]
-    {
-        let resp = runtara_workflow_sdk::blob_ai_document(&req)
-            .await
-            .map_err(|e| AgentError::transient("AI_DOCUMENT_FAILED", e.to_string()))?;
-        Ok(AnalyzeDocumentOutput {
-            text: resp.text,
-            structured_output: resp.structured,
-            model: resp.model,
-            usage: resp.usage,
-            finish_reason: resp.finish_reason,
-        })
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let _ = req;
-        Err(AgentError::permanent(
-            "HOST_REQUIRED",
-            "analyze-document requires a component host with /v1/blobs/ai-document",
-        ))
-    }
+fn analyze_document_output(
+    response: runtara_ai::CompletionResponse,
+    output_schema: Option<&Value>,
+) -> Result<AnalyzeDocumentOutput, AgentError> {
+    let text = runtara_ai::message::assistant_text(response.choice.iter()).unwrap_or_default();
+    let structured_output = output_schema
+        .map(|schema| structured_response(&text, schema))
+        .transpose()?;
+    Ok(AnalyzeDocumentOutput {
+        text,
+        structured_output,
+        model: response.model,
+        usage: response
+            .usage
+            .as_ref()
+            .and_then(|u| serde_json::to_value(u).ok()),
+    })
 }
 
 // ============================================================================
@@ -3686,6 +3699,7 @@ mod tests {
                 rate_limited_status: Some(429),
                 retry_after_ms: Some(1500),
                 permanent: false,
+                code: None,
             },
         );
         assert_eq!(throttled.code, "AI_RATE_LIMITED");
@@ -4512,6 +4526,72 @@ mod tests {
                 "total_tokens": 16
             }))
         );
+    }
+
+    #[test]
+    fn analyze_document_validates_its_structured_answer() {
+        use runtara_ai::{AssistantContent, CompletionResponse, OneOrMany};
+        let answer = |text: &str| CompletionResponse {
+            choice: OneOrMany::one(AssistantContent::text(text)),
+            model: Some("m".into()),
+            usage: None,
+        };
+        let schema = json!({
+            "type": "object",
+            "properties": {"total": {"type": "number"}},
+            "required": ["total"]
+        });
+
+        let out = analyze_document_output(answer(r#"{"total": 42}"#), Some(&schema)).unwrap();
+        assert_eq!(out.structured_output, Some(json!({"total": 42})));
+
+        let not_json =
+            analyze_document_output(answer("The total is 42."), Some(&schema)).unwrap_err();
+        assert_eq!(not_json.code, "AI_STRUCTURED_OUTPUT_INVALID");
+        assert_eq!(not_json.category, "permanent");
+
+        let mismatch =
+            analyze_document_output(answer(r#"{"sum": 42}"#), Some(&schema)).unwrap_err();
+        assert_eq!(mismatch.code, "AI_STRUCTURED_OUTPUT_SCHEMA_MISMATCH");
+
+        let plain = analyze_document_output(answer("A receipt."), None).unwrap();
+        assert_eq!(plain.text, "A receipt.");
+        assert_eq!(plain.structured_output, None);
+    }
+
+    #[test]
+    fn a_document_is_a_blob_ref_with_its_type_and_size() {
+        let doc = document_ref(&json!({
+            "$runtaraBlob": "blob_01937c5a12347abc8000abcdef012345",
+            "filename": "invoice.pdf",
+            "contentType": "application/pdf",
+            "sizeBytes": 1200
+        }))
+        .unwrap();
+        assert_eq!(doc.content_type, "application/pdf");
+        assert_eq!(doc.size_bytes, Some(1200));
+
+        let bare_id = document_ref(&json!("blob_01937c5a12347abc8000abcdef012345")).unwrap_err();
+        assert_eq!(bare_id.code, "INVALID_BLOB_REF");
+        assert_eq!(bare_id.category, "permanent");
+    }
+
+    #[test]
+    fn a_document_the_provider_cannot_take_fails_permanently_with_its_code() {
+        let failure =
+            runtara_ai::CompletionFailure::from(runtara_ai::CompletionError::Unsupported(
+                "Anthropic does not read documents of type text/csv".into(),
+            ));
+        let error = completion_error("AI_DOCUMENT_FAILED", failure);
+        assert_eq!(error.code, "AI_TOOLS_UNSUPPORTED_FEATURE");
+        assert_eq!(error.category, "permanent");
+
+        let failure = runtara_ai::CompletionFailure::from(
+            runtara_ai::CompletionError::DocumentTooLarge("too large".into()),
+        );
+        let error = completion_error("AI_DOCUMENT_FAILED", failure);
+        assert_eq!(error.code, "AI_DOCUMENT_TOO_LARGE");
+        assert_eq!(error.category, "permanent");
     }
 
     #[test]

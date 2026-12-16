@@ -101,8 +101,10 @@ impl CompletionModel for BedrockCompletionModel {
         Box<dyn std::future::Future<Output = Result<CompletionResponse, CompletionError>> + 'a>,
     > {
         Box::pin(async move {
+            let blobs = crate::documents::blob_ids(&request);
             let mut response = self
                 .http_request(self.build_request_body(request)?, "converse-stream")
+                .blobs(blobs)
                 .call_streamed_async()
                 .await
                 .map_err(|e| CompletionError::HttpError(e.to_string()))?;
@@ -255,7 +257,10 @@ impl BedrockCompletionModel {
         &self,
         request: CompletionRequest,
     ) -> Result<runtara_http::RequestBuilder, CompletionError> {
-        Ok(self.http_request(self.build_request_body(request)?, "converse"))
+        let blobs = crate::documents::blob_ids(&request);
+        Ok(self
+            .http_request(self.build_request_body(request)?, "converse")
+            .blobs(blobs))
     }
 
     fn http_request(&self, body: Value, operation: &str) -> runtara_http::RequestBuilder {
@@ -310,15 +315,17 @@ impl BedrockCompletionModel {
         &self,
         request: CompletionRequest,
     ) -> Result<Value, CompletionError> {
+        crate::documents::check(crate::documents::Wire::Bedrock, &request)?;
         let mut messages: Vec<Value> = Vec::new();
+        let mut documents = 0;
 
         for msg in &request.chat_history {
-            if let Some(message) = message_to_bedrock(msg) {
+            if let Some(message) = message_to_bedrock(msg, &mut documents) {
                 messages.push(message);
             }
         }
 
-        if let Some(prompt) = message_to_bedrock(&request.prompt) {
+        if let Some(prompt) = message_to_bedrock(&request.prompt, &mut documents) {
             messages.push(prompt);
         }
 
@@ -458,7 +465,8 @@ impl BedrockCompletionModel {
 // Message conversion: our types -> Bedrock Converse JSON
 // ================================================================
 
-fn message_to_bedrock(msg: &Message) -> Option<Value> {
+/// `documents` counts the documents so far, which names each uniquely.
+fn message_to_bedrock(msg: &Message, documents: &mut usize) -> Option<Value> {
     match msg {
         Message::User { content } => {
             let mut blocks: Vec<Value> = Vec::new();
@@ -486,10 +494,8 @@ fn message_to_bedrock(msg: &Message) -> Option<Value> {
                         }));
                     }
                     UserContent::Document(doc) => {
-                        let label = doc.filename.as_deref().unwrap_or(&doc.blob_id);
-                        blocks.push(json!({
-                            "text": format!("[Document: {label} ({}, blob_id={})]", doc.content_type, doc.blob_id)
-                        }));
+                        *documents += 1;
+                        blocks.push(crate::documents::bedrock_block(doc, *documents));
                     }
                 }
             }

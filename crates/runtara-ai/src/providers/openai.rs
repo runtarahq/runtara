@@ -146,11 +146,13 @@ impl CompletionModel for OpenAICompletionModel {
         Box<dyn std::future::Future<Output = Result<CompletionResponse, CompletionError>> + 'a>,
     > {
         Box::pin(async move {
+            let blobs = crate::documents::blob_ids(&request);
             let mut body = self.build_request_body(request)?;
             body["stream"] = json!(true);
             body["stream_options"] = json!({"include_usage": true});
             let mut response = self
                 .http_request(body)
+                .blobs(blobs)
                 .call_streamed_async()
                 .await
                 .map_err(|e| CompletionError::HttpError(e.to_string()))?;
@@ -283,7 +285,10 @@ impl OpenAICompletionModel {
         &self,
         request: CompletionRequest,
     ) -> Result<runtara_http::RequestBuilder, CompletionError> {
-        Ok(self.http_request(self.build_request_body(request)?))
+        let blobs = crate::documents::blob_ids(&request);
+        Ok(self
+            .http_request(self.build_request_body(request)?)
+            .blobs(blobs))
     }
 
     fn http_request(&self, body: Value) -> runtara_http::RequestBuilder {
@@ -356,6 +361,12 @@ impl OpenAICompletionModel {
         &self,
         request: CompletionRequest,
     ) -> Result<Value, CompletionError> {
+        let wire = if self.openai_api {
+            crate::documents::Wire::OpenAi
+        } else {
+            crate::documents::Wire::OpenAiCompatible
+        };
+        crate::documents::check(wire, &request)?;
         // Assemble the `messages` array.
         let mut messages: Vec<Value> = Vec::new();
 
@@ -602,11 +613,7 @@ fn message_to_openai(msg: &Message) -> Vec<Value> {
                         }));
                     }
                     UserContent::Document(doc) => {
-                        let label = doc.filename.as_deref().unwrap_or(&doc.blob_id);
-                        text_parts.push(json!({
-                            "type": "text",
-                            "text": format!("[Document: {label} ({}, blob_id={})]", doc.content_type, doc.blob_id),
-                        }));
+                        text_parts.push(crate::documents::openai_part(doc));
                     }
                 }
             }

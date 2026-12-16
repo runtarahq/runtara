@@ -111,6 +111,7 @@ impl AnthropicCompletionModel {
         &self,
         request: CompletionRequest,
     ) -> Result<runtara_http::RequestBuilder, CompletionError> {
+        let blobs = crate::documents::blob_ids(&request);
         let body = self.build_request_body(request)?;
         let mut req = self
             .client
@@ -119,7 +120,8 @@ impl AnthropicCompletionModel {
             .connection_id(&self.client.connection_id)
             .ai_provider(crate::provider::PROVIDER_ANTHROPIC)
             .header("Content-Type", "application/json")
-            .body_json(&body);
+            .body_json(&body)
+            .blobs(blobs);
         if let Some(ms) = self.timeout_ms {
             req = req.timeout(std::time::Duration::from_millis(ms));
         }
@@ -159,6 +161,7 @@ impl AnthropicCompletionModel {
         &self,
         request: CompletionRequest,
     ) -> Result<Value, CompletionError> {
+        crate::documents::check(crate::documents::Wire::Anthropic, &request)?;
         let messages = messages_to_anthropic(request.chat_history.iter().chain([&request.prompt]));
         if messages.is_empty() {
             return Err(CompletionError::RequestError(
@@ -339,15 +342,7 @@ fn user_blocks(content: &OneOrMany<UserContent>) -> Vec<Value> {
                     "content": text
                 }));
             }
-            UserContent::Document(doc) => {
-                // Document bytes live on the host; direct WASM chat replays
-                // represent them as lightweight metadata placeholders.
-                let label = doc.filename.as_deref().unwrap_or(&doc.blob_id);
-                blocks.push(json!({
-                    "type": "text",
-                    "text": format!("[Document: {label} ({}, blob_id={})]", doc.content_type, doc.blob_id)
-                }));
-            }
+            UserContent::Document(doc) => blocks.push(crate::documents::anthropic_block(doc)),
         }
     }
     // Anthropic wants a tool's results before any text in the same message.

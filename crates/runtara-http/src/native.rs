@@ -57,6 +57,11 @@ pub(crate) fn execute(builder: RequestBuilder) -> Result<HttpResponse, HttpError
             "Connection-aware HTTP requires the outbound host service".into(),
         ));
     }
+    if !builder.blobs.is_empty() {
+        return Err(HttpError::Transport(
+            "A request that carries blobs requires the outbound host service".into(),
+        ));
+    }
     // Build the agent: use the stored one or create a fresh one
     let agent = builder.agent.unwrap_or_else(|| agent_builder().build());
 

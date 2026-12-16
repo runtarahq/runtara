@@ -37,6 +37,7 @@ wasmtime = { version = "50", default-features = false, features = [
 ] }
 # `server`: the `/v1` router the server serves its runs (api_launches.rs).
 runtara-workflow-api = { path = "../runtara-workflow-api", features = ["server"] }
+base64 = { workspace = true }
 bytes = "1"
 http-body-util = "0.1"
 http-body = "1"
