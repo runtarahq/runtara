@@ -40,7 +40,10 @@
 #
 # Prerequisites: Postgres + docker (for an isolated Valkey) and the agent /
 # shared workflow components in target/wasm32-wasip2/release (see
-# scripts/build-agent-components.sh).
+# scripts/build-agent-components.sh). QuickBooks Online is a connection type
+# runtara-integrations declares: where the components are runtara's own, the
+# pinned integrations archive is fetched and staged beside them, as a release
+# is (scripts/fetch-integrations.sh, scripts/stage-agent-components.py).
 
 set -euo pipefail
 
@@ -192,6 +195,13 @@ for f in runtara_agent_http.wasm runtara_lisp_component.wasm; do
         exit 1
     fi
 done
+if [ ! -f "${COMPONENTS_DIR}/runtara_connection_quickbooks_online.meta.json" ]; then
+    print_step "Staging the pinned runtara-integrations release beside the components..."
+    "${PROJECT_ROOT}/scripts/fetch-integrations.sh" "${TEST_DATA_DIR}/integrations" >/dev/null
+    python3 "${PROJECT_ROOT}/scripts/stage-agent-components.py" "${COMPONENTS_DIR}" \
+        "${TEST_DATA_DIR}/components" --integrations "${TEST_DATA_DIR}/integrations" >/dev/null
+    COMPONENTS_DIR="${TEST_DATA_DIR}/components"
+fi
 
 print_step "Pre-flight: Postgres, docker, python3, jq..."
 psql_quiet -d postgres -c "SELECT 1" >/dev/null 2>&1 || { print_error "Cannot reach Postgres"; exit 1; }

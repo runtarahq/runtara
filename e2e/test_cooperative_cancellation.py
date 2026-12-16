@@ -193,7 +193,7 @@ class TestServer:
             "AUTH_PROVIDER": "oidc", "TENANT_ID": self.tenant,
             "OAUTH2_JWKS_URI": self.fixture.url + "/jwks", "OAUTH2_ISSUER": self.fixture.url,
             "OAUTH2_AUDIENCE": "cancellation-api", "OAUTH2_MCP_AUDIENCE": "cancellation-mcp",
-            "SERVER_HOST": "127.0.0.1", "RUNTARA_EMBEDDED": "true",
+            "SERVER_HOST": "127.0.0.1",
             "RUNTARA_AGENT_COMPONENTS_DIR": str(self.args.components.resolve()),
             "DATA_DIR": str(self.directory / "data"), "OTEL_SDK_DISABLED": "true",
             "RUNTARA_PROXY_ALLOWED_HOSTS": "127.0.0.1", "MAX_CONCURRENT_EXECUTIONS": "2",
@@ -220,7 +220,7 @@ class TestServer:
         # Prevent dotenv's parent-directory search from reaching real settings.
         (directory / ".env").touch(mode=0o600, exist_ok=False)
         log = open(directory / "server.log", "wb")
-        process = subprocess.Popen([str(self.args.server.resolve())], cwd=directory, env=env,
+        process = subprocess.Popen([str(self.args.wrapped_server)], cwd=directory, env=env,
                                    stdout=log, stderr=subprocess.STDOUT)
         log.close()
         self.processes.append(process)
@@ -391,6 +391,18 @@ class TestServer:
         print(f"Isolated logs and retained data: {self.directory}", flush=True)
 
 
+def with_a_runner(server):
+    """The server wrapped with a runner of its own, as e2e/lib/runner.sh wraps the shell
+    scripts' servers: runtara runs workflows only on runners, and refuses to start without one."""
+    runner = Path(__file__).resolve().parent / "lib" / "runner.sh"
+    wrapped = subprocess.run(
+        ["bash", "-c", 'RUNTARA_SERVER_BIN="$1"; source "$2"; printf %s "$RUNTARA_SERVER_BIN"',
+         "_", str(server), str(runner)],
+        check=True, capture_output=True, text=True).stdout
+    assert wrapped, "e2e/lib/runner.sh gave no server"
+    return Path(wrapped)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--server", type=Path, required=True)
@@ -398,6 +410,7 @@ def main():
     args = parser.parse_args()
     assert args.server.is_file(), "build runtara-server first"
     assert args.components.is_dir(), "build Agent components first"
+    args.wrapped_server = with_a_runner(args.server.resolve())
     test = TestServer(args)
     try:
         test.run()
