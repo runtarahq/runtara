@@ -1012,14 +1012,8 @@ const STEP_OUTSIDE_GRAPH: &str = "Only steps in the referencing step's own graph
      every Split/While iteration and onWait run starts with an empty steps map, and the top \
      level never sees the steps inside a loop. This reference resolves to null (or its \
      default) at run time.";
-const INTERNAL_VARIABLE: &str = "Set by the runtime for its own bookkeeping and never stored \
-     with the instance, so its value is known only at run time.";
 const LOOP_VARIABLE: &str = "Bound by an enclosing Split/While on each iteration (its variables \
      mapping), so its value is known only at run time.";
-const ITERATION_VARIABLE: &str = "Set by the runtime for each loop iteration and never stored, \
-     so its value is known only at run time.";
-const SIGNAL_ID_VARIABLE: &str = "Set by the runtime for each onWait run and never stored, so \
-     its value is known only at run time.";
 const VARIABLES_IN_NESTED_GRAPH: &str = "Inside a Split/While iteration or an onWait graph, \
      variables also holds values the runtime binds for that run, so the whole object is known \
      only at run time. Reference a single variable instead.";
@@ -1220,8 +1214,8 @@ fn workflow_inputs(
 
 /// Why `variables.<name>` (or a bare `variables` when `name` is `None`) has a
 /// value only at run time for a step at `placement`, if it does.
-/// `with_runtime_variables` rebuilds the rest: declared defaults, stored
-/// input, and the runtime's `_instance_id` / `_tenant_id` / `_workflow_id`.
+/// `with_runtime_variables` rebuilds the rest: declared defaults and stored
+/// input. The runtime binds no variables of its own.
 fn runtime_only_variable(
     name: Option<&str>,
     placement: Option<&Placement>,
@@ -1231,22 +1225,9 @@ fn runtime_only_variable(
             .is_some_and(Placement::in_nested_graph)
             .then_some(VARIABLES_IN_NESTED_GRAPH);
     };
-    let in_loop = placement.is_some_and(Placement::in_loop);
-    let in_split = placement.is_some_and(Placement::in_split);
-    let in_while = placement.is_some_and(|p| p.loops.iter().any(|l| !l.is_split));
-    let bound_by_loop =
-        placement.is_some_and(|p| p.loops.iter().any(|l| l.variables.contains(name)));
-    match name {
-        "_loop_path" | "_manifest_graph_path" => Some(INTERNAL_VARIABLE),
-        _ if bound_by_loop => Some(LOOP_VARIABLE),
-        "_scope_id" | "_parent_scope_id" | "_loop_indices" | "_index" if in_loop => {
-            Some(ITERATION_VARIABLE)
-        }
-        "_item" if in_split => Some(ITERATION_VARIABLE),
-        "_loop" | "_previousOutputs" if in_while => Some(ITERATION_VARIABLE),
-        "_signal_id" if placement.is_some_and(|p| p.in_on_wait) => Some(SIGNAL_ID_VARIABLE),
-        _ => None,
-    }
+    placement
+        .is_some_and(|p| p.loops.iter().any(|l| l.variables.contains(name)))
+        .then_some(LOOP_VARIABLE)
 }
 
 /// The workflow input the runtime binds to `data`: the `data` half of the
@@ -1311,24 +1292,13 @@ fn declared_variables(workflow: &serde_json::Value) -> serde_json::Map<String, s
 /// The instance record with its variables replaced by the set the runtime
 /// resolves a top-level `variables.*` against, as far as the tools can rebuild
 /// it: the declared defaults from `workflow` (the definition the instance
-/// ran), the stored input variables over them — minus `_`-prefixed ones but
-/// `_cache_key_prefix`, which `build_source` drops — and the `_instance_id`,
-/// `_tenant_id` and `_workflow_id` the runtime adds (this instance's id, the
-/// server's tenant, the record's workflow id). What the runtime keeps for its
-/// own bookkeeping, or binds per loop iteration, stays out (see
-/// [`runtime_only_variable`]).
+/// ran) and the stored input variables over them — minus `_`-prefixed ones
+/// but `_cache_key_prefix`, which `build_source` drops. What a loop binds per
+/// iteration stays out (see [`runtime_only_variable`]).
 fn with_runtime_variables(
     mut execution: serde_json::Value,
     workflow: Option<&serde_json::Value>,
-    instance_id: &str,
-    workflow_id: &str,
-    tenant_id: &str,
 ) -> serde_json::Value {
-    let workflow_id = execution
-        .pointer("/data/workflowId")
-        .and_then(|v| v.as_str())
-        .unwrap_or(workflow_id)
-        .to_string();
     let pointer = instance_variables_pointer(&execution);
     let mut variables = workflow.map(declared_variables).unwrap_or_default();
     if let Some(serde_json::Value::Object(stored)) =
@@ -1340,9 +1310,6 @@ fn with_runtime_variables(
                 .filter(|(name, _)| !name.starts_with('_') || name == "_cache_key_prefix"),
         );
     }
-    variables.insert("_instance_id".into(), json!(instance_id));
-    variables.insert("_tenant_id".into(), json!(tenant_id));
-    variables.insert("_workflow_id".into(), json!(workflow_id));
 
     let (parent, _) = pointer.rsplit_once('/').unwrap_or_default();
     if let Some(parent) = execution
@@ -2179,13 +2146,7 @@ async fn fetch_execution_for_references(
 ) -> Result<(serde_json::Value, serde_json::Value), rmcp::ErrorData> {
     let execution = fetch_instance(server, instance_id, true).await?;
     let workflow = fetch_definition_for(server, workflow_id, &execution).await?;
-    let execution = with_runtime_variables(
-        execution,
-        Some(&workflow),
-        instance_id,
-        workflow_id,
-        &server.tenant(),
-    );
+    let execution = with_runtime_variables(execution, Some(&workflow));
     Ok((execution, workflow))
 }
 
@@ -2292,13 +2253,7 @@ async fn why_execution_failed_records(
         let workflow = fetch_definition_for(server, &params.workflow_id, &execution)
             .await
             .ok();
-        execution = with_runtime_variables(
-            std::mem::take(&mut execution),
-            workflow.as_ref(),
-            &params.instance_id,
-            &params.workflow_id,
-            &server.tenant(),
-        );
+        execution = with_runtime_variables(std::mem::take(&mut execution), workflow.as_ref());
 
         let located = workflow
             .as_ref()
@@ -3278,12 +3233,10 @@ mod tests {
             resolve("workflow.inputs.variables.batch", &in_split),
             Resolution::RuntimeOnly(LOOP_VARIABLE)
         );
+        // The runtime binds no variables of its own: `_item` and the like are
+        // no variables at all.
         assert_eq!(
             resolve("variables._item", &in_split),
-            Resolution::RuntimeOnly(ITERATION_VARIABLE)
-        );
-        assert_eq!(
-            resolve("variables._loop", &in_split),
             Resolution::Missing(None)
         );
 
@@ -3295,38 +3248,19 @@ mod tests {
         );
         assert_eq!(
             resolve("variables._loop", &in_while),
-            Resolution::RuntimeOnly(ITERATION_VARIABLE)
-        );
-        assert_eq!(
-            resolve("variables._item", &in_while),
             Resolution::Missing(None)
         );
-
-        // Internal bookkeeping is runtime-only everywhere, in either spelling.
         for scope in [&top(), &in_while] {
             for path in [
                 "variables._loop_path",
                 "variables['_manifest_graph_path']",
                 "workflow.inputs.variables._manifest_graph_path",
+                "variables._scope_id",
             ] {
-                assert_eq!(
-                    resolve(path, scope),
-                    Resolution::RuntimeOnly(INTERNAL_VARIABLE),
-                    "{path}"
-                );
+                assert_eq!(resolve(path, scope), Resolution::Missing(None), "{path}");
             }
         }
-        // Iteration bookkeeping doesn't exist at the top level.
-        assert_eq!(
-            resolve("variables._scope_id", &top()),
-            Resolution::Missing(None)
-        );
-        assert_eq!(
-            resolve("variables._scope_id", &in_while),
-            Resolution::RuntimeOnly(ITERATION_VARIABLE)
-        );
 
-        // onWait binds `_signal_id`; nowhere else has it.
         let on_wait = StepScope::new(
             None,
             Some(Placement {
@@ -3336,7 +3270,7 @@ mod tests {
         );
         assert_eq!(
             resolve("variables._signal_id", &on_wait),
-            Resolution::RuntimeOnly(SIGNAL_ID_VARIABLE)
+            Resolution::Missing(None)
         );
         assert_eq!(
             resolve("variables._signal_id", &top()),

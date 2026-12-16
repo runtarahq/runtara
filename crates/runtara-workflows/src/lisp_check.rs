@@ -58,7 +58,7 @@ pub fn check_lisp_workflow_against(
         workflow,
         &ValidationOptions {
             effects: declarations.as_ref(),
-            runtime_variables: runtara_dsl::RUNTIME_VARIABLE_NAMES,
+            runtime_variables: &[],
             forms: Some(&read_by_runtara),
         },
     );

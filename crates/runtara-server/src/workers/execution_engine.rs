@@ -560,29 +560,6 @@ fn validate_instance_uuid(instance_id: &str) -> Result<(), ExecutionError> {
     })
 }
 
-/// Inject `_workflow_id` into the inputs' variables to ensure cache key isolation.
-///
-/// This prevents cache key collisions when different workflows have EmbedWorkflow steps
-/// with the same step_id calling the same child workflow. The workflow_id becomes part
-/// of the cache key prefix, ensuring each workflow's child executions are isolated.
-fn inject_workflow_id(inputs: Value, workflow_id: &str) -> Value {
-    let mut inputs = inputs;
-    if let Some(obj) = inputs.as_object_mut() {
-        // Get or create variables object
-        let variables = obj
-            .entry("variables")
-            .or_insert_with(|| serde_json::json!({}));
-
-        if let Some(vars_obj) = variables.as_object_mut() {
-            vars_obj.insert(
-                "_workflow_id".to_string(),
-                serde_json::Value::String(workflow_id.to_string()),
-            );
-        }
-    }
-    inputs
-}
-
 fn is_runtime_instance_not_found(error: &crate::runtime_client::RuntimeError) -> bool {
     let message = error.to_string();
     message.to_ascii_lowercase().contains("not found") || message.contains("InstanceNotFound")
@@ -1608,8 +1585,8 @@ impl ExecutionEngine {
         let label_policy = ready.label_policy;
 
         // Inputs are already in canonical format {"data": {...}, "variables": {...}}
-        // from the API layer - inject _workflow_id for cache key isolation
-        let workflow_input = inject_workflow_id(event.inputs.clone(), &event.workflow_id);
+        // from the API layer.
+        let workflow_input = event.inputs.clone();
 
         // Resolve `connections: "declared"` against the concrete workflow
         // version's statically referenced connection IDs before persisting on
