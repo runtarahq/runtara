@@ -165,7 +165,11 @@ impl WorkflowApiBackend for FakeBackend {
 
     async fn lifecycle_cancelled(&self, _: &Binding) -> Result<bool, ApiError> {
         let mut run = self.run.lock().unwrap();
-        if run.signal.as_ref().is_some_and(|s| s.signal_type == "cancel") {
+        if run
+            .signal
+            .as_ref()
+            .is_some_and(|s| s.signal_type == "cancel")
+        {
             let signal = run.signal.take().unwrap();
             run.acked.push((signal.command_id, signal.signal_type));
             return Ok(true);
@@ -807,7 +811,11 @@ async fn a_cancel_made_while_the_run_waits_is_heard_as_it_comes() {
     let (status, _, body) = send(&app, cancelled(20_000)).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(&body[..], br#"{"cancelled":true}"#);
-    assert!(asked.elapsed() < std::time::Duration::from_secs(5), "{:?}", asked.elapsed());
+    assert!(
+        asked.elapsed() < std::time::Duration::from_secs(5),
+        "{:?}",
+        asked.elapsed()
+    );
     assert_eq!(
         backend.run.lock().unwrap().acked,
         vec![("cmd-9".to_string(), "cancel".to_string())]
