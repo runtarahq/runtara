@@ -86,12 +86,31 @@ pub(crate) trait Transport: Send + Sync {
         request: http::Request<Bytes>,
         within: Duration,
     ) -> Result<http::Response<Body>, Away>;
+
+    /// Stream an `axum::body::Body` directly to the engine without full-body
+    /// `Bytes` buffering (for blob uploads > 96 MiB and streaming previews).
+    async fn send_streamed(
+        &self,
+        request: http::Request<Body>,
+        within: Duration,
+    ) -> Result<http::Response<Body>, Away> {
+        let (parts, body) = request.into_parts();
+        let bytes = axum::body::to_bytes(body, HANDED_OVER_LIMIT)
+            .await
+            .map_err(|e| Away {
+                sent: false,
+                reason: format!("stream body read failed: {e}"),
+            })?;
+        self.send(http::Request::from_parts(parts, bytes), within)
+            .await
+    }
 }
 
 /// Over mutual TLS, to the engine at an address: one engine, or several
 /// whose name resolves to each (docs/multiple-engines-plan.md, E6).
 struct Mtls {
     client: tls::Client,
+    stream_client: tls::StreamClient,
     engine: String,
     engines: Engines,
 }
@@ -220,6 +239,55 @@ impl Transport for Mtls {
             reason: last.unwrap_or_else(|| "no engine is known".to_owned()),
         })
     }
+
+    async fn send_streamed(
+        &self,
+        request: http::Request<Body>,
+        within: Duration,
+    ) -> Result<http::Response<Body>, Away> {
+        use futures::TryStreamExt;
+        use http_body::Frame;
+        use http_body_util::{BodyExt, StreamBody};
+
+        let (parts, body) = request.into_parts();
+        let path = parts
+            .uri
+            .path_and_query()
+            .map(|path| path.as_str())
+            .unwrap_or("/")
+            .to_owned();
+        let engines = self.engines.now(&self.engine).await;
+        let engine = engines.first().ok_or_else(|| Away {
+            sent: false,
+            reason: "no engine is known".to_owned(),
+        })?;
+        let data_stream = body
+            .into_data_stream()
+            .map_ok(Frame::data)
+            .map_err(|e| std::io::Error::other(e.to_string()));
+        let boxed = StreamBody::new(data_stream).boxed_unsync();
+        let mut req = http::Request::builder()
+            .method(parts.method)
+            .version(parts.version)
+            .uri(format!("{engine}{path}"))
+            .body(boxed)
+            .map_err(|_| Away {
+                sent: false,
+                reason: "the request's path is not one".to_owned(),
+            })?;
+        *req.headers_mut() = parts.headers;
+        match tokio::time::timeout(within, self.stream_client.request(req)).await {
+            Err(_) => Err(Away {
+                sent: true,
+                reason: format!("no answer within {} seconds", within.as_secs()),
+            }),
+            Ok(Err(error)) => Err(Away {
+                sent: !error.is_connect(),
+                reason: error.to_string(),
+            }),
+            Ok(Ok(response)) => Ok(response.map(Body::new)),
+        }
+    }
 }
 
 /// Straight into a router, for tests of both sides in one process.
@@ -236,6 +304,18 @@ impl Transport for InProcess {
     ) -> Result<http::Response<Body>, Away> {
         use tower::ServiceExt;
         match self.0.clone().oneshot(request.map(Body::from)).await {
+            Ok(response) => Ok(response),
+            Err(never) => match never {},
+        }
+    }
+
+    async fn send_streamed(
+        &self,
+        request: http::Request<Body>,
+        _within: Duration,
+    ) -> Result<http::Response<Body>, Away> {
+        use tower::ServiceExt;
+        match self.0.clone().oneshot(request).await {
             Ok(response) => Ok(response),
             Err(never) => match never {},
         }
@@ -392,10 +472,13 @@ impl RemoteEngine {
         }
         let identity = tls::Identity::load(tls_dir)?;
         let config = identity.client_config(&identity.ca_pem, None)?;
+        let stream_config = identity.client_config(&identity.ca_pem, None)?;
         let client = tls::client(config, server_name)?;
+        let stream_client = tls::stream_client(stream_config, server_name)?;
         Ok(Arc::new(Self {
             transport: Arc::new(Mtls {
                 client,
+                stream_client,
                 engines: Engines::of(&engine),
                 engine,
             }),
@@ -1769,6 +1852,184 @@ impl Engine for RemoteEngine {
         .await
     }
 
+    async fn init_blob_upload(
+        &self,
+        tenant_id: &str,
+        request: crate::api::services::blob_host::BlobUploadInitRequest,
+    ) -> Result<
+        crate::api::services::blob_host::BlobUploadInitResponse,
+        crate::api::services::blob_host::BlobServiceError,
+    > {
+        self.ask(wire::InitBlobUpload {
+            tenant_id: tenant_id.to_owned(),
+            request,
+        })
+        .await
+    }
+
+    async fn stream_blob_upload(
+        &self,
+        _tenant_id: &str,
+        blob_id: &str,
+        body: Body,
+    ) -> Result<BlobUploadWritten, crate::api::services::blob_host::BlobServiceError> {
+        let mut builder = http::Request::builder()
+            .method(http::Method::PUT)
+            .uri(format!("{}{}", wire::BLOB_STREAM, blob_id));
+        if let Some(presented) = crate::auth::presented::presented()
+            && let Ok(json) = serde_json::to_vec(&presented)
+            && let Ok(val) =
+                HeaderValue::from_str(&base64::engine::general_purpose::STANDARD.encode(&json))
+        {
+            builder = builder.header(wire::PRESENTED, val);
+        }
+        let req = builder.body(body).map_err(|e| {
+            crate::api::services::blob_host::BlobServiceError::Invalid {
+                code: "BLOB_INVALID_REQUEST".into(),
+                message: e.to_string(),
+            }
+        })?;
+        let resp = self.transport.send_streamed(req, HELD).await?;
+        let status = resp.status();
+        let resp_bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .map_err(
+                |e| crate::api::services::blob_host::BlobServiceError::Unavailable {
+                    message: format!("failed to read blob stream answer: {e}"),
+                },
+            )?;
+        if status.is_success() {
+            serde_json::from_slice(&resp_bytes).map_err(|e| {
+                crate::api::services::blob_host::BlobServiceError::Unavailable {
+                    message: format!("failed to decode blob stream answer: {e}"),
+                }
+            })
+        } else {
+            let msg = serde_json::from_slice::<Value>(&resp_bytes)
+                .ok()
+                .and_then(|v| v.get("message").and_then(Value::as_str).map(str::to_owned))
+                .unwrap_or_else(|| format!("blob upload failed with HTTP {status}"));
+            Err(match status {
+                StatusCode::PAYLOAD_TOO_LARGE => {
+                    crate::api::services::blob_host::BlobServiceError::QuotaExceeded {
+                        message: msg,
+                    }
+                }
+                StatusCode::NOT_FOUND => {
+                    crate::api::services::blob_host::BlobServiceError::NotFound { message: msg }
+                }
+                StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED => {
+                    crate::api::services::blob_host::BlobServiceError::Forbidden { message: msg }
+                }
+                StatusCode::BAD_REQUEST => {
+                    crate::api::services::blob_host::BlobServiceError::Invalid {
+                        code: "BLOB_INVALID".into(),
+                        message: msg,
+                    }
+                }
+                _ => {
+                    crate::api::services::blob_host::BlobServiceError::Unavailable { message: msg }
+                }
+            })
+        }
+    }
+
+    async fn commit_blob_upload(
+        &self,
+        tenant_id: &str,
+        blob_id: &str,
+    ) -> Result<runtara_dsl::BlobRef, crate::api::services::blob_host::BlobServiceError> {
+        self.ask_within(
+            wire::CommitBlobUpload {
+                tenant_id: tenant_id.to_owned(),
+                blob_id: blob_id.to_owned(),
+            },
+            HELD,
+        )
+        .await
+    }
+
+    async fn get_blob_meta(
+        &self,
+        tenant_id: &str,
+        blob_id: &str,
+    ) -> Result<runtara_dsl::BlobRef, crate::api::services::blob_host::BlobServiceError> {
+        self.ask(wire::GetBlobMeta {
+            tenant_id: tenant_id.to_owned(),
+            blob_id: blob_id.to_owned(),
+        })
+        .await
+    }
+
+    async fn create_blob_preview_token(
+        &self,
+        tenant_id: &str,
+        blob_id: &str,
+    ) -> Result<
+        crate::api::services::blob_host::BlobPreviewUrlResponse,
+        crate::api::services::blob_host::BlobServiceError,
+    > {
+        self.ask(wire::CreateBlobPreviewToken {
+            tenant_id: tenant_id.to_owned(),
+            blob_id: blob_id.to_owned(),
+        })
+        .await
+    }
+
+    async fn open_blob_preview(
+        &self,
+        token: &str,
+    ) -> Result<Response, crate::api::services::blob_host::BlobServiceError> {
+        let req = http::Request::builder()
+            .method(http::Method::GET)
+            .uri(format!("{}{}", wire::BLOB_PREVIEW, token))
+            .body(Body::empty())
+            .map_err(
+                |e| crate::api::services::blob_host::BlobServiceError::Invalid {
+                    code: "BLOB_INVALID_REQUEST".into(),
+                    message: e.to_string(),
+                },
+            )?;
+        let resp = self.transport.send_streamed(req, HELD).await?;
+        Ok(resp.into_response())
+    }
+
+    async fn offload_intake_blob(
+        &self,
+        request: crate::api::services::blob_host::OffloadIntakeBlobRequest,
+    ) -> Result<runtara_dsl::BlobRef, crate::api::services::blob_host::BlobServiceError> {
+        self.ask_within(wire::OffloadIntakeBlob { request }, HELD)
+            .await
+    }
+
+    async fn get_tenant_blob_config(
+        &self,
+        tenant_id: &str,
+    ) -> Result<
+        crate::api::services::blob_host::TenantBlobConfigDto,
+        crate::api::services::blob_host::BlobServiceError,
+    > {
+        self.ask(wire::GetTenantBlobConfig {
+            tenant_id: tenant_id.to_owned(),
+        })
+        .await
+    }
+
+    async fn put_tenant_blob_config(
+        &self,
+        tenant_id: &str,
+        config: crate::api::services::blob_host::TenantBlobConfigDto,
+    ) -> Result<
+        crate::api::services::blob_host::TenantBlobConfigDto,
+        crate::api::services::blob_host::BlobServiceError,
+    > {
+        self.ask(wire::PutTenantBlobConfig {
+            tenant_id: tenant_id.to_owned(),
+            config,
+        })
+        .await
+    }
+
     async fn serve(&self, part: Served, request: axum::extract::Request) -> Response {
         let request = match handed_over(part, request).await {
             Ok(request) => request,
@@ -2714,6 +2975,27 @@ mod tests {
                 .concat(),
             ),
             ("VacateSpace", vec![delete("/api/runtime/spaces/{spaceId}")]),
+            (
+                "InitBlobUpload",
+                vec![post("/api/runtime/blobs/upload-init")],
+            ),
+            (
+                "CommitBlobUpload",
+                vec![post("/api/runtime/blobs/{blobId}/commit")],
+            ),
+            ("GetBlobMeta", vec![get("/api/runtime/blobs/{blobId}/meta")]),
+            (
+                "CreateBlobPreviewToken",
+                vec![get("/api/runtime/blobs/{blobId}/preview-url")],
+            ),
+            (
+                "GetTenantBlobConfig",
+                vec![get("/api/runtime/workspace/blob-storage")],
+            ),
+            (
+                "PutTenantBlobConfig",
+                vec![permission_for(&Method::PUT, "/api/runtime/workspace/blob-storage").unwrap()],
+            ),
         ];
         for (name, routes) in asked_by {
             let needs = wire::NEEDS
@@ -3128,5 +3410,123 @@ mod tests {
             .unwrap_err();
         assert!(!away.sent, "{away}");
         assert!(RemoteEngine::connect("http://127.0.0.1:1", &certificates.api).is_err());
+    }
+
+    #[test]
+    fn preview_response_sets_hardened_sandbox_headers_and_attachment_for_active_mime() {
+        use crate::api::services::blob_host::OpenedBlobPreview;
+        use crate::engine::build_hardened_preview_response;
+        use futures::StreamExt;
+        use runtara_core::persistence::blobs::{
+            BlobRecord, BlobSourceKind, BlobState, BlobStorageKind,
+        };
+
+        let make_record = |content_type: &str, filename: &str| BlobRecord {
+            blob_id: "blob_01937c5a12347abc8000abcdef012345".into(),
+            tenant_id: "acme".into(),
+            instance_id: None,
+            storage_kind: BlobStorageKind::PlatformScratch,
+            connection_id: None,
+            bucket: None,
+            object_key: "t-abc/blob_01937c5a12347abc8000abcdef012345".into(),
+            filename: Some(filename.into()),
+            content_type: content_type.into(),
+            size_bytes: 5,
+            sha256: Some("a".repeat(64)),
+            source_kind: BlobSourceKind::DirectUpload,
+            idempotency_key: None,
+            state: BlobState::Ready,
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+            expires_at: chrono::Utc::now() + chrono::Duration::hours(24),
+            pinned_until: None,
+        };
+
+        // Active MIME (SVG) must force attachment + sandbox CSP + nosniff.
+        let svg_preview = OpenedBlobPreview {
+            record: make_record("image/svg+xml", "evil.svg"),
+            stream: futures::stream::once(async { Ok(Bytes::from_static(b"<svg/>")) }).boxed(),
+            active_mime: true,
+        };
+        let resp = build_hardened_preview_response(svg_preview);
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers()
+                .get("x-content-type-options")
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+        assert_eq!(
+            resp.headers()
+                .get("referrer-policy")
+                .and_then(|v| v.to_str().ok()),
+            Some("no-referrer")
+        );
+        assert_eq!(
+            resp.headers()
+                .get("cache-control")
+                .and_then(|v| v.to_str().ok()),
+            Some("private, no-store")
+        );
+        let csp = resp
+            .headers()
+            .get("content-security-policy")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(
+            csp.contains("sandbox") && csp.contains("default-src 'none'"),
+            "{csp}"
+        );
+        let disp = resp
+            .headers()
+            .get("content-disposition")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(disp.starts_with("attachment;"), "{disp}");
+
+        // Safe MIME (PDF) uses inline disposition while keeping sandbox CSP & nosniff.
+        let pdf_preview = OpenedBlobPreview {
+            record: make_record("application/pdf", "invoice.pdf"),
+            stream: futures::stream::once(async { Ok(Bytes::from_static(b"%PDF-")) }).boxed(),
+            active_mime: false,
+        };
+        let resp = build_hardened_preview_response(pdf_preview);
+        let disp = resp
+            .headers()
+            .get("content-disposition")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(disp.starts_with("inline;"), "{disp}");
+    }
+
+    #[tokio::test]
+    async fn intake_peer_is_refused_on_blob_stream_and_preview_endpoints() {
+        let engine_router = listening(local_without_runtime());
+
+        // Peer::Intake on PUT /engine/v1/blobs/stream/{id} -> 403 FORBIDDEN.
+        let mut stream_req =
+            http::Request::put("/engine/v1/blobs/stream/blob_01937c5a12347abc8000abcdef012345")
+                .header(wire::REQUESTED_TENANT, "acme")
+                .body(Body::from("hello"))
+                .unwrap();
+        stream_req
+            .extensions_mut()
+            .insert(runtara_executor::tls::PeerName(
+                runtara_executor::protocol::INTAKE_NAME,
+            ));
+        let resp = engine_router.clone().oneshot(stream_req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+        // Peer::Intake on GET /engine/v1/blobs/preview/{token} -> 403 FORBIDDEN.
+        let mut preview_req = http::Request::get("/engine/v1/blobs/preview/some.token")
+            .body(Body::empty())
+            .unwrap();
+        preview_req
+            .extensions_mut()
+            .insert(runtara_executor::tls::PeerName(
+                runtara_executor::protocol::INTAKE_NAME,
+            ));
+        let resp = engine_router.oneshot(preview_req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
     }
 }

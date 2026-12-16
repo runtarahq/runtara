@@ -23,6 +23,12 @@ pub(crate) const OPERATIONS: &str = "/engine/v1/operations/";
 /// The path of a request to a part of the API the engine serves is this, the
 /// part's name, then the request's own path.
 pub(crate) const SERVED: &str = "/engine/v1/served/";
+/// Streaming mTLS blob upload path (`PUT /engine/v1/blobs/stream/{blob_id}`),
+/// bypassing `OPERATION_LIMIT` / `HANDED_OVER_LIMIT` buffering.
+pub(crate) const BLOB_STREAM: &str = "/engine/v1/blobs/stream/";
+/// Dedicated `Peer::Api`-only streaming mTLS preview path
+/// (`GET /engine/v1/blobs/preview/{token}`), outside `Served` and `OPERATIONS`.
+pub(crate) const BLOB_PREVIEW: &str = "/engine/v1/blobs/preview/";
 
 /// What the caller presented to the API ([`crate::auth::presented`]), on
 /// every call made for one. The engine verifies it itself.
@@ -116,6 +122,7 @@ pub(crate) const ASKED_BY_INTAKE: &[&str] = &[
     "RunSyncForAnyone",
     "OAuthRedirectForAnyone",
     "RecordPendingTriggerSample",
+    "OffloadIntakeBlob",
 ];
 
 macro_rules! operations {
@@ -969,5 +976,79 @@ operations! {
     needs [],
     |engine, op| for Some(&op.tenant_id) => engine
         .record_pending_trigger_sample(&op.tenant_id, &op.trigger_id, op.payload)
+        .await;
+
+    // ---- BlobRef storage, upload, preview & intake offload ------------------
+    InitBlobUpload {
+        tenant_id: String,
+        request: crate::api::services::blob_host::BlobUploadInitRequest,
+    } -> Result<
+        crate::api::services::blob_host::BlobUploadInitResponse,
+        crate::api::services::blob_host::BlobServiceError,
+    >,
+    needs [WorkflowExecute],
+    |engine, op| for Some(&op.tenant_id) => engine
+        .init_blob_upload(&op.tenant_id, op.request)
+        .await;
+
+    CommitBlobUpload {
+        tenant_id: String,
+        blob_id: String,
+    } -> Result<runtara_dsl::BlobRef, crate::api::services::blob_host::BlobServiceError>,
+    needs [WorkflowExecute],
+    |engine, op| for Some(&op.tenant_id) => engine
+        .commit_blob_upload(&op.tenant_id, &op.blob_id)
+        .await;
+
+    GetBlobMeta {
+        tenant_id: String,
+        blob_id: String,
+    } -> Result<runtara_dsl::BlobRef, crate::api::services::blob_host::BlobServiceError>,
+    needs [WorkflowRead],
+    |engine, op| for Some(&op.tenant_id) => engine
+        .get_blob_meta(&op.tenant_id, &op.blob_id)
+        .await;
+
+    CreateBlobPreviewToken {
+        tenant_id: String,
+        blob_id: String,
+    } -> Result<
+        crate::api::services::blob_host::BlobPreviewUrlResponse,
+        crate::api::services::blob_host::BlobServiceError,
+    >,
+    needs [WorkflowRead],
+    |engine, op| for Some(&op.tenant_id) => engine
+        .create_blob_preview_token(&op.tenant_id, &op.blob_id)
+        .await;
+
+    OffloadIntakeBlob {
+        request: crate::api::services::blob_host::OffloadIntakeBlobRequest,
+    } -> Result<runtara_dsl::BlobRef, crate::api::services::blob_host::BlobServiceError>,
+    needs [],
+    |engine, op| for Some(&op.request.tenant_id) => engine
+        .offload_intake_blob(op.request)
+        .await;
+
+    GetTenantBlobConfig {
+        tenant_id: String,
+    } -> Result<
+        crate::api::services::blob_host::TenantBlobConfigDto,
+        crate::api::services::blob_host::BlobServiceError,
+    >,
+    needs [WorkflowRead],
+    |engine, op| for Some(&op.tenant_id) => engine
+        .get_tenant_blob_config(&op.tenant_id)
+        .await;
+
+    PutTenantBlobConfig {
+        tenant_id: String,
+        config: crate::api::services::blob_host::TenantBlobConfigDto,
+    } -> Result<
+        crate::api::services::blob_host::TenantBlobConfigDto,
+        crate::api::services::blob_host::BlobServiceError,
+    >,
+    needs [UserManagementAccess],
+    |engine, op| for Some(&op.tenant_id) => engine
+        .put_tenant_blob_config(&op.tenant_id, op.config)
         .await;
 }

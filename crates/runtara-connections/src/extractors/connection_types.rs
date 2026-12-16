@@ -731,6 +731,101 @@ fn default_path_style() -> Option<bool> {
 }
 
 // ============================================================================
+// Azure Blob Storage Connection Type
+// ============================================================================
+
+/// Parameters for Azure Blob Storage (Shared Key authentication via `seal`).
+#[derive(Debug, Deserialize, ConnectionParams)]
+#[connection(
+    integration_id = "azure_blob_storage",
+    display_name = "Azure Blob Storage",
+    description = "Connect to Azure Blob Storage using a sealed Storage Account Shared Key",
+    category = "storage"
+)]
+pub struct AzureBlobStorageParams {
+    /// Azure storage account name (e.g., `mycorpstorage`)
+    #[field(
+        display_name = "Account Name",
+        description = "Azure storage account name (used to form https://<account>.blob.core.windows.net)",
+        placeholder = "mycorpstorage",
+        trim
+    )]
+    pub account_name: String,
+
+    /// Base64-encoded Storage Account Shared Key (sealed inside `seal`; never readable by workflows)
+    #[field(
+        display_name = "Account Key",
+        description = "Base64-encoded Azure Storage Account Shared Key (signed per request inside seal)",
+        secret,
+        trim
+    )]
+    pub account_key: String,
+
+    /// Optional custom Blob service endpoint (for Azurite or sovereign clouds)
+    #[serde(default)]
+    #[field(
+        display_name = "Endpoint",
+        description = "Optional custom Blob service endpoint (defaults to https://<account>.blob.core.windows.net)",
+        placeholder = "https://mycorpstorage.blob.core.windows.net"
+    )]
+    pub endpoint: Option<String>,
+}
+
+// ============================================================================
+// Google Cloud Storage (GCS) Connection Type
+// ============================================================================
+
+/// Parameters for Google Cloud Storage via the XML S3-interoperability API (HMAC keys).
+#[derive(Debug, Deserialize, ConnectionParams)]
+#[connection(
+    integration_id = "gcs",
+    display_name = "Google Cloud Storage",
+    description = "Connect to Google Cloud Storage using sealed HMAC interoperability keys",
+    category = "storage"
+)]
+pub struct GcsParams {
+    /// GCS HMAC Access ID (e.g., `GOOG1...`)
+    #[field(
+        display_name = "HMAC Access ID",
+        description = "Google Cloud Storage HMAC Access ID (service account or user HMAC key)",
+        placeholder = "GOOG1E...",
+        trim
+    )]
+    pub access_key_id: String,
+
+    /// GCS HMAC Secret Key (sealed inside `seal`)
+    #[field(
+        display_name = "HMAC Secret",
+        description = "Google Cloud Storage HMAC secret key (signed per request inside seal)",
+        secret,
+        trim
+    )]
+    pub secret_access_key: String,
+
+    /// Optional custom GCS endpoint (defaults to https://storage.googleapis.com)
+    #[serde(default)]
+    #[field(
+        display_name = "Endpoint",
+        description = "Optional custom GCS XML API endpoint (defaults to https://storage.googleapis.com)",
+        placeholder = "https://storage.googleapis.com"
+    )]
+    pub endpoint: Option<String>,
+
+    /// GCS region for SigV4 signing (defaults to `auto`)
+    #[serde(default = "default_gcs_region")]
+    #[field(
+        display_name = "Region",
+        description = "Signing region for GCS XML API requests (defaults to auto)",
+        default = "auto"
+    )]
+    pub region: String,
+}
+
+fn default_gcs_region() -> String {
+    "auto".to_string()
+}
+
+// ============================================================================
 // MCP (Model Context Protocol) Connection Type
 // ============================================================================
 

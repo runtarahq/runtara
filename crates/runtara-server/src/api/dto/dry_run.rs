@@ -22,6 +22,28 @@ pub enum Unmocked {
     Real,
 }
 
+/// Read-only in-memory blob fixture supplied to a dry run.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DryRunBlobFixtureDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filename: Option<String>,
+    #[serde(default = "default_blob_fixture_content_type")]
+    pub content_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_base64: Option<String>,
+}
+
+fn default_blob_fixture_content_type() -> String {
+    "application/octet-stream".into()
+}
+
 /// A dry run of a workflow.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -62,6 +84,9 @@ pub struct DryRunRequest {
     /// Timeout in seconds (clamped as the REPL's is).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_secs: Option<u64>,
+    /// Optional read-only in-memory blob fixtures keyed by `blob_id`.
+    #[serde(default)]
+    pub blob_fixtures: BTreeMap<String, DryRunBlobFixtureDto>,
 }
 
 /// One effect as the dry run answered it.

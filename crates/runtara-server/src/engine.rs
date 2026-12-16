@@ -787,6 +787,95 @@ pub trait Engine: Send + Sync {
         trigger_id: &str,
         payload: Value,
     ) -> Result<bool, String>;
+
+    // ---- BlobRef storage, upload, preview & intake offload -----------------
+
+    /// Reserve quota and initialize a direct blob upload (`POST /api/runtime/blobs/upload-init`).
+    async fn init_blob_upload(
+        &self,
+        tenant_id: &str,
+        request: crate::api::services::blob_host::BlobUploadInitRequest,
+    ) -> Result<
+        crate::api::services::blob_host::BlobUploadInitResponse,
+        crate::api::services::blob_host::BlobServiceError,
+    >;
+
+    /// Stream blob upload content directly to the engine without full-body buffering
+    /// (`PUT /api/runtime/blobs/{blobId}/content`).
+    async fn stream_blob_upload(
+        &self,
+        tenant_id: &str,
+        blob_id: &str,
+        body: axum::body::Body,
+    ) -> Result<BlobUploadWritten, crate::api::services::blob_host::BlobServiceError>;
+
+    /// Verify uploaded blob size & SHA-256 and transition `uploading` -> `ready`
+    /// (`POST /api/runtime/blobs/{blobId}/commit`).
+    async fn commit_blob_upload(
+        &self,
+        tenant_id: &str,
+        blob_id: &str,
+    ) -> Result<runtara_dsl::BlobRef, crate::api::services::blob_host::BlobServiceError>;
+
+    /// Fetch validated `BlobRef` metadata without bytes (`GET /api/runtime/blobs/{blobId}/meta`).
+    async fn get_blob_meta(
+        &self,
+        tenant_id: &str,
+        blob_id: &str,
+    ) -> Result<runtara_dsl::BlobRef, crate::api::services::blob_host::BlobServiceError>;
+
+    /// Mint a safe preview URL or HMAC-signed preview capability token
+    /// (`GET /api/runtime/blobs/{blobId}/preview-url`).
+    async fn create_blob_preview_token(
+        &self,
+        tenant_id: &str,
+        blob_id: &str,
+    ) -> Result<
+        crate::api::services::blob_host::BlobPreviewUrlResponse,
+        crate::api::services::blob_host::BlobServiceError,
+    >;
+
+    /// Verify an HMAC-signed preview capability token on the engine and return a
+    /// hardened streaming HTTP response (`GET /blobs/preview/{token}`).
+    async fn open_blob_preview(
+        &self,
+        token: &str,
+    ) -> Result<axum::response::Response, crate::api::services::blob_host::BlobServiceError>;
+
+    /// Offload a verified webhook/intake payload or attachment to `BlobStore`
+    /// (`wire::ASKED_BY_INTAKE`).
+    async fn offload_intake_blob(
+        &self,
+        request: crate::api::services::blob_host::OffloadIntakeBlobRequest,
+    ) -> Result<runtara_dsl::BlobRef, crate::api::services::blob_host::BlobServiceError>;
+
+    /// Read workspace-level Tier 1 / Tier 2 blob storage configuration.
+    async fn get_tenant_blob_config(
+        &self,
+        tenant_id: &str,
+    ) -> Result<
+        crate::api::services::blob_host::TenantBlobConfigDto,
+        crate::api::services::blob_host::BlobServiceError,
+    >;
+
+    /// Update workspace-level Tier 1 / Tier 2 blob storage configuration.
+    async fn put_tenant_blob_config(
+        &self,
+        tenant_id: &str,
+        config: crate::api::services::blob_host::TenantBlobConfigDto,
+    ) -> Result<
+        crate::api::services::blob_host::TenantBlobConfigDto,
+        crate::api::services::blob_host::BlobServiceError,
+    >;
+}
+
+/// Summary returned after streaming blob bytes into the engine.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlobUploadWritten {
+    pub blob_id: String,
+    pub size_bytes: u64,
+    pub sha256: String,
 }
 
 /// The longest redirect taken: a provider's answer is in its query.
@@ -893,6 +982,8 @@ pub struct LocalEngine {
     agents: AgentsService,
     /// Connections and their sealed secrets.
     connections: Option<Arc<runtara_connections::ConnectionsFacade>>,
+    /// Engine-owned BlobRef service (Tier 1 scratch + Tier 2 BYO storage).
+    blobs: Option<Arc<crate::api::services::blob_host::NativeBlobService>>,
     /// Object-model store manager for tenant external Postgres databases.
     /// Live SSE event bus (optional).
     live_bus: Option<Arc<crate::valkey::live_bus::LiveEventBus>>,
@@ -919,6 +1010,7 @@ impl LocalEngine {
             agent_testing: None,
             agents: AgentsService::default(),
             connections: None,
+            blobs: None,
             live_bus: None,
             served: std::sync::RwLock::default(),
             runs_elsewhere: None,
@@ -946,6 +1038,16 @@ impl LocalEngine {
         connections: Arc<runtara_connections::ConnectionsFacade>,
     ) -> Self {
         self.connections = Some(connections);
+        self
+    }
+
+    /// With the engine-owned `BlobRef` service.
+    #[must_use]
+    pub fn with_blobs(
+        mut self,
+        blobs: Arc<crate::api::services::blob_host::NativeBlobService>,
+    ) -> Self {
+        self.blobs = Some(blobs);
         self
     }
 
@@ -1076,6 +1178,22 @@ impl Engine for LocalEngine {
         tenant_id: &str,
         original_instance_id: &str,
     ) -> Result<QueuedExecution, ExecutionError> {
+        // Fail fast with BLOB_EXPIRED if any BlobRef in the original inputs has
+        // already been expired/GC'd before queueing the replayed instance.
+        if let (Some(blobs), Ok(rt)) = (&self.blobs, self.runtime())
+            && let Ok(info) = rt.get_instance_info(original_instance_id).await
+            && info.tenant_id == tenant_id
+            && let Some(input) = info.input.as_ref()
+        {
+            let blob_ids = runtara_dsl::blob_ref::collect_blob_ids(input)
+                .map_err(|e| ExecutionError::ValidationError(format!("INVALID_BLOB_REF: {e}")))?;
+            if !blob_ids.is_empty() {
+                blobs
+                    .verify_blobs_available_for_replay(tenant_id, &blob_ids)
+                    .await
+                    .map_err(|e| ExecutionError::ValidationError(e.to_string()))?;
+            }
+        }
         self.executions
             .replay(tenant_id, original_instance_id)
             .await
@@ -2488,6 +2606,223 @@ impl Engine for LocalEngine {
             Ok(false)
         }
     }
+
+    async fn init_blob_upload(
+        &self,
+        tenant_id: &str,
+        request: crate::api::services::blob_host::BlobUploadInitRequest,
+    ) -> Result<
+        crate::api::services::blob_host::BlobUploadInitResponse,
+        crate::api::services::blob_host::BlobServiceError,
+    > {
+        let blobs = self.blobs.as_ref().ok_or_else(|| {
+            crate::api::services::blob_host::BlobServiceError::Unavailable {
+                message: "blob service is not configured on this engine".into(),
+            }
+        })?;
+        blobs.init_blob_upload(tenant_id, request).await
+    }
+
+    async fn stream_blob_upload(
+        &self,
+        tenant_id: &str,
+        blob_id: &str,
+        body: axum::body::Body,
+    ) -> Result<BlobUploadWritten, crate::api::services::blob_host::BlobServiceError> {
+        let blobs = self.blobs.as_ref().ok_or_else(|| {
+            crate::api::services::blob_host::BlobServiceError::Unavailable {
+                message: "blob service is not configured on this engine".into(),
+            }
+        })?;
+        let written = blobs.stream_blob_upload(tenant_id, blob_id, body).await?;
+        Ok(BlobUploadWritten {
+            blob_id: blob_id.to_owned(),
+            size_bytes: written.size_bytes,
+            sha256: written.sha256,
+        })
+    }
+
+    async fn commit_blob_upload(
+        &self,
+        tenant_id: &str,
+        blob_id: &str,
+    ) -> Result<runtara_dsl::BlobRef, crate::api::services::blob_host::BlobServiceError> {
+        let blobs = self.blobs.as_ref().ok_or_else(|| {
+            crate::api::services::blob_host::BlobServiceError::Unavailable {
+                message: "blob service is not configured on this engine".into(),
+            }
+        })?;
+        blobs.commit_blob_upload(tenant_id, blob_id).await
+    }
+
+    async fn get_blob_meta(
+        &self,
+        tenant_id: &str,
+        blob_id: &str,
+    ) -> Result<runtara_dsl::BlobRef, crate::api::services::blob_host::BlobServiceError> {
+        let blobs = self.blobs.as_ref().ok_or_else(|| {
+            crate::api::services::blob_host::BlobServiceError::Unavailable {
+                message: "blob service is not configured on this engine".into(),
+            }
+        })?;
+        blobs.get_blob_meta(tenant_id, blob_id).await
+    }
+
+    async fn create_blob_preview_token(
+        &self,
+        tenant_id: &str,
+        blob_id: &str,
+    ) -> Result<
+        crate::api::services::blob_host::BlobPreviewUrlResponse,
+        crate::api::services::blob_host::BlobServiceError,
+    > {
+        let blobs = self.blobs.as_ref().ok_or_else(|| {
+            crate::api::services::blob_host::BlobServiceError::Unavailable {
+                message: "blob service is not configured on this engine".into(),
+            }
+        })?;
+        blobs.create_blob_preview_token(tenant_id, blob_id).await
+    }
+
+    async fn open_blob_preview(
+        &self,
+        token: &str,
+    ) -> Result<axum::response::Response, crate::api::services::blob_host::BlobServiceError> {
+        let blobs = self.blobs.as_ref().ok_or_else(|| {
+            crate::api::services::blob_host::BlobServiceError::Unavailable {
+                message: "blob service is not configured on this engine".into(),
+            }
+        })?;
+        let opened = blobs.open_preview_stream(token).await?;
+        Ok(build_hardened_preview_response(opened))
+    }
+
+    async fn offload_intake_blob(
+        &self,
+        request: crate::api::services::blob_host::OffloadIntakeBlobRequest,
+    ) -> Result<runtara_dsl::BlobRef, crate::api::services::blob_host::BlobServiceError> {
+        if let Some(engine) = &self.runs_elsewhere {
+            return engine.offload_intake_blob(request).await;
+        }
+        let blobs = self.blobs.as_ref().ok_or_else(|| {
+            crate::api::services::blob_host::BlobServiceError::Unavailable {
+                message: "blob service is not configured on this engine".into(),
+            }
+        })?;
+        use base64::Engine as _;
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(request.bytes_base64.as_bytes())
+            .map_err(
+                |e| crate::api::services::blob_host::BlobServiceError::Invalid {
+                    code: "BLOB_INVALID_BASE64".into(),
+                    message: format!("invalid intake blob base64: {e}"),
+                },
+            )?;
+        blobs
+            .offload_intake_bytes(
+                &request.tenant_id,
+                request.filename,
+                request.content_type,
+                bytes::Bytes::from(decoded),
+            )
+            .await
+    }
+
+    async fn get_tenant_blob_config(
+        &self,
+        tenant_id: &str,
+    ) -> Result<
+        crate::api::services::blob_host::TenantBlobConfigDto,
+        crate::api::services::blob_host::BlobServiceError,
+    > {
+        let blobs = self.blobs.as_ref().ok_or_else(|| {
+            crate::api::services::blob_host::BlobServiceError::Unavailable {
+                message: "blob service is not configured on this engine".into(),
+            }
+        })?;
+        blobs.get_tenant_blob_config(tenant_id).await
+    }
+
+    async fn put_tenant_blob_config(
+        &self,
+        tenant_id: &str,
+        config: crate::api::services::blob_host::TenantBlobConfigDto,
+    ) -> Result<
+        crate::api::services::blob_host::TenantBlobConfigDto,
+        crate::api::services::blob_host::BlobServiceError,
+    > {
+        let blobs = self.blobs.as_ref().ok_or_else(|| {
+            crate::api::services::blob_host::BlobServiceError::Unavailable {
+                message: "blob service is not configured on this engine".into(),
+            }
+        })?;
+        blobs.put_tenant_blob_config(tenant_id, config).await
+    }
+}
+
+/// Build an HTTP streaming preview response with mandatory browser-isolation
+/// hardening headers (`docs/blobref.md` §4.2(5)).
+pub fn build_hardened_preview_response(
+    opened: crate::api::services::blob_host::OpenedBlobPreview,
+) -> axum::response::Response {
+    use axum::http::{HeaderValue, StatusCode, header};
+    use axum::response::IntoResponse;
+
+    let body = axum::body::Body::from_stream(opened.stream);
+    let mut response = (StatusCode::OK, body).into_response();
+    let headers = response.headers_mut();
+
+    if let Ok(ct) = HeaderValue::from_str(&opened.record.content_type) {
+        headers.insert(header::CONTENT_TYPE, ct);
+    } else {
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/octet-stream"),
+        );
+    }
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(
+            "sandbox; default-src 'none'; img-src 'self'; style-src 'none'; script-src 'none'",
+        ),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
+
+    let safe_name = opened
+        .record
+        .filename
+        .as_deref()
+        .unwrap_or(&opened.record.blob_id)
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(128)
+        .collect::<String>();
+    let disposition = if opened.active_mime {
+        format!("attachment; filename=\"{safe_name}\"")
+    } else {
+        format!("inline; filename=\"{safe_name}\"")
+    };
+    if let Ok(val) = HeaderValue::from_str(&disposition) {
+        headers.insert(header::CONTENT_DISPOSITION, val);
+    }
+    response
 }
 
 /// The tenant a request for a part the engine serves is for: the one the API

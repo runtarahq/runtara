@@ -17,10 +17,28 @@
     ]
   },
   {
+    "integrationId": "azure_blob_storage",
+    "trimmedByTheServer": [
+      "account_name"
+    ],
+    "trimmedFields": [
+      "account_key"
+    ]
+  },
+  {
     "integrationId": "bedrock_api_key",
     "trimmedByTheServer": [],
     "trimmedFields": [
       "api_key"
+    ]
+  },
+  {
+    "integrationId": "gcs",
+    "trimmedByTheServer": [
+      "access_key_id"
+    ],
+    "trimmedFields": [
+      "secret_access_key"
     ]
   },
   {

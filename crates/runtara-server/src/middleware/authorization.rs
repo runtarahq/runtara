@@ -446,6 +446,14 @@ pub fn permission_for(method: &Method, path: &str) -> Option<Permission> {
         // ── Workspace, spaces, dimensions, people & onboarding ────────────
         ("GET", "/api/runtime/workspace") => WorkflowRead,
         ("PATCH", "/api/runtime/workspace") => UserManagementAccess,
+        ("GET", "/api/runtime/workspace/blob-storage") => WorkflowRead,
+        ("PUT", "/api/runtime/workspace/blob-storage") => UserManagementAccess,
+        // ── BlobRef upload, metadata & previews ───────────────────────────
+        ("POST", "/api/runtime/blobs/upload-init") => WorkflowExecute,
+        ("PUT", "/api/runtime/blobs/{blobId}/content") => WorkflowExecute,
+        ("POST", "/api/runtime/blobs/{blobId}/commit") => WorkflowExecute,
+        ("GET", "/api/runtime/blobs/{blobId}/meta") => WorkflowRead,
+        ("GET", "/api/runtime/blobs/{blobId}/preview-url") => WorkflowRead,
         // Who belongs: invitations, roles and removal are an owner's or admin's. Accepting an
         // invitation (`POST /api/runtime/invitations/accept`) is ungated: its caller is not a
         // member yet, and the engine decides by what their identity provider vouches for.

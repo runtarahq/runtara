@@ -64,6 +64,7 @@ impl EmbeddedRuntara {
         connection_scope: Option<Arc<dyn runtara_component_host::ConnectionScopeHost>>,
         database: Arc<dyn runtara_component_host::DatabaseHost>,
         sftp: Arc<dyn runtara_component_host::SftpHost>,
+        blobs: Option<Arc<dyn runtara_component_host::BlobHost>>,
         outbound_http: Arc<dyn runtara_component_host::OutboundHttpHost>,
         event_observer: Option<Arc<dyn runtara_core::instance_handlers::InstanceEventObserver>>,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
@@ -92,6 +93,7 @@ impl EmbeddedRuntara {
                 connection_scope,
                 database: Some(database),
                 sftp: Some(sftp),
+                blobs,
                 outbound_http: Some(outbound_http),
                 stream_limits: None,
             },
@@ -326,6 +328,7 @@ pub async fn maybe_start_embedded(
     connection_scope: Option<Arc<dyn runtara_component_host::ConnectionScopeHost>>,
     database: Arc<dyn runtara_component_host::DatabaseHost>,
     sftp: Arc<dyn runtara_component_host::SftpHost>,
+    blobs: Option<Arc<dyn runtara_component_host::BlobHost>>,
     outbound_http: Arc<dyn runtara_component_host::OutboundHttpHost>,
     execution_timeout_policy: ExecutionTimeoutPolicy,
     event_observer: Option<Arc<dyn runtara_core::instance_handlers::InstanceEventObserver>>,
@@ -382,6 +385,7 @@ pub async fn maybe_start_embedded(
         connection_scope,
         database,
         sftp,
+        blobs,
         outbound_http,
         event_observer,
     )

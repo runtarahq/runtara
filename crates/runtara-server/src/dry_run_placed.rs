@@ -19,7 +19,7 @@ use std::time::Instant;
 use runtara_dsl::agent_meta::{AgentCatalog, CONTROL_AGENT_ID, canonical_agent_id};
 use runtara_dsl::lisp_steps::parse_workflow;
 use runtara_environment::runner::{
-    DryRunCapability, DryRunSetup, TestElsewhere, TestedElsewhere, UnmockedMode,
+    DryRunBlobFixture, DryRunCapability, DryRunSetup, TestElsewhere, TestedElsewhere, UnmockedMode,
 };
 use serde_json::{Value, json};
 
@@ -362,6 +362,23 @@ pub async fn dry_run(
             .map(|d| d.as_millis() as u64)
             .unwrap_or_default()
     });
+    let blob_fixtures = request
+        .blob_fixtures
+        .into_iter()
+        .map(|(k, v)| {
+            (
+                k,
+                DryRunBlobFixture {
+                    filename: v.filename,
+                    content_type: v.content_type,
+                    size_bytes: v.size_bytes,
+                    sha256: v.sha256,
+                    content_text: v.content_text,
+                    content_base64: v.content_base64,
+                },
+            )
+        })
+        .collect();
     let setup = DryRunSetup {
         mocks: request.mocks.clone(),
         clock_ms: clock,
@@ -372,6 +389,7 @@ pub async fn dry_run(
         },
         capabilities,
         child_workflows,
+        blob_fixtures,
     };
 
     let acts_for_tenant = runtara_dsl::lisp_steps::summary::collect_agent_ids(&root)

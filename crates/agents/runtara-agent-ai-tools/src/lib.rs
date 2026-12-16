@@ -2999,6 +2999,7 @@ pub fn agent_info() -> runtara_dsl::agent_meta::AgentInfo {
         &__CAPABILITY_META_VISION_TO_TEXT,
         &__CAPABILITY_META_VISION_TO_IMAGE,
         &__CAPABILITY_META_EMBED_TEXT,
+        &__CAPABILITY_META_ANALYZE_DOCUMENT,
     ];
     let input_types: HashMap<&'static str, &'static InputTypeMeta> = [
         (
@@ -3012,6 +3013,7 @@ pub fn agent_info() -> runtara_dsl::agent_meta::AgentInfo {
         ("VisionToTextInput", &__INPUT_META_VisionToTextInput),
         ("VisionToImageInput", &__INPUT_META_VisionToImageInput),
         ("EmbedTextInput", &__INPUT_META_EmbedTextInput),
+        ("AnalyzeDocumentInput", &__INPUT_META_AnalyzeDocumentInput),
     ]
     .into_iter()
     .collect();
@@ -3033,6 +3035,10 @@ pub fn agent_info() -> runtara_dsl::agent_meta::AgentInfo {
         ("VisionToTextOutput", &__OUTPUT_META_VisionToTextOutput),
         ("VisionToImageOutput", &__OUTPUT_META_VisionToImageOutput),
         ("EmbedTextOutput", &__OUTPUT_META_EmbedTextOutput),
+        (
+            "AnalyzeDocumentOutput",
+            &__OUTPUT_META_AnalyzeDocumentOutput,
+        ),
     ]
     .into_iter()
     .collect();
@@ -3080,6 +3086,7 @@ fn capability_feature(capability_id: &str) -> Feature {
         "vision-to-text" => Feature::VisionToText,
         "vision-to-image" => Feature::ImageEditing,
         "embed-text" => Feature::Embeddings,
+        "analyze-document" => Feature::Document,
         _ => Feature::Chat,
     }
 }
@@ -3108,6 +3115,226 @@ fn with_connections(info: &mut runtara_dsl::agent_meta::CapabilityInfo) {
 }
 
 // ============================================================================
+// Capability 9: Analyze Document (Host-Hydrated BlobRef -> Provider Document Block)
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize, CapabilityInput)]
+#[capability_input(display_name = "Analyze Document Input")]
+pub struct AnalyzeDocumentInput {
+    #[field(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub _connection: Option<RawConnection>,
+
+    #[field(
+        display_name = "Document",
+        description = "Single canonical BlobRef ({ \"$runtaraBlob\": \"blob_...\" }) or blob ID string"
+    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document: Option<Value>,
+
+    #[field(
+        display_name = "Documents",
+        description = "List of canonical BlobRef objects or blob ID strings to analyze together"
+    )]
+    #[serde(default)]
+    pub documents: Vec<Value>,
+
+    #[field(
+        display_name = "Prompt",
+        description = "Question or extraction instructions to run against the document(s)",
+        example = "Extract invoice number, vendor name, line items, and total amount."
+    )]
+    pub prompt: String,
+
+    #[field(
+        display_name = "System Prompt",
+        description = "Optional system instruction guiding extraction format or domain rules"
+    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_prompt: Option<String>,
+
+    #[field(
+        display_name = "Provider",
+        description = "Optional LLM provider override (inferred from connection when omitted)"
+    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+
+    #[field(
+        display_name = "Model",
+        description = "Model identifier (defaults to the connection's default document-capable model)"
+    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+
+    #[field(
+        display_name = "Output Schema",
+        description = "Optional JSON Schema for structured extraction output"
+    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_schema: Option<Value>,
+
+    #[field(
+        display_name = "Max Tokens",
+        description = "Maximum response tokens to generate"
+    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u32>,
+
+    #[field(
+        display_name = "Temperature",
+        description = "Sampling temperature (0.0 for deterministic extraction)"
+    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, CapabilityOutput)]
+#[capability_output(display_name = "Analyze Document Output")]
+pub struct AnalyzeDocumentOutput {
+    #[field(display_name = "Text", description = "Model response text")]
+    pub text: String,
+
+    #[field(
+        display_name = "Structured Output",
+        description = "Parsed JSON output when output_schema was provided"
+    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structured_output: Option<Value>,
+
+    #[field(display_name = "Model", description = "Model identifier used")]
+    pub model: String,
+
+    #[field(display_name = "Usage", description = "Provider token usage metadata")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Value>,
+
+    #[field(
+        display_name = "Finish Reason",
+        description = "Provider stop/finish reason"
+    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish_reason: Option<String>,
+}
+
+fn parse_doc_input(val: &Value) -> Result<runtara_workflow_api::BlobAiDocumentInput, AgentError> {
+    if let Some(id) = val.as_str() {
+        return Ok(runtara_workflow_api::BlobAiDocumentInput {
+            blob_id: id.to_owned(),
+            filename: None,
+            content_type: None,
+        });
+    }
+    if let Some(obj) = val.as_object()
+        && let Some(id) = obj
+            .get(runtara_dsl::blob_ref::BLOB_REF_SENTINEL_KEY)
+            .and_then(Value::as_str)
+    {
+        return Ok(runtara_workflow_api::BlobAiDocumentInput {
+            blob_id: id.to_owned(),
+            filename: obj
+                .get("filename")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            content_type: obj
+                .get("contentType")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        });
+    }
+    Err(AgentError::permanent(
+        "INVALID_BLOB_REF",
+        "expected a canonical BlobRef object {\"$runtaraBlob\": \"blob_...\"} or blob ID string",
+    ))
+}
+
+#[capability(
+    id = "analyze-document",
+    module = "ai_tools",
+    display_name = "Analyze Document",
+    description = "Analyze one or more PDF or document BlobRefs using native provider document blocks (Anthropic, Gemini, OpenAI, Bedrock) hydrated host-side without buffering file bytes in WASM.",
+    side_effects = true,
+    idempotent = false,
+    rate_limited = true,
+    tags = "ai,llm,document,pdf"
+)]
+pub async fn analyze_document(
+    input: AnalyzeDocumentInput,
+) -> Result<AnalyzeDocumentOutput, AgentError> {
+    let connection = require_connection(input._connection.as_ref())?;
+    require_feature(connection, Feature::Document, input.model.as_deref())?;
+    let provider = provider_for_call(input.provider.as_deref().unwrap_or(""), connection)?;
+
+    let mut docs = Vec::new();
+    if let Some(ref single) = input.document {
+        docs.push(parse_doc_input(single)?);
+    }
+    for item in &input.documents {
+        docs.push(parse_doc_input(item)?);
+    }
+    if docs.is_empty() {
+        return Err(AgentError::permanent(
+            "MISSING_DOCUMENT",
+            "provide at least one BlobRef in `document` or `documents`",
+        ));
+    }
+
+    let model = match provider {
+        PROVIDER_OPENAI => {
+            openai_family_model(input.model.as_ref(), connection, DEFAULT_OPENAI_MODEL)?
+        }
+        PROVIDER_BEDROCK => {
+            let m = input
+                .model
+                .clone()
+                .unwrap_or_else(|| DEFAULT_BEDROCK_MODEL.to_string());
+            require_feature(connection, Feature::Document, Some(&m))?;
+            m
+        }
+        PROVIDER_GEMINI => gemini_model_id(input.model.as_deref(), DEFAULT_GEMINI_MODEL),
+        PROVIDER_ANTHROPIC => input
+            .model
+            .clone()
+            .unwrap_or_else(|| runtara_ai::defaults::DEFAULT_ANTHROPIC_MODEL.to_string()),
+        other => return Err(unsupported_provider(other)),
+    };
+
+    let req = runtara_workflow_api::BlobAiDocumentRequest {
+        connection_id: connection.connection_id.clone(),
+        provider: provider.to_string(),
+        model,
+        prompt: input.prompt,
+        system_prompt: input.system_prompt,
+        documents: docs,
+        max_tokens: input.max_tokens,
+        temperature: input.temperature,
+        response_schema: input.output_schema,
+    };
+
+    #[cfg(target_arch = "wasm32")]
+    {
+        let resp = runtara_workflow_sdk::blob_ai_document(&req)
+            .await
+            .map_err(|e| AgentError::transient("AI_DOCUMENT_FAILED", e.to_string()))?;
+        Ok(AnalyzeDocumentOutput {
+            text: resp.text,
+            structured_output: resp.structured,
+            model: resp.model,
+            usage: resp.usage,
+            finish_reason: resp.finish_reason,
+        })
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = req;
+        Err(AgentError::permanent(
+            "HOST_REQUIRED",
+            "analyze-document requires a component host with /v1/blobs/ai-document",
+        ))
+    }
+}
+
+// ============================================================================
 // Wasm component plumbing
 // ============================================================================
 
@@ -3122,6 +3349,7 @@ runtara_agent_macro::agent_component!(
         vision_to_text,
         vision_to_image,
         embed_text,
+        analyze_document,
     ],
 );
 

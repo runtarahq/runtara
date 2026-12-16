@@ -545,6 +545,12 @@ fn messages_to_contents<'a>(messages: impl Iterator<Item = &'a Message>) -> Vec<
                                 parts.push(function_response_part(tr, name));
                             }
                         }
+                        UserContent::Document(doc) => {
+                            let label = doc.filename.as_deref().unwrap_or(&doc.blob_id);
+                            parts.push(json!({
+                                "text": format!("[Document: {label} ({}, blob_id={})]", doc.content_type, doc.blob_id)
+                            }));
+                        }
                     }
                 }
                 push_parts(&mut contents, "user", parts);

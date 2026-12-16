@@ -13,6 +13,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 
+use crate::blob_host::{BlobHost, blobs_for_run};
 use crate::connection_resolver_host::{
     ConnectionResolverHost, ConnectionScopeHost, RunConnectionResolver, resolver_for_run,
 };
@@ -70,6 +71,8 @@ pub struct LaunchSlot {
     standalone: Option<StandaloneControl>,
     /// Optional per-launch in-memory state host override (for ephemeral REPL calls).
     run_state_override: Option<Arc<dyn RunStateHost>>,
+    /// Optional per-launch read-only blob host override (for dry runs).
+    blob_host_override: Option<Arc<dyn BlobHost>>,
     /// A compile run on a compiler elsewhere (M7.15): the components it may
     /// fetch and what it made. `None` for every other launch.
     compile: Option<CompileWork>,
@@ -179,6 +182,7 @@ pub struct ApiLaunches {
     stream_limits: std::sync::OnceLock<crate::outbound_http::StreamLimits>,
     pub(crate) database: std::sync::OnceLock<Arc<dyn DatabaseHost>>,
     pub(crate) sftp: std::sync::OnceLock<Arc<dyn SftpHost>>,
+    pub(crate) blobs: std::sync::OnceLock<Arc<dyn BlobHost>>,
     pub(crate) connection_resolver: std::sync::OnceLock<Arc<dyn ConnectionResolverHost>>,
     pub(crate) connection_scope: std::sync::OnceLock<Arc<dyn ConnectionScopeHost>>,
     /// The control service the runner gives the old ABI as well.
@@ -205,6 +209,7 @@ impl Default for ApiLaunches {
             limiter: std::sync::OnceLock::new(),
             database: std::sync::OnceLock::new(),
             sftp: std::sync::OnceLock::new(),
+            blobs: std::sync::OnceLock::new(),
             connection_resolver: std::sync::OnceLock::new(),
             connection_scope: std::sync::OnceLock::new(),
             control: std::sync::OnceLock::new(),
@@ -281,6 +286,7 @@ impl ApiLaunches {
         }
         let upgraded = runtime.upgrade();
         let run_state_override = upgraded.as_ref().and_then(|r| r.run_state_override());
+        let blob_host_override = upgraded.as_ref().and_then(|r| r.blob_host_override());
         let shadow = upgraded.as_ref().is_some_and(|r| r.is_shadow());
         let had_runtime = upgraded.is_some();
         drop(upgraded);
@@ -299,6 +305,7 @@ impl ApiLaunches {
                 fault: Mutex::default(),
                 standalone: None,
                 run_state_override,
+                blob_host_override,
                 compile: None,
                 hook: None,
                 shadow,
@@ -373,6 +380,7 @@ impl ApiLaunches {
                 fault: Mutex::default(),
                 standalone: Some(control),
                 run_state_override: None,
+                blob_host_override: None,
                 compile: None,
                 hook: None,
                 shadow: false,
@@ -457,6 +465,7 @@ impl ApiLaunches {
         // its own for that, which keeps nothing.
         let upgraded = runtime.upgrade();
         slot.run_state_override = upgraded.as_ref().and_then(|r| r.run_state_override());
+        slot.blob_host_override = upgraded.as_ref().and_then(|r| r.blob_host_override());
         slot.shadow = upgraded.as_ref().is_some_and(|r| r.is_shadow());
         slot.had_runtime = upgraded.is_some();
         drop(upgraded);
@@ -654,6 +663,13 @@ impl ApiLaunches {
         self.sftp
             .set(sftp)
             .map_err(|_| "sftp already configured for the workflow API".to_string())
+    }
+
+    /// Serve host-mediated `BlobRef` operations (`/v1/blobs/*`) with `blobs`.
+    pub fn set_blobs(&self, blobs: Arc<dyn BlobHost>) -> Result<(), String> {
+        self.blobs
+            .set(blobs)
+            .map_err(|_| "blobs already configured for the workflow API".to_string())
     }
 
     /// Serve connection descriptors and resources with `resolver`.
@@ -1619,6 +1635,24 @@ impl Backend {
             },
         ))
     }
+
+    /// The blob service for a launch slot, preferring a dry-run override over
+    /// the host's production `BlobHost`.
+    fn blobs_for_slot(
+        &self,
+        binding: &Binding,
+        slot: &LaunchSlot,
+    ) -> Result<(Arc<dyn BlobHost>, crate::blob_host::BlobContext), ApiError> {
+        let host = slot
+            .blob_host_override
+            .as_ref()
+            .or_else(|| self.0.blobs.get());
+        blobs_for_run(
+            host,
+            Some(&binding.tenant_id),
+            Some(binding.instance_id.as_str()),
+        )
+    }
 }
 
 /// How often a join re-reads a child run that has not ended.
@@ -2446,6 +2480,213 @@ impl WorkflowApiBackend for Backend {
         let sftp = sftp_for_run(self.0.sftp.get(), Some(&binding.tenant_id))
             .map_err(|e| ApiError::new(ErrorCode::Unavailable, e))?;
         sftp.call(connection_id, decoded).await.map_err(sftp_error)
+    }
+
+    async fn blob_meta(
+        &self,
+        binding: &Binding,
+        blob_id: &str,
+    ) -> Result<runtara_workflow_api::WireBlobRef, ApiError> {
+        let slot = self.0.slot(binding).ok_or_else(not_serving)?;
+        if slot.shadow {
+            return Err(ApiError::new(
+                ErrorCode::Denied,
+                "an upgrade check is served only the run's own calls",
+            ));
+        }
+        let (host, ctx) = self.blobs_for_slot(binding, &slot)?;
+        host.meta(&ctx, blob_id).await
+    }
+
+    async fn blob_from_http(
+        &self,
+        binding: &Binding,
+        request: runtara_workflow_api::BlobFromHttpRequest,
+    ) -> Result<runtara_workflow_api::BlobFromHttpResponse, ApiError> {
+        let slot = self.0.slot(binding).ok_or_else(not_serving)?;
+        if slot.shadow {
+            return Err(ApiError::new(
+                ErrorCode::Denied,
+                "an upgrade check is served only the run's own calls",
+            ));
+        }
+        match &request.destination {
+            OutboundDestination::Connection(target) => {
+                if let Err(message) = self
+                    .0
+                    .check_connection_permission(
+                        binding,
+                        &slot,
+                        "blob_from_http",
+                        &target.connection_id,
+                    )
+                    .await
+                {
+                    return Err(ApiError::domain(
+                        "CONNECTION_DENIED",
+                        ErrorCode::Denied,
+                        message,
+                    ));
+                }
+            }
+            OutboundDestination::Public(url) => {
+                if let Err(message) = ApiLaunches::check_public_http_permission(binding, &slot, url)
+                {
+                    return Err(ApiError::domain(
+                        "HTTP_DESTINATION_DENIED",
+                        ErrorCode::Denied,
+                        message,
+                    ));
+                }
+            }
+        }
+        let (host, ctx) = self.blobs_for_slot(binding, &slot)?;
+        host.from_http(&ctx, request).await
+    }
+
+    async fn blob_to_http(
+        &self,
+        binding: &Binding,
+        blob_id: &str,
+        request: runtara_workflow_api::BlobToHttpRequest,
+    ) -> Result<runtara_workflow_api::BlobToHttpResponse, ApiError> {
+        let slot = self.0.slot(binding).ok_or_else(not_serving)?;
+        if slot.shadow {
+            return Err(ApiError::new(
+                ErrorCode::Denied,
+                "an upgrade check is served only the run's own calls",
+            ));
+        }
+        match &request.destination {
+            OutboundDestination::Connection(target) => {
+                if let Err(message) = self
+                    .0
+                    .check_connection_permission(
+                        binding,
+                        &slot,
+                        "blob_to_http",
+                        &target.connection_id,
+                    )
+                    .await
+                {
+                    return Err(ApiError::domain(
+                        "CONNECTION_DENIED",
+                        ErrorCode::Denied,
+                        message,
+                    ));
+                }
+            }
+            OutboundDestination::Public(url) => {
+                if let Err(message) = ApiLaunches::check_public_http_permission(binding, &slot, url)
+                {
+                    return Err(ApiError::domain(
+                        "HTTP_DESTINATION_DENIED",
+                        ErrorCode::Denied,
+                        message,
+                    ));
+                }
+            }
+        }
+        let (host, ctx) = self.blobs_for_slot(binding, &slot)?;
+        host.to_http(&ctx, blob_id, request).await
+    }
+
+    async fn blob_from_s3(
+        &self,
+        binding: &Binding,
+        request: runtara_workflow_api::BlobFromS3Request,
+    ) -> Result<runtara_workflow_api::WireBlobRef, ApiError> {
+        let slot = self.0.slot(binding).ok_or_else(not_serving)?;
+        if slot.shadow {
+            return Err(ApiError::new(
+                ErrorCode::Denied,
+                "an upgrade check is served only the run's own calls",
+            ));
+        }
+        if let Err(message) = self
+            .0
+            .check_connection_permission(binding, &slot, "blob_from_s3", &request.connection_id)
+            .await
+        {
+            return Err(ApiError::domain(
+                "CONNECTION_DENIED",
+                ErrorCode::Denied,
+                message,
+            ));
+        }
+        let (host, ctx) = self.blobs_for_slot(binding, &slot)?;
+        host.from_s3(&ctx, request).await
+    }
+
+    async fn blob_to_s3(
+        &self,
+        binding: &Binding,
+        blob_id: &str,
+        request: runtara_workflow_api::BlobToS3Request,
+    ) -> Result<runtara_workflow_api::BlobToS3Response, ApiError> {
+        let slot = self.0.slot(binding).ok_or_else(not_serving)?;
+        if slot.shadow {
+            return Err(ApiError::new(
+                ErrorCode::Denied,
+                "an upgrade check is served only the run's own calls",
+            ));
+        }
+        if let Err(message) = self
+            .0
+            .check_connection_permission(binding, &slot, "blob_to_s3", &request.connection_id)
+            .await
+        {
+            return Err(ApiError::domain(
+                "CONNECTION_DENIED",
+                ErrorCode::Denied,
+                message,
+            ));
+        }
+        let (host, ctx) = self.blobs_for_slot(binding, &slot)?;
+        host.to_s3(&ctx, blob_id, request).await
+    }
+
+    async fn blob_ai_document(
+        &self,
+        binding: &Binding,
+        request: runtara_workflow_api::BlobAiDocumentRequest,
+    ) -> Result<runtara_workflow_api::BlobAiDocumentResponse, ApiError> {
+        let slot = self.0.slot(binding).ok_or_else(not_serving)?;
+        if slot.shadow {
+            return Err(ApiError::new(
+                ErrorCode::Denied,
+                "an upgrade check is served only the run's own calls",
+            ));
+        }
+        if let Err(message) = self
+            .0
+            .check_connection_permission(binding, &slot, "blob_ai_document", &request.connection_id)
+            .await
+        {
+            return Err(ApiError::domain(
+                "CONNECTION_DENIED",
+                ErrorCode::Denied,
+                message,
+            ));
+        }
+        let (host, ctx) = self.blobs_for_slot(binding, &slot)?;
+        host.ai_document(&ctx, request).await
+    }
+
+    async fn blob_pdf(
+        &self,
+        binding: &Binding,
+        request: runtara_workflow_api::BlobPdfRequest,
+    ) -> Result<runtara_workflow_api::BlobPdfResponse, ApiError> {
+        let slot = self.0.slot(binding).ok_or_else(not_serving)?;
+        if slot.shadow {
+            return Err(ApiError::new(
+                ErrorCode::Denied,
+                "an upgrade check is served only the run's own calls",
+            ));
+        }
+        let (host, ctx) = self.blobs_for_slot(binding, &slot)?;
+        host.pdf(&ctx, request).await
     }
 
     async fn http(
@@ -4862,5 +5103,342 @@ mod tests {
         backend.sftp(&b, "sftp-ok", list_req).await.unwrap();
         backend.sftp(&b, "sftp-ok", transfer_ok).await.unwrap();
         assert_eq!(sftp.0.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn blob_endpoints_enforce_run_permissions() {
+        use crate::blob_host::{BlobContext, BlobHost};
+        use runtara_dsl::run_permissions::{
+            ConnectionsPermission, PublicHttpPermission, RunPermissions,
+        };
+        use runtara_workflow_api::{
+            ApiError, BlobAiDocumentInput, BlobAiDocumentRequest, BlobAiDocumentResponse,
+            BlobFromHttpRequest, BlobFromHttpResponse, BlobFromS3Request, BlobPdfRequest,
+            BlobPdfResponse, BlobToHttpRequest, BlobToHttpResponse, BlobToS3Request,
+            BlobToS3Response, BlobUploadBodyMode, ConnectionTarget, OutboundDestination,
+            WireBlobRef,
+        };
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingBlobs(AtomicUsize);
+        #[async_trait::async_trait]
+        impl BlobHost for CountingBlobs {
+            async fn meta(
+                &self,
+                _ctx: &BlobContext,
+                blob_id: &str,
+            ) -> Result<WireBlobRef, ApiError> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(WireBlobRef {
+                    blob_id: blob_id.to_owned(),
+                    filename: Some("doc.pdf".into()),
+                    content_type: "application/pdf".into(),
+                    size_bytes: 10,
+                    sha256: Some("a".repeat(64)),
+                })
+            }
+            async fn from_http(
+                &self,
+                _ctx: &BlobContext,
+                _req: BlobFromHttpRequest,
+            ) -> Result<BlobFromHttpResponse, ApiError> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(BlobFromHttpResponse {
+                    status: 200,
+                    headers: Vec::new(),
+                    blob: WireBlobRef {
+                        blob_id: "blob_01937c5a12347abc8000abcdef012345".into(),
+                        filename: None,
+                        content_type: "application/pdf".into(),
+                        size_bytes: 4,
+                        sha256: Some("a".repeat(64)),
+                    },
+                })
+            }
+            async fn to_http(
+                &self,
+                _ctx: &BlobContext,
+                _blob_id: &str,
+                _req: BlobToHttpRequest,
+            ) -> Result<BlobToHttpResponse, ApiError> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(BlobToHttpResponse {
+                    status: 200,
+                    headers: Vec::new(),
+                    body_text: Some("ok".into()),
+                    body_base64: None,
+                })
+            }
+            async fn from_s3(
+                &self,
+                _ctx: &BlobContext,
+                _req: BlobFromS3Request,
+            ) -> Result<WireBlobRef, ApiError> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(WireBlobRef {
+                    blob_id: "blob_01937c5a12347abc8000abcdef012345".into(),
+                    filename: None,
+                    content_type: "application/pdf".into(),
+                    size_bytes: 4,
+                    sha256: Some("a".repeat(64)),
+                })
+            }
+            async fn to_s3(
+                &self,
+                _ctx: &BlobContext,
+                _blob_id: &str,
+                req: BlobToS3Request,
+            ) -> Result<BlobToS3Response, ApiError> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(BlobToS3Response {
+                    bucket: req.bucket,
+                    key: req.key,
+                    size_bytes: 4,
+                    sha256: "a".repeat(64),
+                    etag: None,
+                })
+            }
+            async fn ai_document(
+                &self,
+                _ctx: &BlobContext,
+                req: BlobAiDocumentRequest,
+            ) -> Result<BlobAiDocumentResponse, ApiError> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(BlobAiDocumentResponse {
+                    text: "summary".into(),
+                    structured: None,
+                    model: req.model,
+                    usage: None,
+                    finish_reason: Some("stop".into()),
+                })
+            }
+            async fn pdf(
+                &self,
+                _ctx: &BlobContext,
+                _req: BlobPdfRequest,
+            ) -> Result<BlobPdfResponse, ApiError> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(BlobPdfResponse {
+                    page_count: 1,
+                    size_bytes: 10,
+                    pdf_version: Some("1.7".into()),
+                    encrypted: false,
+                    text: None,
+                    pages_text: vec![],
+                    chunks: vec![],
+                })
+            }
+        }
+
+        let launches = Arc::new(ApiLaunches::default());
+        let blobs = Arc::new(CountingBlobs(AtomicUsize::new(0)));
+        launches.set_blobs(blobs.clone()).unwrap();
+
+        let runtime: Arc<dyn RuntimeHost> = Arc::new(
+            crate::runtime_host::CallWithNoRun::for_ephemeral(None, StandaloneControl::Denied),
+        );
+        let b = Binding {
+            tenant_id: "tenant-a".into(),
+            instance_id: "inst-blob-perm".into(),
+            launch_id: "launch-blob-perm-1".into(),
+            root_lease_epoch: 1,
+        };
+        let perms = RunPermissions {
+            connections: ConnectionsPermission::only_ids(["conn-ok".into()]),
+            public_http: PublicHttpPermission::AllowHosts(vec!["allowed.example.com".into()]),
+            ..Default::default()
+        };
+        launches
+            .begin_with_permissions(
+                b.clone(),
+                RunInfo {
+                    instance_id: b.instance_id.clone(),
+                    tenant_id: b.tenant_id.clone(),
+                    workflow_id: None,
+                    version: None,
+                    attempt: None,
+                    launch_kind: "start".into(),
+                    debug: false,
+                    dry_run: false,
+                    deadline_ms: None,
+                    api_version: runtara_workflow_api::api_version(),
+                    capability_id: None,
+                },
+                b"{}".to_vec(),
+                Arc::downgrade(&runtime),
+                WorkflowApiControls::remote(Arc::new(|_| {})),
+                Some(perms),
+            )
+            .unwrap();
+        let backend = launches.backend();
+
+        // 1. Disallowed public HTTP destination on from_http is denied.
+        let err = backend
+            .blob_from_http(
+                &b,
+                BlobFromHttpRequest {
+                    destination: OutboundDestination::Public(
+                        "https://blocked.example.com/a.pdf".into(),
+                    ),
+                    method: "GET".into(),
+                    headers: Vec::new(),
+                    body_base64: None,
+                    filename: None,
+                    content_type: None,
+                    max_bytes: None,
+                    timeout_ms: None,
+                    idempotency_key: None,
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code.http_status(), 403);
+        assert!(matches!(
+            err.code,
+            ErrorCode::Domain { ref code, .. } if code == "HTTP_DESTINATION_DENIED"
+        ));
+
+        // 2. Disallowed connection on to_http is denied.
+        let err = backend
+            .blob_to_http(
+                &b,
+                "blob_01937c5a12347abc8000abcdef012345",
+                BlobToHttpRequest {
+                    destination: OutboundDestination::Connection(ConnectionTarget {
+                        connection_id: "conn-bad".into(),
+                        url: "/upload".into(),
+                        endpoint: None,
+                        ai_provider: None,
+                        aws_service: None,
+                    }),
+                    method: "POST".into(),
+                    headers: Vec::new(),
+                    body_mode: BlobUploadBodyMode::Raw,
+                    timeout_ms: None,
+                    max_response_bytes: None,
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code.http_status(), 403);
+        assert!(matches!(
+            err.code,
+            ErrorCode::Domain { ref code, .. } if code == "CONNECTION_DENIED"
+        ));
+
+        // 3. Disallowed connection on from_s3, to_s3, ai_document is denied.
+        let err = backend
+            .blob_from_s3(
+                &b,
+                BlobFromS3Request {
+                    connection_id: "conn-bad".into(),
+                    bucket: "b".into(),
+                    key: "k".into(),
+                    filename: None,
+                    content_type: None,
+                    max_bytes: None,
+                    idempotency_key: None,
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code.http_status(), 403);
+
+        let err = backend
+            .blob_to_s3(
+                &b,
+                "blob_01937c5a12347abc8000abcdef012345",
+                BlobToS3Request {
+                    connection_id: "conn-bad".into(),
+                    bucket: "b".into(),
+                    key: "k".into(),
+                    content_type: None,
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code.http_status(), 403);
+
+        let err = backend
+            .blob_ai_document(
+                &b,
+                BlobAiDocumentRequest {
+                    connection_id: "conn-bad".into(),
+                    provider: "anthropic".into(),
+                    model: "claude-sonnet-4-5".into(),
+                    prompt: "summarize".into(),
+                    system_prompt: None,
+                    documents: vec![BlobAiDocumentInput {
+                        blob_id: "blob_01937c5a12347abc8000abcdef012345".into(),
+                        filename: Some("doc.pdf".into()),
+                        content_type: Some("application/pdf".into()),
+                    }],
+                    response_schema: None,
+                    max_tokens: None,
+                    temperature: None,
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code.http_status(), 403);
+        assert_eq!(blobs.0.load(Ordering::SeqCst), 0);
+
+        // 4. Allowed destinations/connections reach BlobHost.
+        backend
+            .blob_from_http(
+                &b,
+                BlobFromHttpRequest {
+                    destination: OutboundDestination::Public(
+                        "https://allowed.example.com/a.pdf".into(),
+                    ),
+                    method: "GET".into(),
+                    headers: Vec::new(),
+                    body_base64: None,
+                    filename: None,
+                    content_type: None,
+                    max_bytes: None,
+                    timeout_ms: None,
+                    idempotency_key: None,
+                },
+            )
+            .await
+            .unwrap();
+        backend
+            .blob_from_s3(
+                &b,
+                BlobFromS3Request {
+                    connection_id: "conn-ok".into(),
+                    bucket: "b".into(),
+                    key: "k".into(),
+                    filename: None,
+                    content_type: None,
+                    max_bytes: None,
+                    idempotency_key: None,
+                },
+            )
+            .await
+            .unwrap();
+        backend
+            .blob_ai_document(
+                &b,
+                BlobAiDocumentRequest {
+                    connection_id: "conn-ok".into(),
+                    provider: "anthropic".into(),
+                    model: "claude-sonnet-4-5".into(),
+                    prompt: "summarize".into(),
+                    system_prompt: None,
+                    documents: vec![BlobAiDocumentInput {
+                        blob_id: "blob_01937c5a12347abc8000abcdef012345".into(),
+                        filename: Some("doc.pdf".into()),
+                        content_type: Some("application/pdf".into()),
+                    }],
+                    response_schema: None,
+                    max_tokens: None,
+                    temperature: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(blobs.0.load(Ordering::SeqCst), 3);
     }
 }

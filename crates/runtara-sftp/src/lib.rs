@@ -12,6 +12,7 @@ pub use keyscan::{KeyscanOptions, scan_host_keys};
 pub use path::{resolve_remote_path, verify_canonical_within_base};
 pub use session::{SftpLimits, execute_sftp_op, probe_sftp_session};
 pub use transfer::{
-    StorageDownloadStream, StorageTransferBackend, StorageUploadSink, transfer_from_storage,
+    BlobTransferBackend, StorageDownloadStream, StorageTransferBackend, StorageUploadSink,
+    StoredBlobInfo, transfer_from_blob, transfer_from_storage, transfer_to_blob,
     transfer_to_storage,
 };

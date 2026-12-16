@@ -285,7 +285,95 @@ async fn answer(engine: Arc<dyn Engine>, callers: Arc<dyn Callers>, request: Req
         };
         return engine.serve(part, request).await;
     }
+    if let Some(blob_id) = path.strip_prefix(wire::BLOB_STREAM) {
+        if peer != wire::Peer::Api {
+            return refused(
+                StatusCode::FORBIDDEN,
+                "NOT_THIS_PEERS",
+                "only the API role may stream blob uploads here",
+            );
+        }
+        if request.method() != Method::PUT {
+            return StatusCode::METHOD_NOT_ALLOWED.into_response();
+        }
+        let caller = match caller_of(callers.as_ref(), request.headers_mut()).await {
+            Ok(Some(caller)) => caller,
+            Ok(None) => {
+                return refused(
+                    StatusCode::UNAUTHORIZED,
+                    "NO_CALLER",
+                    "blob streaming upload requires an authenticated caller",
+                );
+            }
+            Err(response) => return response,
+        };
+        let permitted = caller.api_key_scope.permits(
+            Some(crate::authz::Permission::WorkflowExecute),
+            &axum::http::Method::POST,
+        ) && crate::middleware::authorization::require_permission(
+            caller.role,
+            crate::authz::Permission::WorkflowExecute,
+        )
+        .is_ok();
+        if !permitted {
+            return refused(
+                StatusCode::FORBIDDEN,
+                "FORBIDDEN",
+                "the caller's role or credential does not allow blob upload",
+            );
+        }
+        let tenant_id = caller.org_id.clone();
+        return match engine
+            .stream_blob_upload(&tenant_id, blob_id, request.into_body())
+            .await
+        {
+            Ok(written) => (StatusCode::OK, axum::Json(written)).into_response(),
+            Err(err) => blob_service_error_response(err),
+        };
+    }
+    if let Some(token) = path.strip_prefix(wire::BLOB_PREVIEW) {
+        // Dedicated `Peer::Api`-only streaming mTLS preview endpoint, outside
+        // `Served` and `wire::OPERATIONS`, preserving `Served::has_a_caller()`.
+        if peer != wire::Peer::Api {
+            return refused(
+                StatusCode::FORBIDDEN,
+                "NOT_THIS_PEERS",
+                "only the API role may request blob previews",
+            );
+        }
+        if request.method() != Method::GET {
+            return StatusCode::METHOD_NOT_ALLOWED.into_response();
+        }
+        return match engine.open_blob_preview(token).await {
+            Ok(response) => response,
+            Err(err) => blob_service_error_response(err),
+        };
+    }
     StatusCode::NOT_FOUND.into_response()
+}
+
+fn blob_service_error_response(err: crate::api::services::blob_host::BlobServiceError) -> Response {
+    use crate::api::services::blob_host::BlobServiceError;
+    let (status, code) = match &err {
+        BlobServiceError::Invalid { code, .. } => (StatusCode::BAD_REQUEST, code.as_str()),
+        BlobServiceError::NotFound { .. } => (StatusCode::NOT_FOUND, "BLOB_NOT_FOUND"),
+        BlobServiceError::QuotaExceeded { .. } => {
+            (StatusCode::PAYLOAD_TOO_LARGE, "BLOB_QUOTA_EXCEEDED")
+        }
+        BlobServiceError::Corrupt { .. } => (StatusCode::BAD_GATEWAY, "BLOB_CORRUPT"),
+        BlobServiceError::Forbidden { .. } => (StatusCode::FORBIDDEN, "BLOB_FORBIDDEN"),
+        BlobServiceError::Unavailable { .. } => {
+            (StatusCode::SERVICE_UNAVAILABLE, "BLOB_UNAVAILABLE")
+        }
+    };
+    (
+        status,
+        axum::Json(serde_json::json!({
+            "error": code,
+            "message": err.to_string(),
+        })),
+    )
+        .into_response()
 }
 
 /// The request the API was sent, from the one it handed over: its own path,
