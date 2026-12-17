@@ -216,6 +216,14 @@ request goes to is the connection's either way:
 server: https://api-m.paypal.com
 ```
 
+**A path or an operation names a server of its own**, as Exa's Websets
+operations name `https://api.exa.ai/websets` under the spec's
+`https://api.exa.ai`. `fetch` puts that server's path before the operation's
+(`/websets/v0/websets`), relative to the spec's own server's path, and nothing
+needs configuring. A server on another host, or outside the spec's path, is
+refused: list those operations as another entry of `specs:` with a `server`
+or an `endpoint` of their own.
+
 When a vendor splits products across subdomains that share one connection
 through `named_endpoint(...)` (as Twilio splits `api.twilio.com`,
 `lookups.twilio.com` and `verify.twilio.com`), name the endpoint on each
@@ -444,6 +452,18 @@ generated without it; another operation (a search, a query) covers the need:
 omit_parameters:
   - filters
   - cross_filters
+```
+
+**A request body field should be no step input**, such as Exa's `stream`
+(the response becomes server-sent events, which the generated decoder does
+not read) or a field the vendor ignores. List it, and the top-level JSON body
+field of that name is left out of every listed operation (a required one is
+an error); a component other operations or responses share keeps it:
+
+```yaml
+omit_fields:
+  - stream
+  - livecrawl
 ```
 
 **The vendor's operationIds are not names**, as Magento's are derived from the
@@ -891,7 +911,8 @@ crates/agents/runtara-agent-<id>/
 - `fetch` also rewrites what openapi-generator would render wrongly: examples
   given as `$ref`s to `#/components/examples` are inlined,
   `additionalProperties: true` beside declared fields is dropped (`__extra`
-  keeps undeclared fields anyway), a `required` written on a field instead of
+  keeps undeclared fields anyway), as is one that refers to a schema of every
+  JSON type (Exa's `JsonValue`), a `required` written on a field instead of
   a list on its object is dropped, and a one-word `title` naming an inline
   object is written in the generated struct's spelling (`POD` → `Pod`).
   A title with spaces names the inline object too; a word in it spelled with a
