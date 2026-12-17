@@ -804,10 +804,11 @@ impl ConnectionRepository {
                 Option<serde_json::Value>, // connection_parameters
                 Option<serde_json::Value>, // rate_limit_config
                 String,                    // credential_format
+                Option<String>,            // status
             ),
         >(
             r#"
-            SELECT id, tenant_id, integration_id, connection_subtype, connection_parameters, rate_limit_config, credential_format
+            SELECT id, tenant_id, integration_id, connection_subtype, connection_parameters, rate_limit_config, credential_format, status
             FROM connection_data_entity
             WHERE id = $1 AND tenant_id = $2
             "#,
@@ -830,6 +831,7 @@ impl ConnectionRepository {
                     connection_parameters,
                     rate_limit_config,
                     credential_format,
+                    status,
                 )| {
                     let connection_parameters = stored_parameters(&id, connection_parameters)?;
                     Ok::<_, sqlx::Error>(ConnectionWithParameters {
@@ -840,6 +842,9 @@ impl ConnectionRepository {
                         connection_parameters,
                         rate_limit_config,
                         sealed: credential_format == FORMAT_SEAL,
+                        status: status
+                            .as_deref()
+                            .map_or(ConnectionStatus::Unknown, ConnectionStatus::parse),
                     })
                 },
             )
@@ -1119,4 +1124,7 @@ pub struct ConnectionWithParameters {
     /// then a marker (see [`crate::sealed`]), not a value, and a request that
     /// uses them goes through seal.
     pub sealed: bool,
+    /// The connection's status as read with its parameters: a request's
+    /// answer is written only where it changes this.
+    pub status: ConnectionStatus,
 }

@@ -1135,6 +1135,153 @@ async fn native_outbound_sends_a_sealed_connections_request_through_seal() -> an
     Ok(())
 }
 
+/// A provider's answers to a sealed connection's requests say whether its
+/// credentials work: a 401 marks it `INVALID_CREDENTIALS`, a success
+/// `ACTIVE`, and anything else (a 403 here) says nothing. A new connection is
+/// `UNKNOWN` until one of them.
+#[tokio::test]
+async fn native_outbound_marks_a_connection_by_its_providers_answers() -> anyhow::Result<()> {
+    use runtara_connections::sealed::keys::PgKeySource;
+    use runtara_connections::sealed::{Allowances, SealedCredentials};
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    allow_local_egress_for_this_test_binary();
+    init_server_config();
+    let _db = test_db().await;
+    let pool = _db.pool.clone();
+    let provider = MockServer::start().await;
+    for (route, status) in [
+        ("/api/ok", 200),
+        ("/api/refused", 401),
+        ("/api/forbidden", 403),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(route))
+            .respond_with(ResponseTemplate::new(status))
+            .mount(&provider)
+            .await;
+    }
+
+    let sealed = Arc::new(
+        SealedCredentials::in_process(
+            Arc::new(PgKeySource::new(pool.clone())),
+            &[7_u8; 32],
+            Allowances {
+                private_hosts: vec!["127.0.0.1".into()],
+                plain_http_hosts: vec!["127.0.0.1".into()],
+                ..Default::default()
+            },
+        )
+        .map_err(|error| anyhow::anyhow!(error))?,
+    );
+    let tenant = format!("answers-{}", Uuid::new_v4());
+    let connection = ConnectionService::new(
+        Arc::new(ConnectionRepository::new(pool.clone())),
+        compatibility(),
+        sealed.clone(),
+    )
+    .create_connection_entering(
+        CreateConnectionRequest {
+            title: format!("Answers {}", Uuid::new_v4()),
+            integration_id: Some("http_bearer".into()),
+            connection_subtype: None,
+            connection_parameters: Some(json!({
+                "base_url": format!("{}/api", provider.uri()),
+                "token": "synthetic-answers-token",
+            })),
+            rate_limit_config: None,
+            valid_until: None,
+            default_for: None,
+            connection_id: None,
+            sealed_secrets: None,
+            space_id: None,
+            tags: None,
+        },
+        &tenant,
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("sealed connection creation failed"))?;
+
+    let status = || async {
+        sqlx::query_scalar::<_, String>("SELECT status FROM connection_data_entity WHERE id = $1")
+            .bind(&connection)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    // The answer is written off the request path.
+    let settles_at = |expected: &'static str| {
+        let status = &status;
+        async move {
+            for _ in 0..100 {
+                if status().await == expected {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            panic!("the connection never became {expected}: {}", status().await);
+        }
+    };
+    assert_eq!(status().await, "UNKNOWN", "a new connection is untried");
+
+    let outbound = NativeOutboundHttp {
+        facade: Arc::new(ConnectionsFacade::new(ConnectionsState::from_config(
+            ConnectionsConfig {
+                sealed,
+                db_pool: pool.clone(),
+                redis_manager: None,
+                public_base_url: "http://localhost".to_string(),
+                oauth_complete_url: None,
+                http_client: runtara_connections::net::build_hardened_client(),
+                compatibility: compatibility(),
+                agent_catalog: Arc::new(runtara_dsl::agent_meta::AgentCatalog::from_agents(
+                    Vec::new(),
+                )),
+                connection_events: None,
+                oauth: Default::default(),
+                host_hooks: None,
+            },
+        ))),
+        client: runtara_connections::net::build_hardened_client(),
+        stand_in_api_bases: Default::default(),
+        adaptive_rate_limiting: false,
+    };
+    let context = OutboundContext {
+        tenant_id: tenant.clone(),
+        instance_id: None,
+    };
+    let answered = |route: &'static str| {
+        let outbound = &outbound;
+        let context = &context;
+        let connection = &connection;
+        async move {
+            outbound
+                .request(context, connection_request(connection, route))
+                .await
+                .map_err(|error| anyhow::anyhow!("request failed: {}", error.code))
+                .unwrap()
+                .status
+        }
+    };
+
+    // A 403 is a permission, not the key: nothing changes.
+    assert_eq!(answered("/forbidden").await, 403);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(status().await, "UNKNOWN");
+
+    assert_eq!(answered("/refused").await, 401);
+    settles_at("INVALID_CREDENTIALS").await;
+
+    assert_eq!(answered("/ok").await, 200);
+    settles_at("ACTIVE").await;
+
+    // The key stops working.
+    assert_eq!(answered("/refused").await, 401);
+    settles_at("INVALID_CREDENTIALS").await;
+
+    Ok(())
+}
+
 /// A sealed storage key signs nothing in the proxy: seal signs the request it
 /// sends, and the agent's own signing headers are dropped.
 #[tokio::test]

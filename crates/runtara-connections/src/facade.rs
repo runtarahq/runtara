@@ -763,6 +763,39 @@ impl ConnectionsFacade {
         .await;
     }
 
+    /// What the provider's answer, HTTP `status`, to a request made with the
+    /// connection's credentials (`params`, read with `held`, its status
+    /// then) says of them: it becomes `ACTIVE` or `INVALID_CREDENTIALS` where
+    /// that changes its status (see [`crate::answers`]). An answer that says
+    /// nothing, or agrees with `held`, writes nothing, so a request to a
+    /// working connection costs no write. Best-effort.
+    pub async fn note_answer(
+        &self,
+        connection_id: &str,
+        tenant_id: &str,
+        integration_id: &str,
+        params: &Value,
+        held: &ConnectionStatus,
+        status: u16,
+    ) {
+        match crate::answers::status_after(integration_id, status, held) {
+            Some(ConnectionStatus::Active) => {
+                self.note_credentials_accepted(connection_id, tenant_id, params)
+                    .await
+            }
+            Some(_) => {
+                self.note_credentials_refused(
+                    connection_id,
+                    tenant_id,
+                    params,
+                    &format!("the provider answered {status}"),
+                )
+                .await
+            }
+            None => {}
+        }
+    }
+
     /// A request with the credentials in `params` was accepted by the
     /// provider: the connection is `ACTIVE`, unless it was edited since or
     /// waits on something a request does not settle (a reconnect, a
@@ -1205,6 +1238,7 @@ mod signature_tests {
             connection_subtype: None,
             connection_parameters: Some(parameters),
             rate_limit_config: None,
+            status: crate::types::ConnectionStatus::Active,
             sealed,
         }
     }
