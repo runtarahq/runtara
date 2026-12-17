@@ -1367,11 +1367,12 @@ pub async fn set_default_connection(
             .await
             .map_err(|error| ConnectionsError::Validation(error.to_string()))?
             .unwrap_or(connection_parameters);
+        // Untried, as any credentials entered anew.
         repo.update_parameters_and_status(
             &connection_id,
             tenant_id,
             &sealed_parameters,
-            ConnectionStatus::Active.as_str(),
+            ConnectionStatus::Unknown.as_str(),
         )
         .await
         .map_err(ConnectionsError::Database)?;
@@ -1408,7 +1409,7 @@ pub async fn set_default_connection(
         &request,
         tenant_id,
         &connection_id,
-        &ConnectionStatus::Active,
+        &ConnectionStatus::Unknown,
         &[default_for.to_string()],
     )
     .await
