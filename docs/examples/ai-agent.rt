@@ -8,6 +8,10 @@
 ;;   its connection's tool_scope.
 ;; - Tenant workflows its scope admits (control/list-workflows), each started
 ;;   as a child run and waited on without holding a runner or a slot.
+;;
+;; Unattended, it stops itself: a token budget, schema repair, and the stop
+;; reason of every turn; it caches what every turn resends, and keeps a long
+;; conversation short. Documents (BlobRefs) are read with the first turn.
 (ns workflow.ai-agent
   (:require [runtara.core :as wf]
             [runtara.string :as str]
@@ -46,25 +50,54 @@
             :toolActiveTimeoutMs {:type :integer}
             ;; Optional: answer by then whatever the tools are doing.
             :toolDeadlineMs {:type :integer}
-            :turnTimeoutMs {:type :integer}}
+            :turnTimeoutMs {:type :integer}
+            ;; Documents the model reads with the first turn: BlobRefs.
+            :documents {:type :array}
+            ;; Tokens the run may spend, all turns together. Past it, the
+            ;; run answers with what it has and stopReason "budget".
+            :tokenBudget {:type :integer}
+            ;; With an outputSchema: how many times an answer that does not
+            ;; match it is sent back with its errors (default 1).
+            :maxRepairs {:type :integer}
+            ;; Summarize the oldest messages once the conversation has more.
+            :compactAfter {:type :integer}
+            ;; Ask the provider to cache what every turn resends (default on).
+            :cache {:type :boolean}
+            ;; How much the model thinks: "low", "medium" or "high".
+            :reasoning {:type :string}
+            ;; Send each answer's text as it is written: the run's ai.output
+            ;; events, live on its topic as run.output.
+            :stream {:type :boolean}}
    :outputs {:iterations {:type :integer}
              :toolCalls {:type :array}
-             :memorySaved {:type :boolean}}})
+             :memorySaved {:type :boolean}
+             ;; Why the run ended: end, max_tokens, refusal, budget,
+             ;; max_iterations, invalid, ...
+             :stopReason {:type :string}
+             ;; Tokens spent, all turns together.
+             :usage {:type :object}
+             ;; When the answer never matched outputSchema: why.
+             :validationErrors {:type :array}}})
 
-;; A tool's name, as a model accepts one.
+;; A tool's name, as a model accepts one: the one list-workflows gives
+;; (unique), or one made from the workflow's name.
 (defn- tool-name [workflow]
-  (str "wf_" (str/replace (str/replace (str/lower-case (:name workflow)) " " "_") "-" "_")))
+  (or (:toolName workflow)
+      (str "wf_" (str/replace (str/replace (str/lower-case (:name workflow)) " " "_") "-" "_"))))
 
-;; What the model is offered for one workflow.
+;; What the model is offered for one workflow: its inputs as JSON Schema
+;; (types, nesting, enums, which are required), as list-workflows gives
+;; them, or each field's type and description.
 (defn- workflow-def [workflow]
   {:name (tool-name workflow)
    :description (str (:name workflow) ": " (or (:description workflow) ""))
-   :parameters {:type "object"
-                :properties (reduce-kv (fn [props field spec]
-                                         (assoc props field {:type (name (or (:type spec) "string"))
-                                                             :description (or (:description spec) "")}))
-                                       {}
-                                       (or (:inputSchema workflow) {}))}})
+   :parameters (or (:toolSchema workflow)
+                   {:type "object"
+                    :properties (reduce-kv (fn [props field spec]
+                                             (assoc props field {:type (name (or (:type spec) "string"))
+                                                                 :description (or (:description spec) "")}))
+                                           {}
+                                           (or (:inputSchema workflow) {}))})})
 
 ;; The two tools one MCP toolset is offered as.
 (defn- mcp-defs [{:keys [toolset]}]
@@ -98,9 +131,31 @@
     (= (:status done) "completed") (:output done)
     :else {:error (or (:error done) (:status done))}))
 
-;; The last `n` messages.
+;; At most the last `n` messages, cut only before an assistant message, so
+;; no tool result is kept without the call it answers.
 (defn- kept [messages n]
-  (if (> (count messages) n) (vec (drop (- (count messages) n) messages)) (vec messages)))
+  (if (> (count messages) n)
+    (let [from (- (count messages) n)
+          cut (or (some (fn [i] (when (= (:role (nth messages i)) "assistant") i))
+                        (range from (count messages)))
+                  (count messages))]
+      (vec (drop cut messages)))
+    (vec messages)))
+
+;; Tokens spent so far, plus a turn's.
+(defn- tokens [usage k] (or (get usage k) 0))
+
+(defn- add-usage [total more]
+  {:prompt_tokens (+ (tokens total :prompt_tokens) (tokens more :prompt_tokens))
+   :completion_tokens (+ (tokens total :completion_tokens) (tokens more :completion_tokens))
+   :total_tokens (+ (tokens total :total_tokens) (tokens more :total_tokens))
+   :cache_read_tokens (+ (tokens total :cache_read_tokens) (tokens more :cache_read_tokens))
+   :cache_write_tokens (+ (tokens total :cache_write_tokens) (tokens more :cache_write_tokens))})
+
+;; What the model is told when its answer does not match the schema.
+(defn- repair-prompt [errors]
+  (str "Your answer does not match the required JSON schema: " (str/join "; " errors)
+       ". Answer again with JSON that matches it, and nothing else."))
 
 ;; Least-privilege permission set passed to every child workflow tool:
 ;; children stay inside the agent's :scope at any depth, use only the
@@ -139,31 +194,61 @@
                  {:rows []})
         history (or (:messages (first (:rows loaded))) [])
 
+        budget (:tokenBudget data)
+        max-repairs (or (:maxRepairs data) 1)
+        cache (if (nil? (:cache data)) true (:cache data))
+
         final
         ^{:id "turns"}
-        (loop [state {:chat_history history :iterations 0 :tool_call_log [] :pending []}
+        (loop [state {:chat_history history :iterations 0 :tool_call_log [] :pending []
+                      :usage {} :repairs 0 :follow_up ""}
                turns 0]
           (let [turn ^{:id "turn" :connection (:llm data) :max-retries 0
                        :timeout-ms (+ turn-timeout 5000)}
                      (ai/chat-turn
                       {:system_prompt (:system data)
                        :user_prompt (if (= turns 0) (:user data) "")
+                       :documents (if (= turns 0) (or (:documents data) []) [])
                        :model (:model data)
                        :tools tools
                        :output_schema (:outputSchema data)
+                       :on_invalid "return"
+                       :follow_up (:follow_up state)
+                       :cache cache
+                       :reasoning (:reasoning data)
+                       :stream (= (:stream data) true)
                        :timeout_ms turn-timeout
                        :chat_history (:chat_history state)
                        :iterations (:iterations state)
                        :tool_call_log (:tool_call_log state)
-                       :pending_tool_results (:pending state)})]
-            (if (= (:action turn) "complete")
-              turn
+                       :pending_tool_results (:pending state)})
+                usage (add-usage (:usage state) (:usage turn))
+                spent (assoc turn :usage usage)
+                over-budget (and (some? budget) (>= (:total_tokens usage) budget))]
+            (cond
+              (= (:action turn) "complete") spent
+
+              ;; An answer that does not match the schema goes back with what
+              ;; is wrong with it, as many times as allowed.
+              (= (:action turn) "invalid")
+              (if (and (< (:repairs state) max-repairs) (not over-budget)
+                       (< (+ turns 1) max-iterations))
+                (recur (assoc spent :pending [] :repairs (+ (:repairs state) 1)
+                              :follow_up (repair-prompt (:validation_errors turn)))
+                       (+ turns 1))
+                (assoc spent :stop_reason "invalid"))
+
+              over-budget (assoc spent :response nil :stop_reason "budget")
+
+              :else
               (let [asked (or (:tool_calls turn) [])
-                    ;; MCP tools answer at once; a workflow is started here
-                    ;; and answered after the one wait below.
+                    _ ^{:id "progress"} (wf/log :info (str "turn " turns ": calling "
+                                                           (str/join ", " (mapv :name asked))))
+                    ;; MCP tools answer at once, up to eight side by side; a workflow is
+                    ;; started here and answered after the one wait below.
                     dispatched
-                    ^{:id "dispatch"}
-                    (mapv (fn [call]
+                    ^{:id "dispatch" :parallelism 8}
+                    (pmap (fn [call]
                             (let [called (:name call)
                                   args (if (map? (:arguments call)) (:arguments call) {})
                                   m (mcp-target servers called)
@@ -172,11 +257,11 @@
                                 (and m (= (:op m) "search"))
                                 {:id (:tool_call_id call)
                                  :content (try (fn [] ^{:id "mcp-search" :connection (:connection (:server m))} (mcp/mcp-tool-search {:query (:query args) :limit (:limit args)}))
-                                               (fn [failure] failure))}
+                                               (fn [failure] {:failed failure}))}
                                 m
                                 {:id (:tool_call_id call)
                                  :content (try (fn [] ^{:id "mcp-invoke" :connection (:connection (:server m))} (mcp/mcp-tool-invoke {:tool_name (:tool_name args) :args (:args args)}))
-                                               (fn [failure] failure))}
+                                               (fn [failure] {:failed failure}))}
                                 ;; Only a workflow the scope admitted is started:
                                 ;; a model may name one it was not offered.
                                 w
@@ -191,7 +276,7 @@
                                                (fn [failure] {:failed failure}))}
                                 :else
                                 {:id (:tool_call_id call)
-                                 :content {:error (str "No tool named " called)}})))
+                                 :content {:failed {:error (str "No tool named " called)}}})))
                           asked)
                     started (filter (fn [r] (some? (:instanceId (:started r)))) dispatched)
                     waited ^{:id "tools-wait" :deadline-ms tool-deadline} (wf/wait-for-instances (mapv (fn [r] (:instanceId (:started r))) started))
@@ -202,17 +287,30 @@
                                  (fn [failure] failure)))
                           (or (:remaining waited) []))
                     by-instance (zipmap (mapv :instanceId (:finished waited)) (:finished waited))
+                    ;; Each answer, marked when the tool failed.
                     results (mapv (fn [r]
-                                    (cond
-                                      (contains? r :content) {:tool_call_id (:id r) :content (:content r)}
-                                      (:failed (:started r)) {:tool_call_id (:id r) :content (:failed (:started r))}
-                                      :else {:tool_call_id (:id r)
-                                             :content (tool-answer (get by-instance (:instanceId (:started r))))}))
+                                    (let [answer (cond
+                                                   (contains? r :content) (:content r)
+                                                   (:failed (:started r)) {:failed (:failed (:started r))}
+                                                   :else (tool-answer (get by-instance (:instanceId (:started r)))))
+                                          failed (or (some? (:failed answer)) (some? (:error answer)))]
+                                      {:tool_call_id (:id r)
+                                       :content (if (some? (:failed answer)) (:failed answer) answer)
+                                       :is_error failed}))
                                   dispatched)
-                    answered (assoc turn :pending results)]
+                    answered (assoc spent :pending results :follow_up "" :repairs (:repairs state))
+                    ;; A long conversation: its oldest messages summarized.
+                    compacted (if (and (:compactAfter data)
+                                       (> (count (:chat_history answered)) (:compactAfter data)))
+                                (let [short ^{:id "compact" :connection (:llm data)}
+                                            (ai/summarize-memory {:model (:model data)
+                                                                  :max_messages (:compactAfter data)
+                                                                  :state {:chat_history (:chat_history answered)}})]
+                                  (assoc answered :chat_history (:chat_history (:state short))))
+                                answered)]
                 (if (< (+ turns 1) max-iterations)
-                  (recur answered (+ turns 1))
-                  answered)))))
+                  (recur compacted (+ turns 1))
+                  (assoc compacted :stop_reason "max_iterations"))))))
 
         ;; The conversation is saved over the version it was loaded at. A run
         ;; that parked for hours may find another run saved meanwhile: it
@@ -240,4 +338,7 @@
     {:response (:response final)
      :iterations (:iterations final)
      :toolCalls (:tool_call_log final)
-     :memorySaved (and (some? memory) (> (:rows_affected resaved) 0))}))
+     :memorySaved (and (some? memory) (> (:rows_affected resaved) 0))
+     :stopReason (:stop_reason final)
+     :usage (:usage final)
+     :validationErrors (or (:validation_errors final) [])}))

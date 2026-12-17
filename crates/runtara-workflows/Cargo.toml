@@ -79,4 +79,7 @@ runtara-component-host = { path = "../runtara-component-host" }
 runtara-test-runner = { path = "../runtara-test-runner" }
 # The template test's in-memory database (`tests/lisp_component/ai_agent_template.rs`).
 runtara-database-contract = { path = "../runtara-database-contract" }
+# The document eval test's blob store (`tests/lisp_component/document_eval.rs`).
+runtara-workflow-api = { path = "../runtara-workflow-api" }
+bytes = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "time", "macros"] }

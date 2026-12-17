@@ -112,6 +112,15 @@ Page limits are the provider's to enforce: Runtara does not count pages.
 - **`ai-tools/vision-to-text`** is unchanged (base64 or a URL). An image
   that is a blob is read with `analyze-document`, which takes images too.
 
+## Images a model makes
+
+`ai-tools/image-generation` and `vision-to-image` store the image they get
+as a blob of the run (`POST /v1/blobs`, `BlobHost::put`) and answer its
+BlobRef as `image`, not its bytes: a step's output and its checkpoint carry
+a reference, and the image can be passed on (to `analyze-document`, an
+upload, a reply). Where the host keeps no blobs, the image stays inline in
+`image_data`.
+
 ## Removed
 
 - `POST /v1/blobs/ai-document`, `BlobAiDocumentRequest`/`Input`/`Response`,

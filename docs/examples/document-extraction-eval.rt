@@ -1,0 +1,64 @@
+;; Scores a document extraction against documents whose answers are known:
+;; run it before a prompt, schema or model change goes live, and compare its
+;; accuracy with the last run's. A test compiles and runs this very file.
+;;
+;; Each case is a document (a BlobRef) and the fields it should yield. The
+;; extraction runs as it does in production (ai-tools/analyze-document, with
+;; the same prompt and schema), up to four documents at a time; every
+;; expected field is compared with what came back.
+(ns workflow.document-extraction-eval
+  (:require [ai-tools :as ai]))
+
+(def config
+  {:name "Document extraction eval"
+   :description "Run a document extraction over labelled documents and score each field."
+   :inputs {:llm {:type :connection :required true}
+            :model {:type :string}
+            :prompt {:type :string :required true}
+            :outputSchema {:type :object :required true}
+            ;; [{:document <BlobRef> :expected {<field> <value>}}]
+            :cases {:type :array :required true}}
+   :outputs {:cases {:type :integer}
+             :fields {:type :integer}
+             :correct {:type :integer}
+             :accuracy {:type :number}
+             :failed {:type :integer}
+             :results {:type :array}}})
+
+;; The fields of `expected` that `got` does not give back the same.
+(defn- mismatches [expected got]
+  (reduce-kv (fn [wrong field want]
+               (if (= want (get got field))
+                 wrong
+                 (conj wrong {:field field :expected want :got (get got field)})))
+             []
+             expected))
+
+(defn run [data]
+  (let [results
+        ^{:id "cases" :parallelism 4}
+        (pmap (fn [item]
+                (let [answer (try (fn [] ^{:id "extract" :connection (:llm data) :max-retries 1}
+                                         (ai/analyze-document {:document (:document item)
+                                                               :prompt (:prompt data)
+                                                               :model (:model data)
+                                                               :output_schema (:outputSchema data)
+                                                               :temperature 0}))
+                                  (fn [failure] {:failure failure}))
+                      wrong (if (:failure answer)
+                              (mismatches (:expected item) {})
+                              (mismatches (:expected item) (:structured_output answer)))]
+                  {:document (:document item)
+                   :fields (count (:expected item))
+                   :wrong wrong
+                   :failure (:failure answer)
+                   :usage (:usage answer)}))
+              (:cases data))
+        fields (reduce (fn [sum r] (+ sum (:fields r))) 0 results)
+        correct (- fields (reduce (fn [sum r] (+ sum (count (:wrong r)))) 0 results))]
+    {:cases (count results)
+     :fields fields
+     :correct correct
+     :accuracy (if (> fields 0) (/ (* 1.0 correct) fields) 0)
+     :failed (count (filter (fn [r] (some? (:failure r))) results))
+     :results results}))

@@ -718,6 +718,30 @@ pub struct ChatCompletionInput {
     pub output_schema: Option<Value>,
 
     #[field(
+        display_name = "Tool Choice",
+        description = "Whether the model must call tools: \"auto\" (it decides), \"required\" (any tool), \"none\" (no tool), or {\"tool\": \"<name>\"} (that tool)"
+    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_choice: Option<Value>,
+    #[field(
+        display_name = "Stop Sequences",
+        description = "Sequences that end the answer when the model writes one"
+    )]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stop: Vec<String>,
+    #[field(
+        display_name = "Cache",
+        description = "Ask the provider to cache the request's stable start (system prompt, tools, conversation so far): cheaper repeated calls on Anthropic and Bedrock; OpenAI and Gemini cache on their own"
+    )]
+    #[serde(default)]
+    pub cache: bool,
+    #[field(
+        display_name = "Reasoning",
+        description = "How much the model thinks before answering: \"low\", \"medium\", \"high\", or {\"effort\": ..., \"budget_tokens\": n}"
+    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<Value>,
+    #[field(
         display_name = "Timeout (ms)",
         description = "Per-attempt outbound-HTTP timeout for the LLM call, in milliseconds (defaults to 180000 when absent)",
         example = "180000"
@@ -755,6 +779,12 @@ pub struct ChatCompletionOutput {
     )]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub structured_output: Option<Value>,
+    #[field(
+        display_name = "Stop Reason",
+        description = "Why the model stopped: end, max_tokens (the answer is cut off), tool_use, stop_sequence, refusal or other"
+    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_reason: Option<String>,
 }
 
 #[capability(
@@ -802,6 +832,12 @@ pub async fn chat_completion(
         // Author-configurable per-attempt timeout; None resolves to
         // DEFAULT_STEP_TIMEOUT_MS in run_completion.
         timeout_ms: input.timeout_ms,
+        settings: request_settings(
+            input.tool_choice.as_ref(),
+            &input.stop,
+            input.cache,
+            input.reasoning.as_ref(),
+        )?,
     };
 
     let response = runtara_ai::run_completion_async(req)
@@ -845,6 +881,7 @@ fn build_chat_completion_output(
         model: response.model,
         usage,
         structured_output,
+        stop_reason: response.stop_reason.map(|r| r.as_str().to_owned()),
     })
 }
 
@@ -937,6 +974,48 @@ pub struct ChatTurnInput {
     pub pending_tool_results: Vec<Value>,
 
     #[field(
+        display_name = "Tool Choice",
+        description = "Whether the model must call tools: \"auto\" (it decides), \"required\" (any tool), \"none\" (no tool), or {\"tool\": \"<name>\"} (that tool)"
+    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_choice: Option<Value>,
+    #[field(
+        display_name = "Stop Sequences",
+        description = "Sequences that end the answer when the model writes one"
+    )]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stop: Vec<String>,
+    #[field(
+        display_name = "Cache",
+        description = "Ask the provider to cache the request's stable start (system prompt, tools, conversation so far): cheaper repeated calls on Anthropic and Bedrock; OpenAI and Gemini cache on their own"
+    )]
+    #[serde(default)]
+    pub cache: bool,
+    #[field(
+        display_name = "Reasoning",
+        description = "How much the model thinks before answering: \"low\", \"medium\", \"high\", or {\"effort\": ..., \"budget_tokens\": n}"
+    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<Value>,
+    #[field(
+        display_name = "Stream",
+        description = "Send the answer's text as it is written, as the run's `ai.output` events: `{text, turn}` pieces, then `{done: true, turn}`. Clients see them live (`run.output` on the run's topic)."
+    )]
+    #[serde(default)]
+    pub stream: bool,
+    #[field(
+        display_name = "On Invalid",
+        description = "With an output schema, what an answer that does not match it does: \"fail\" (the default) fails the turn; \"return\" returns action \"invalid\" with the errors and the conversation, for the loop to ask again"
+    )]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub on_invalid: String,
+    #[field(
+        display_name = "Follow Up",
+        description = "A user message for this turn, after the tool results: what to fix in an invalid answer, or a person's reply"
+    )]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub follow_up: String,
+    #[field(
         display_name = "Turn Timeout (ms)",
         description = "Per-attempt outbound-HTTP timeout for this LLM turn, in milliseconds (defaults to 180000 when absent)",
         example = "180000"
@@ -986,6 +1065,18 @@ pub struct ChatTurnOutput {
     )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Value>,
+    #[field(
+        display_name = "Stop Reason",
+        description = "Why the model stopped: end, max_tokens (the answer is cut off), tool_use, stop_sequence, refusal or other"
+    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_reason: Option<String>,
+    #[field(
+        display_name = "Validation Errors",
+        description = "When action is `invalid`: how the answer fails the output schema"
+    )]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub validation_errors: Vec<String>,
 }
 
 #[capability(
@@ -1019,37 +1110,53 @@ pub async fn chat_turn(input: ChatTurnInput) -> Result<ChatTurnOutput, AgentErro
     // so we can resolve each tool call's name to its index.
     let tool_names: Vec<String> = tools.iter().map(|t| t.name.clone()).collect();
 
-    // Append the previous turn's tool results to the conversation.
+    // Append the previous turn's tool results to the conversation: what each
+    // tool answered (text, and documents it returned), and whether it failed.
+    let mut returned_documents = false;
     for pending in &input.pending_tool_results {
         let id = pending
             .get("tool_call_id")
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string();
-        let content = pending
-            .get("content")
-            .map(|c| match c {
-                Value::String(s) => s.clone(),
-                other => other.to_string(),
-            })
-            .unwrap_or_default();
+        let content = tool_result_content(pending.get("content"))?;
+        returned_documents |= content
+            .iter()
+            .any(|part| matches!(part, ToolResultContent::Document(_)));
         history.push(Message::User {
-            content: OneOrMany::one(UserContent::tool_result(
+            content: OneOrMany::one(UserContent::ToolResult(runtara_ai::message::ToolResult {
                 id,
-                OneOrMany::one(ToolResultContent::text(content)),
-            )),
+                content: OneOrMany::many(content).expect("a tool result has content"),
+                is_error: pending
+                    .get("is_error")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            })),
         });
     }
 
     let iterations = input.iterations + 1;
     let is_first = iterations == 1;
+    // A follow-up (what to fix, or a person's reply) after the results.
+    if !is_first && !input.follow_up.trim().is_empty() {
+        history.push(Message::user(&input.follow_up));
+    }
     let documents = if is_first {
         document_refs(None, &input.documents)?
     } else {
         Vec::new()
     };
-    if !documents.is_empty() {
+    if !documents.is_empty() || returned_documents {
         require_feature(connection, Feature::Document, input.model.as_deref())?;
+    }
+    if !input.on_invalid.is_empty() && !matches!(input.on_invalid.as_str(), "fail" | "return") {
+        return Err(AgentError::permanent(
+            "AI_TOOLS_INVALID_INPUT",
+            format!(
+                "on_invalid is \"fail\" or \"return\", not {:?}",
+                input.on_invalid
+            ),
+        ));
     }
 
     let req = runtara_ai::CompletionInvokeRequest {
@@ -1078,10 +1185,22 @@ pub async fn chat_turn(input: ChatTurnInput) -> Result<ChatTurnOutput, AgentErro
         // Author-configurable per-attempt timeout; None resolves to
         // DEFAULT_STEP_TIMEOUT_MS in run_completion.
         timeout_ms: input.timeout_ms,
+        settings: request_settings(
+            input.tool_choice.as_ref(),
+            &input.stop,
+            input.cache,
+            input.reasoning.as_ref(),
+        )?,
     };
-    let response = runtara_ai::run_completion_async(req)
-        .await
-        .map_err(|e| completion_error("AI_TURN_COMPLETION_FAILED", e))?;
+    let response = if input.stream {
+        let mut out = OutputEvents::new(iterations);
+        let response = runtara_ai::run_completion_streamed(req, &mut out).await;
+        out.done().await;
+        response
+    } else {
+        runtara_ai::run_completion_async(req).await
+    }
+    .map_err(|e| completion_error("AI_TURN_COMPLETION_FAILED", e))?;
 
     // Record the user message (first turn only) then the assistant message.
     // Its documents stay in the conversation by reference.
@@ -1107,7 +1226,71 @@ pub async fn chat_turn(input: ChatTurnInput) -> Result<ChatTurnOutput, AgentErro
         input.tool_call_log,
         &tool_names,
         input.output_schema.as_ref(),
+        input.on_invalid == "return",
     )
+}
+
+/// A streamed turn's text, sent as the run's `ai.output` events: in pieces
+/// of about a line, so a client sees it as it is written without an event
+/// per token. Best effort: a piece that cannot be sent is dropped, and the
+/// turn's answer is the same either way.
+struct OutputEvents {
+    turn: u32,
+    pending: String,
+}
+
+/// The event kind of a streamed turn's text.
+const AI_OUTPUT_EVENT: &str = "ai.output";
+
+impl OutputEvents {
+    fn new(turn: u32) -> Self {
+        Self {
+            turn,
+            pending: String::new(),
+        }
+    }
+
+    async fn send(&self, payload: Value) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = runtara_workflow_sdk::emit_events(&[runtara_workflow_api::Event {
+                kind: AI_OUTPUT_EVENT.to_owned(),
+                payload,
+            }])
+            .await;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (AI_OUTPUT_EVENT, payload);
+    }
+
+    async fn flush(&mut self) {
+        if !self.pending.is_empty() {
+            let text = std::mem::take(&mut self.pending);
+            self.send(serde_json::json!({"text": text, "turn": self.turn}))
+                .await;
+        }
+    }
+
+    /// The rest of the text, then the end of the turn's output.
+    async fn done(&mut self) {
+        self.flush().await;
+        self.send(serde_json::json!({"done": true, "turn": self.turn}))
+            .await;
+    }
+}
+
+impl runtara_ai::Pieces for OutputEvents {
+    fn piece<'a>(
+        &'a mut self,
+        text: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>> {
+        Box::pin(async move {
+            self.pending.push_str(text);
+            if self.pending.len() >= 120 || text.contains('\n') {
+                self.flush().await;
+            }
+        })
+    }
 }
 
 fn build_chat_turn_output(
@@ -1117,11 +1300,13 @@ fn build_chat_turn_output(
     mut tool_call_log: Vec<Value>,
     tool_names: &[String],
     output_schema: Option<&Value>,
+    return_invalid: bool,
 ) -> Result<ChatTurnOutput, AgentError> {
     use runtara_ai::OneOrMany;
     use runtara_ai::message::{AssistantContent, Message};
 
     let model = response.model.clone();
+    let stop_reason = response.stop_reason.map(|r| r.as_str().to_owned());
     let usage = response
         .usage
         .as_ref()
@@ -1158,6 +1343,10 @@ fn build_chat_turn_output(
                     .push_str(&text.text);
                 assistant_contents.push(AssistantContent::Text(text.clone()));
             }
+            // Kept in the conversation, to go back with the turn.
+            AssistantContent::Reasoning(reasoning) => {
+                assistant_contents.push(AssistantContent::Reasoning(reasoning.clone()));
+            }
         }
     }
     if let Ok(contents) = OneOrMany::many(assistant_contents) {
@@ -1174,6 +1363,25 @@ fn build_chat_turn_output(
         // final text must parse and validate against it — a non-conforming
         // response fails the turn instead of collapsing to a plain string.
         let text = final_text.unwrap_or_default();
+        if return_invalid
+            && let Some(schema) = output_schema
+            && let (parsed, errors) = schema_errors(&text, schema)
+            && !errors.is_empty()
+        {
+            // The loop decides: ask again (with `follow_up`), or give up.
+            return Ok(ChatTurnOutput {
+                action: "invalid".to_string(),
+                chat_history,
+                iterations,
+                tool_call_log,
+                tool_calls: Vec::new(),
+                response: Some(parsed.unwrap_or(Value::String(text))),
+                model,
+                usage,
+                stop_reason,
+                validation_errors: errors,
+            });
+        }
         let response_value = match output_schema {
             Some(schema) => structured_response(&text, schema)?,
             None => Value::String(text),
@@ -1187,6 +1395,8 @@ fn build_chat_turn_output(
             response: Some(response_value),
             model,
             usage,
+            stop_reason,
+            validation_errors: Vec::new(),
         })
     } else {
         Ok(ChatTurnOutput {
@@ -1198,6 +1408,8 @@ fn build_chat_turn_output(
             response: None,
             model,
             usage,
+            stop_reason,
+            validation_errors: Vec::new(),
         })
     }
 }
@@ -1280,7 +1492,12 @@ pub async fn summarize_memory(
         return Ok(SummarizeMemoryOutput { state });
     }
 
-    let excess = history.len() - max;
+    // Cut only right before an assistant message: every tool result kept
+    // keeps the call it answers, and the summary (a user message) is
+    // followed by the model's turn. With no such place, nothing is cut.
+    let Some(excess) = compaction_cut(&history, history.len() - max) else {
+        return Ok(SummarizeMemoryOutput { state });
+    };
     let summary_prompt = memory_summary_prompt(&history[..excess]);
 
     let req = runtara_ai::CompletionInvokeRequest {
@@ -1300,6 +1517,7 @@ pub async fn summarize_memory(
         output_schema_json: None,
         // See note in chat_completion — None resolves to the shared default.
         timeout_ms: None,
+        settings: Default::default(),
     };
 
     // A summarization failure degrades like the generated path: keep the most
@@ -1324,6 +1542,12 @@ pub async fn summarize_memory(
     }
 
     Ok(SummarizeMemoryOutput { state })
+}
+
+/// Where a conversation may be cut to drop at least `at_least` messages:
+/// the first assistant message from there on.
+fn compaction_cut(history: &[Value], at_least: usize) -> Option<usize> {
+    (at_least.max(1)..history.len()).find(|&at| history[at]["role"] == "assistant")
 }
 
 /// The prompt asking for a summary of `messages`. Text and tool-call signatures
@@ -1428,7 +1652,15 @@ pub struct ImageGenerationInput {
 #[derive(Debug, Serialize, Deserialize, CapabilityOutput)]
 #[capability_output(display_name = "AI Image Generation Output")]
 pub struct ImageGenerationOutput {
+    #[field(
+        display_name = "Image",
+        description = "The image, stored as a blob of the run (a BlobRef): pass it on, or read it with analyze-document"
+    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<Value>,
+
     #[field(display_name = "Image Data", description = "Base64-encoded image data")]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub image_data: String,
 
     #[field(
@@ -1470,10 +1702,58 @@ pub async fn image_generation(
 ) -> Result<ImageGenerationOutput, AgentError> {
     let connection = require_connection(input._connection.as_ref())?;
     require_feature(connection, Feature::ImageGeneration, input.model.as_deref())?;
-    match provider_for_call(&input.provider, connection)? {
+    let mut out = match provider_for_call(&input.provider, connection)? {
         PROVIDER_OPENAI => image_generation_openai(&input, connection).await,
         PROVIDER_GEMINI => image_generation_gemini(&input, connection).await,
         other => Err(unsupported_provider(other)),
+    }?;
+    if let Some(image) = image_as_blob(&out.image_data, &out.mime_type, "generated").await? {
+        out.image = Some(image);
+        out.image_data.clear();
+    }
+    Ok(out)
+}
+
+/// An image a model made, stored as a blob of the run: a step's output and
+/// its checkpoint then carry a reference, not the image. `None` where the
+/// host keeps no blobs (the image stays inline); a failure to store it is
+/// the step's.
+async fn image_as_blob(
+    base64_data: &str,
+    mime_type: &str,
+    stem: &str,
+) -> Result<Option<Value>, AgentError> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        use base64::Engine as _;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(base64_data.as_bytes())
+            .map_err(|e| {
+                AgentError::permanent("AI_INVALID_IMAGE", format!("the image is not base64: {e}"))
+            })?;
+        let extension = mime_type.rsplit('/').next().unwrap_or("png");
+        let filename = format!("{stem}.{extension}");
+        match runtara_workflow_sdk::blob_put(bytes, mime_type, Some(&filename)).await {
+            Ok(blob) => {
+                Ok(Some(serde_json::to_value(blob).map_err(|e| {
+                    AgentError::permanent("AI_IMAGE_BLOB", e.to_string())
+                })?))
+            }
+            Err(error)
+                if matches!(
+                    error.code(),
+                    Some(runtara_workflow_api::ErrorCode::Unsupported)
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(AgentError::transient("AI_IMAGE_BLOB", error.to_string())),
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = (base64_data, mime_type, stem);
+        Ok(None)
     }
 }
 
@@ -1551,6 +1831,7 @@ async fn image_generation_openai(
         .map(|s| s.to_string());
 
     Ok(ImageGenerationOutput {
+        image: None,
         mime_type: gemini_image_mime(&image_data).to_string(),
         image_data,
         width: input.width.or(Some(1024)),
@@ -1858,9 +2139,17 @@ pub struct VisionToImageInput {
 #[capability_output(display_name = "AI Vision to Image Output")]
 pub struct VisionToImageOutput {
     #[field(
+        display_name = "Image",
+        description = "The image, stored as a blob of the run (a BlobRef): pass it on, or read it with analyze-document"
+    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<Value>,
+
+    #[field(
         display_name = "Image Data",
         description = "Base64-encoded modified image"
     )]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub image_data: String,
 
     #[field(
@@ -1896,11 +2185,16 @@ pub struct VisionToImageOutput {
 pub async fn vision_to_image(input: VisionToImageInput) -> Result<VisionToImageOutput, AgentError> {
     let connection = require_connection(input._connection.as_ref())?;
     require_feature(connection, Feature::ImageEditing, input.model.as_deref())?;
-    match provider_for_call(&input.provider, connection)? {
+    let mut out = match provider_for_call(&input.provider, connection)? {
         PROVIDER_OPENAI => vision_to_image_openai(&input, connection).await,
         PROVIDER_GEMINI => vision_to_image_gemini(&input, connection).await,
         other => Err(unsupported_provider(other)),
+    }?;
+    if let Some(image) = image_as_blob(&out.image_data, &out.mime_type, "edited").await? {
+        out.image = Some(image);
+        out.image_data.clear();
     }
+    Ok(out)
 }
 
 /// A multipart/form-data body: text fields, then files. The boundary is
@@ -2028,6 +2322,7 @@ async fn vision_to_image_openai(
     let image_data = openai_image(&resp)?;
 
     Ok(VisionToImageOutput {
+        image: None,
         mime_type: gemini_image_mime(&image_data).to_string(),
         image_data,
         width: input.width.or(Some(1024)),
@@ -2481,6 +2776,109 @@ fn structured_response(text: &str, schema: &Value) -> Result<Value, AgentError> 
     Ok(value)
 }
 
+/// How an answer fails its schema: why it is not JSON, or where it does not
+/// match. Empty when it matches.
+fn schema_errors(text: &str, schema: &Value) -> (Option<Value>, Vec<String>) {
+    match serde_json::from_str::<Value>(text) {
+        Err(e) => (None, vec![format!("the answer is not valid JSON: {e}")]),
+        Ok(value) => {
+            match runtara_dsl::schema_validate::validate_against_json_schema(&value, schema) {
+                Ok(()) => (Some(value), Vec::new()),
+                Err(errors) => (Some(value), errors),
+            }
+        }
+    }
+}
+
+/// What the model is told when its answer does not match the schema.
+fn repair_prompt(errors: &[String]) -> String {
+    format!(
+        "Your answer does not match the required JSON schema: {}. \
+         Answer again with JSON that matches it, and nothing else.",
+        errors.join("; ")
+    )
+}
+
+/// Tool choice, stop sequences, caching and reasoning, from a capability's
+/// inputs.
+fn request_settings(
+    tool_choice: Option<&Value>,
+    stop: &[String],
+    cache: bool,
+    reasoning: Option<&Value>,
+) -> Result<runtara_ai::RequestSettings, AgentError> {
+    let invalid = |message: String| AgentError::permanent("AI_TOOLS_INVALID_INPUT", message);
+    let tool_choice = match tool_choice {
+        None | Some(Value::Null) => None,
+        Some(Value::String(choice)) => Some(match choice.as_str() {
+            "auto" => runtara_ai::ToolChoice::Auto,
+            "required" => runtara_ai::ToolChoice::Required,
+            "none" => runtara_ai::ToolChoice::None,
+            other => {
+                return Err(invalid(format!(
+                    "tool_choice is \"auto\", \"required\", \"none\" or {{\"tool\": name}}, not {other:?}"
+                )));
+            }
+        }),
+        Some(Value::Object(map)) => match map.get("tool").and_then(Value::as_str) {
+            Some(name) if !name.is_empty() => Some(runtara_ai::ToolChoice::Tool(name.to_owned())),
+            _ => return Err(invalid("tool_choice {\"tool\": name} names no tool".into())),
+        },
+        Some(other) => return Err(invalid(format!("tool_choice cannot be {other}"))),
+    };
+    let reasoning = match reasoning {
+        None | Some(Value::Null) => None,
+        Some(Value::String(effort)) => Some(runtara_ai::Reasoning {
+            effort: Some(
+                serde_json::from_value(Value::String(effort.clone())).map_err(|_| {
+                    invalid(format!(
+                        "reasoning effort {effort:?} is not low, medium or high"
+                    ))
+                })?,
+            ),
+            budget_tokens: None,
+        }),
+        Some(value) => Some(
+            serde_json::from_value(value.clone())
+                .map_err(|e| invalid(format!("reasoning: {e}")))?,
+        ),
+    };
+    Ok(runtara_ai::RequestSettings {
+        tool_choice,
+        stop: stop.to_vec(),
+        cache,
+        reasoning,
+    })
+}
+
+/// A tool's result as the model reads it: text, and any documents (BlobRefs)
+/// it returned, alone or in a list.
+fn tool_result_content(
+    content: Option<&Value>,
+) -> Result<Vec<runtara_ai::message::ToolResultContent>, AgentError> {
+    use runtara_ai::message::ToolResultContent;
+    let is_blob = |value: &Value| runtara_dsl::blob_ref::is_blob_ref_value(value);
+    Ok(match content {
+        None | Some(Value::Null) => vec![ToolResultContent::text("")],
+        Some(Value::String(text)) => vec![ToolResultContent::text(text.clone())],
+        Some(value) if is_blob(value) => vec![ToolResultContent::Document(document_ref(value)?)],
+        Some(Value::Array(items)) if items.iter().any(is_blob) => {
+            let mut parts = Vec::new();
+            let rest: Vec<&Value> = items.iter().filter(|item| !is_blob(item)).collect();
+            if !rest.is_empty() {
+                parts.push(ToolResultContent::text(
+                    Value::from(rest.into_iter().cloned().collect::<Vec<_>>()).to_string(),
+                ));
+            }
+            for item in items.iter().filter(|item| is_blob(item)) {
+                parts.push(ToolResultContent::Document(document_ref(item)?));
+            }
+            parts
+        }
+        Some(other) => vec![ToolResultContent::text(other.to_string())],
+    })
+}
+
 /// A failed LLM call as an agent error. A provider throttle becomes
 /// `AI_RATE_LIMITED`, which the workflow runtime retries within the
 /// workflow's rate-limit budget; a request the provider refused (bad
@@ -2833,6 +3231,7 @@ async fn image_generation_gemini(
     let (image_data, mime_type) = gemini_image(&resp)?;
 
     Ok(ImageGenerationOutput {
+        image: None,
         image_data,
         mime_type,
         width: None,
@@ -2904,6 +3303,7 @@ async fn vision_to_image_gemini(
     let (image_data, mime_type) = gemini_image(&resp)?;
 
     Ok(VisionToImageOutput {
+        image: None,
         image_data,
         mime_type,
         width: None,
@@ -3217,6 +3617,36 @@ pub struct AnalyzeDocumentInput {
     pub temperature: Option<f64>,
 
     #[field(
+        display_name = "Tool Choice",
+        description = "Whether the model must call tools: \"auto\" (it decides), \"required\" (any tool), \"none\" (no tool), or {\"tool\": \"<name>\"} (that tool)"
+    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_choice: Option<Value>,
+    #[field(
+        display_name = "Stop Sequences",
+        description = "Sequences that end the answer when the model writes one"
+    )]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stop: Vec<String>,
+    #[field(
+        display_name = "Cache",
+        description = "Ask the provider to cache the request's stable start (system prompt, tools, conversation so far): cheaper repeated calls on Anthropic and Bedrock; OpenAI and Gemini cache on their own"
+    )]
+    #[serde(default)]
+    pub cache: bool,
+    #[field(
+        display_name = "Reasoning",
+        description = "How much the model thinks before answering: \"low\", \"medium\", \"high\", or {\"effort\": ..., \"budget_tokens\": n}"
+    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<Value>,
+    #[field(
+        display_name = "Repair Attempts",
+        description = "With an output schema, how many times an answer that does not match it is sent back with its errors to be answered again (default 1; 0 fails at once)"
+    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repair_attempts: Option<u32>,
+    #[field(
         display_name = "Timeout (ms)",
         description = "Per-attempt timeout of the provider call, in milliseconds",
         example = "180000"
@@ -3248,6 +3678,18 @@ pub struct AnalyzeDocumentOutput {
     #[field(display_name = "Usage", description = "Token usage, when reported")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Value>,
+    #[field(
+        display_name = "Stop Reason",
+        description = "Why the model stopped: end, max_tokens (the answer is cut off), tool_use, stop_sequence, refusal or other"
+    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_reason: Option<String>,
+    #[field(
+        display_name = "Repairs",
+        description = "How many times the answer was sent back with its errors before it matched the output schema"
+    )]
+    #[serde(default)]
+    pub repairs: u32,
 }
 
 /// A document part from a BlobRef. Its type and size come with the
@@ -3307,25 +3749,91 @@ pub async fn analyze_document(
         ));
     }
 
-    let req = runtara_ai::CompletionInvokeRequest {
-        integration_id: connection.integration_id.clone(),
-        conn_params: connection.parameters.clone(),
-        connection_id: connection.connection_id.clone(),
-        model_id: input.model.clone(),
-        system_prompt: input.system_prompt.clone().unwrap_or_default(),
-        user_prompt: input.prompt.clone(),
-        documents,
-        chat_history: Vec::new(),
-        tools: Vec::new(),
-        temperature: input.temperature,
-        max_tokens: input.max_tokens.map(|v| v.max(0) as u64),
-        output_schema_json: serialize_output_schema(input.output_schema.as_ref())?,
-        timeout_ms: input.timeout_ms,
+    let settings = request_settings(
+        input.tool_choice.as_ref(),
+        &input.stop,
+        input.cache,
+        input.reasoning.as_ref(),
+    )?;
+    let repair_attempts = match input.output_schema {
+        Some(_) => input.repair_attempts.unwrap_or(1),
+        None => 0,
     };
-    let response = runtara_ai::run_completion_async(req)
-        .await
-        .map_err(|e| completion_error("AI_DOCUMENT_FAILED", e))?;
-    analyze_document_output(response, input.output_schema.as_ref())
+
+    // The documents and the prompt, then each answer that did not match the
+    // schema with what was wrong with it, until one matches.
+    let mut history: Vec<runtara_ai::Message> = Vec::new();
+    let mut follow_up = input.prompt.clone();
+    let mut usage = runtara_ai::Usage::default();
+    let mut repairs = 0;
+    loop {
+        let req = runtara_ai::CompletionInvokeRequest {
+            integration_id: connection.integration_id.clone(),
+            conn_params: connection.parameters.clone(),
+            connection_id: connection.connection_id.clone(),
+            model_id: input.model.clone(),
+            system_prompt: input.system_prompt.clone().unwrap_or_default(),
+            user_prompt: follow_up.clone(),
+            documents: if history.is_empty() {
+                documents.clone()
+            } else {
+                Vec::new()
+            },
+            chat_history: history.clone(),
+            tools: Vec::new(),
+            temperature: input.temperature,
+            max_tokens: input.max_tokens.map(|v| v.max(0) as u64),
+            output_schema_json: serialize_output_schema(input.output_schema.as_ref())?,
+            timeout_ms: input.timeout_ms,
+            settings: settings.clone(),
+        };
+        let response = runtara_ai::run_completion_async(req)
+            .await
+            .map_err(|e| completion_error("AI_DOCUMENT_FAILED", e))?;
+        add_usage(&mut usage, response.usage.as_ref());
+        let text = runtara_ai::message::assistant_text(response.choice.iter()).unwrap_or_default();
+        let errors = match input.output_schema.as_ref() {
+            Some(schema) => schema_errors(&text, schema).1,
+            None => Vec::new(),
+        };
+        if errors.is_empty() || repairs >= repair_attempts {
+            let mut out = analyze_document_output(response, input.output_schema.as_ref())?;
+            out.usage = serde_json::to_value(&usage).ok();
+            out.repairs = repairs;
+            return Ok(out);
+        }
+        // This turn's prompt (with the documents, the first time), the
+        // answer, and next what to fix.
+        if history.is_empty() {
+            let mut content: Vec<runtara_ai::UserContent> = documents
+                .iter()
+                .cloned()
+                .map(runtara_ai::UserContent::Document)
+                .collect();
+            content.push(runtara_ai::UserContent::text(&follow_up));
+            history.push(runtara_ai::Message::User {
+                content: runtara_ai::OneOrMany::many(content).expect("documents are not empty"),
+            });
+        } else {
+            history.push(runtara_ai::Message::user(&follow_up));
+        }
+        history.push(runtara_ai::Message::Assistant {
+            content: response.choice,
+        });
+        follow_up = repair_prompt(&errors);
+        repairs += 1;
+    }
+}
+
+/// `total` plus `more`, field by field.
+fn add_usage(total: &mut runtara_ai::Usage, more: Option<&runtara_ai::Usage>) {
+    if let Some(more) = more {
+        total.prompt_tokens += more.prompt_tokens;
+        total.completion_tokens += more.completion_tokens;
+        total.total_tokens += more.total_tokens;
+        total.cache_read_tokens += more.cache_read_tokens;
+        total.cache_write_tokens += more.cache_write_tokens;
+    }
 }
 
 fn analyze_document_output(
@@ -3344,6 +3852,8 @@ fn analyze_document_output(
             .usage
             .as_ref()
             .and_then(|u| serde_json::to_value(u).ok()),
+        stop_reason: response.stop_reason.map(|r| r.as_str().to_owned()),
+        repairs: 0,
     })
 }
 
@@ -4507,9 +5017,12 @@ mod tests {
         use runtara_ai::{AssistantContent, CompletionResponse, OneOrMany};
 
         let response = CompletionResponse {
+            stop_reason: None,
             choice: OneOrMany::one(AssistantContent::text("Hello")),
             model: Some("gpt-4o-2024-08-06".to_string()),
             usage: Some(Usage {
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
                 prompt_tokens: 12,
                 completion_tokens: 4,
                 total_tokens: 16,
@@ -4532,6 +5045,7 @@ mod tests {
     fn analyze_document_validates_its_structured_answer() {
         use runtara_ai::{AssistantContent, CompletionResponse, OneOrMany};
         let answer = |text: &str| CompletionResponse {
+            stop_reason: None,
             choice: OneOrMany::one(AssistantContent::text(text)),
             model: Some("m".into()),
             usage: None,
@@ -4557,6 +5071,108 @@ mod tests {
         let plain = analyze_document_output(answer("A receipt."), None).unwrap();
         assert_eq!(plain.text, "A receipt.");
         assert_eq!(plain.structured_output, None);
+    }
+
+    #[test]
+    fn compaction_never_parts_a_tool_result_from_its_call() {
+        let history = vec![
+            json!({"role": "user", "content": [{"type": "text", "text": "q"}]}),
+            json!({"role": "assistant", "content": [{"id": "c1", "function": {"name": "t", "arguments": {}}}]}),
+            json!({"role": "user", "content": [{"type": "tool_result", "id": "c1", "content": [{"type": "text", "text": "r"}]}]}),
+            json!({"role": "assistant", "content": [{"text": "a"}]}),
+        ];
+        // Dropping two would leave c1's result without its call: cut at the
+        // next assistant message instead.
+        assert_eq!(compaction_cut(&history, 2), Some(3));
+        assert_eq!(compaction_cut(&history, 1), Some(1));
+        assert_eq!(compaction_cut(&history[..3], 2), None);
+    }
+
+    #[test]
+    fn an_invalid_answer_is_returned_for_the_loop_to_repair() {
+        use runtara_ai::{AssistantContent, CompletionResponse, OneOrMany, StopReason};
+        let schema = json!({
+            "type": "object",
+            "properties": {"total": {"type": "number"}},
+            "required": ["total"]
+        });
+        let answer = || CompletionResponse {
+            choice: OneOrMany::one(AssistantContent::text(r#"{"sum": 1}"#)),
+            model: None,
+            usage: None,
+            stop_reason: Some(StopReason::End),
+        };
+        let out = build_chat_turn_output(
+            answer(),
+            Vec::new(),
+            1,
+            Vec::new(),
+            &[],
+            Some(&schema),
+            true,
+        )
+        .unwrap();
+        assert_eq!(out.action, "invalid");
+        assert_eq!(out.stop_reason.as_deref(), Some("end"));
+        assert!(!out.validation_errors.is_empty());
+        // The answer stays in the conversation, for the follow-up to fix.
+        assert_eq!(out.chat_history.len(), 1);
+
+        // Without `on_invalid: return`, it fails the turn as before.
+        let failed = build_chat_turn_output(
+            answer(),
+            Vec::new(),
+            1,
+            Vec::new(),
+            &[],
+            Some(&schema),
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(failed.code, "AI_STRUCTURED_OUTPUT_SCHEMA_MISMATCH");
+    }
+
+    #[test]
+    fn the_request_settings_are_read_from_their_inputs() {
+        let settings = request_settings(
+            Some(&json!({"tool": "lookup"})),
+            &["END".to_string()],
+            true,
+            Some(&json!({"effort": "low", "budget_tokens": 1000})),
+        )
+        .unwrap();
+        assert_eq!(
+            settings.tool_choice,
+            Some(runtara_ai::ToolChoice::Tool("lookup".into()))
+        );
+        assert!(settings.cache);
+        assert_eq!(settings.reasoning.unwrap().budget_tokens, Some(1000));
+        let short =
+            request_settings(Some(&json!("required")), &[], false, Some(&json!("high"))).unwrap();
+        assert_eq!(short.tool_choice, Some(runtara_ai::ToolChoice::Required));
+        assert_eq!(
+            short.reasoning.unwrap().effort,
+            Some(runtara_ai::ReasoningEffort::High)
+        );
+        let bad = request_settings(Some(&json!("always")), &[], false, None).unwrap_err();
+        assert_eq!(bad.code, "AI_TOOLS_INVALID_INPUT");
+    }
+
+    #[test]
+    fn a_tool_result_carries_the_documents_it_returned() {
+        use runtara_ai::message::ToolResultContent;
+        let blob = json!({
+            "$runtaraBlob": "blob_01937c5a12347abc8000abcdef012345",
+            "contentType": "image/png",
+            "sizeBytes": 10
+        });
+        let parts = tool_result_content(Some(&json!([{"page": 1}, blob]))).unwrap();
+        assert!(matches!(&parts[0], ToolResultContent::Text(t) if t.text.contains("page")));
+        assert!(
+            matches!(&parts[1], ToolResultContent::Document(d) if d.content_type == "image/png")
+        );
+        let text = tool_result_content(Some(&json!({"ok": true}))).unwrap();
+        assert!(matches!(&text[0], ToolResultContent::Text(t) if t.text == r#"{"ok":true}"#));
     }
 
     #[test]
@@ -4600,6 +5216,8 @@ mod tests {
         use runtara_ai::{AssistantContent, CompletionResponse, OneOrMany};
 
         let usage = Usage {
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
             prompt_tokens: 10,
             completion_tokens: 5,
             total_tokens: 15,
@@ -4611,12 +5229,14 @@ mod tests {
         });
 
         let complete_resp = CompletionResponse {
+            stop_reason: None,
             choice: OneOrMany::one(AssistantContent::text("Done")),
             model: Some("claude-sonnet-4-6-20260217".to_string()),
             usage: Some(usage.clone()),
         };
         let complete_out =
-            build_chat_turn_output(complete_resp, Vec::new(), 1, Vec::new(), &[], None).unwrap();
+            build_chat_turn_output(complete_resp, Vec::new(), 1, Vec::new(), &[], None, false)
+                .unwrap();
         assert_eq!(complete_out.action, "complete");
         assert_eq!(
             complete_out.model.as_deref(),
@@ -4625,6 +5245,7 @@ mod tests {
         assert_eq!(complete_out.usage, Some(expected_usage.clone()));
 
         let tools_resp = CompletionResponse {
+            stop_reason: None,
             choice: OneOrMany::one(AssistantContent::tool_call(
                 "call_1",
                 "lookup",
@@ -4640,6 +5261,7 @@ mod tests {
             Vec::new(),
             &["lookup".to_string()],
             None,
+            false,
         )
         .unwrap();
         assert_eq!(tools_out.action, "tools");

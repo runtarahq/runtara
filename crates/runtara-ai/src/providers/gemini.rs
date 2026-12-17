@@ -8,10 +8,11 @@
 
 use crate::completion::{
     CompletionError, CompletionModel, CompletionRequest, CompletionRequestBuilder,
-    CompletionResponse, Usage,
+    CompletionResponse, StopReason, ToolChoice, Usage,
 };
 use crate::defaults::DEFAULT_GEMINI_MODEL;
 use crate::message::{self, AssistantContent, Message, UserContent};
+#[cfg(test)]
 use crate::one_or_many::OneOrMany;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
@@ -317,9 +318,31 @@ impl GeminiCompletionModel {
             body["tools"] = json!([{ "functionDeclarations": declarations }]);
         }
 
+        let settings = &request.settings;
+        if let Some(choice) = &settings.tool_choice {
+            body["toolConfig"] = json!({ "functionCallingConfig": match choice {
+                ToolChoice::Auto => json!({ "mode": "AUTO" }),
+                ToolChoice::Required => json!({ "mode": "ANY" }),
+                ToolChoice::None => json!({ "mode": "NONE" }),
+                ToolChoice::Tool(name) => json!({ "mode": "ANY", "allowedFunctionNames": [name] }),
+            }});
+        }
+
         let mut generation_config = Map::new();
         if let Some(max_tokens) = request.max_tokens {
             generation_config.insert("maxOutputTokens".to_string(), json!(max_tokens));
+        }
+        if !settings.stop.is_empty() {
+            generation_config.insert("stopSequences".to_string(), json!(settings.stop));
+        }
+        // A budget where one is given; otherwise the level (Gemini 3).
+        if let Some(reasoning) = &settings.reasoning {
+            let thinking = match (reasoning.budget_tokens, reasoning.effort) {
+                (Some(budget), _) => json!({ "thinkingBudget": budget }),
+                (None, Some(effort)) => json!({ "thinkingLevel": effort.as_str() }),
+                (None, None) => json!({}),
+            };
+            generation_config.insert("thinkingConfig".to_string(), thinking);
         }
 
         if let Some(Value::Object(params)) = request.additional_params
@@ -348,7 +371,19 @@ impl GeminiCompletionModel {
         &self,
         resp: Value,
     ) -> Result<CompletionResponse, CompletionError> {
-        let parts = answer_parts(&resp).map_err(CompletionError::ResponseError)?;
+        // An answer the token limit cut off before it began (a thinking
+        // model can spend every token thinking) is an empty answer whose stop
+        // reason says why, as for every provider.
+        let cut_short = resp.pointer("/promptFeedback/blockReason").is_none()
+            && resp
+                .pointer("/candidates/0/finishReason")
+                .and_then(Value::as_str)
+                == Some("MAX_TOKENS");
+        let parts = match answer_parts(&resp) {
+            Ok(parts) => parts,
+            Err(_) if cut_short => Vec::new(),
+            Err(message) => return Err(CompletionError::ResponseError(message)),
+        };
 
         let mut contents: Vec<AssistantContent> = Vec::new();
         let mut calls = 0usize;
@@ -384,18 +419,15 @@ impl GeminiCompletionModel {
             }
         }
 
-        let has_answer = contents.iter().any(|item| match item {
-            AssistantContent::Text(text) => !text.text.is_empty(),
-            AssistantContent::ToolCall(_) => true,
-        });
-        if !has_answer {
-            return Err(CompletionError::ResponseError(format!(
+        let stop_reason = resp
+            .pointer("/candidates/0/finishReason")
+            .and_then(Value::as_str)
+            .map(|reason| StopReason::from_gemini(reason).with_tool_calls(calls > 0));
+        let choice = crate::completion::answer_contents(contents, stop_reason, || {
+            CompletionError::ResponseError(format!(
                 "Gemini response contained neither text nor a function call ({})",
                 finish_detail(&resp)
-            )));
-        }
-        let choice = OneOrMany::many(contents).map_err(|_| {
-            CompletionError::ResponseError("Gemini response contained no content".into())
+            ))
         })?;
 
         let usage = resp.get("usageMetadata").map(|u| {
@@ -410,6 +442,9 @@ impl GeminiCompletionModel {
                     .get("totalTokenCount")
                     .and_then(Value::as_u64)
                     .unwrap_or(prompt_tokens + completion_tokens),
+                // Gemini caches on its own, and says what it served.
+                cache_read_tokens: count("cachedContentTokenCount"),
+                cache_write_tokens: 0,
             }
         });
 
@@ -425,6 +460,7 @@ impl GeminiCompletionModel {
             choice,
             model,
             usage,
+            stop_reason,
         })
     }
 }
@@ -531,6 +567,9 @@ fn messages_to_contents<'a>(messages: impl Iterator<Item = &'a Message>) -> Vec<
                             parts.push(function_call_part(tc, first_call));
                             first_call = false;
                         }
+                        // Gemini's thinking goes back as signatures on the
+                        // parts, not as text.
+                        AssistantContent::Reasoning(_) => {}
                     }
                 }
                 push_parts(&mut contents, "model", parts);
@@ -549,6 +588,13 @@ fn messages_to_contents<'a>(messages: impl Iterator<Item = &'a Message>) -> Vec<
                             // function name to answer, and no call to answer.
                             if let Some(name) = pending_calls.get(tr.id.as_str()) {
                                 parts.push(function_response_part(tr, name));
+                                // A document the tool returned follows its
+                                // response, for the model to read.
+                                for part in tr.content.iter() {
+                                    if let message::ToolResultContent::Document(doc) = part {
+                                        parts.push(crate::documents::gemini_part(doc));
+                                    }
+                                }
                             }
                         }
                         UserContent::Document(doc) => {
@@ -603,15 +649,18 @@ fn function_response_part(result: &message::ToolResult, name: &str) -> Value {
     let text = result
         .content
         .iter()
-        .map(|c| match c {
-            message::ToolResultContent::Text(t) => t.text.as_str(),
+        .filter_map(|c| match c {
+            message::ToolResultContent::Text(t) => Some(t.text.as_str()),
+            message::ToolResultContent::Document(_) => None,
         })
         .collect::<Vec<_>>()
         .join("\n");
 
+    // Gemini reads a failed call from its response's `error` key.
+    let key = if result.is_error { "error" } else { "result" };
     let mut function_response = json!({
         "name": name,
-        "response": { "result": text }
+        "response": { key: text }
     });
     if let Some(id) = sendable_id(&result.id) {
         function_response["id"] = json!(id);
@@ -1074,6 +1123,9 @@ mod tests {
         );
     }
 
+    // An answer the token limit cut off while the model was thinking is not
+    // among these: it is an empty answer with `max_tokens`, as for every
+    // provider (`settings_tests`).
     #[test]
     fn answers_gemini_refused_become_errors_not_empty_text() {
         for (response, expected) in [
@@ -1093,13 +1145,6 @@ mod tests {
                     "finishMessage": "bad args"
                 }]}),
                 "finishReason MALFORMED_FUNCTION_CALL: bad args",
-            ),
-            (
-                json!({"candidates": [{
-                    "content": {"parts": [{"text": "thinking", "thought": true}]},
-                    "finishReason": "MAX_TOKENS"
-                }]}),
-                "raise max_tokens",
             ),
             (
                 json!({"candidates": [{

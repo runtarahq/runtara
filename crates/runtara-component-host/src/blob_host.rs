@@ -53,6 +53,15 @@ pub trait BlobHost: Send + Sync {
         request: BlobToS3Request,
     ) -> Result<BlobToS3Response, ApiError>;
 
+    /// Store `bytes` as a new blob of the run: what a step made.
+    async fn put(
+        &self,
+        ctx: &BlobContext,
+        content_type: String,
+        filename: Option<String>,
+        bytes: bytes::Bytes,
+    ) -> Result<WireBlobRef, ApiError>;
+
     /// A readable blob of the run's tenant, whole, if it is at most
     /// `max_bytes`: for filling it into an outbound request
     /// (`docs/ai-documents.md`). A blob of another tenant is not found.

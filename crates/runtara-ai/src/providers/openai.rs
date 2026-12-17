@@ -7,9 +7,10 @@
 
 use crate::completion::{
     CompletionError, CompletionModel, CompletionRequest, CompletionRequestBuilder,
-    CompletionResponse, Usage,
+    CompletionResponse, ReasoningEffort, StopReason, ToolChoice, Usage,
 };
 use crate::message::{self, AssistantContent, Message, UserContent};
+#[cfg(test)]
 use crate::one_or_many::OneOrMany;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -110,6 +111,7 @@ impl CompletionModel for OpenAICompletionModel {
         &self,
         request: CompletionRequest,
     ) -> Result<CompletionResponse, CompletionError> {
+        let stops = !request.settings.stop.is_empty();
         let req = self.prepare_http_request(request)?;
         let response = if self.client.uses_proxy() {
             req.call_agent()
@@ -117,7 +119,7 @@ impl CompletionModel for OpenAICompletionModel {
             req.call()
         }
         .map_err(|e| CompletionError::HttpError(e.to_string()))?;
-        self.finish_http_response(response)
+        self.finish_http_response_for(response, stops)
     }
 
     fn completion_async(
@@ -127,6 +129,7 @@ impl CompletionModel for OpenAICompletionModel {
         Box<dyn std::future::Future<Output = Result<CompletionResponse, CompletionError>> + '_>,
     > {
         Box::pin(async move {
+            let stops = !request.settings.stop.is_empty();
             let req = self.prepare_http_request(request)?;
             let response = if self.client.uses_proxy() {
                 req.call_agent_async().await
@@ -134,7 +137,7 @@ impl CompletionModel for OpenAICompletionModel {
                 req.call_async().await
             }
             .map_err(|e| CompletionError::HttpError(e.to_string()))?;
-            self.finish_http_response(response)
+            self.finish_http_response_for(response, stops)
         })
     }
 
@@ -146,6 +149,7 @@ impl CompletionModel for OpenAICompletionModel {
         Box<dyn std::future::Future<Output = Result<CompletionResponse, CompletionError>> + 'a>,
     > {
         Box::pin(async move {
+            let stops = !request.settings.stop.is_empty();
             let blobs = crate::documents::blob_ids(&request);
             let mut body = self.build_request_body(request)?;
             body["stream"] = json!(true);
@@ -158,7 +162,7 @@ impl CompletionModel for OpenAICompletionModel {
                 .map_err(|e| CompletionError::HttpError(e.to_string()))?;
             // An error, or an API that answered whole: read as unstreamed.
             if response.status >= 400 || !super::sse::is_event_stream(&response.headers) {
-                return self.finish_http_response(super::sse::whole(response).await?);
+                return self.finish_http_response_for(super::sse::whole(response).await?, stops);
             }
             let mut events = super::sse::Events::default();
             let mut gathered = Gathered::default();
@@ -175,7 +179,7 @@ impl CompletionModel for OpenAICompletionModel {
             {
                 pieces.piece(&text).await;
             }
-            self.parse_response(gathered.into_response())
+            self.parse_response_for(gathered.into_response(), stops)
         })
     }
 }
@@ -185,6 +189,7 @@ impl CompletionModel for OpenAICompletionModel {
 #[derive(Default)]
 struct Gathered {
     model: Option<String>,
+    finish_reason: Option<String>,
     text: String,
     tool_calls: Vec<ApiToolCall>,
     usage: Option<ApiUsage>,
@@ -212,6 +217,12 @@ impl Gathered {
         }
         if let Some(usage) = event.get("usage").filter(|usage| !usage.is_null()) {
             self.usage = Some(serde_json::from_value(usage.clone())?);
+        }
+        if let Some(reason) = event
+            .pointer("/choices/0/finish_reason")
+            .and_then(Value::as_str)
+        {
+            self.finish_reason = Some(reason.to_owned());
         }
         let Some(delta) = event.pointer("/choices/0/delta") else {
             return Ok(None);
@@ -256,6 +267,7 @@ impl Gathered {
         ApiCompletionResponse {
             model: self.model,
             choices: vec![ApiChoice {
+                finish_reason: self.finish_reason,
                 message: ApiMessage {
                     content: (!self.text.is_empty()).then_some(self.text),
                     tool_calls: (!self.tool_calls.is_empty()).then_some(self.tool_calls),
@@ -323,9 +335,20 @@ impl OpenAICompletionModel {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn finish_http_response(
         &self,
         response: runtara_http::HttpResponse,
+    ) -> Result<CompletionResponse, CompletionError> {
+        self.finish_http_response_for(response, false)
+    }
+
+    /// As [`Self::finish_http_response`], for a request that `stops` on
+    /// stop sequences of its own.
+    fn finish_http_response_for(
+        &self,
+        response: runtara_http::HttpResponse,
+        stops: bool,
     ) -> Result<CompletionResponse, CompletionError> {
         if response.status >= 400 {
             let error_body = String::from_utf8_lossy(&response.body).to_string();
@@ -353,7 +376,7 @@ impl OpenAICompletionModel {
 
         let api_resp: ApiCompletionResponse = serde_json::from_str(&response_text)?;
 
-        self.parse_response(api_resp)
+        self.parse_response_for(api_resp, stops)
     }
 
     /// Build the JSON body for the OpenAI `/chat/completions` endpoint.
@@ -410,6 +433,29 @@ impl OpenAICompletionModel {
             body["tools"] = Value::Array(tools);
             body["tool_choice"] = json!("auto");
         }
+        let settings = &request.settings;
+        if let Some(choice) = &settings.tool_choice {
+            body["tool_choice"] = match choice {
+                ToolChoice::Auto => json!("auto"),
+                ToolChoice::Required => json!("required"),
+                ToolChoice::None => json!("none"),
+                ToolChoice::Tool(name) => json!({"type": "function", "function": {"name": name}}),
+            };
+        }
+        if !settings.stop.is_empty() {
+            body["stop"] = json!(settings.stop);
+        }
+        // OpenAI's protocol has an effort, not a budget: a budget alone is
+        // taken as the effort nearest to it.
+        if let Some(reasoning) = &settings.reasoning {
+            let effort = reasoning.effort.unwrap_or(match reasoning.budget_tokens {
+                Some(budget) if budget < 4_096 => ReasoningEffort::Low,
+                Some(budget) if budget < 16_384 => ReasoningEffort::Medium,
+                Some(_) => ReasoningEffort::High,
+                None => ReasoningEffort::Medium,
+            });
+            body["reasoning_effort"] = json!(effort.as_str());
+        }
 
         // What the caller asks for is sent as asked: a model that does not
         // take it (OpenAI's reasoning models and a temperature) refuses the
@@ -439,14 +485,52 @@ impl OpenAICompletionModel {
         self.parse_response(serde_json::from_value(resp)?)
     }
 
+    /// Parse a raw answer to a request that does, or does not, stop on stop
+    /// sequences.
+    #[cfg(test)]
+    pub(crate) fn parse_response_for_test(
+        &self,
+        resp: Value,
+        stops: bool,
+    ) -> Result<CompletionResponse, CompletionError> {
+        self.parse_response_for(serde_json::from_value(resp)?, stops)
+    }
+
     /// Parse the OpenAI response into our `CompletionResponse`.
+    #[cfg(test)]
     fn parse_response(
         &self,
         resp: ApiCompletionResponse,
     ) -> Result<CompletionResponse, CompletionError> {
+        self.parse_response_for(resp, false)
+    }
+
+    /// As [`Self::parse_response`], for a request that `stops` on stop
+    /// sequences of its own: OpenAI's protocol says `stop` for those as for
+    /// an answer's end, and an empty answer that ends so is one a stop
+    /// sequence cut before it began.
+    fn parse_response_for(
+        &self,
+        resp: ApiCompletionResponse,
+        stops: bool,
+    ) -> Result<CompletionResponse, CompletionError> {
         let choice = resp.choices.first().ok_or_else(|| {
             CompletionError::ResponseError("Response contained no choices".into())
         })?;
+        let calls = choice
+            .message
+            .tool_calls
+            .as_ref()
+            .is_some_and(|c| !c.is_empty());
+        let empty = !calls && choice.message.content.as_deref().is_none_or(str::is_empty);
+        let stop_reason = choice.finish_reason.as_deref().map(|reason| {
+            let reason = StopReason::from_openai(reason).with_tool_calls(calls);
+            if stops && empty && reason == StopReason::End {
+                StopReason::StopSequence
+            } else {
+                reason
+            }
+        });
 
         let mut contents: Vec<AssistantContent> = Vec::new();
 
@@ -481,7 +565,7 @@ impl OpenAICompletionModel {
             }
         }
 
-        let choice = OneOrMany::many(contents).map_err(|_| {
+        let choice = crate::completion::answer_contents(contents, stop_reason, || {
             CompletionError::ResponseError("Response contained neither text nor tool calls".into())
         })?;
 
@@ -489,6 +573,12 @@ impl OpenAICompletionModel {
             prompt_tokens: u.prompt_tokens,
             completion_tokens: u.completion_tokens.unwrap_or(0),
             total_tokens: u.total_tokens,
+            // OpenAI caches on its own, and says what it served.
+            cache_read_tokens: u
+                .prompt_tokens_details
+                .and_then(|details| details.cached_tokens)
+                .unwrap_or(0),
+            cache_write_tokens: 0,
         });
 
         let model = resp
@@ -501,6 +591,7 @@ impl OpenAICompletionModel {
             choice,
             model,
             usage,
+            stop_reason,
         })
     }
 }
@@ -520,6 +611,8 @@ struct ApiCompletionResponse {
 #[derive(Debug, Deserialize)]
 struct ApiChoice {
     message: ApiMessage,
+    #[serde(default)]
+    finish_reason: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -568,10 +661,18 @@ struct ApiFunction {
 }
 
 #[derive(Debug, Deserialize)]
+struct ApiPromptTokensDetails {
+    #[serde(default)]
+    cached_tokens: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
 struct ApiUsage {
     prompt_tokens: u64,
     completion_tokens: Option<u64>,
     total_tokens: u64,
+    #[serde(default)]
+    prompt_tokens_details: Option<ApiPromptTokensDetails>,
 }
 
 // ================================================================
@@ -587,6 +688,9 @@ fn message_to_openai(msg: &Message) -> Vec<Value> {
             // Separate tool results from other content.
             let mut tool_results: Vec<Value> = Vec::new();
             let mut text_parts: Vec<Value> = Vec::new();
+            // A tool message carries only text: the documents a tool
+            // returned follow the results, in a message of their own.
+            let mut returned: Vec<Value> = Vec::new();
 
             for item in content.iter() {
                 match item {
@@ -595,8 +699,12 @@ fn message_to_openai(msg: &Message) -> Vec<Value> {
                         let text = tr
                             .content
                             .iter()
-                            .map(|c| match c {
-                                message::ToolResultContent::Text(t) => t.text.clone(),
+                            .filter_map(|c| match c {
+                                message::ToolResultContent::Text(t) => Some(t.text.clone()),
+                                message::ToolResultContent::Document(doc) => {
+                                    returned.push(crate::documents::openai_part(doc));
+                                    None
+                                }
                             })
                             .collect::<Vec<_>>()
                             .join("\n");
@@ -606,6 +714,9 @@ fn message_to_openai(msg: &Message) -> Vec<Value> {
                             "content": text,
                         }));
                     }
+                    // Blank text is no message: a later turn's empty prompt
+                    // is left out, as the other providers leave it.
+                    UserContent::Text(t) if t.text.trim().is_empty() => {}
                     UserContent::Text(t) => {
                         text_parts.push(json!({
                             "type": "text",
@@ -640,6 +751,14 @@ fn message_to_openai(msg: &Message) -> Vec<Value> {
 
             // Tool results come after (or stand alone).
             out.extend(tool_results);
+            if !returned.is_empty() {
+                let mut content = vec![json!({
+                    "type": "text",
+                    "text": "The documents the tools returned:",
+                })];
+                content.extend(returned);
+                out.push(json!({ "role": "user", "content": content }));
+            }
             out
         }
         Message::Assistant { content } => {
@@ -651,6 +770,8 @@ fn message_to_openai(msg: &Message) -> Vec<Value> {
                     AssistantContent::Text(t) => {
                         text_parts.push(t.text.clone());
                     }
+                    // OpenAI's protocol takes no thinking back.
+                    AssistantContent::Reasoning(_) => {}
                     AssistantContent::ToolCall(tc) => {
                         let args = match &tc.function.arguments {
                             Value::String(s) => s.clone(),

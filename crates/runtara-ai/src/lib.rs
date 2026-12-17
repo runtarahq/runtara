@@ -22,11 +22,14 @@ pub mod one_or_many;
 pub mod orchestration;
 pub mod provider;
 pub mod providers;
+#[cfg(all(test, feature = "completion"))]
+mod settings_tests;
 pub mod types;
 
 // Re-export key types at crate root for convenience.
 pub use completion::{
-    CompletionError, CompletionModel, CompletionRequest, CompletionResponse, Pieces,
+    CompletionError, CompletionModel, CompletionRequest, CompletionResponse, Pieces, Reasoning,
+    ReasoningEffort, RequestSettings, StopReason, ToolChoice, Usage,
 };
 pub use message::{AssistantContent, Message, UserContent};
 pub use one_or_many::OneOrMany;

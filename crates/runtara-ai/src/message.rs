@@ -81,6 +81,7 @@ impl UserContent {
         UserContent::ToolResult(ToolResult {
             id: id.into(),
             content,
+            is_error: false,
         })
     }
 
@@ -127,6 +128,11 @@ pub enum AssistantContent {
     Text(Text),
     /// A tool/function call requested by the model.
     ToolCall(ToolCall),
+    /// The model's thinking before it answered, kept so it can be sent back
+    /// with the turn (Anthropic's and Bedrock's Claude need it back when the
+    /// turn called tools). Not part of the answer. Last: an object with
+    /// `text` or `id` is one of the others.
+    Reasoning(ReasoningContent),
 }
 
 impl AssistantContent {
@@ -244,11 +250,29 @@ pub struct ToolFunction {
     pub arguments: serde_json::Value,
 }
 
+/// The model's thinking, as the provider returned it.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct ReasoningContent {
+    /// The thinking's text (empty when the provider redacted it).
+    pub reasoning: String,
+    /// The provider's signature over it, which it checks when the thinking
+    /// is sent back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<String>,
+    /// Thinking the provider redacted, as its opaque data.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redacted: Option<String>,
+}
+
 /// Tool result sent back to the model.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct ToolResult {
     pub id: String,
     pub content: OneOrMany<ToolResultContent>,
+    /// The tool failed: the content says how. Sent as the provider marks a
+    /// failed tool (Anthropic's `is_error`, Bedrock's `status: error`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_error: bool,
 }
 
 /// Individual piece of content inside a tool result.
@@ -256,6 +280,8 @@ pub struct ToolResult {
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum ToolResultContent {
     Text(Text),
+    /// A document (a blob) the tool returned, which the model reads.
+    Document(DocumentRef),
 }
 
 impl ToolResultContent {

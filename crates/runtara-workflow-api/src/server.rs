@@ -385,6 +385,18 @@ pub trait WorkflowApiBackend: Send + Sync + 'static {
         let _ = (binding, blob_id, request);
         Err(unsupported_service("blobs"))
     }
+    /// Store bytes the run holds as a new blob of the run (`POST /v1/blobs`):
+    /// what a step made, such as a generated image.
+    async fn blob_put(
+        &self,
+        binding: &Binding,
+        content_type: String,
+        filename: Option<String>,
+        bytes: bytes::Bytes,
+    ) -> Result<crate::WireBlobRef, ApiError> {
+        let _ = (binding, content_type, filename, bytes);
+        Err(unsupported_service("blobs"))
+    }
     /// Stream an S3 object into `BlobStore` (`POST /v1/blobs/from-s3`).
     async fn blob_from_s3(
         &self,
@@ -898,6 +910,7 @@ pub fn router(state: WorkflowApiState) -> Router {
             "/v1/blobs/from-s3",
             post(blobs::post_blob_from_s3).route_layer(paced()),
         )
+        .route("/v1/blobs", post(blobs::post_blob).route_layer(paced()))
         .route(
             "/v1/blobs/{blob_id}/to-s3",
             post(blobs::post_blob_to_s3).route_layer(paced()),

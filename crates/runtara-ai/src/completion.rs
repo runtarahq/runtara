@@ -198,6 +198,7 @@ impl Pieces for () {
 // ================================================================
 
 /// A fully-built completion request, ready to send.
+#[derive(Clone)]
 pub struct CompletionRequest {
     /// The user prompt for this turn.
     pub prompt: Message,
@@ -213,6 +214,195 @@ pub struct CompletionRequest {
     pub max_tokens: Option<u64>,
     /// Extra provider-specific JSON parameters (merged into the request body).
     pub additional_params: Option<serde_json::Value>,
+    /// Tool choice, stop sequences, caching and reasoning.
+    pub settings: RequestSettings,
+}
+
+/// What a caller may ask of a completion besides its messages, the same for
+/// every provider; each provider sends it its own way. Something a provider
+/// cannot do is refused by it, not emulated.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestSettings {
+    /// Whether, and which, tools the model must call. None: the provider's
+    /// default (it may call any).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_choice: Option<ToolChoice>,
+    /// Sequences that end the answer when the model writes one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stop: Vec<String>,
+    /// Mark the stable start of the request (system prompt, tools, the
+    /// conversation so far) for the provider to cache, where caching is asked
+    /// for (Anthropic, Bedrock). OpenAI and Gemini cache on their own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cache: bool,
+    /// How much the model thinks before it answers, where it can.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<Reasoning>,
+}
+
+/// Whether, and which, tools the model must call.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolChoice {
+    /// The model decides.
+    Auto,
+    /// The model must call a tool, any of them.
+    Required,
+    /// The model must not call a tool.
+    None,
+    /// The model must call this tool.
+    Tool(String),
+}
+
+/// How much the model thinks before it answers.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reasoning {
+    /// `low`, `medium` or `high`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<ReasoningEffort>,
+    /// Tokens the model may spend thinking (Anthropic, Bedrock's Claude,
+    /// Gemini). Takes precedence over `effort` where both mean a budget.
+    #[serde(
+        default,
+        alias = "budget_tokens",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub budget_tokens: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReasoningEffort {
+    Low,
+    Medium,
+    High,
+}
+
+impl ReasoningEffort {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
+}
+
+impl Reasoning {
+    /// A thinking budget in tokens: the one given, or one for the effort.
+    pub fn budget(&self) -> Option<u64> {
+        self.budget_tokens
+            .or(self.effort.map(|effort| match effort {
+                ReasoningEffort::Low => 2_048,
+                ReasoningEffort::Medium => 8_192,
+                ReasoningEffort::High => 24_576,
+            }))
+    }
+}
+
+/// Why the model stopped, the same for every provider.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopReason {
+    /// It finished its answer.
+    End,
+    /// It ran out of tokens: the answer is cut off.
+    MaxTokens,
+    /// It asked for tools.
+    ToolUse,
+    /// It wrote one of the request's stop sequences.
+    StopSequence,
+    /// It declined, or the provider's filter stopped it.
+    Refusal,
+    /// Something else the provider reported.
+    Other,
+}
+
+impl StopReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::End => "end",
+            Self::MaxTokens => "max_tokens",
+            Self::ToolUse => "tool_use",
+            Self::StopSequence => "stop_sequence",
+            Self::Refusal => "refusal",
+            Self::Other => "other",
+        }
+    }
+
+    /// Anthropic's `stop_reason`, and Bedrock Converse's `stopReason`.
+    pub fn from_anthropic_or_bedrock(reason: &str) -> Self {
+        match reason {
+            "end_turn" => Self::End,
+            "max_tokens" | "model_context_window_exceeded" => Self::MaxTokens,
+            "tool_use" => Self::ToolUse,
+            "stop_sequence" => Self::StopSequence,
+            "refusal" | "guardrail_intervened" | "content_filtered" => Self::Refusal,
+            _ => Self::Other,
+        }
+    }
+
+    /// OpenAI's `finish_reason` (and that of APIs of its protocol).
+    pub fn from_openai(reason: &str) -> Self {
+        match reason {
+            "stop" => Self::End,
+            "length" => Self::MaxTokens,
+            "tool_calls" | "function_call" => Self::ToolUse,
+            "content_filter" => Self::Refusal,
+            _ => Self::Other,
+        }
+    }
+
+    /// Gemini's `finishReason`. Gemini says `STOP` when it calls a
+    /// function too: the caller makes that [`Self::ToolUse`].
+    pub fn from_gemini(reason: &str) -> Self {
+        match reason {
+            "STOP" => Self::End,
+            "MAX_TOKENS" => Self::MaxTokens,
+            "SAFETY" | "RECITATION" | "BLOCKLIST" | "PROHIBITED_CONTENT" | "SPII"
+            | "IMAGE_SAFETY" => Self::Refusal,
+            _ => Self::Other,
+        }
+    }
+
+    /// The reason, made [`Self::ToolUse`] when the answer calls tools and the
+    /// provider said only that it ended.
+    pub fn with_tool_calls(self, calls_tools: bool) -> Self {
+        if calls_tools && self == Self::End {
+            Self::ToolUse
+        } else {
+            self
+        }
+    }
+}
+
+/// An answer's contents, or `empty` when there is no answer in them. An
+/// answer the token limit cut off may hold nothing yet (a thinking model can
+/// spend every token thinking): it is then one empty text, and its stop
+/// reason says why.
+pub(crate) fn answer_contents(
+    mut contents: Vec<crate::message::AssistantContent>,
+    stop_reason: Option<StopReason>,
+    empty: impl FnOnce() -> CompletionError,
+) -> Result<crate::OneOrMany<crate::message::AssistantContent>, CompletionError> {
+    use crate::message::AssistantContent;
+    let answers = contents.iter().any(|item| match item {
+        AssistantContent::Text(text) => !text.text.is_empty(),
+        AssistantContent::ToolCall(_) => true,
+        AssistantContent::Reasoning(_) => false,
+    });
+    if !answers {
+        if !matches!(
+            stop_reason,
+            Some(StopReason::MaxTokens | StopReason::StopSequence)
+        ) {
+            return Err(empty());
+        }
+        contents.push(AssistantContent::text(""));
+    }
+    crate::OneOrMany::many(contents).map_err(|_| empty())
 }
 
 /// Response from a completion call.
@@ -224,14 +414,26 @@ pub struct CompletionResponse {
     pub model: Option<String>,
     /// Token usage (if the provider reports it).
     pub usage: Option<Usage>,
+    /// Why the model stopped, when the provider says.
+    pub stop_reason: Option<StopReason>,
 }
 
-/// Token usage statistics.
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+/// Token usage statistics. `prompt_tokens` counts every input token, cached
+/// or not; `cache_read_tokens` and `cache_write_tokens` say how many of them
+/// were read from, or written to, the provider's cache.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Usage {
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
     pub total_tokens: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cache_read_tokens: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cache_write_tokens: u64,
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 // ================================================================
@@ -247,6 +449,7 @@ pub struct CompletionRequestBuilder {
     temperature: Option<f64>,
     max_tokens: Option<u64>,
     additional_params: Option<serde_json::Value>,
+    settings: RequestSettings,
 }
 
 impl CompletionRequestBuilder {
@@ -260,7 +463,14 @@ impl CompletionRequestBuilder {
             temperature: None,
             max_tokens: None,
             additional_params: None,
+            settings: RequestSettings::default(),
         }
+    }
+
+    /// Tool choice, stop sequences, caching and reasoning.
+    pub fn settings(mut self, settings: RequestSettings) -> Self {
+        self.settings = settings;
+        self
     }
 
     /// Set the system prompt / preamble.
@@ -312,6 +522,7 @@ impl CompletionRequestBuilder {
             temperature: self.temperature,
             max_tokens: self.max_tokens,
             additional_params: self.additional_params,
+            settings: self.settings,
         }
     }
 }

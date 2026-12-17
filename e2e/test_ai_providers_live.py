@@ -31,12 +31,17 @@ OpenAI-compatible server embeds only if started to (llama.cpp's
 `--embeddings`), and on Bedrock structured output is some models' alone.
 AI_LIVE_<PROVIDER>_LACKS names, comma-separated, what the model or server
 lacks (capability ids, or `structured-output`): for those the provider's own
-refusal is expected instead of an answer.
+refusal is expected instead of an answer. `document-pdf` is a server that
+reads no PDFs; `tool-choice` one that takes a forced tool but cannot make
+the model obey it (llama.cpp with a thinking model).
 
 A file holding a JSON object is the connection's parameters; any other
 holds the API key alone. AI_LIVE_ONLY names the groups of cases to run
-(text, chat, vision, documents, images), comma-separated; all run without
-it. The documents group uploads a PNG, a PDF and a CSV as blobs and has the
+(text, chat, vision, documents, harness, template, images), comma-separated;
+all run without it. The harness group checks what an unattended agent loop
+relies on (the stop reason, a cut-off answer, stop sequences, a forced tool,
+reasoning and caching settings, a failed tool, a document a tool returns);
+the template group runs docs/examples/ai-agent.rt as a workflow. The documents group uploads a PNG, a PDF and a CSV as blobs and has the
 model read them (`docs/ai-documents.md`); a server that cannot read PDFs
 (llama.cpp's, for one) names `document-pdf` in AI_LIVE_<PROVIDER>_LACKS. AI_LIVE_<PROVIDER>_MODEL names the model its calls
 use instead of the connection's default (an OpenAI-compatible API has none). AI_LIVE_IMAGES=1 also generates images (billed per
@@ -281,9 +286,11 @@ class Provider:
         """What the model or server cannot do: the provider's own refusal,
         with the status it answered (unit tests hold which are not retried)."""
         _, error = self.run(capability_id, input)
-        ok = error is not None and any(
+        # The provider's refusal, or none to ask: a connection with no model
+        # for it (an OpenAI-compatible server with no embedding model).
+        ok = error is not None and (error[0] == "AI_TOOLS_MISSING_MODEL" or any(
             f"{word} {status}" in error[1]
-            for word in ("HTTP", "returned") for status in (400, 404, 405, 501))
+            for word in ("HTTP", "returned") for status in (400, 404, 405, 501)))
         self.check(f"{case} (refused by the provider: it lacks it)", ok, f"{error}")
         return None
 
@@ -461,11 +468,153 @@ def document_cases(p):
             error is not None and error[0] == "INVALID_BLOB_REF", f"{error}")
 
 
+def harness_cases(p):
+    """What an unattended agent loop relies on, turn by turn."""
+    p.expect("chat-turn says why it stopped, and what it spent", "chat-turn",
+             {"user_prompt": "Say hello in one word."},
+             lambda out: None if out.get("stop_reason") == "end"
+             and out["usage"]["total_tokens"] > 0
+             else f"stop_reason/usage: {json.dumps(out)[:300]}")
+    p.expect("a cut-off answer says so", "chat-turn",
+             {"user_prompt": "Write a long story about the sea.", "max_tokens": 8},
+             lambda out: None if out.get("stop_reason") == "max_tokens"
+             else f"stop_reason {out.get('stop_reason')}")
+    # A sequence the model writes only in its answer: a thinking model's
+    # reasoning would otherwise meet a plainer one first.
+    p.expect("a stop sequence ends the answer", "chat-turn",
+             {"system_prompt": "Reply with exactly the text you are asked for, nothing else.",
+              "user_prompt": "Reply with: apple, banana, cherry, durian, elderberry",
+              "stop": ["cherry"]},
+             lambda out: None if "durian" not in json.dumps(out["response"]).lower()
+             else f"went past the stop sequence: {out['response']}")
+    forced = {"user_prompt": "Say hi.", "tools": [ORDER_TOOL],
+              "tool_choice": {"tool": "order_status"}, "max_tokens": 1024}
+    if "tool-choice" in p.lacks:
+        # A server that cannot enforce it (llama.cpp with a thinking model)
+        # takes the request and lets the model choose.
+        _, error = p.run("chat-turn", forced)
+        p.check("a forced tool is asked for (the model may not obey: it lacks tool choice)",
+                error is None, f"{error}")
+    else:
+        p.expect("a forced tool is called", "chat-turn", forced,
+                 lambda out: None if out["action"] == "tools"
+                 and out["tool_calls"][0]["name"] == "order_status"
+                 else f"no forced call: {json.dumps(out)[:300]}")
+    p.expect("reasoning and caching are taken", "chat-turn",
+             {"system_prompt": "Be brief.", "user_prompt": "What is 17 * 3? Answer with the number.",
+              "reasoning": "low", "cache": True},
+             lambda out: contains(json.dumps(out["response"]), "51"))
+
+    first = p.expect("chat-turn asks for a tool (to fail it)", "chat-turn",
+                     {"system_prompt": "Look orders up with the order_status tool; never guess.",
+                      "user_prompt": "What is the status of order 4711?", "tools": [ORDER_TOOL]},
+                     lambda out: None if out["action"] == "tools" else f"{json.dumps(out)[:300]}")
+    if first:
+        p.expect("a failed tool's result is read as a failure", "chat-turn",
+                 {"system_prompt": "Look orders up with the order_status tool; never guess. "
+                                   "If the tool fails, say the lookup failed.",
+                  "user_prompt": "What is the status of order 4711?",
+                  "tools": [ORDER_TOOL], "tool_choice": "none",
+                  "chat_history": first["chat_history"], "iterations": first["iterations"],
+                  "pending_tool_results": [{"tool_call_id": first["tool_calls"][0]["tool_call_id"],
+                                            "content": "order service timed out", "is_error": True}]},
+                 lambda out: None if out["action"] == "complete"
+                 and any(w in json.dumps(out["response"]).lower() for w in ("fail", "unable", "error", "timed out", "could not", "couldn't"))
+                 else f"{json.dumps(out)[:400]}")
+
+    if "analyze-document" in p.unsupported:
+        return
+    photo = upload_blob("receipt.png", "image/png", red_png())
+    fetch = {"name": "fetch_receipt", "description": "Fetch the receipt image.",
+             "parameters": {"type": "object", "properties": {}}}
+    asked = p.expect("chat-turn asks for the receipt", "chat-turn",
+                     {"system_prompt": "Fetch the receipt with fetch_receipt before answering.",
+                      "user_prompt": "What colour is the receipt? One word.", "tools": [fetch],
+                      "tool_choice": {"tool": "fetch_receipt"}},
+                     lambda out: None if out["action"] == "tools" else f"{json.dumps(out)[:300]}")
+    if asked:
+        p.expect("a document a tool returns is read", "chat-turn",
+                 {"system_prompt": "Answer from what the tool returned. One word.",
+                  "user_prompt": "What colour is the receipt? One word.", "tools": [fetch],
+                  "tool_choice": "none",
+                  "chat_history": asked["chat_history"], "iterations": asked["iterations"],
+                  "pending_tool_results": [{"tool_call_id": asked["tool_calls"][0]["tool_call_id"],
+                                            "content": [{"note": "the receipt"}, photo]}]},
+                 lambda out: contains(json.dumps(out["response"]), "red"))
+
+
+def run_workflow(source, name, inputs, timeout=600):
+    """Create, compile and run a workflow; its run as the API answers it."""
+    status, created = call("POST", "/workflows/create", {"name": name, "description": name})
+    workflow = created["data"]["id"]
+    status, updated = call("POST", f"/workflows/{workflow}/update", {"lispSource": source})
+    if not updated.get("success"):
+        raise RuntimeError(f"update failed: {json.dumps(updated)[:600]}")
+    _, versions = call("GET", f"/workflows/{workflow}/versions")
+    version = max(v.get("version") or v.get("versionNumber") or 1 for v in versions["data"])
+    _, compiled = call("POST", f"/workflows/{workflow}/versions/{version}/compile", {}, 900)
+    if not compiled.get("success"):
+        raise RuntimeError(f"compile failed: {json.dumps(compiled)[:600]}")
+    _, started = call("POST", f"/workflows/{workflow}/execute", {"inputs": {"data": inputs}})
+    instance = started["data"]["instanceId"]
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        _, run = call("GET", f"/workflows/instances/{instance}")
+        data = run.get("data", run)
+        if data.get("status") in ("completed", "failed", "cancelled", "crashed"):
+            data["_workflow"], data["_instance"] = workflow, instance
+            return data
+        time.sleep(2)
+    raise RuntimeError(f"run {instance} did not finish in {timeout}s")
+
+
+TEMPLATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "docs", "examples", "ai-agent.rt")
+
+
+def template_cases(p):
+    """docs/examples/ai-agent.rt as a workflow: a document, a schema, a budget."""
+    source = open(TEMPLATE).read()
+    inputs = {"system": "You answer about the image you are given.",
+              "user": "What single colour fills the image?",
+              "llm": p.connection_id,
+              "outputSchema": COLOUR, "tokenBudget": 200000, "stream": True}
+    if p.model:
+        inputs["model"] = p.model
+    if "analyze-document" not in p.unsupported:
+        inputs["documents"] = [upload_blob("red.png", "image/png", red_png())]
+    try:
+        run = run_workflow(source, f"ai-agent-live-{p.name}-{RUN}", inputs)
+    except Exception as failure:
+        return p.check("the template runs as a workflow", False, f"{failure}")
+    out = run.get("outputs") or run.get("output") or {}
+    if isinstance(out, dict) and "data" in out and "response" not in out:
+        out = out["data"]
+    ok = run.get("status") == "completed" and isinstance(out, dict) \
+        and contains(json.dumps(out.get("response")), "red") is None \
+        and (out.get("usage") or {}).get("total_tokens", 0) > 0
+    p.check("the template runs as a workflow: reads the document, answers in the schema",
+            ok, f"{run.get('status')}: {json.dumps(run)[:800]}")
+    # Streamed: the answer's text went out as the run's ai.output events.
+    _, events = call("GET", f"/workflows/{run['_workflow']}/instances/{run['_instance']}"
+                            "/step-events?subtype=ai.output&limit=1000")
+    said = json.dumps(events)
+    p.check("the template streams its answer as ai.output events",
+            "ai.output" in said and "done" in said and "red" in said.lower(),
+            said[:600])
+
+
 IMAGE_MAGIC = {b"\x89PNG": "image/png", b"\xff\xd8\xff": "image/jpeg", b"RIFF": "image/webp"}
 
 
 def an_image(out):
-    """None if `out` carries a decodable image of the type it says."""
+    """None if `out` carries an image of the type it says: a stored blob
+    (`image`), or inline where the host keeps no blobs."""
+    blob = out.get("image")
+    if blob:
+        ok = (blob.get("$runtaraBlob", "").startswith("blob_")
+              and str(blob.get("contentType", "")).startswith("image/")
+              and blob.get("sizeBytes", 0) >= 1000 and not out.get("image_data"))
+        return None if ok else f"not a stored image: {out}"
     data = base64.b64decode(out.get("image_data") or "", validate=False)
     kind = next((mime for magic, mime in IMAGE_MAGIC.items() if data.startswith(magic)), None)
     if kind is None or len(data) < 1000:
@@ -496,6 +645,8 @@ GROUPS = {
     "chat": chat_cases,
     "vision": vision_and_embedding_cases,
     "documents": document_cases,
+    "harness": harness_cases,
+    "template": template_cases,
     "images": image_cases,
 }
 # AI_LIVE_ONLY=images (comma-separated groups) runs those alone.

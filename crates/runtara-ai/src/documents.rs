@@ -12,7 +12,7 @@
 use serde_json::{Value, json};
 
 use crate::completion::{CompletionError, CompletionRequest};
-use crate::message::{DocumentRef, Message, UserContent};
+use crate::message::{DocumentRef, Message, ToolResultContent, UserContent};
 
 /// Whose request a document goes into.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -165,6 +165,7 @@ fn limits(wire: Wire) -> Limits {
     }
 }
 
+/// Every document of a request: in user messages, and in tool results.
 fn documents(request: &CompletionRequest) -> impl Iterator<Item = &DocumentRef> {
     request
         .chat_history
@@ -174,9 +175,17 @@ fn documents(request: &CompletionRequest) -> impl Iterator<Item = &DocumentRef> 
             Message::User { content } => content.iter().collect::<Vec<_>>(),
             Message::Assistant { .. } => Vec::new(),
         })
-        .filter_map(|content| match content {
-            UserContent::Document(doc) => Some(doc),
-            _ => None,
+        .flat_map(|content| match content {
+            UserContent::Document(doc) => vec![doc],
+            UserContent::ToolResult(result) => result
+                .content
+                .iter()
+                .filter_map(|part| match part {
+                    ToolResultContent::Document(doc) => Some(doc),
+                    ToolResultContent::Text(_) => None,
+                })
+                .collect(),
+            UserContent::Text(_) => Vec::new(),
         })
 }
 

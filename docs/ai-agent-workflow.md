@@ -19,7 +19,8 @@ turns run out.
   `tool_scope`, checked on every search and every invocation.
 - **Workflows of your tenant**, the ones the `scope` input admits. The agent
   asks for them with `control/list-workflows` and offers each to the model
-  with its description and input schema. When the model asks for one, it is
+  with its description and its inputs as JSON Schema (`toolSchema`: types,
+  nesting, enums, required fields), by a name unique to it (`toolName`). When the model asks for one, it is
   started as a child run (`control/start`). The agent parks until every tool
   it started has finished, holding no runner and no concurrency slot. A
   workflow the scope did not admit is never started, even if the model names
@@ -57,8 +58,39 @@ other workflows (`docs/run-permissions.md`).
 | `toolActiveTimeoutMs` | A tool's limit on its active time (default 1 hour). Time it spends parked, waiting for a person, a signal or its own children, does not count. |
 | `toolDeadlineMs` | Optional: answer by then, whatever the tools are doing. Tools still running are cancelled, and the model is told they did not finish. |
 | `turnTimeoutMs` | One turn's limit (default 5 minutes). |
+| `documents` | Documents (BlobRefs: PDFs, images) the model reads with the first turn; they stay in the conversation by reference (`docs/ai-documents.md`). |
+| `tokenBudget` | Tokens the run may spend, all turns together. Once spent, it calls no more tools and answers with `stopReason: "budget"`. |
+| `maxRepairs` | With `outputSchema`: how many times an answer that does not match it goes back to the model with what is wrong (default 1). |
+| `compactAfter` | Once the conversation has more messages, its oldest are summarized (`ai-tools/summarize-memory`), cut only before an assistant message so no tool result loses its call. |
+| `cache` | Ask the provider to cache what every turn resends: the system prompt, the tools, the conversation so far (default on; Anthropic and Bedrock; OpenAI and Gemini cache on their own). |
+| `reasoning` | How much the model thinks: `low`, `medium` or `high`, where the model can. |
+| `stream` | Send each answer's text as it is written (see "Streaming"). |
 
-It answers `{response, iterations, toolCalls, memorySaved}`.
+It answers `{response, iterations, toolCalls, memorySaved, stopReason, usage,
+validationErrors}`:
+
+- `stopReason`: why the run ended: `end`, `max_tokens` (the last answer is
+  cut off), `refusal`, `budget`, `max_iterations`, or `invalid` (the answer
+  never matched `outputSchema`; `validationErrors` says why).
+- `usage`: the tokens all turns spent, with what the provider's cache read
+  and wrote.
+
+Each turn logs which tools it called (`wf/log`), so a run's events show it
+progressing. MCP calls and workflow starts of one turn run side by side, up
+to eight at a time. A failed tool's answer goes back marked as a failure
+(`is_error`), and a tool may return documents (BlobRefs) for the model to
+read.
+
+## Streaming
+
+With `stream`, each turn asks the provider for its answer as it is written
+(all four providers stream) and sends the text on as the run's `ai.output`
+events: `{text, turn}` pieces of about a line, then `{done: true, turn}`.
+They are kept with the run (its step events, subtype `ai.output`), and a
+client subscribed to the run's live topic receives them as they come, as
+`run.output` events (`{runId, output}`). Streaming is best effort: a piece
+that cannot be sent is dropped, and the turn's answer is the same either
+way. `ai-tools/chat-turn` takes the same `stream` input.
 
 ## Time
 
@@ -126,3 +158,12 @@ and each tool's run below it.
 - **A planner and a critic.** The loop is yours: add a turn before the first
   that asks for a plan, or one after the last that checks the answer against
   `outputSchema`, as further `ai/chat-turn` calls.
+- **A person's reply between turns.** `ai/chat-turn` takes a `follow_up`, a
+  user message added after the tool results: wait for a signal between turns
+  (`wf/wait-for-signal`) and pass the reply as the next turn's `follow_up`.
+  The template uses the same input to send an invalid answer's errors back.
+- **Know it still works.** Before changing a prompt, schema or model, run
+  [`docs/examples/document-extraction-eval.rt`](examples/document-extraction-eval.rt)
+  over documents whose answers you know: it runs the extraction as
+  production does and scores every field (`accuracy`). A test compiles and
+  runs it too (`tests/lisp_component/document_eval.rs`).

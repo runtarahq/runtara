@@ -25,12 +25,15 @@ base64 = { workspace = true }
 # loop's LLM call). `default-features = false` drops `tracing` from the .wasm;
 # `completion` brings the provider clients and `run_completion_async`.
 runtara-ai = { path = "../../runtara-ai", default-features = false, features = ["completion"] }
+# A streamed turn's text goes out as the run's events (`ai.output`).
+runtara-workflow-api = { path = "../../runtara-workflow-api" }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 runtara-http = { workspace = true, features = ["native"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 runtara-http = { workspace = true, features = ["wasi"] }
+runtara-workflow-sdk = { path = "../../runtara-workflow-sdk" }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt"] }

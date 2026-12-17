@@ -8,11 +8,10 @@
 
 use crate::completion::{
     CompletionError, CompletionModel, CompletionRequest, CompletionRequestBuilder,
-    CompletionResponse, Usage,
+    CompletionResponse, StopReason, ToolChoice, Usage,
 };
 use crate::defaults::DEFAULT_BEDROCK_MODEL;
-use crate::message::{self, AssistantContent, Message, UserContent};
-use crate::one_or_many::OneOrMany;
+use crate::message::{self, AssistantContent, Message, ReasoningContent, UserContent};
 use serde_json::{Value, json};
 
 // ================================================================
@@ -151,6 +150,10 @@ struct Gathered {
 #[derive(Default)]
 struct Block {
     text: String,
+    /// The model's thinking, its signature, or its redacted form.
+    reasoning: String,
+    signature: Option<String>,
+    redacted: Option<String>,
     /// The tool use's id and name, from the block's start.
     tool: Option<(String, String)>,
     /// The tool use's input, as JSON text in pieces.
@@ -210,6 +213,17 @@ impl Gathered {
                 {
                     block.input.push_str(input);
                 }
+                if let Some(reasoning) = payload.pointer("/delta/reasoningContent") {
+                    if let Some(text) = reasoning.get("text").and_then(Value::as_str) {
+                        block.reasoning.push_str(text);
+                    }
+                    if let Some(signature) = reasoning.get("signature").and_then(Value::as_str) {
+                        block.signature = Some(signature.to_owned());
+                    }
+                    if let Some(data) = reasoning.get("redactedContent").and_then(Value::as_str) {
+                        block.redacted = Some(data.to_owned());
+                    }
+                }
                 if let Some(text) = payload.pointer("/delta/text").and_then(Value::as_str)
                     && !text.is_empty()
                 {
@@ -227,6 +241,15 @@ impl Gathered {
     fn into_response(self) -> Value {
         let mut content = Vec::new();
         for block in self.blocks.into_values() {
+            if let Some(data) = block.redacted {
+                content.push(json!({"reasoningContent": {"redactedContent": data}}));
+            } else if !block.reasoning.is_empty() || block.signature.is_some() {
+                let mut text = json!({"text": block.reasoning});
+                if let Some(signature) = block.signature {
+                    text["signature"] = json!(signature);
+                }
+                content.push(json!({"reasoningContent": {"reasoningText": text}}));
+            }
             if !block.text.is_empty() {
                 content.push(json!({"text": block.text}));
             }
@@ -335,6 +358,15 @@ impl BedrockCompletionModel {
             ));
         }
 
+        let settings = &request.settings;
+        if settings.cache
+            && let Some(content) = messages
+                .last_mut()
+                .and_then(|message| message["content"].as_array_mut())
+        {
+            content.push(cache_point());
+        }
+
         let mut body = json!({
             "messages": messages,
         });
@@ -342,20 +374,58 @@ impl BedrockCompletionModel {
         if let Some(ref preamble) = request.preamble
             && !preamble.trim().is_empty()
         {
-            body["system"] = json!([{ "text": preamble }]);
+            body["system"] = if settings.cache {
+                json!([{ "text": preamble }, cache_point()])
+            } else {
+                json!([{ "text": preamble }])
+            };
+        }
+
+        // Thinking: Claude's is a budget, Nova's an effort.
+        let mut thinking_budget = None;
+        if let Some(reasoning) = &settings.reasoning {
+            let fields = if self.model.contains("anthropic.") {
+                let budget = reasoning.budget().unwrap_or(8_192);
+                thinking_budget = Some(budget);
+                json!({"thinking": {"type": "enabled", "budget_tokens": budget}})
+            } else if self.model.contains("nova") {
+                let effort = reasoning.effort.map_or("medium", |e| e.as_str());
+                json!({"reasoningConfig": {"type": "enabled", "maxReasoningEffort": effort}})
+            } else {
+                return Err(CompletionError::Unsupported(format!(
+                    "Bedrock model {} takes no reasoning setting",
+                    self.model
+                )));
+            };
+            body["additionalModelRequestFields"] = fields;
         }
 
         let mut inference_config = serde_json::Map::new();
         if let Some(temp) = request.temperature {
             inference_config.insert("temperature".to_string(), json!(temp));
         }
-        if let Some(mt) = request.max_tokens {
-            inference_config.insert("maxTokens".to_string(), json!(mt));
+        match (request.max_tokens, thinking_budget) {
+            (Some(mt), _) => {
+                inference_config.insert("maxTokens".to_string(), json!(mt));
+            }
+            // Thinking counts against the limit: leave the answer room.
+            (None, Some(budget)) => {
+                inference_config.insert("maxTokens".to_string(), json!(budget + 8_192));
+            }
+            (None, None) => {}
+        }
+        if !settings.stop.is_empty() {
+            inference_config.insert("stopSequences".to_string(), json!(settings.stop));
         }
         if !inference_config.is_empty() {
             body["inferenceConfig"] = Value::Object(inference_config);
         }
 
+        if settings.tool_choice == Some(ToolChoice::None) && !request.tools.is_empty() {
+            return Err(CompletionError::Unsupported(
+                "Bedrock cannot forbid the tools of a request: leave them out of it".into(),
+            ));
+        }
         if !request.tools.is_empty() {
             let tools: Vec<Value> = request
                 .tools
@@ -374,9 +444,18 @@ impl BedrockCompletionModel {
                     })
                 })
                 .collect();
+            let mut tools = tools;
+            if settings.cache {
+                tools.push(cache_point());
+            }
+            let choice = match &settings.tool_choice {
+                Some(ToolChoice::Required) => json!({ "any": {} }),
+                Some(ToolChoice::Tool(name)) => json!({ "tool": { "name": name } }),
+                _ => json!({ "auto": {} }),
+            };
             body["toolConfig"] = json!({
                 "tools": tools,
-                "toolChoice": { "auto": {} }
+                "toolChoice": choice
             });
         }
 
@@ -409,6 +488,24 @@ impl BedrockCompletionModel {
         let mut contents: Vec<AssistantContent> = Vec::new();
 
         for block in content {
+            if let Some(reasoning) = block.get("reasoningContent") {
+                let text = reasoning.get("reasoningText");
+                contents.push(AssistantContent::Reasoning(ReasoningContent {
+                    reasoning: text
+                        .and_then(|t| t.get("text"))
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                    signature: text
+                        .and_then(|t| t.get("signature"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    redacted: reasoning
+                        .get("redactedContent")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                }));
+            }
             if let Some(text) = block.get("text").and_then(Value::as_str)
                 && !text.is_empty()
             {
@@ -435,30 +532,44 @@ impl BedrockCompletionModel {
             }
         }
 
-        let choice = OneOrMany::many(contents).map_err(|_| {
+        let stop_reason = resp
+            .get("stopReason")
+            .and_then(Value::as_str)
+            .map(StopReason::from_anthropic_or_bedrock);
+        let choice = crate::completion::answer_contents(contents, stop_reason, || {
             CompletionError::ResponseError(
                 "Bedrock response contained neither text nor tool use".into(),
             )
         })?;
 
-        let usage = resp.get("usage").map(|u| Usage {
-            prompt_tokens: u.get("inputTokens").and_then(Value::as_u64).unwrap_or(0),
-            completion_tokens: u.get("outputTokens").and_then(Value::as_u64).unwrap_or(0),
-            total_tokens: u
-                .get("totalTokens")
-                .and_then(Value::as_u64)
-                .unwrap_or_else(|| {
-                    u.get("inputTokens").and_then(Value::as_u64).unwrap_or(0)
-                        + u.get("outputTokens").and_then(Value::as_u64).unwrap_or(0)
-                }),
+        // Bedrock's `inputTokens` leaves out what the cache served or took.
+        let usage = resp.get("usage").map(|u| {
+            let count = |key: &str| u.get(key).and_then(Value::as_u64).unwrap_or(0);
+            let cache_read_tokens = count("cacheReadInputTokens");
+            let cache_write_tokens = count("cacheWriteInputTokens");
+            let prompt_tokens = count("inputTokens") + cache_read_tokens + cache_write_tokens;
+            let completion_tokens = count("outputTokens");
+            Usage {
+                prompt_tokens,
+                completion_tokens,
+                total_tokens: prompt_tokens + completion_tokens,
+                cache_read_tokens,
+                cache_write_tokens,
+            }
         });
 
         Ok(CompletionResponse {
             choice,
             model: Some(self.model.clone()),
             usage,
+            stop_reason,
         })
     }
+}
+
+/// A cache breakpoint: what comes before it is cached.
+fn cache_point() -> Value {
+    json!({ "cachePoint": { "type": "default" } })
 }
 
 // ================================================================
@@ -478,20 +589,29 @@ fn message_to_bedrock(msg: &Message, documents: &mut usize) -> Option<Value> {
                         }
                     }
                     UserContent::ToolResult(tr) => {
-                        let text = tr
+                        let content: Vec<Value> = tr
                             .content
                             .iter()
-                            .map(|c| match c {
-                                message::ToolResultContent::Text(t) => t.text.clone(),
+                            .filter_map(|c| match c {
+                                message::ToolResultContent::Text(t) => {
+                                    (!t.text.is_empty()).then(|| json!({ "text": t.text }))
+                                }
+                                message::ToolResultContent::Document(doc) => {
+                                    *documents += 1;
+                                    Some(crate::documents::bedrock_block(doc, *documents))
+                                }
                             })
-                            .collect::<Vec<_>>()
-                            .join("\n");
-                        blocks.push(json!({
-                            "toolResult": {
-                                "toolUseId": tr.id,
-                                "content": [{ "text": text }]
-                            }
-                        }));
+                            .collect();
+                        let content = if content.is_empty() {
+                            vec![json!({ "text": "" })]
+                        } else {
+                            content
+                        };
+                        let mut result = json!({ "toolUseId": tr.id, "content": content });
+                        if tr.is_error {
+                            result["status"] = json!("error");
+                        }
+                        blocks.push(json!({ "toolResult": result }));
                     }
                     UserContent::Document(doc) => {
                         *documents += 1;
@@ -514,6 +634,18 @@ fn message_to_bedrock(msg: &Message, documents: &mut usize) -> Option<Value> {
                             blocks.push(json!({ "text": t.text }));
                         }
                     }
+                    AssistantContent::Reasoning(r) => match &r.redacted {
+                        Some(data) => {
+                            blocks.push(json!({"reasoningContent": {"redactedContent": data}}))
+                        }
+                        None => {
+                            let mut text = json!({ "text": r.reasoning });
+                            if let Some(signature) = &r.signature {
+                                text["signature"] = json!(signature);
+                            }
+                            blocks.push(json!({"reasoningContent": {"reasoningText": text}}));
+                        }
+                    },
                     AssistantContent::ToolCall(tc) => {
                         blocks.push(json!({
                             "toolUse": {

@@ -2673,6 +2673,24 @@ impl WorkflowApiBackend for Backend {
         host.to_http(&ctx, blob_id, request).await
     }
 
+    async fn blob_put(
+        &self,
+        binding: &Binding,
+        content_type: String,
+        filename: Option<String>,
+        bytes: Bytes,
+    ) -> Result<runtara_workflow_api::WireBlobRef, ApiError> {
+        let slot = self.0.slot(binding).ok_or_else(not_serving)?;
+        if slot.shadow {
+            return Err(ApiError::new(
+                ErrorCode::Denied,
+                "an upgrade check is served only the run's own calls",
+            ));
+        }
+        let (host, ctx) = self.blobs_for_slot(binding, &slot)?;
+        host.put(&ctx, content_type, filename, bytes).await
+    }
+
     async fn blob_from_s3(
         &self,
         binding: &Binding,
@@ -5253,6 +5271,23 @@ mod tests {
                     etag: None,
                 })
             }
+            async fn put(
+                &self,
+                ctx: &BlobContext,
+                content_type: String,
+                filename: Option<String>,
+                bytes: bytes::Bytes,
+            ) -> Result<WireBlobRef, ApiError> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                assert_eq!(ctx.instance_id.as_deref(), Some("inst-blob-perm"));
+                Ok(WireBlobRef {
+                    blob_id: "blob_made".into(),
+                    filename,
+                    content_type,
+                    size_bytes: bytes.len() as u64,
+                    sha256: None,
+                })
+            }
             async fn read(
                 &self,
                 _ctx: &BlobContext,
@@ -5431,6 +5466,21 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(blobs.0.load(Ordering::SeqCst), 2);
+
+        // 5. What a step made is stored as a blob of the run.
+        let made = backend
+            .blob_put(
+                &b,
+                "image/png".into(),
+                Some("generated.png".into()),
+                Bytes::from_static(b"\x89PNG"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(made.blob_id, "blob_made");
+        assert_eq!(made.content_type, "image/png");
+        assert_eq!(made.size_bytes, 4);
+        assert_eq!(blobs.0.load(Ordering::SeqCst), 3);
     }
 
     /// A request names the blobs it carries; the host fills in each one's
@@ -5479,6 +5529,15 @@ mod tests {
                 _: &str,
                 _: BlobToS3Request,
             ) -> Result<BlobToS3Response, ApiError> {
+                unreachable!()
+            }
+            async fn put(
+                &self,
+                _: &BlobContext,
+                _: String,
+                _: Option<String>,
+                _: bytes::Bytes,
+            ) -> Result<WireBlobRef, ApiError> {
                 unreachable!()
             }
             async fn read(

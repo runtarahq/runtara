@@ -523,6 +523,7 @@ fn request(prompt: &str) -> CompletionRequest {
         temperature: None,
         max_tokens: None,
         additional_params: None,
+        settings: Default::default(),
     }
 }
 
@@ -548,7 +549,7 @@ fn calls_of(response: &CompletionResponse) -> Vec<(String, String, Value)> {
                 call.function.name.clone(),
                 call.function.arguments.clone(),
             )),
-            AssistantContent::Text(_) => None,
+            AssistantContent::Text(_) | AssistantContent::Reasoning(_) => None,
         })
         .collect()
 }
@@ -559,7 +560,7 @@ fn text_of(response: &CompletionResponse) -> String {
         .iter()
         .filter_map(|item| match item {
             AssistantContent::Text(text) => Some(text.text.as_str()),
-            AssistantContent::ToolCall(_) => None,
+            AssistantContent::ToolCall(_) | AssistantContent::Reasoning(_) => None,
         })
         .collect()
 }
@@ -1058,7 +1059,7 @@ fn a_recorded_gemini_tool_call_keeps_its_id_and_signature() {
         .iter()
         .find_map(|item| match item {
             AssistantContent::ToolCall(call) => Some(call.clone()),
-            AssistantContent::Text(_) => None,
+            AssistantContent::Text(_) | AssistantContent::Reasoning(_) => None,
         })
         .expect("a call");
     assert_eq!(call.id, "call_1987170969805366036");
