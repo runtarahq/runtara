@@ -301,6 +301,20 @@ impl crate::blob_host::BlobHost for DryRunBlobHost {
         ))
     }
 
+    async fn put(
+        &self,
+        _ctx: &crate::blob_host::BlobContext,
+        _content_type: String,
+        _filename: Option<String>,
+        _bytes: bytes::Bytes,
+    ) -> Result<runtara_workflow_api::WireBlobRef, runtara_workflow_api::ApiError> {
+        Err(runtara_workflow_api::ApiError::domain(
+            "DRY_RUN_BLOB_UNMOCKED",
+            runtara_workflow_api::ErrorCode::Denied,
+            "dry-run does not store new blobs; provide a mock for this step",
+        ))
+    }
+
     async fn read(
         &self,
         _ctx: &crate::blob_host::BlobContext,

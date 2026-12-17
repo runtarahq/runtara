@@ -13,10 +13,10 @@
 
 use crate::completion::{
     CompletionError, CompletionModel, CompletionRequest, CompletionRequestBuilder,
-    CompletionResponse, Usage,
+    CompletionResponse, StopReason, ToolChoice, Usage,
 };
 use crate::defaults::DEFAULT_ANTHROPIC_MODEL;
-use crate::message::{self, AssistantContent, Message, UserContent};
+use crate::message::{self, AssistantContent, Message, ReasoningContent, UserContent};
 use crate::one_or_many::OneOrMany;
 use serde_json::{Map, Value, json};
 
@@ -24,8 +24,16 @@ use serde_json::{Map, Value, json};
 /// (see [`crate::provider::structured_output_params`]).
 pub(crate) const STRUCTURED_SCHEMA_PARAM: &str = "anthropic_output_schema";
 
-/// Anthropic requires `max_tokens`; this is sent when a request has none.
-const DEFAULT_MAX_TOKENS: u64 = 4096;
+/// A cache breakpoint: the request up to and including the block that
+/// carries it is cached (for five minutes).
+fn ephemeral() -> Value {
+    json!({"type": "ephemeral"})
+}
+
+/// Anthropic requires `max_tokens`; this is sent when a request has none:
+/// what a request may write when it names no limit: room for a long
+/// extraction or a long answer, within every current model's limit.
+const DEFAULT_MAX_TOKENS: u64 = 8192;
 
 // ================================================================
 // Client
@@ -104,6 +112,164 @@ impl CompletionModel for AnthropicCompletionModel {
             self.finish_http_response(response)
         })
     }
+    fn completion_streamed<'a>(
+        &'a self,
+        request: CompletionRequest,
+        pieces: &'a mut dyn crate::completion::Pieces,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<CompletionResponse, CompletionError>> + 'a>,
+    > {
+        Box::pin(async move {
+            let mut response = self
+                .prepare_http_request_with(request, |body| {
+                    body["stream"] = json!(true);
+                })?
+                .call_streamed_async()
+                .await
+                .map_err(|e| CompletionError::HttpError(e.to_string()))?;
+            if response.status >= 400 || !super::sse::is_event_stream(&response.headers) {
+                return self.finish_http_response(super::sse::whole(response).await?);
+            }
+            let mut events = super::sse::Events::default();
+            let mut gathered = Gathered::default();
+            while let Some(piece) = response.next_piece().await {
+                let piece = piece.map_err(super::sse::cut)?;
+                for data in events.push(&piece) {
+                    if let Some(text) = gathered.take(&data)? {
+                        pieces.piece(&text).await;
+                    }
+                }
+            }
+            if let Some(data) = events.finish()
+                && let Some(text) = gathered.take(&data)?
+            {
+                pieces.piece(&text).await;
+            }
+            self.parse_response(gathered.into_response())
+        })
+    }
+}
+
+/// A streamed answer, gathered from its events into one `/v1/messages`
+/// answer: each content block by its index (text, tool use with its input in
+/// pieces, thinking with its signature), the stop reason and the usage.
+#[derive(Default)]
+struct Gathered {
+    model: Option<String>,
+    blocks: std::collections::BTreeMap<u64, Value>,
+    /// Each block's pieces, joined as they come: its text, its thinking, its
+    /// signature, its tool use's input (JSON text), by block index and field.
+    pieces: std::collections::BTreeMap<(u64, &'static str), String>,
+    stop_reason: Option<Value>,
+    usage: Map<String, Value>,
+}
+
+impl Gathered {
+    /// One event's `data`; the answer text it adds, if any.
+    fn take(&mut self, data: &str) -> Result<Option<String>, CompletionError> {
+        let event: Value = serde_json::from_str(data)?;
+        let index = event.get("index").and_then(Value::as_u64).unwrap_or(0);
+        match event.get("type").and_then(Value::as_str) {
+            Some("message_start") => {
+                let message = &event["message"];
+                self.model = message["model"].as_str().map(str::to_owned);
+                self.take_usage(&message["usage"]);
+            }
+            Some("content_block_start") => {
+                self.blocks.insert(index, event["content_block"].clone());
+            }
+            Some("content_block_delta") => {
+                let delta = &event["delta"];
+                match delta["type"].as_str() {
+                    Some("text_delta") => {
+                        let text = delta["text"].as_str().unwrap_or_default();
+                        self.add(index, "text", text);
+                        if !text.is_empty() {
+                            return Ok(Some(text.to_owned()));
+                        }
+                    }
+                    Some("input_json_delta") => self.add(
+                        index,
+                        "input",
+                        delta["partial_json"].as_str().unwrap_or_default(),
+                    ),
+                    Some("thinking_delta") => self.add(
+                        index,
+                        "thinking",
+                        delta["thinking"].as_str().unwrap_or_default(),
+                    ),
+                    // A signature may come in pieces too.
+                    Some("signature_delta") => self.add(
+                        index,
+                        "signature",
+                        delta["signature"].as_str().unwrap_or_default(),
+                    ),
+                    _ => {}
+                }
+            }
+            Some("message_delta") => {
+                if let Some(reason) = event["delta"].get("stop_reason") {
+                    self.stop_reason = Some(reason.clone());
+                }
+                self.take_usage(&event["usage"]);
+            }
+            Some("error") => {
+                return Err(CompletionError::ResponseError(format!(
+                    "Anthropic API error while streaming: {}",
+                    event["error"]
+                )));
+            }
+            _ => {}
+        }
+        Ok(None)
+    }
+
+    fn add(&mut self, index: u64, field: &'static str, piece: &str) {
+        self.pieces
+            .entry((index, field))
+            .or_default()
+            .push_str(piece);
+    }
+
+    /// Usage the event reports: a field it leaves null keeps what was said.
+    fn take_usage(&mut self, usage: &Value) {
+        if let Some(usage) = usage.as_object() {
+            self.usage.extend(
+                usage
+                    .iter()
+                    .filter(|(_, value)| !value.is_null())
+                    .map(|(key, value)| (key.clone(), value.clone())),
+            );
+        }
+    }
+
+    fn into_response(mut self) -> Value {
+        for ((index, field), joined) in std::mem::take(&mut self.pieces) {
+            let block = self.blocks.entry(index).or_insert_with(|| json!({}));
+            block[field] = if field == "input" {
+                if joined.trim().is_empty() {
+                    json!({})
+                } else {
+                    serde_json::from_str(&joined).unwrap_or(Value::String(joined))
+                }
+            } else {
+                // What the block's start held, and what came after it.
+                let start = block[field].as_str().unwrap_or_default().to_owned();
+                Value::String(start + &joined)
+            };
+        }
+        let mut response = json!({
+            "content": self.blocks.into_values().collect::<Vec<_>>(),
+            "usage": Value::Object(self.usage),
+        });
+        if let Some(model) = self.model {
+            response["model"] = json!(model);
+        }
+        if let Some(reason) = self.stop_reason {
+            response["stop_reason"] = reason;
+        }
+        response
+    }
 }
 
 impl AnthropicCompletionModel {
@@ -111,8 +277,18 @@ impl AnthropicCompletionModel {
         &self,
         request: CompletionRequest,
     ) -> Result<runtara_http::RequestBuilder, CompletionError> {
+        self.prepare_http_request_with(request, |_| {})
+    }
+
+    /// The request, its body changed by `adjust` (streaming asks for events).
+    fn prepare_http_request_with(
+        &self,
+        request: CompletionRequest,
+        adjust: impl FnOnce(&mut Value),
+    ) -> Result<runtara_http::RequestBuilder, CompletionError> {
         let blobs = crate::documents::blob_ids(&request);
-        let body = self.build_request_body(request)?;
+        let mut body = self.build_request_body(request)?;
+        adjust(&mut body);
         let mut req = self
             .client
             .http
@@ -169,22 +345,72 @@ impl AnthropicCompletionModel {
             ));
         }
 
+        let settings = &request.settings;
+        let thinking = settings.reasoning().and_then(|r| r.budget());
+        // Thinking counts against `max_tokens`: without a limit of the
+        // caller's, the answer still has the default's room after it.
+        let max_tokens = request
+            .max_tokens
+            .unwrap_or(DEFAULT_MAX_TOKENS + thinking.unwrap_or(0));
         let mut body = json!({
             "model": self.model,
-            "max_tokens": request.max_tokens.unwrap_or(DEFAULT_MAX_TOKENS),
+            "max_tokens": max_tokens,
             "messages": messages,
         });
 
         if let Some(ref preamble) = request.preamble
             && !preamble.trim().is_empty()
         {
-            body["system"] = json!(preamble);
+            body["system"] = if settings.cache {
+                json!([{"type": "text", "text": preamble, "cache_control": ephemeral()}])
+            } else {
+                json!(preamble)
+            };
         }
         if let Some(temperature) = request.temperature {
             body["temperature"] = json!(temperature);
         }
+        if !settings.stop.is_empty() {
+            body["stop_sequences"] = json!(settings.stop);
+        }
+        if let Some(budget) = thinking {
+            body["thinking"] = json!({"type": "enabled", "budget_tokens": budget});
+        }
+        // A tool choice without tools is refused: there is nothing to choose.
+        if let Some(choice) = settings
+            .tool_choice
+            .as_ref()
+            .filter(|_| !request.tools.is_empty())
+        {
+            body["tool_choice"] = match choice {
+                ToolChoice::Auto => json!({"type": "auto"}),
+                ToolChoice::Required => json!({"type": "any"}),
+                ToolChoice::None => json!({"type": "none"}),
+                ToolChoice::Tool(name) => json!({"type": "tool", "name": name}),
+            };
+        }
+        if settings.cache {
+            // The conversation so far: its last block ends the cached prefix.
+            // A thinking block takes no breakpoint: the last block that is
+            // not one does.
+            if let Some(block) = body["messages"]
+                .as_array_mut()
+                .and_then(|messages| messages.last_mut())
+                .and_then(|message| message["content"].as_array_mut())
+                .and_then(|content| {
+                    content.iter_mut().rev().find(|block| {
+                        !matches!(
+                            block["type"].as_str(),
+                            Some("thinking" | "redacted_thinking")
+                        )
+                    })
+                })
+            {
+                block["cache_control"] = ephemeral();
+            }
+        }
 
-        let tools: Vec<Value> = request
+        let mut tools: Vec<Value> = request
             .tools
             .iter()
             .map(|td| {
@@ -208,6 +434,11 @@ impl AnthropicCompletionModel {
         }
 
         if !tools.is_empty() {
+            if settings.cache
+                && let Some(last) = tools.last_mut()
+            {
+                last["cache_control"] = ephemeral();
+            }
             body["tools"] = Value::Array(tools);
         }
         Ok(body)
@@ -250,12 +481,35 @@ impl AnthropicCompletionModel {
                     })?;
                     contents.push(AssistantContent::tool_call(id, name, input));
                 }
-                // Thinking and other blocks are not part of the answer.
+                // Thinking is not the answer, but goes back with the turn.
+                Some("thinking") => contents.push(AssistantContent::Reasoning(ReasoningContent {
+                    reasoning: block
+                        .get("thinking")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                    signature: block
+                        .get("signature")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    redacted: None,
+                })),
+                Some("redacted_thinking") => {
+                    contents.push(AssistantContent::Reasoning(ReasoningContent {
+                        reasoning: String::new(),
+                        signature: None,
+                        redacted: block.get("data").and_then(Value::as_str).map(str::to_owned),
+                    }))
+                }
                 _ => {}
             }
         }
 
-        let choice = OneOrMany::many(contents).map_err(|_| {
+        let stop_reason = resp
+            .get("stop_reason")
+            .and_then(Value::as_str)
+            .map(StopReason::from_anthropic_or_bedrock);
+        let choice = crate::completion::answer_contents(contents, stop_reason, || {
             CompletionError::ResponseError(format!(
                 "Anthropic response contained neither text nor tool use (stop_reason: {})",
                 resp.get("stop_reason").unwrap_or(&Value::Null)
@@ -264,14 +518,16 @@ impl AnthropicCompletionModel {
 
         let usage = resp.get("usage").map(|u| {
             let count = |key: &str| u.get(key).and_then(Value::as_u64).unwrap_or(0);
-            let prompt_tokens = count("input_tokens")
-                + count("cache_creation_input_tokens")
-                + count("cache_read_input_tokens");
+            let cache_read_tokens = count("cache_read_input_tokens");
+            let cache_write_tokens = count("cache_creation_input_tokens");
+            let prompt_tokens = count("input_tokens") + cache_write_tokens + cache_read_tokens;
             let completion_tokens = count("output_tokens");
             Usage {
                 prompt_tokens,
                 completion_tokens,
                 total_tokens: prompt_tokens + completion_tokens,
+                cache_read_tokens,
+                cache_write_tokens,
             }
         });
 
@@ -287,6 +543,7 @@ impl AnthropicCompletionModel {
             choice,
             model,
             usage,
+            stop_reason,
         })
     }
 }
@@ -328,19 +585,39 @@ fn user_blocks(content: &OneOrMany<UserContent>) -> Vec<Value> {
                 }
             }
             UserContent::ToolResult(tr) => {
-                let text = tr
-                    .content
-                    .iter()
-                    .map(|c| match c {
-                        message::ToolResultContent::Text(t) => t.text.as_str(),
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                blocks.push(json!({
+                let content: Vec<Value> =
+                    tr.content
+                        .iter()
+                        .filter_map(|c| match c {
+                            message::ToolResultContent::Text(t) => (!t.text.is_empty())
+                                .then(|| json!({"type": "text", "text": t.text})),
+                            message::ToolResultContent::Document(doc) => {
+                                Some(crate::documents::anthropic_block(doc))
+                            }
+                        })
+                        .collect();
+                // Text alone goes as a string; with documents, as blocks.
+                let content = match content.as_slice() {
+                    [] => json!(""),
+                    [only] if only["type"] == "text" => only["text"].clone(),
+                    _ if content.iter().all(|block| block["type"] == "text") => json!(
+                        content
+                            .iter()
+                            .filter_map(|block| block["text"].as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    ),
+                    _ => Value::Array(content),
+                };
+                let mut block = json!({
                     "type": "tool_result",
                     "tool_use_id": tr.id,
-                    "content": text
-                }));
+                    "content": content
+                });
+                if tr.is_error {
+                    block["is_error"] = json!(true);
+                }
+                blocks.push(block);
             }
             UserContent::Document(doc) => blocks.push(crate::documents::anthropic_block(doc)),
         }
@@ -359,6 +636,16 @@ fn assistant_blocks(content: &OneOrMany<AssistantContent>) -> Vec<Value> {
                     blocks.push(json!({"type": "text", "text": t.text}));
                 }
             }
+            AssistantContent::Reasoning(r) => match &r.redacted {
+                Some(data) => blocks.push(json!({"type": "redacted_thinking", "data": data})),
+                None => {
+                    let mut block = json!({"type": "thinking", "thinking": r.reasoning});
+                    if let Some(signature) = &r.signature {
+                        block["signature"] = json!(signature);
+                    }
+                    blocks.push(block);
+                }
+            },
             AssistantContent::ToolCall(tc) => {
                 let input = match &tc.function.arguments {
                     Value::Object(_) => tc.function.arguments.clone(),
@@ -395,6 +682,7 @@ mod tests {
             temperature: None,
             max_tokens: None,
             additional_params: None,
+            settings: Default::default(),
         }
     }
 
@@ -470,16 +758,155 @@ mod tests {
         );
     }
 
+    /// Thinking is not the answer, but is kept and sent back with the turn,
+    /// signed, as Anthropic requires when the turn called tools.
     #[test]
-    fn thinking_blocks_are_not_part_of_the_answer() {
+    fn thinking_is_kept_apart_from_the_answer_and_sent_back() {
         let answered = model()
             .parse_response(json!({
-                "content": [{"type": "thinking", "thinking": "hmm"}, {"type": "text", "text": "Yes."}],
+                "content": [
+                    {"type": "thinking", "thinking": "hmm", "signature": "sig"},
+                    {"type": "text", "text": "Yes."}
+                ],
                 "stop_reason": "end_turn",
                 "usage": {"input_tokens": 3, "output_tokens": 2}
             }))
             .unwrap();
-        assert_eq!(answered.choice.len(), 1);
+        assert_eq!(
+            crate::message::assistant_text(answered.choice.iter()).as_deref(),
+            Some("Yes.")
+        );
+        assert_eq!(answered.stop_reason, Some(StopReason::End));
+
+        let mut asked = request("Next?");
+        asked.chat_history = vec![
+            Message::user("First?"),
+            Message::Assistant {
+                content: answered.choice,
+            },
+        ];
+        let body = model().build_request_body(asked).unwrap();
+        assert_eq!(
+            body["messages"][1]["content"][0],
+            json!({"type": "thinking", "thinking": "hmm", "signature": "sig"})
+        );
+    }
+
+    /// A streamed answer is gathered into the answer a whole one gives:
+    /// its text in order, a tool use with its input, thinking with its
+    /// signature, the stop reason and the usage.
+    #[test]
+    fn a_streamed_answer_is_gathered_from_its_events() {
+        let mut gathered = Gathered::default();
+        let mut said = String::new();
+        for event in [
+            json!({"type": "message_start", "message": {"model": "claude-x", "usage": {"input_tokens": 9}}}),
+            json!({"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": ""}}),
+            json!({"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "hm"}}),
+            json!({"type": "content_block_delta", "index": 0, "delta": {"type": "signature_delta", "signature": "si"}}),
+            json!({"type": "content_block_delta", "index": 0, "delta": {"type": "signature_delta", "signature": "g"}}),
+            json!({"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}}),
+            json!({"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "Look"}}),
+            json!({"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "ing up."}}),
+            json!({"type": "content_block_start", "index": 2, "content_block": {"type": "tool_use", "id": "t1", "name": "lookup", "input": {}}}),
+            json!({"type": "content_block_delta", "index": 2, "delta": {"type": "input_json_delta", "partial_json": "{\"order\": "}}),
+            json!({"type": "content_block_delta", "index": 2, "delta": {"type": "input_json_delta", "partial_json": "\"4711\"}"}}),
+            json!({"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"input_tokens": null, "output_tokens": 7}}),
+            json!({"type": "message_stop"}),
+        ] {
+            if let Some(text) = gathered.take(&event.to_string()).unwrap() {
+                said.push_str(&text);
+            }
+        }
+        assert_eq!(said, "Looking up.");
+        let answered = model().parse_response(gathered.into_response()).unwrap();
+        assert_eq!(answered.stop_reason, Some(StopReason::ToolUse));
+        assert_eq!(answered.usage.unwrap().total_tokens, 16);
+        assert_eq!(answered.model.as_deref(), Some("claude-x"));
+        let items: Vec<_> = answered.choice.iter().collect();
+        assert!(
+            matches!(items[0], AssistantContent::Reasoning(r) if r.signature.as_deref() == Some("sig"))
+        );
+        assert!(
+            matches!(items[2], AssistantContent::ToolCall(c) if c.function.arguments == json!({"order": "4711"}))
+        );
+    }
+
+    #[test]
+    fn settings_go_where_anthropic_reads_them() {
+        use crate::completion::{Reasoning, ReasoningEffort, RequestSettings};
+        let mut asked = request("hi");
+        asked.preamble = Some("Be brief.".into());
+        asked.tools = vec![crate::types::ToolDefinition {
+            name: "lookup".into(),
+            description: "Look up".into(),
+            parameters: json!({"type": "object"}),
+        }];
+        asked.settings = RequestSettings {
+            tool_choice: Some(ToolChoice::Tool("lookup".into())),
+            stop: vec!["END".into()],
+            cache: true,
+            reasoning: Some(Reasoning {
+                effort: Some(ReasoningEffort::Low),
+                budget_tokens: None,
+            }),
+        };
+        let body = model().build_request_body(asked).unwrap();
+        assert_eq!(
+            body["tool_choice"],
+            json!({"type": "tool", "name": "lookup"})
+        );
+        assert_eq!(body["stop_sequences"], json!(["END"]));
+        assert_eq!(
+            body["thinking"],
+            json!({"type": "enabled", "budget_tokens": 2048})
+        );
+        assert_eq!(body["max_tokens"], json!(DEFAULT_MAX_TOKENS + 2048));
+        assert_eq!(
+            body["system"][0]["cache_control"],
+            json!({"type": "ephemeral"})
+        );
+        assert_eq!(
+            body["tools"][0]["cache_control"],
+            json!({"type": "ephemeral"})
+        );
+        assert_eq!(
+            body["messages"][0]["content"][0]["cache_control"],
+            json!({"type": "ephemeral"})
+        );
+    }
+
+    #[test]
+    fn a_failed_tool_and_cached_tokens_are_reported() {
+        let mut asked = request("");
+        asked.chat_history = vec![Message::User {
+            content: OneOrMany::one(UserContent::ToolResult(message::ToolResult {
+                id: "c1".into(),
+                content: OneOrMany::one(ToolResultContent::text("timed out")),
+                is_error: true,
+            })),
+        }];
+        let body = model().build_request_body(asked).unwrap();
+        assert_eq!(body["messages"][0]["content"][0]["is_error"], json!(true));
+
+        let answered = model()
+            .parse_response(json!({
+                "content": [{"type": "text", "text": "ok"}],
+                "stop_reason": "max_tokens",
+                "usage": {"input_tokens": 3, "cache_read_input_tokens": 100,
+                          "cache_creation_input_tokens": 20, "output_tokens": 2}
+            }))
+            .unwrap();
+        let usage = answered.usage.unwrap();
+        assert_eq!(
+            (
+                usage.prompt_tokens,
+                usage.cache_read_tokens,
+                usage.cache_write_tokens
+            ),
+            (123, 100, 20)
+        );
+        assert_eq!(answered.stop_reason, Some(StopReason::MaxTokens));
     }
 
     #[test]

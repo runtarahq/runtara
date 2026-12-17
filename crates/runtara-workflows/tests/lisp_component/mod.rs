@@ -10,6 +10,7 @@
 //! `runtara-run` (`cargo build -p runtara-run`), which runs each launch.
 // The AI agent template (`docs/examples/ai-agent.rt`), run as written.
 mod ai_agent_template;
+mod document_eval;
 
 use super::lisp_compile::{LispCompileOptions, compile_lisp_workflow};
 use super::on_runner::OnRunner;
@@ -2141,9 +2142,12 @@ fn the_calls_of_parallel_bodies_overlap_and_a_relaunch_makes_none() {
 (defn run [data]
   (let [a (future (http/http-request {:url "https://service.test/a"}))
         b (future (http/http-request {:url "https://service.test/b"}))
+        ;; Both futures answered before the mapping form starts: what is in
+        ;; flight together is then the futures' two, and the form's two.
+        futures [(:asked (:body @a)) (:asked (:body @b))]
         each ^{:parallelism 2} (pmap (fn [x] (http/http-request {:url (str "https://service.test/item/" x)}))
                                      (:items data))]
-    {:futures [(:asked (:body @a)) (:asked (:body @b))]
+    {:futures futures
      :each (mapv (fn [page] (:asked (:body page))) each)}))"#,
     );
     let host = Arc::new(CheckpointingRuntimeHost::new());

@@ -404,3 +404,99 @@ fn with_no_tools_the_model_answers_in_one_turn() {
             .is_none_or(Vec::is_empty)
     );
 }
+
+/// An answer that does not match the output schema goes back to the model
+/// with what is wrong with it, once; the second answer is the response.
+#[test]
+fn an_answer_that_misses_the_schema_is_sent_back_to_be_fixed() {
+    let t = template();
+    *t.provider.answers.lock().unwrap() = [
+        openai_answer(r#"{"price": "ten"}"#),
+        openai_answer(r#"{"price": 10}"#),
+    ]
+    .into();
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let asked_with = wrapped_input(json!({
+        "system": "Answer in JSON.", "user": "Price of A?", "model": "model-a",
+        "llm": "openai_api_key:test",
+        "outputSchema": {"type": "object", "properties": {"price": {"type": "number"}},
+                         "required": ["price"]}
+    }));
+    let output = completed(t.harness.launch(&t.built, &host, asked_with));
+    assert_eq!(output["response"], json!({"price": 10}));
+    assert_eq!(output["validationErrors"], json!([]));
+    assert_eq!(output["usage"]["total_tokens"], 4);
+
+    let second = t.provider.requests.lock().unwrap()[1].clone();
+    let told = second["messages"].as_array().unwrap().last().unwrap()["content"].to_string();
+    assert!(told.contains("does not match"), "{told}");
+}
+
+/// Past its token budget the run stops calling tools and says why.
+#[test]
+fn a_run_over_its_token_budget_stops() {
+    let t = template();
+    *t.provider.answers.lock().unwrap() = [
+        openai_tools(&[("c1", "wf_price", json!({"sku": "A"}))]),
+        openai_answer("never asked"),
+    ]
+    .into();
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let output = completed(
+        t.harness
+            .launch(&t.built, &host, input(json!({"tokenBudget": 2}))),
+    );
+    assert_eq!(output["stopReason"], "budget");
+    assert_eq!(output["response"], Value::Null);
+    assert!(t.harness.children.started().is_empty());
+    assert_eq!(t.provider.requests.lock().unwrap().len(), 1);
+}
+
+/// A workflow tool is offered by the name and JSON Schema list-workflows
+/// gives it, when it gives them.
+#[test]
+fn a_workflow_tool_is_offered_by_its_tool_name_and_schema() {
+    let t = template();
+    t.harness.children.offer(json!([
+        {"workflowId": "wf-refund", "name": "Refund", "toolName": "wf_refund_1a2b3c4d",
+         "description": "Refund an order", "version": 1,
+         "inputSchema": {"order": {"type": "string", "required": true}},
+         "toolSchema": {"type": "object", "properties": {"order": {"type": "string"}},
+                        "required": ["order"]},
+         "outputSchema": {}}
+    ]));
+    *t.provider.answers.lock().unwrap() = [openai_answer("Nothing to refund.")].into();
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    completed(t.harness.launch(&t.built, &host, input(json!({"mcp": []}))));
+    let first = t.provider.requests.lock().unwrap()[0].clone();
+    let tool = &first["tools"][0]["function"];
+    assert_eq!(tool["name"], "wf_refund_1a2b3c4d");
+    assert_eq!(tool["parameters"]["required"], json!(["order"]));
+}
+
+/// On its last allowed turn the run starts no tool it could not answer to,
+/// and saves no call without its answer: the next run of the conversation
+/// would be refused.
+#[test]
+fn the_last_turn_starts_no_tool_and_saves_no_unanswered_call() {
+    let t = template();
+    *t.provider.answers.lock().unwrap() =
+        [openai_tools(&[("c1", "wf_price", json!({"sku": "A"}))])].into();
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let output = completed(t.harness.launch(
+        &t.built,
+        &host,
+        input(json!({
+            "maxIterations": 1,
+            "memory": {"connection": "postgres:memory", "conversationId": "c-last"}
+        })),
+    ));
+    assert_eq!(output["stopReason"], "max_iterations");
+    assert!(t.harness.children.started().is_empty());
+    let (messages, _) = t.memory.get("c-last").expect("the conversation is saved");
+    let last = messages.as_array().unwrap().last().unwrap().clone();
+    assert_eq!(
+        last["role"], "user",
+        "no unanswered call is saved: {messages}"
+    );
+}

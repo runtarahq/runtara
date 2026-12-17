@@ -31,6 +31,9 @@ runtara-http = { workspace = true, features = ["native"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 runtara-http = { workspace = true, features = ["wasi"] }
+runtara-workflow-sdk = { path = "../../runtara-workflow-sdk" }
+# A streamed turn's events, and a stored image's errors.
+runtara-workflow-api = { path = "../../runtara-workflow-api" }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt"] }

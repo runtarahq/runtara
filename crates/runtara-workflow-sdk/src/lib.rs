@@ -1164,6 +1164,22 @@ pub async fn blob_to_http(
         .map_err(|e| Error::Transport(format!("blob to-http decode: {e}")))
 }
 
+/// `POST /v1/blobs`: store `bytes` as a new blob of the run, with its media
+/// type and, if given, a file name.
+pub async fn blob_put(
+    bytes: Vec<u8>,
+    content_type: &str,
+    filename: Option<&str>,
+) -> Result<runtara_workflow_api::WireBlobRef, Error> {
+    let mut headers = vec![("content-type", content_type)];
+    if let Some(name) = filename {
+        headers.push(("runtara-blob-filename", name));
+    }
+    let response = call("POST", "/v1/blobs", &headers, Some(bytes)).await?;
+    serde_json::from_slice(&response.body)
+        .map_err(|e| Error::Transport(format!("blob put decode: {e}")))
+}
+
 /// `POST /v1/blobs/from-s3`: stream an S3 object directly into `BlobStore`.
 pub async fn blob_from_s3(
     request: &runtara_workflow_api::BlobFromS3Request,

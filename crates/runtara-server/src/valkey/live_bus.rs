@@ -248,6 +248,12 @@ pub enum LiveBusEventPayload {
         run_id: String,
         step: Value,
     },
+    /// What a run's step is writing as it writes it: a model's answer
+    /// streamed by `ai-tools` (an `ai.output` event of the run).
+    RunOutput {
+        run_id: String,
+        output: Value,
+    },
     DecisionCreated {
         decision: DecisionDto,
     },
@@ -1469,7 +1475,8 @@ pub fn render_event_for_subscriber(
                 }
             }
         }
-        LiveBusEventPayload::RunStep { run_id, .. } => {
+        LiveBusEventPayload::RunStep { run_id, .. }
+        | LiveBusEventPayload::RunOutput { run_id, .. } => {
             for t in client_topics {
                 if let Some(ParsedTopic::Run(rid)) = parse_topic(t)
                     && rid == *run_id
@@ -1593,6 +1600,9 @@ pub fn render_event_for_subscriber(
         LiveBusEventPayload::RunChanged { run, .. } => ("run.changed", json!({ "run": run })),
         LiveBusEventPayload::RunStep { run_id, step } => {
             ("run.step", json!({ "runId": run_id, "step": step }))
+        }
+        LiveBusEventPayload::RunOutput { run_id, output } => {
+            ("run.output", json!({ "runId": run_id, "output": output }))
         }
         LiveBusEventPayload::DecisionCreated { decision } => {
             ("decision.created", json!({ "decision": decision }))

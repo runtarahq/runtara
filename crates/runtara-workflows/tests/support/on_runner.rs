@@ -108,6 +108,7 @@ impl OnRunner {
         database,
         dyn runtara_component_host::DatabaseHost
     );
+    set_once!(set_blobs, blobs, dyn runtara_component_host::BlobHost);
 
     fn runner(&self) -> &TestRunner {
         self.runner.get_or_init(|| {

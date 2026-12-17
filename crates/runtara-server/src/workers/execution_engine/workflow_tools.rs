@@ -83,11 +83,46 @@ pub(crate) enum WorkflowToolsError {
     Unavailable(String),
 }
 
+/// A workflow's name as a model takes a tool's (`[a-z0-9_]`, at most 64
+/// characters): its name, made unique by the end of its id.
+fn tool_name(name: &str, workflow_id: &str) -> String {
+    let mut stem = String::new();
+    for c in name.to_ascii_lowercase().chars() {
+        let c = if c.is_ascii_alphanumeric() { c } else { '_' };
+        if !(c == '_' && (stem.is_empty() || stem.ends_with('_'))) {
+            stem.push(c);
+        }
+    }
+    let stem: String = stem.trim_end_matches('_').chars().take(48).collect();
+    let id: String = workflow_id
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let suffix = &id[id.len().saturating_sub(8)..];
+    match (stem.is_empty(), suffix.is_empty()) {
+        (true, _) => format!("wf_{suffix}"),
+        (false, true) => format!("wf_{stem}"),
+        (false, false) => format!("wf_{stem}_{suffix}"),
+    }
+}
+
+/// A workflow's inputs as the JSON Schema a model's tool takes: every
+/// field's type, nesting, items, enum, description, and which are required.
+fn tool_schema(input_schema: &Value) -> Value {
+    serde_json::from_value::<std::collections::HashMap<String, runtara_dsl::SchemaField>>(
+        input_schema.clone(),
+    )
+    .map(|fields| runtara_dsl::schema_convert::dsl_schema_to_json_schema(&fields))
+    .unwrap_or_else(|_| json!({"type": "object"}))
+}
+
 impl ExecutionEngine {
     /// The tenant's workflows admitted by BOTH `scope` and `caller_start`,
     /// with what a tool is offered by: `{workflows: [{workflowId, name,
-    /// description, version, inputSchema, outputSchema}], total, truncated}`,
-    /// by name.
+    /// toolName, description, version, inputSchema, toolSchema,
+    /// outputSchema}], total, truncated}`, by name. `toolSchema` is the
+    /// inputs as JSON Schema, and `toolName` a name a model takes.
     pub(crate) async fn workflow_tools(
         &self,
         tenant_id: &str,
@@ -141,9 +176,11 @@ impl ExecutionEngine {
             workflows.push(json!({
                 "workflowId": workflow.id,
                 "name": workflow.name,
+                "toolName": tool_name(&workflow.name, &workflow.id),
                 "description": workflow.description,
                 "version": workflow.current_version_number,
                 "inputSchema": workflow.input_schema,
+                "toolSchema": tool_schema(&workflow.input_schema),
                 "outputSchema": workflow.output_schema,
             }));
         }
@@ -158,6 +195,35 @@ impl ExecutionEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tool_is_named_and_described_as_a_model_takes_it() {
+        assert_eq!(
+            tool_name("Refund an Order!", "4f1c-9a2b-77d0e1f2"),
+            "wf_refund_an_order_77d0e1f2"
+        );
+        assert_eq!(tool_name("", "abc"), "wf_abc");
+        assert!(tool_name(&"x".repeat(200), "id").len() <= 64);
+
+        let schema = tool_schema(&json!({
+            "order": {"type": "string", "required": true, "description": "The order"},
+            "lines": {"type": "array", "items": {"type": "object", "properties": {
+                "sku": {"type": "string", "required": true}}}},
+            "mode": {"type": "string", "enum": ["full", "partial"]}
+        }));
+        assert_eq!(schema["type"], "object");
+        assert_eq!(schema["required"], json!(["order"]));
+        assert_eq!(schema["properties"]["order"]["description"], "The order");
+        assert_eq!(
+            schema["properties"]["mode"]["enum"],
+            json!(["full", "partial"])
+        );
+        assert_eq!(schema["properties"]["lines"]["type"], "array");
+        assert_eq!(
+            tool_schema(&json!("not a schema")),
+            json!({"type": "object"})
+        );
+    }
     use serde_json::json;
 
     #[test]

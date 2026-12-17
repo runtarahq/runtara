@@ -66,6 +66,40 @@ pub(super) async fn post_blob_to_http(
     json_ok(&resp)
 }
 
+/// The header naming a stored blob's file, on `POST /v1/blobs`.
+pub const BLOB_FILENAME_HEADER: &str = "runtara-blob-filename";
+
+/// `POST /v1/blobs`: the body's bytes, stored as a new blob of the run; its
+/// media type is the request's `Content-Type`.
+pub(super) async fn post_blob(
+    State(state): State<WorkflowApiState>,
+    request: Request,
+) -> Result<Response, Failure> {
+    let binding = binding_of(&request)?;
+    let (content_type, filename) = {
+        let header_text = |name: &str| {
+            request
+                .headers()
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned)
+        };
+        (
+            header_text(header::CONTENT_TYPE.as_str())
+                .unwrap_or_else(|| "application/octet-stream".to_owned()),
+            header_text(BLOB_FILENAME_HEADER),
+        )
+    };
+    let body = to_bytes(request.into_body(), state.caps.request_body_bytes)
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::TooLarge, "the blob is over the request cap"))?;
+    let stored = state
+        .backend
+        .blob_put(&binding, content_type, filename, body)
+        .await?;
+    json_ok(&stored)
+}
+
 pub(super) async fn post_blob_from_s3(
     State(state): State<WorkflowApiState>,
     request: Request,

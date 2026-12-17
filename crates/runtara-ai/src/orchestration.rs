@@ -63,6 +63,9 @@ pub struct CompletionInvokeRequest {
     /// `None` resolves to [`runtara_dsl::DEFAULT_STEP_TIMEOUT_MS`].
     #[serde(default)]
     pub timeout_ms: Option<u64>,
+    /// Tool choice, stop sequences, caching and reasoning.
+    #[serde(default)]
+    pub settings: crate::completion::RequestSettings,
 }
 
 /// A failed completion: a human-readable message, and whether the provider
@@ -200,7 +203,8 @@ fn prepare_completion(
     };
     let mut builder = model
         .completion_request(prompt)
-        .preamble(req.system_prompt.clone());
+        .preamble(req.system_prompt.clone())
+        .settings(req.settings.clone());
     if let Some(temperature) = req.temperature {
         builder = builder.temperature(temperature);
     }

@@ -35,7 +35,7 @@ use runtara_core::persistence::blobs::{
     DEFAULT_MAX_FILE_BYTES, DEFAULT_MAX_RUN_BLOBS, DEFAULT_MAX_RUN_BYTES,
     DEFAULT_TENANT_QUOTA_BYTES, new_blob_id,
 };
-use runtara_dsl::blob_ref::{BlobRef, validate_blob_id};
+use runtara_dsl::blob_ref::{BlobRef, validate_blob_id, validate_content_type};
 use runtara_store_postgres::tenant_scope::scoped;
 use runtara_workflow_api::{
     ApiError, BlobFromHttpRequest, BlobFromHttpResponse, BlobFromS3Request, BlobToHttpRequest,
@@ -2160,6 +2160,32 @@ impl BlobHost for NativeBlobService {
             sha256,
             etag,
         })
+    }
+
+    async fn put(
+        &self,
+        ctx: &BlobContext,
+        content_type: String,
+        filename: Option<String>,
+        bytes: Bytes,
+    ) -> Result<WireBlobRef, ApiError> {
+        validate_content_type(&content_type)
+            .map_err(|m| ApiError::domain("BLOB_INVALID_CONTENT_TYPE", ErrorCode::Invalid, m))?;
+        let stream =
+            futures::stream::once(async move { Ok::<Bytes, std::io::Error>(bytes) }).boxed();
+        let record = self
+            .store_stream_for_run(
+                &ctx.tenant_id,
+                ctx.instance_id.as_deref(),
+                BlobSourceKind::AgentOutput,
+                filename,
+                content_type,
+                None,
+                None,
+                stream,
+            )
+            .await?;
+        Ok(wire_blob_ref(&record))
     }
 
     async fn read(
