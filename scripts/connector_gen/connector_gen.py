@@ -931,6 +931,35 @@ def drop_connection_parameters(spec: dict, op: dict, item: dict, names: list, lo
     return dropped
 
 
+def drop_body_fields(spec: dict, op: dict, names: list) -> set:
+    """Top-level fields of a JSON request body the connector leaves out
+    (`omit_fields`): ones that change what the response is (Exa's `stream`
+    answers with server-sent events) or that the vendor ignores. The body's
+    schema becomes a copy without them, so a component other operations or
+    responses share keeps them. Returns the names dropped."""
+    if not names:
+        return set()
+    dropped = set()
+    body = deref(spec, op.get("requestBody"))
+    for media_type, media in ((body or {}).get("content") or {}).items():
+        if not is_json(media_type) or not isinstance(media, dict):
+            continue
+        schema = deref(spec, media.get("schema"))
+        properties = (schema or {}).get("properties") if isinstance(schema, dict) else None
+        omitted = set(properties or ()) & set(names)
+        if not omitted:
+            continue
+        required = omitted & set(schema.get("required") or ())
+        if required:
+            sys.exit(f"{op.get('operationId')}: omit_fields lists the required field(s) {sorted(required)}")
+        copied = copy.deepcopy(schema)
+        for name in omitted:
+            del copied["properties"][name]
+        media["schema"] = copied
+        dropped |= omitted
+    return dropped
+
+
 def query_object_option(value) -> tuple:
     """A `query_objects` entry: its description, alone or with `required`."""
     if isinstance(value, str):
@@ -1204,6 +1233,37 @@ def scalar_all_of(sliced: dict, node: dict):
     return merged
 
 
+ANY_VALUE_TYPES = {"boolean", "number", "string", "array", "object"}
+
+
+def accepts_any(spec: dict, schema) -> bool:
+    """Whether a schema takes every JSON value: no constraint at all, or a
+    `oneOf`/`anyOf` of each JSON type, objects without declared fields (Exa's
+    `JsonValue`: null, boolean, number, string, array of itself, object)."""
+    schema = deref(spec, schema)
+    if schema is True:
+        return True
+    if not isinstance(schema, dict):
+        return False
+    if not set(schema) - set(ANNOTATIONS) - {"nullable"}:
+        return True
+    alternatives = schema.get("oneOf") or schema.get("anyOf")
+    if not isinstance(alternatives, list) or set(schema) - set(ANNOTATIONS) - {"nullable", "oneOf", "anyOf"}:
+        return False
+    types = set()
+    for alternative in alternatives:
+        alternative = deref(spec, alternative)
+        if not isinstance(alternative, dict):
+            return False
+        kind = alternative.get("type")
+        if kind == "object" and alternative.keys() & {"properties", "required", "allOf", "oneOf", "anyOf"}:
+            return False
+        if kind in ("null", None) and len(alternative) <= 1:
+            continue
+        types.add("number" if kind == "integer" else kind)
+    return ANY_VALUE_TYPES <= types
+
+
 def normalize_schemas(sliced: dict) -> None:
     def visit(node):
         # A parameter's schema keywords go in its schema.
@@ -1273,7 +1333,11 @@ def normalize_schemas(sliced: dict) -> None:
             node["format"] = "int64"
         # Beside declared fields, `additionalProperties: true` makes the generator
         # lose the model type; every output struct keeps undeclared fields anyway.
-        if node.get("properties") and node.get("additionalProperties") in (True, {}):
+        # Exa spells "any value" as a reference to a schema of every JSON type
+        # (`JsonValue`), which loses it the same way.
+        if node.get("properties") and (
+            node.get("additionalProperties") in (True, {}) or accepts_any(sliced, node.get("additionalProperties"))
+        ):
             del node["additionalProperties"]
         # A schema's `required` lists field names; one written on the field itself
         # (UPS's `required: SecurePINType`) fails the generator's spec validation.
@@ -1413,6 +1477,7 @@ NAME_LISTS = {
     "connection_parameters": "are no header or query parameter",
     "pinned_path_parameters": "are no path parameter",
     "omit_parameters": "are no header or query parameter",
+    "omit_fields": "are no field of a JSON request body",
     "read_operations": "are none",
     "query_objects": "start no query parameter",
     "input_names": "are no input",
@@ -1443,7 +1508,7 @@ def check_used(options: dict, used: dict) -> None:
 def slice_spec(spec: dict, operation_ids: list, model_names: dict = None, body_envelopes: list = (),
                connection_headers: list = (), connection_parameters: list = (),
                pinned_path_parameters: list = (), omit_parameters: list = (),
-               read_operations: list = (), connection_path_prefix: str = None,
+               omit_fields: list = (), read_operations: list = (), connection_path_prefix: str = None,
                query_objects: dict = (), input_names: dict = (), opaque_records: bool = False,
                path_parameters_win: bool = False, collapse_schema_aliases: bool = False,
                endpoint: str = None) -> dict:
@@ -1457,6 +1522,7 @@ def slice_spec(spec: dict, operation_ids: list, model_names: dict = None, body_e
                "connection_parameters": connection_parameters,
                "pinned_path_parameters": pinned_path_parameters,
                "omit_parameters": omit_parameters,
+               "omit_fields": omit_fields,
                "read_operations": read_operations,
                "query_objects": query_objects,
                "input_names": input_names,
@@ -2077,7 +2143,7 @@ def collapse_object_aliases(sliced: dict) -> set:
 
 def slice_one(spec: dict, operation_ids: list, first: str, model_names: dict, body_envelopes=(),
               connection_headers=(), connection_parameters=(), pinned_path_parameters=(),
-              omit_parameters=(), read_operations=(), connection_path_prefix=None,
+              omit_parameters=(), omit_fields=(), read_operations=(), connection_path_prefix=None,
               query_objects=(), input_names=(), opaque_records=False, path_parameters_win=False,
               collapse_schema_aliases=False, endpoint=None) -> tuple:
     """The slice of one spec, and the listed names (`NAME_LISTS`) it used, with
@@ -2092,7 +2158,8 @@ def slice_one(spec: dict, operation_ids: list, first: str, model_names: dict, bo
     entries = [operation_entry(entry) for entry in operation_ids]
     selectors = [(op_id, selector) for op_id, selector in entries if selector is not None]
     # These options add to or change the spec's components or operationIds.
-    spec = copy.deepcopy(spec) if (opaque_records or path_parameters_win or input_names or selectors) else spec
+    spec = (copy.deepcopy(spec) if (opaque_records or path_parameters_win or input_names or selectors or omit_fields)
+            else spec)
     seen_ids, seen_selectors = set(), set()
     for op_id, selector in entries:
         if op_id in seen_ids:
@@ -2122,10 +2189,16 @@ def slice_one(spec: dict, operation_ids: list, first: str, model_names: dict, bo
     paths = {}
     for path, item in spec.get("paths", {}).items():
         kept = {m: op for m, op in item.items() if m in HTTP_METHODS and op.get("operationId") in wanted}
-        if kept:
+        # A path or an operation may name its own server (Exa's Websets live
+        # under `https://api.exa.ai/websets`): its path goes before the path.
+        for method, op in kept.items():
+            prefix = server_prefix(spec, op.get("servers") or item.get("servers"), f"{method.upper()} {path}")
+            target = paths.setdefault(prefix + path, {})
+            if method in target:
+                sys.exit(f"`{method.upper()} {prefix + path}` is listed twice once servers are applied")
+            target[method] = {key: value for key, value in op.items() if key != "servers"}
             if "parameters" in item:
-                kept["parameters"] = item["parameters"]
-            paths[path] = kept
+                target["parameters"] = item["parameters"]
 
     found, used = set(), {key: set() for key in (*NAME_LISTS, *FLAGS)}
     sliced_paths = {}
@@ -2142,6 +2215,7 @@ def slice_one(spec: dict, operation_ids: list, first: str, model_names: dict, bo
                 spec, op, item, connection_parameters, ("header", "query"))
             used["omit_parameters"] |= drop_connection_parameters(
                 spec, op, item, omit_parameters, ("header", "query"))
+            used["omit_fields"] |= drop_body_fields(spec, op, omit_fields)
             # Before the check, which takes a collapsed object for a free-form query.
             used["query_objects"] |= collapse_query_objects(spec, op, item, query_objects)
             used["body_envelopes"] |= check_operation(spec, path, method, op, item, body_envelopes)
@@ -2227,6 +2301,26 @@ def server_urls(servers) -> str:
         }
         for server in servers or []
     ])
+
+
+def server_prefix(spec: dict, servers, where: str) -> str:
+    """The path an operation's own `servers` put before its path, relative to
+    the spec's: `https://api.exa.ai/websets` under `https://api.exa.ai` is
+    `/websets`. The host a request goes to is the connection's, so a server on
+    another host, or outside the spec's path, cannot be followed."""
+    if not servers:
+        return ""
+    own = urllib.parse.urlsplit(resolved_url(servers[0]))
+    spec_servers = spec.get("servers") or [{"url": "/"}]
+    base = urllib.parse.urlsplit(resolved_url(spec_servers[0]))
+    if (own.scheme or base.scheme) and (own.scheme, own.netloc) != (base.scheme, base.netloc):
+        sys.exit(f"`{where}` names the server `{servers[0].get('url')}`, on another host than the spec's "
+                 f"`{spec_servers[0].get('url')}`; list it under `specs:` with a `server` (or `endpoint`) of its own")
+    own_path, base_path = own.path.rstrip("/"), base.path.rstrip("/")
+    if not (own_path + "/").startswith(base_path + "/"):
+        sys.exit(f"`{where}` names the server `{servers[0].get('url')}`, whose path is outside the spec's "
+                 f"`{base_path or '/'}`")
+    return own_path[len(base_path):]
 
 
 def resolved_url(server: dict) -> str:

@@ -157,6 +157,72 @@ def ok_json(schema: dict, **media) -> dict:
         "schema": schema, **media}}}}}
 
 
+class OwnServersTest(unittest.TestCase):
+    """A path or operation naming its own server, as Exa's Websets do."""
+
+    @staticmethod
+    def spec(servers, at="path", top=("https://api.example.com",)) -> dict:
+        op = {"operationId": "op", "responses": {"204": {"description": "ok"}}}
+        item = {"get": op}
+        (item if at == "path" else op)["servers"] = [{"url": url} for url in servers]
+        spec = {"openapi": "3.1.0", "info": {"title": "t", "version": "1"},
+                "paths": {"/v0/sets/{id}": item}, "components": {}}
+        if top:
+            spec["servers"] = [{"url": url} for url in top]
+        return spec
+
+    def test_its_path_goes_before_the_operations(self):
+        for at in ("path", "operation"):
+            with self.subTest(at):
+                sliced = cg.slice_spec(self.spec(["https://api.example.com/websets/"], at), ["op"])
+                self.assertEqual(list(sliced["paths"]), ["/websets/v0/sets/{id}"])
+                self.assertNotIn("servers", sliced["paths"]["/websets/v0/sets/{id}"]["get"])
+
+    def test_relative_to_the_specs_own_path(self):
+        sliced = cg.slice_spec(self.spec(["https://api.example.com/api/sets"],
+                                         top=("https://api.example.com/api",)), ["op"])
+        self.assertEqual(list(sliced["paths"]), ["/sets/v0/sets/{id}"])
+
+    def test_the_operations_server_wins_over_its_paths(self):
+        spec = self.spec(["https://api.example.com/one"])
+        spec["paths"]["/v0/sets/{id}"]["get"]["servers"] = [{"url": "https://api.example.com/two"}]
+        self.assertEqual(list(cg.slice_spec(spec, ["op"])["paths"]), ["/two/v0/sets/{id}"])
+
+    def test_refusals(self):
+        for servers, top, message in (
+            (["https://other.example.com/sets"], ("https://api.example.com",), "another host"),
+            (["https://api.example.com/v2"], ("https://api.example.com/v1",), "outside the spec's"),
+        ):
+            with self.subTest(servers), self.assertRaises(SystemExit) as raised:
+                cg.slice_spec(self.spec(servers, top=top), ["op"])
+            self.assertIn(message, str(raised.exception))
+
+
+class OmitFieldsTest(unittest.TestCase):
+    SCHEMAS = {"SearchRequest": {"type": "object", "required": ["query"], "properties": {
+        "query": {"type": "string"}, "stream": {"type": "boolean"}, "livecrawl": {"type": "string"}}}}
+
+    def spec(self) -> dict:
+        spec = spec_with({**json_body({"$ref": "#/components/schemas/SearchRequest"}),
+                          **ok_json({"$ref": "#/components/schemas/SearchRequest"})}, copy.deepcopy(self.SCHEMAS))
+        return spec
+
+    def test_fields_are_left_out_of_the_body_only(self):
+        sliced = cg.slice_spec(self.spec(), ["op"], omit_fields=["stream", "livecrawl"])
+        body = operation(sliced, "op")["requestBody"]["content"]["application/json"]["schema"]
+        self.assertEqual(list(body["properties"]), ["query"])
+        self.assertEqual(body["required"], ["query"])
+        # The response shares the component, which keeps every field.
+        self.assertEqual(sorted(sliced["components"]["schemas"]["SearchRequest"]["properties"]),
+                         ["livecrawl", "query", "stream"])
+
+    def test_refusals(self):
+        for names, message in ((["query"], "required"), (["nothing"], "omit_fields")):
+            with self.subTest(names), self.assertRaises(SystemExit) as raised:
+                cg.slice_spec(self.spec(), ["op"], omit_fields=names)
+            self.assertIn(message, str(raised.exception))
+
+
 class NormalizeTest(unittest.TestCase):
     """Spec shapes the templates could not render as written are rewritten by `fetch`."""
 
@@ -289,6 +355,50 @@ class NormalizeTest(unittest.TestCase):
         sliced = cg.slice_spec(spec_with(ok_json(schema)), ["op"])
         kept = operation(sliced, "op")["responses"]["200"]["content"]["application/json"]["schema"]
         self.assertNotIn("additionalProperties", kept)
+
+    # Exa's spelling of "any value": null, boolean, number, string, array of
+    # itself, or an object of itself.
+    JSON_VALUE = {"description": "Any JSON value.", "oneOf": [
+        {"type": "null"}, {"type": "boolean"}, {"type": "number"}, {"type": "string"},
+        {"type": "array", "items": {"$ref": "#/components/schemas/JsonValue"}},
+        {"type": "object", "propertyNames": {"type": "string"},
+         "additionalProperties": {"$ref": "#/components/schemas/JsonValue"}},
+    ]}
+
+    def test_open_object_of_any_value_with_fields_keeps_its_model(self):
+        schemas = {
+            "JsonValue": self.JSON_VALUE,
+            "RunError": {"type": "object", "properties": {"code": {"type": "string"}},
+                         "additionalProperties": {"$ref": "#/components/schemas/JsonValue"}},
+        }
+        sliced = cg.slice_spec(spec_with(ok_json({"$ref": "#/components/schemas/RunError"}), schemas), ["op"])
+        self.assertNotIn("additionalProperties", sliced["components"]["schemas"]["RunError"])
+        # Nothing refers to it any more.
+        self.assertNotIn("JsonValue", sliced["components"]["schemas"])
+
+    def test_open_object_of_some_values_keeps_them(self):
+        schemas = {
+            "Scalar": {"oneOf": [{"type": "boolean"}, {"type": "number"}, {"type": "string"}]},
+            "Tagged": {"type": "object", "properties": {"id": {"type": "string"}},
+                       "additionalProperties": {"$ref": "#/components/schemas/Scalar"}},
+        }
+        sliced = cg.slice_spec(spec_with(ok_json({"$ref": "#/components/schemas/Tagged"}), schemas), ["op"])
+        self.assertEqual(sliced["components"]["schemas"]["Tagged"]["additionalProperties"],
+                         {"$ref": "#/components/schemas/Scalar"})
+
+    def test_accepts_any(self):
+        spec = {"components": {"schemas": {"JsonValue": self.JSON_VALUE}}}
+        for schema, expected in (
+            (True, True), ({}, True), ({"description": "anything"}, True),
+            ({"$ref": "#/components/schemas/JsonValue"}, True),
+            ({"anyOf": [{"type": "boolean"}, {"type": "integer"}, {"type": "string"},
+                        {"type": "array"}, {"type": "object"}]}, True),
+            ({"type": "string"}, False), (False, False),
+            ({"oneOf": [{"type": "boolean"}, {"type": "number"}, {"type": "string"}, {"type": "array"},
+                        {"type": "object", "properties": {"id": {"type": "string"}}}]}, False),
+        ):
+            with self.subTest(schema):
+                self.assertEqual(cg.accepts_any(spec, schema), expected)
 
     def test_schema_names_match_the_generated_struct(self):
         schemas = {
