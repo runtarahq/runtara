@@ -945,6 +945,9 @@ impl ConnectionRepository {
     /// Update only the connection status (parameters untouched). Used to flip an
     /// authorization-code connection to `REQUIRES_RECONNECTION` when its OAuth
     /// grant is dead.
+    ///
+    /// A status is no edit of the connection: `updated_at`, the version an
+    /// edit is checked against, stays as it is.
     pub async fn update_status(
         &self,
         id: &str,
@@ -954,8 +957,8 @@ impl ConnectionRepository {
         let result = sqlx::query(
             r#"
             UPDATE connection_data_entity
-            SET status = $3, updated_at = NOW()
-            WHERE id = $1 AND tenant_id = $2
+            SET status = $3
+            WHERE id = $1 AND tenant_id = $2 AND status <> $3
             "#,
         )
         .bind(id)
@@ -966,13 +969,28 @@ impl ConnectionRepository {
         Ok(result.rows_affected())
     }
 
-    /// Move a connection from `REQUIRES_RECONNECTION` back to `ACTIVE`, only
-    /// while it still holds `parameters` (as read): the ones whose
-    /// credentials were just accepted. A row whose parameters were edited
-    /// since stays as it is, and so does a row in any other status.
+    /// The provider accepted `parameters`: move the connection to `ACTIVE`
+    /// from one of `from`, only while it still holds them.
     ///
-    /// Returns the number of rows updated (`0` == nothing to restore).
-    pub async fn restore_active_status(
+    /// Returns the number of rows updated (`0` == nothing to change).
+    pub async fn mark_accepted(
+        &self,
+        id: &str,
+        tenant_id: &str,
+        parameters: &serde_json::Value,
+        from: &[ConnectionStatus],
+    ) -> Result<u64, sqlx::Error> {
+        self.set_status_while_holding(id, tenant_id, parameters, from, &ConnectionStatus::Active)
+            .await
+    }
+
+    /// The provider refused `parameters`: move the connection to
+    /// `INVALID_CREDENTIALS` from `UNKNOWN` or `ACTIVE`, only while it still
+    /// holds them. A refusal of parameters the connection no longer holds
+    /// says nothing about the ones it holds now.
+    ///
+    /// Returns the number of rows updated (`0` == nothing to change).
+    pub async fn mark_refused(
         &self,
         id: &str,
         tenant_id: &str,
@@ -982,79 +1000,62 @@ impl ConnectionRepository {
             id,
             tenant_id,
             parameters,
-            Some(ConnectionStatus::RequiresReconnection.as_str()),
-            ConnectionStatus::Active.as_str(),
+            &[ConnectionStatus::Unknown, ConnectionStatus::Active],
+            &ConnectionStatus::InvalidCredentials,
         )
         .await
     }
 
-    /// Flip a connection to `REQUIRES_RECONNECTION`, only while it still
-    /// holds `parameters` (as read): the ones just refused. A
-    /// refusal of parameters the connection no longer holds says nothing
-    /// about the ones it holds now.
-    ///
-    /// Returns the number of rows updated (`0` == the parameters changed).
-    pub async fn flag_reconnection_status(
-        &self,
-        id: &str,
-        tenant_id: &str,
-        parameters: &serde_json::Value,
-    ) -> Result<u64, sqlx::Error> {
-        self.set_status_while_holding(
-            id,
-            tenant_id,
-            parameters,
-            None,
-            ConnectionStatus::RequiresReconnection.as_str(),
-        )
-        .await
-    }
-
-    /// Set `status` while the row holds `parameters`, and is in `from` when
-    /// one is given.
+    /// Set `status` while the row holds `parameters` and is in one of `from`.
     ///
     /// The row is read and compared first; the update then lands only on the
     /// row as it was read, so an edit or another status write meanwhile wins.
+    /// `updated_at`, the version an edit is checked against, is left alone: a
+    /// form opened before the write still saves.
     async fn set_status_while_holding(
         &self,
         id: &str,
         tenant_id: &str,
         parameters: &serde_json::Value,
-        from: Option<&str>,
-        status: &str,
+        from: &[ConnectionStatus],
+        status: &ConnectionStatus,
     ) -> Result<u64, sqlx::Error> {
-        let row: Option<(Option<serde_json::Value>, chrono::DateTime<chrono::Utc>)> =
-            sqlx::query_as(
-                r#"
-                SELECT connection_parameters, updated_at FROM connection_data_entity
-                WHERE id = $1 AND tenant_id = $2 AND ($3::text IS NULL OR status = $3)
-                "#,
-            )
-            .bind(id)
-            .bind(tenant_id)
-            .bind(from)
-            .fetch_optional(&self.pool)
-            .await?;
-        let Some((Some(stored), version)) = row else {
+        let from: Vec<&str> = from.iter().map(ConnectionStatus::as_str).collect();
+        // `xmin` changes with every write of the row: an edit, or another
+        // status write, between this read and the update below wins.
+        let row: Option<(Option<serde_json::Value>, String, String)> = sqlx::query_as(
+            r#"
+            SELECT connection_parameters, status, xmin::text FROM connection_data_entity
+            WHERE id = $1 AND tenant_id = $2 AND status = ANY($3)
+            "#,
+        )
+        .bind(id)
+        .bind(tenant_id)
+        .bind(&from)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((Some(stored), read_status, row_version)) = row else {
             return Ok(0);
         };
-        if stored_parameters(id, Some(stored.clone()))?.as_ref() != Some(parameters) {
+        if read_status == status.as_str()
+            || stored_parameters(id, Some(stored.clone()))?.as_ref() != Some(parameters)
+        {
             return Ok(0);
         }
         let result = sqlx::query(
             r#"
             UPDATE connection_data_entity
-            SET status = $4, updated_at = NOW()
-            WHERE id = $1 AND tenant_id = $2 AND ($3::text IS NULL OR status = $3)
-              AND connection_parameters = $5 AND updated_at = $6
+            SET status = $4
+            WHERE id = $1 AND tenant_id = $2 AND status = $3
+              AND connection_parameters = $5 AND xmin::text = $6
             "#,
         )
         .bind(id)
         .bind(tenant_id)
-        .bind(from)
-        .bind(status)
+        .bind(&read_status)
+        .bind(status.as_str())
         .bind(&stored)
-        .bind(version)
+        .bind(&row_version)
         .execute(&self.pool)
         .await?;
         Ok(result.rows_affected())

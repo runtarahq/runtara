@@ -1,5 +1,5 @@
 //! A client-credentials connection that a refused token request flagged
-//! `REQUIRES_RECONNECTION` is `ACTIVE` again once a token is minted for it.
+//! `INVALID_CREDENTIALS` is `ACTIVE` again once a token is minted for it.
 //!
 //! The flag comes from the token endpoint refusing the credentials (a wrong
 //! secret: `401 invalid_client`). There is no grant behind the connection and
@@ -313,11 +313,11 @@ async fn corrected_credentials_make_the_connection_active_on_its_next_mint() {
     assert!(error.to_string().contains("invalid_client"), "{error}");
     assert_eq!(
         fixture.status(id).await,
-        "REQUIRES_RECONNECTION",
+        "INVALID_CREDENTIALS",
         "a refused secret flags the connection"
     );
 
-    // The secret is corrected; the edit leaves the flag.
+    // The secret is corrected behind the service's back; the flag stays.
     let right = fixture
         .edit(
             id,
@@ -325,7 +325,7 @@ async fn corrected_credentials_make_the_connection_active_on_its_next_mint() {
             client_credentials(&provider, RIGHT_SECRET),
         )
         .await;
-    assert_eq!(fixture.status(id).await, "REQUIRES_RECONNECTION");
+    assert_eq!(fixture.status(id).await, "INVALID_CREDENTIALS");
 
     let resolved = fixture
         .resolve(id, CLIENT_CREDENTIALS, &right)
@@ -535,7 +535,7 @@ async fn an_edited_secret_is_tried_on_the_next_request() {
     };
     assert!(error.to_string().contains("invalid_client"), "{error}");
     assert_eq!(mint_count(&provider).await, 2);
-    assert_eq!(fixture.status(id).await, "REQUIRES_RECONNECTION");
+    assert_eq!(fixture.status(id).await, "INVALID_CREDENTIALS");
 }
 
 #[tokio::test]
@@ -638,8 +638,15 @@ async fn a_flag_that_lands_while_the_restore_checks_wins() {
     .unwrap();
 
     let repo = fixture.repo();
-    let restore =
-        tokio::spawn(async move { repo.restore_active_status(id, TENANT, &parameters).await });
+    let restore = tokio::spawn(async move {
+        repo.mark_accepted(
+            id,
+            TENANT,
+            &parameters,
+            &[ConnectionStatus::RequiresReconnection],
+        )
+        .await
+    });
     wait_for_a_blocked_update(&fixture.pool).await;
     flag.commit().await.unwrap();
 
@@ -648,8 +655,8 @@ async fn a_flag_that_lands_while_the_restore_checks_wins() {
 }
 
 #[tokio::test]
-async fn a_mint_leaves_any_other_status_alone() {
-    // Only the flag a refusal sets is a refusal's to undo.
+async fn a_mint_makes_a_new_or_refused_connection_active() {
+    // A token minted now is the proof a new or refused secret lacked.
     allow_loopback();
     let provider = MockServer::start().await;
     token_endpoint(&provider).await;
@@ -658,7 +665,6 @@ async fn a_mint_leaves_any_other_status_alone() {
     for status in [
         ConnectionStatus::Unknown,
         ConnectionStatus::InvalidCredentials,
-        ConnectionStatus::PendingConfirmation,
     ] {
         let id = format!("conn-cc-{}", status.as_str().to_lowercase());
         let parameters = fixture
@@ -674,8 +680,81 @@ async fn a_mint_leaves_any_other_status_alone() {
             .await
             .expect("the right secret gets a token");
         assert!(resolved.token_minted);
-        assert_eq!(fixture.status(&id).await, status.as_str());
+        assert_eq!(fixture.status(&id).await, "ACTIVE", "{}", status.as_str());
     }
+}
+
+#[tokio::test]
+async fn a_mint_leaves_a_connection_awaiting_confirmation_alone() {
+    // A confirmation is a member's to give; a token says nothing about it.
+    allow_loopback();
+    let provider = MockServer::start().await;
+    token_endpoint(&provider).await;
+    let fixture = Fixture::start(&provider).await;
+    let id = "conn-cc-pending";
+
+    let parameters = fixture
+        .create(
+            id,
+            CLIENT_CREDENTIALS,
+            client_credentials(&provider, RIGHT_SECRET),
+            ConnectionStatus::PendingConfirmation,
+        )
+        .await;
+    let resolved = fixture
+        .resolve(id, CLIENT_CREDENTIALS, &parameters)
+        .await
+        .expect("the right secret gets a token");
+    assert!(resolved.token_minted);
+    assert_eq!(fixture.status(id).await, "PENDING_CONFIRMATION");
+}
+
+#[tokio::test]
+async fn a_status_flip_leaves_the_edit_version_alone() {
+    // `updated_at` is the version an open edit is checked against: a status
+    // the provider's answer set is no edit, and must not turn that save into
+    // a conflict.
+    allow_loopback();
+    let provider = MockServer::start().await;
+    token_endpoint(&provider).await;
+    let fixture = Fixture::start(&provider).await;
+    let id = "conn-cc-version";
+
+    let parameters = fixture
+        .create(
+            id,
+            CLIENT_CREDENTIALS,
+            client_credentials(&provider, RIGHT_SECRET),
+            ConnectionStatus::Unknown,
+        )
+        .await;
+    let version = || async {
+        sqlx::query_scalar::<_, chrono::DateTime<chrono::Utc>>(
+            "SELECT updated_at FROM connection_data_entity WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_one(&fixture.pool)
+        .await
+        .unwrap()
+    };
+    let before = version().await;
+
+    let repo = fixture.repo();
+    assert_eq!(repo.mark_refused(id, TENANT, &parameters).await.unwrap(), 1);
+    assert_eq!(fixture.status(id).await, "INVALID_CREDENTIALS");
+    assert_eq!(
+        repo.mark_accepted(
+            id,
+            TENANT,
+            &parameters,
+            &[ConnectionStatus::InvalidCredentials]
+        )
+        .await
+        .unwrap(),
+        1
+    );
+    assert_eq!(fixture.status(id).await, "ACTIVE");
+    assert_eq!(version().await, before);
 }
 
 /// Wait until an update of a connection waits on a row lock.
