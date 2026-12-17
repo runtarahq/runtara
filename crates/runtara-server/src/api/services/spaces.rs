@@ -592,6 +592,13 @@ pub fn workflow_status(
     label(Tone::Ok, "Healthy".to_string())
 }
 
+/// Whether a workflow can use a connection with `status`: one whose
+/// credentials work or have not been tried yet. A refused, disconnected or
+/// unconfirmed one needs a member first.
+fn connection_is_usable(status: &str) -> bool {
+    matches!(status, "ACTIVE" | "UNKNOWN")
+}
+
 pub fn connection_health(status: &str) -> StatusLabel {
     connection_health_at(status, None, Utc::now())
 }
@@ -602,7 +609,7 @@ pub fn connection_health_at(
     now: DateTime<Utc>,
 ) -> StatusLabel {
     match status {
-        "ACTIVE" => {
+        "ACTIVE" | "UNKNOWN" => {
             if let Some(exp) = valid_until {
                 if exp <= now {
                     return StatusLabel {
@@ -618,6 +625,14 @@ pub fn connection_health_at(
                         text: format!("Sign-in expires in {days} {unit}"),
                     };
                 }
+            }
+            if status == "UNKNOWN" {
+                // Entered, not yet tried: the first request made with the
+                // credentials says whether they work.
+                return StatusLabel {
+                    tone: Tone::Muted,
+                    text: "Not checked yet".to_string(),
+                };
             }
             StatusLabel {
                 tone: Tone::Ok,
@@ -2272,15 +2287,18 @@ impl SpaceService {
                     .iter()
                     .find_map(|cid| match conn_by_id.get(cid) {
                         None => Some(format_connection_display_name(cid)),
-                        Some(c) if c.status != "ACTIVE" => Some(format_connection_display_name(
-                            c.integration_id.as_deref().unwrap_or(&c.title),
-                        )),
+                        Some(c) if !connection_is_usable(&c.status) => {
+                            Some(format_connection_display_name(
+                                c.integration_id.as_deref().unwrap_or(&c.title),
+                            ))
+                        }
                         _ => None,
                     })
                     .or_else(|| {
                         app_trigger_names.iter().find_map(|app_name| {
                             let has_active = raw_conns.iter().any(|c| {
-                                c.status == "ACTIVE" && app_matches_connection(app_name, c)
+                                connection_is_usable(&c.status)
+                                    && app_matches_connection(app_name, c)
                             });
                             (!has_active).then(|| format_connection_display_name(app_name))
                         })
@@ -3168,7 +3186,8 @@ fn build_connection_summary(
         })
         .count() as i64;
     let health = connection_health_at(&conn.info.status, conn.info.valid_until, Utc::now());
-    let needs_attention = health.tone != Tone::Ok;
+    // A connection not tried yet (muted) is not one to act on.
+    let needs_attention = matches!(health.tone, Tone::Failed | Tone::Waiting);
     let app = conn
         .info
         .integration_id
@@ -4279,6 +4298,32 @@ mod tests {
         let ok = connection_health_at("ACTIVE", Some(now + Duration::days(90)), now);
         assert_eq!(ok.tone, Tone::Ok);
         assert_eq!(ok.text, "Healthy");
+    }
+
+    #[test]
+    fn connection_health_tells_untried_from_refused_credentials() {
+        let now = Utc::now();
+        let untried = connection_health_at("UNKNOWN", None, now);
+        assert_eq!(untried.tone, Tone::Muted);
+        assert_eq!(untried.text, "Not checked yet");
+
+        // An expiring sign-in says so whether or not it was tried.
+        let expiring = connection_health_at("UNKNOWN", Some(now + Duration::days(3)), now);
+        assert_eq!(expiring.tone, Tone::Waiting);
+
+        let refused = connection_health_at("INVALID_CREDENTIALS", None, now);
+        assert_eq!(refused.tone, Tone::Failed);
+        assert_eq!(refused.text, "Invalid credentials");
+
+        assert!(connection_is_usable("ACTIVE"));
+        assert!(connection_is_usable("UNKNOWN"));
+        for status in [
+            "INVALID_CREDENTIALS",
+            "REQUIRES_RECONNECTION",
+            "PENDING_CONFIRMATION",
+        ] {
+            assert!(!connection_is_usable(status), "{status}");
+        }
     }
 
     #[test]
