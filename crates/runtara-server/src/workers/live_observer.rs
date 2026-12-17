@@ -137,6 +137,27 @@ impl InstanceEventObserver for LiveInstanceObserver {
     }
 }
 
+/// The tenants of runs the consumer has looked up, at most
+/// [`RunTenants::MOST`]: forgotten all at once when full, which costs only
+/// a lookup each again.
+#[derive(Default)]
+struct RunTenants(std::collections::HashMap<String, String>);
+
+impl RunTenants {
+    const MOST: usize = 4096;
+
+    fn get(&self, instance_id: &str) -> Option<&String> {
+        self.0.get(instance_id)
+    }
+
+    fn remember(&mut self, instance_id: &str, tenant_id: &str) {
+        if self.0.len() >= Self::MOST {
+            self.0.clear();
+        }
+        self.0.insert(instance_id.to_owned(), tenant_id.to_owned());
+    }
+}
+
 pub fn spawn_live_instance_consumer(
     mut rx: mpsc::UnboundedReceiver<LiveInstanceSignal>,
     pool: PgPool,
@@ -146,6 +167,7 @@ pub fn spawn_live_instance_consumer(
     shutdown: ShutdownSignal,
 ) {
     tokio::spawn(async move {
+        let mut tenants = RunTenants::default();
         loop {
             let signal = tokio::select! {
                 _ = shutdown.clone().wait() => break,
@@ -159,6 +181,13 @@ pub fn spawn_live_instance_consumer(
                 // The stored request names its tenant.
                 LiveInstanceSignal::InputOpened { tenant_id, .. }
                 | LiveInstanceSignal::InputClosed { tenant_id, .. } => tenant_id.clone(),
+                // A run streams its output in many pieces: its tenant is
+                // looked up once, not for each.
+                LiveInstanceSignal::Output { instance_id, .. }
+                    if tenants.get(instance_id).is_some() =>
+                {
+                    tenants.get(instance_id).cloned().unwrap_or_default()
+                }
                 LiveInstanceSignal::StepChanged { instance_id, .. }
                 | LiveInstanceSignal::Output { instance_id, .. }
                 | LiveInstanceSignal::TerminalOrSuspended { instance_id, .. } => {
@@ -167,7 +196,10 @@ pub fn spawn_live_instance_consumer(
                     )
                     .await
                     {
-                        Ok(info) => info.tenant_id,
+                        Ok(info) => {
+                            tenants.remember(instance_id, &info.tenant_id);
+                            info.tenant_id
+                        }
                         Err(error) => {
                             tracing::warn!(
                                 instance_id,

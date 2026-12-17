@@ -473,3 +473,30 @@ fn a_workflow_tool_is_offered_by_its_tool_name_and_schema() {
     assert_eq!(tool["name"], "wf_refund_1a2b3c4d");
     assert_eq!(tool["parameters"]["required"], json!(["order"]));
 }
+
+/// On its last allowed turn the run starts no tool it could not answer to,
+/// and saves no call without its answer: the next run of the conversation
+/// would be refused.
+#[test]
+fn the_last_turn_starts_no_tool_and_saves_no_unanswered_call() {
+    let t = template();
+    *t.provider.answers.lock().unwrap() =
+        [openai_tools(&[("c1", "wf_price", json!({"sku": "A"}))])].into();
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let output = completed(t.harness.launch(
+        &t.built,
+        &host,
+        input(json!({
+            "maxIterations": 1,
+            "memory": {"connection": "postgres:memory", "conversationId": "c-last"}
+        })),
+    ));
+    assert_eq!(output["stopReason"], "max_iterations");
+    assert!(t.harness.children.started().is_empty());
+    let (messages, _) = t.memory.get("c-last").expect("the conversation is saved");
+    let last = messages.as_array().unwrap().last().unwrap().clone();
+    assert_eq!(
+        last["role"], "user",
+        "no unanswered call is saved: {messages}"
+    );
+}

@@ -351,6 +351,9 @@ impl BedrockCompletionModel {
         if let Some(prompt) = message_to_bedrock(&request.prompt, &mut documents) {
             messages.push(prompt);
         }
+        // Converse refuses two messages of one role in a row (a turn's tool
+        // results and a follow-up, or the turns around an empty answer).
+        let mut messages = one_message_per_turn(messages);
 
         if messages.is_empty() {
             return Err(CompletionError::RequestError(
@@ -359,7 +362,8 @@ impl BedrockCompletionModel {
         }
 
         let settings = &request.settings;
-        if settings.cache
+        let cache = cache_points(&self.model, settings.cache);
+        if cache.messages
             && let Some(content) = messages
                 .last_mut()
                 .and_then(|message| message["content"].as_array_mut())
@@ -374,7 +378,7 @@ impl BedrockCompletionModel {
         if let Some(ref preamble) = request.preamble
             && !preamble.trim().is_empty()
         {
-            body["system"] = if settings.cache {
+            body["system"] = if cache.system {
                 json!([{ "text": preamble }, cache_point()])
             } else {
                 json!([{ "text": preamble }])
@@ -383,7 +387,7 @@ impl BedrockCompletionModel {
 
         // Thinking: Claude's is a budget, Nova's an effort.
         let mut thinking_budget = None;
-        if let Some(reasoning) = &settings.reasoning {
+        if let Some(reasoning) = settings.reasoning() {
             let fields = if self.model.contains("anthropic.") {
                 let budget = reasoning.budget().unwrap_or(8_192);
                 thinking_budget = Some(budget);
@@ -445,7 +449,7 @@ impl BedrockCompletionModel {
                 })
                 .collect();
             let mut tools = tools;
-            if settings.cache {
+            if cache.tools {
                 tools.push(cache_point());
             }
             let choice = match &settings.tool_choice {
@@ -565,6 +569,44 @@ impl BedrockCompletionModel {
             stop_reason,
         })
     }
+}
+
+/// Where a request to `model` may carry cache points: Claude takes them in
+/// its system prompt, tools and messages; Amazon Nova in its system prompt
+/// and messages; other models in none, and caching is then not asked for.
+struct CachePoints {
+    system: bool,
+    tools: bool,
+    messages: bool,
+}
+
+fn cache_points(model: &str, cache: bool) -> CachePoints {
+    let claude = cache && model.contains("anthropic.");
+    let nova = cache && model.contains("nova");
+    CachePoints {
+        system: claude || nova,
+        tools: claude,
+        messages: claude || nova,
+    }
+}
+
+/// Consecutive messages of one role, made one.
+fn one_message_per_turn(messages: Vec<Value>) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::with_capacity(messages.len());
+    for message in messages {
+        match out.last_mut() {
+            Some(last) if last["role"] == message["role"] => {
+                if let (Some(joined), Some(more)) = (
+                    last["content"].as_array_mut(),
+                    message["content"].as_array(),
+                ) {
+                    joined.extend(more.iter().cloned());
+                }
+            }
+            _ => out.push(message),
+        }
+    }
+    out
 }
 
 /// A cache breakpoint: what comes before it is cached.

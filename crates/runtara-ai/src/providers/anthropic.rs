@@ -157,8 +157,9 @@ impl CompletionModel for AnthropicCompletionModel {
 struct Gathered {
     model: Option<String>,
     blocks: std::collections::BTreeMap<u64, Value>,
-    /// A tool use's input, as JSON text in pieces, by block index.
-    inputs: std::collections::BTreeMap<u64, String>,
+    /// Each block's pieces, joined as they come: its text, its thinking, its
+    /// signature, its tool use's input (JSON text), by block index and field.
+    pieces: std::collections::BTreeMap<(u64, &'static str), String>,
     stop_reason: Option<Value>,
     usage: Map<String, Value>,
 }
@@ -172,40 +173,37 @@ impl Gathered {
             Some("message_start") => {
                 let message = &event["message"];
                 self.model = message["model"].as_str().map(str::to_owned);
-                if let Some(usage) = message["usage"].as_object() {
-                    self.usage.extend(usage.clone());
-                }
+                self.take_usage(&message["usage"]);
             }
             Some("content_block_start") => {
                 self.blocks.insert(index, event["content_block"].clone());
             }
             Some("content_block_delta") => {
                 let delta = &event["delta"];
-                let block = self.blocks.entry(index).or_insert_with(|| json!({}));
                 match delta["type"].as_str() {
                     Some("text_delta") => {
                         let text = delta["text"].as_str().unwrap_or_default();
-                        let joined =
-                            format!("{}{text}", block["text"].as_str().unwrap_or_default());
-                        block["text"] = json!(joined);
+                        self.add(index, "text", text);
                         if !text.is_empty() {
                             return Ok(Some(text.to_owned()));
                         }
                     }
-                    Some("input_json_delta") => self
-                        .inputs
-                        .entry(index)
-                        .or_default()
-                        .push_str(delta["partial_json"].as_str().unwrap_or_default()),
-                    Some("thinking_delta") => {
-                        let joined = format!(
-                            "{}{}",
-                            block["thinking"].as_str().unwrap_or_default(),
-                            delta["thinking"].as_str().unwrap_or_default()
-                        );
-                        block["thinking"] = json!(joined);
-                    }
-                    Some("signature_delta") => block["signature"] = delta["signature"].clone(),
+                    Some("input_json_delta") => self.add(
+                        index,
+                        "input",
+                        delta["partial_json"].as_str().unwrap_or_default(),
+                    ),
+                    Some("thinking_delta") => self.add(
+                        index,
+                        "thinking",
+                        delta["thinking"].as_str().unwrap_or_default(),
+                    ),
+                    // A signature may come in pieces too.
+                    Some("signature_delta") => self.add(
+                        index,
+                        "signature",
+                        delta["signature"].as_str().unwrap_or_default(),
+                    ),
                     _ => {}
                 }
             }
@@ -213,9 +211,7 @@ impl Gathered {
                 if let Some(reason) = event["delta"].get("stop_reason") {
                     self.stop_reason = Some(reason.clone());
                 }
-                if let Some(usage) = event["usage"].as_object() {
-                    self.usage.extend(usage.clone());
-                }
+                self.take_usage(&event["usage"]);
             }
             Some("error") => {
                 return Err(CompletionError::ResponseError(format!(
@@ -228,15 +224,39 @@ impl Gathered {
         Ok(None)
     }
 
+    fn add(&mut self, index: u64, field: &'static str, piece: &str) {
+        self.pieces
+            .entry((index, field))
+            .or_default()
+            .push_str(piece);
+    }
+
+    /// Usage the event reports: a field it leaves null keeps what was said.
+    fn take_usage(&mut self, usage: &Value) {
+        if let Some(usage) = usage.as_object() {
+            self.usage.extend(
+                usage
+                    .iter()
+                    .filter(|(_, value)| !value.is_null())
+                    .map(|(key, value)| (key.clone(), value.clone())),
+            );
+        }
+    }
+
     fn into_response(mut self) -> Value {
-        for (index, input) in std::mem::take(&mut self.inputs) {
-            if let Some(block) = self.blocks.get_mut(&index) {
-                block["input"] = if input.trim().is_empty() {
+        for ((index, field), joined) in std::mem::take(&mut self.pieces) {
+            let block = self.blocks.entry(index).or_insert_with(|| json!({}));
+            block[field] = if field == "input" {
+                if joined.trim().is_empty() {
                     json!({})
                 } else {
-                    serde_json::from_str(&input).unwrap_or(Value::String(input))
-                };
-            }
+                    serde_json::from_str(&joined).unwrap_or(Value::String(joined))
+                }
+            } else {
+                // What the block's start held, and what came after it.
+                let start = block[field].as_str().unwrap_or_default().to_owned();
+                Value::String(start + &joined)
+            };
         }
         let mut response = json!({
             "content": self.blocks.into_values().collect::<Vec<_>>(),
@@ -326,7 +346,7 @@ impl AnthropicCompletionModel {
         }
 
         let settings = &request.settings;
-        let thinking = settings.reasoning.as_ref().and_then(|r| r.budget());
+        let thinking = settings.reasoning().and_then(|r| r.budget());
         // Thinking counts against `max_tokens`: without a limit of the
         // caller's, the answer still has the default's room after it.
         let max_tokens = request
@@ -356,7 +376,12 @@ impl AnthropicCompletionModel {
         if let Some(budget) = thinking {
             body["thinking"] = json!({"type": "enabled", "budget_tokens": budget});
         }
-        if let Some(choice) = &settings.tool_choice {
+        // A tool choice without tools is refused: there is nothing to choose.
+        if let Some(choice) = settings
+            .tool_choice
+            .as_ref()
+            .filter(|_| !request.tools.is_empty())
+        {
             body["tool_choice"] = match choice {
                 ToolChoice::Auto => json!({"type": "auto"}),
                 ToolChoice::Required => json!({"type": "any"}),
@@ -366,11 +391,20 @@ impl AnthropicCompletionModel {
         }
         if settings.cache {
             // The conversation so far: its last block ends the cached prefix.
+            // A thinking block takes no breakpoint: the last block that is
+            // not one does.
             if let Some(block) = body["messages"]
                 .as_array_mut()
                 .and_then(|messages| messages.last_mut())
                 .and_then(|message| message["content"].as_array_mut())
-                .and_then(|content| content.last_mut())
+                .and_then(|content| {
+                    content.iter_mut().rev().find(|block| {
+                        !matches!(
+                            block["type"].as_str(),
+                            Some("thinking" | "redacted_thinking")
+                        )
+                    })
+                })
             {
                 block["cache_control"] = ephemeral();
             }
@@ -769,14 +803,15 @@ mod tests {
             json!({"type": "message_start", "message": {"model": "claude-x", "usage": {"input_tokens": 9}}}),
             json!({"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": ""}}),
             json!({"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "hm"}}),
-            json!({"type": "content_block_delta", "index": 0, "delta": {"type": "signature_delta", "signature": "sig"}}),
+            json!({"type": "content_block_delta", "index": 0, "delta": {"type": "signature_delta", "signature": "si"}}),
+            json!({"type": "content_block_delta", "index": 0, "delta": {"type": "signature_delta", "signature": "g"}}),
             json!({"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}}),
             json!({"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "Look"}}),
             json!({"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "ing up."}}),
             json!({"type": "content_block_start", "index": 2, "content_block": {"type": "tool_use", "id": "t1", "name": "lookup", "input": {}}}),
             json!({"type": "content_block_delta", "index": 2, "delta": {"type": "input_json_delta", "partial_json": "{\"order\": "}}),
             json!({"type": "content_block_delta", "index": 2, "delta": {"type": "input_json_delta", "partial_json": "\"4711\"}"}}),
-            json!({"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 7}}),
+            json!({"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"input_tokens": null, "output_tokens": 7}}),
             json!({"type": "message_stop"}),
         ] {
             if let Some(text) = gathered.take(&event.to_string()).unwrap() {

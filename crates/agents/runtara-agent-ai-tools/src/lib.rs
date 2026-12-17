@@ -1112,7 +1112,10 @@ pub async fn chat_turn(input: ChatTurnInput) -> Result<ChatTurnOutput, AgentErro
 
     // Append the previous turn's tool results to the conversation: what each
     // tool answered (text, and documents it returned), and whether it failed.
+    // A turn's tool results go back together, in one message: providers
+    // take a turn's answers to its calls together.
     let mut returned_documents = false;
+    let mut results: Vec<UserContent> = Vec::new();
     for pending in &input.pending_tool_results {
         let id = pending
             .get("tool_call_id")
@@ -1123,16 +1126,17 @@ pub async fn chat_turn(input: ChatTurnInput) -> Result<ChatTurnOutput, AgentErro
         returned_documents |= content
             .iter()
             .any(|part| matches!(part, ToolResultContent::Document(_)));
-        history.push(Message::User {
-            content: OneOrMany::one(UserContent::ToolResult(runtara_ai::message::ToolResult {
-                id,
-                content: OneOrMany::many(content).expect("a tool result has content"),
-                is_error: pending
-                    .get("is_error")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-            })),
-        });
+        results.push(UserContent::ToolResult(runtara_ai::message::ToolResult {
+            id,
+            content: OneOrMany::many(content).expect("a tool result has content"),
+            is_error: pending
+                .get("is_error")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        }));
+    }
+    if let Ok(content) = OneOrMany::many(results) {
+        history.push(Message::User { content });
     }
 
     let iterations = input.iterations + 1;
@@ -1195,7 +1199,7 @@ pub async fn chat_turn(input: ChatTurnInput) -> Result<ChatTurnOutput, AgentErro
     let response = if input.stream {
         let mut out = OutputEvents::new(iterations);
         let response = runtara_ai::run_completion_streamed(req, &mut out).await;
-        out.done().await;
+        out.end(response.is_ok()).await;
         response
     } else {
         runtara_ai::run_completion_async(req).await
@@ -1271,10 +1275,13 @@ impl OutputEvents {
         }
     }
 
-    /// The rest of the text, then the end of the turn's output.
-    async fn done(&mut self) {
+    /// The rest of the text, then the end of the turn's output: `done`, or
+    /// `failed` when the answer did not come (what was sent of it is not the
+    /// answer, and the turn fails).
+    async fn end(&mut self, answered: bool) {
         self.flush().await;
-        self.send(serde_json::json!({"done": true, "turn": self.turn}))
+        let end = if answered { "done" } else { "failed" };
+        self.send(serde_json::json!({end: true, "turn": self.turn}))
             .await;
     }
 }
@@ -1557,6 +1564,9 @@ fn memory_summary_prompt(messages: &[Value]) -> String {
     for message in &mut messages {
         match message.get_mut("content") {
             Some(Value::Array(items)) => {
+                // The model's thinking (and what the provider redacted of it)
+                // is its own, not the conversation's.
+                items.retain(|item| item.get("reasoning").is_none());
                 for item in items.iter_mut().filter_map(Value::as_object_mut) {
                     item.remove("signature");
                 }
@@ -1714,6 +1724,25 @@ pub async fn image_generation(
     Ok(out)
 }
 
+/// Whether storing a blob failed for good: refused as asked (invalid,
+/// denied, too large, over quota, not found), not for the moment.
+#[cfg(target_arch = "wasm32")]
+fn blob_error_is_permanent(error: &runtara_workflow_sdk::Error) -> bool {
+    use runtara_workflow_api::ErrorCode;
+    fn permanent(code: &ErrorCode) -> bool {
+        match code {
+            ErrorCode::Invalid
+            | ErrorCode::Denied
+            | ErrorCode::NotFound
+            | ErrorCode::TooLarge
+            | ErrorCode::Unsupported => true,
+            ErrorCode::Domain { like, .. } => permanent(like),
+            _ => false,
+        }
+    }
+    error.code().is_some_and(permanent)
+}
+
 /// An image a model made, stored as a blob of the run: a step's output and
 /// its checkpoint then carry a reference, not the image. `None` where the
 /// host keeps no blobs (the image stays inline); a failure to store it is
@@ -1731,9 +1760,10 @@ async fn image_as_blob(
             .map_err(|e| {
                 AgentError::permanent("AI_INVALID_IMAGE", format!("the image is not base64: {e}"))
             })?;
-        let extension = mime_type.rsplit('/').next().unwrap_or("png");
+        let media = mime_type.split(';').next().unwrap_or(mime_type).trim();
+        let extension = media.rsplit('/').next().unwrap_or("png");
         let filename = format!("{stem}.{extension}");
-        match runtara_workflow_sdk::blob_put(bytes, mime_type, Some(&filename)).await {
+        match runtara_workflow_sdk::blob_put(bytes, media, Some(&filename)).await {
             Ok(blob) => {
                 Ok(Some(serde_json::to_value(blob).map_err(|e| {
                     AgentError::permanent("AI_IMAGE_BLOB", e.to_string())
@@ -1746,6 +1776,11 @@ async fn image_as_blob(
                 ) =>
             {
                 Ok(None)
+            }
+            // A store that refuses the image refuses it again: the step
+            // fails without asking the provider for (and paying for) another.
+            Err(error) if blob_error_is_permanent(&error) => {
+                Err(AgentError::permanent("AI_IMAGE_BLOB", error.to_string()))
             }
             Err(error) => Err(AgentError::transient("AI_IMAGE_BLOB", error.to_string())),
         }
@@ -3617,12 +3652,6 @@ pub struct AnalyzeDocumentInput {
     pub temperature: Option<f64>,
 
     #[field(
-        display_name = "Tool Choice",
-        description = "Whether the model must call tools: \"auto\" (it decides), \"required\" (any tool), \"none\" (no tool), or {\"tool\": \"<name>\"} (that tool)"
-    )]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tool_choice: Option<Value>,
-    #[field(
         display_name = "Stop Sequences",
         description = "Sequences that end the answer when the model writes one"
     )]
@@ -3749,12 +3778,8 @@ pub async fn analyze_document(
         ));
     }
 
-    let settings = request_settings(
-        input.tool_choice.as_ref(),
-        &input.stop,
-        input.cache,
-        input.reasoning.as_ref(),
-    )?;
+    // No tools to choose from: a document is read, not acted on.
+    let settings = request_settings(None, &input.stop, input.cache, input.reasoning.as_ref())?;
     let repair_attempts = match input.output_schema {
         Some(_) => input.repair_attempts.unwrap_or(1),
         None => 0,
@@ -3764,7 +3789,7 @@ pub async fn analyze_document(
     // schema with what was wrong with it, until one matches.
     let mut history: Vec<runtara_ai::Message> = Vec::new();
     let mut follow_up = input.prompt.clone();
-    let mut usage = runtara_ai::Usage::default();
+    let mut usage: Option<runtara_ai::Usage> = None;
     let mut repairs = 0;
     loop {
         let req = runtara_ai::CompletionInvokeRequest {
@@ -3790,7 +3815,9 @@ pub async fn analyze_document(
         let response = runtara_ai::run_completion_async(req)
             .await
             .map_err(|e| completion_error("AI_DOCUMENT_FAILED", e))?;
-        add_usage(&mut usage, response.usage.as_ref());
+        if let Some(more) = response.usage.as_ref() {
+            add_usage(usage.get_or_insert_with(Default::default), Some(more));
+        }
         let text = runtara_ai::message::assistant_text(response.choice.iter()).unwrap_or_default();
         let errors = match input.output_schema.as_ref() {
             Some(schema) => schema_errors(&text, schema).1,
@@ -3798,7 +3825,8 @@ pub async fn analyze_document(
         };
         if errors.is_empty() || repairs >= repair_attempts {
             let mut out = analyze_document_output(response, input.output_schema.as_ref())?;
-            out.usage = serde_json::to_value(&usage).ok();
+            // What every attempt spent; none when the provider said nothing.
+            out.usage = usage.as_ref().and_then(|u| serde_json::to_value(u).ok());
             out.repairs = repairs;
             return Ok(out);
         }
@@ -5071,6 +5099,19 @@ mod tests {
         let plain = analyze_document_output(answer("A receipt."), None).unwrap();
         assert_eq!(plain.text, "A receipt.");
         assert_eq!(plain.structured_output, None);
+    }
+
+    #[test]
+    fn the_summarizer_sees_no_thinking_and_no_signatures() {
+        let prompt = memory_summary_prompt(&[json!({"role": "assistant", "content": [
+            {"reasoning": "secret plan", "signature": "s1"},
+            {"reasoning": "", "redacted": "opaque-bytes"},
+            {"text": "The answer.", "signature": "s2"}
+        ]})]);
+        assert!(prompt.contains("The answer."));
+        for hidden in ["secret plan", "opaque-bytes", "s1", "s2"] {
+            assert!(!prompt.contains(hidden), "{hidden} in {prompt}");
+        }
     }
 
     #[test]

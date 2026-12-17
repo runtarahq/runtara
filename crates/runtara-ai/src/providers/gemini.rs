@@ -81,11 +81,12 @@ impl CompletionModel for GeminiCompletionModel {
         &self,
         request: CompletionRequest,
     ) -> Result<CompletionResponse, CompletionError> {
+        let stops = !request.settings.stop.is_empty();
         let response = self
             .prepare_http_request(request)?
             .call_agent()
             .map_err(|e| CompletionError::HttpError(e.to_string()))?;
-        self.finish_http_response(response)
+        self.finish_http_response_for(response, stops)
     }
 
     fn completion_async(
@@ -95,12 +96,13 @@ impl CompletionModel for GeminiCompletionModel {
         Box<dyn std::future::Future<Output = Result<CompletionResponse, CompletionError>> + '_>,
     > {
         Box::pin(async move {
+            let stops = !request.settings.stop.is_empty();
             let response = self
                 .prepare_http_request(request)?
                 .call_agent_async()
                 .await
                 .map_err(|e| CompletionError::HttpError(e.to_string()))?;
-            self.finish_http_response(response)
+            self.finish_http_response_for(response, stops)
         })
     }
 
@@ -112,6 +114,7 @@ impl CompletionModel for GeminiCompletionModel {
         Box<dyn std::future::Future<Output = Result<CompletionResponse, CompletionError>> + 'a>,
     > {
         Box::pin(async move {
+            let stops = !request.settings.stop.is_empty();
             let blobs = crate::documents::blob_ids(&request);
             let mut response = self
                 .http_request(
@@ -123,7 +126,7 @@ impl CompletionModel for GeminiCompletionModel {
                 .await
                 .map_err(|e| CompletionError::HttpError(e.to_string()))?;
             if response.status >= 400 || !super::sse::is_event_stream(&response.headers) {
-                return self.finish_http_response(super::sse::whole(response).await?);
+                return self.finish_http_response_for(super::sse::whole(response).await?, stops);
             }
             let mut events = super::sse::Events::default();
             let mut gathered = Gathered::default();
@@ -140,7 +143,7 @@ impl CompletionModel for GeminiCompletionModel {
             {
                 pieces.piece(&text).await;
             }
-            self.parse_response(gathered.into_response())
+            self.parse_response_for(gathered.into_response(), stops)
         })
     }
 }
@@ -249,9 +252,20 @@ impl GeminiCompletionModel {
         req
     }
 
+    #[cfg(test)]
     pub(crate) fn finish_http_response(
         &self,
         response: runtara_http::HttpResponse,
+    ) -> Result<CompletionResponse, CompletionError> {
+        self.finish_http_response_for(response, false)
+    }
+
+    /// As [`Self::finish_http_response`], for a request that `stops` on
+    /// stop sequences of its own.
+    fn finish_http_response_for(
+        &self,
+        response: runtara_http::HttpResponse,
+        stops: bool,
     ) -> Result<CompletionResponse, CompletionError> {
         if response.status >= 400 {
             let error_body = String::from_utf8_lossy(&response.body).to_string();
@@ -277,7 +291,7 @@ impl GeminiCompletionModel {
         tracing::debug!(target: "runtara_ai", "Gemini raw response: {}", response_text);
 
         let response_json: Value = serde_json::from_str(&response_text)?;
-        self.parse_response(response_json)
+        self.parse_response_for(response_json, stops)
     }
 
     /// Build the `generateContent` body. `request.temperature` is deliberately
@@ -319,7 +333,12 @@ impl GeminiCompletionModel {
         }
 
         let settings = &request.settings;
-        if let Some(choice) = &settings.tool_choice {
+        // A tool choice without tools: there is nothing to choose.
+        if let Some(choice) = settings
+            .tool_choice
+            .as_ref()
+            .filter(|_| !request.tools.is_empty())
+        {
             body["toolConfig"] = json!({ "functionCallingConfig": match choice {
                 ToolChoice::Auto => json!({ "mode": "AUTO" }),
                 ToolChoice::Required => json!({ "mode": "ANY" }),
@@ -336,11 +355,11 @@ impl GeminiCompletionModel {
             generation_config.insert("stopSequences".to_string(), json!(settings.stop));
         }
         // A budget where one is given; otherwise the level (Gemini 3).
-        if let Some(reasoning) = &settings.reasoning {
+        if let Some(reasoning) = settings.reasoning() {
             let thinking = match (reasoning.budget_tokens, reasoning.effort) {
                 (Some(budget), _) => json!({ "thinkingBudget": budget }),
                 (None, Some(effort)) => json!({ "thinkingLevel": effort.as_str() }),
-                (None, None) => json!({}),
+                (None, None) => unreachable!("an empty reasoning setting is none"),
             };
             generation_config.insert("thinkingConfig".to_string(), thinking);
         }
@@ -367,18 +386,32 @@ impl GeminiCompletionModel {
         Ok(body)
     }
 
+    #[cfg(test)]
     pub(crate) fn parse_response(
         &self,
         resp: Value,
     ) -> Result<CompletionResponse, CompletionError> {
-        // An answer the token limit cut off before it began (a thinking
-        // model can spend every token thinking) is an empty answer whose stop
-        // reason says why, as for every provider.
+        self.parse_response_for(resp, false)
+    }
+
+    /// As [`Self::parse_response`], for a request that `stops` on stop
+    /// sequences of its own: Gemini says `STOP` for those as for an
+    /// answer's end, and an empty answer that ends so is one a stop sequence
+    /// cut before it began.
+    pub(crate) fn parse_response_for(
+        &self,
+        resp: Value,
+        stops: bool,
+    ) -> Result<CompletionResponse, CompletionError> {
+        // An answer the token limit or a stop sequence cut off before it
+        // began (a thinking model can spend every token, or meet the
+        // sequence, thinking) is an empty answer whose stop reason says why,
+        // as for every provider.
+        let finish = resp
+            .pointer("/candidates/0/finishReason")
+            .and_then(Value::as_str);
         let cut_short = resp.pointer("/promptFeedback/blockReason").is_none()
-            && resp
-                .pointer("/candidates/0/finishReason")
-                .and_then(Value::as_str)
-                == Some("MAX_TOKENS");
+            && (finish == Some("MAX_TOKENS") || (stops && finish == Some("STOP")));
         let parts = match answer_parts(&resp) {
             Ok(parts) => parts,
             Err(_) if cut_short => Vec::new(),
@@ -419,10 +452,19 @@ impl GeminiCompletionModel {
             }
         }
 
-        let stop_reason = resp
-            .pointer("/candidates/0/finishReason")
-            .and_then(Value::as_str)
-            .map(|reason| StopReason::from_gemini(reason).with_tool_calls(calls > 0));
+        let answered = contents.iter().any(|item| match item {
+            AssistantContent::Text(text) => !text.text.is_empty(),
+            AssistantContent::ToolCall(_) => true,
+            AssistantContent::Reasoning(_) => false,
+        });
+        let stop_reason = finish.map(|reason| {
+            let reason = StopReason::from_gemini(reason).with_tool_calls(calls > 0);
+            if stops && !answered && reason == StopReason::End {
+                StopReason::StopSequence
+            } else {
+                reason
+            }
+        });
         let choice = crate::completion::answer_contents(contents, stop_reason, || {
             CompletionError::ResponseError(format!(
                 "Gemini response contained neither text nor a function call ({})",

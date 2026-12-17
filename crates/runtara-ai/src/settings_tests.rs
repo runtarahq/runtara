@@ -310,3 +310,166 @@ fn a_gemini_answer_cut_off_while_thinking_is_empty() {
         Some("")
     );
 }
+
+/// Gemini says STOP for a stop sequence: an empty answer to a request with
+/// stop sequences is one the sequence cut before it began.
+#[test]
+fn a_gemini_answer_a_stop_sequence_cut_before_it_began_is_empty() {
+    let model = gemini::Client::from_connection_id("c").completion_model(None);
+    let empty = json!({"candidates": [{"content": {"role": "model"}, "finishReason": "STOP"}]});
+    let cut = model.parse_response_for(empty.clone(), true).unwrap();
+    assert_eq!(cut.stop_reason, Some(StopReason::StopSequence));
+    assert!(model.parse_response_for(empty, false).is_err());
+}
+
+/// A reasoning setting with nothing in it is no setting, for every provider.
+#[test]
+fn an_empty_reasoning_setting_is_none() {
+    let empty = RequestSettings {
+        reasoning: Some(Reasoning::default()),
+        ..Default::default()
+    };
+    let body = openai::Client::new("k")
+        .completion_model("m")
+        .build_request_body(asked(empty.clone()))
+        .unwrap();
+    assert!(body.get("reasoning_effort").is_none());
+    let body = gemini::Client::from_connection_id("c")
+        .completion_model(None)
+        .build_request_body(asked(empty.clone()))
+        .unwrap();
+    assert!(body["generationConfig"].get("thinkingConfig").is_none());
+    let body = bedrock::Client::from_connection_id("c")
+        .completion_model(Some("us.anthropic.claude-sonnet-4-5-20250929-v1:0"))
+        .build_request_body(asked(empty))
+        .unwrap();
+    assert!(body.get("additionalModelRequestFields").is_none());
+}
+
+/// No tool choice without tools: there is nothing to choose, and providers
+/// refuse it.
+#[test]
+fn a_tool_choice_without_tools_is_not_sent() {
+    let settings = RequestSettings {
+        tool_choice: Some(ToolChoice::Required),
+        ..Default::default()
+    };
+    let bare = || {
+        CompletionRequestBuilder::new(Message::user("hi"))
+            .settings(settings.clone())
+            .build()
+    };
+    let body = openai::Client::new("k")
+        .completion_model("m")
+        .build_request_body(bare())
+        .unwrap();
+    assert!(body.get("tool_choice").is_none());
+    let body = gemini::Client::from_connection_id("c")
+        .completion_model(None)
+        .build_request_body(bare())
+        .unwrap();
+    assert!(body.get("toolConfig").is_none());
+}
+
+/// A turn's tool results stay together on OpenAI: the documents a tool
+/// returned follow the last of them, never between two.
+#[test]
+fn openai_keeps_a_turns_tool_results_together() {
+    let doc = crate::message::DocumentRef {
+        blob_id: "blob_r".into(),
+        filename: None,
+        content_type: "image/png".into(),
+        size_bytes: Some(10),
+    };
+    let result = |id: &str, parts: Vec<ToolResultContent>| {
+        UserContent::ToolResult(ToolResult {
+            id: id.into(),
+            content: OneOrMany::many(parts).unwrap(),
+            is_error: false,
+        })
+    };
+    let mut turn = asked(RequestSettings::default());
+    turn.chat_history = vec![
+        Message::user("Fetch both."),
+        Message::Assistant {
+            content: OneOrMany::many(vec![
+                crate::message::AssistantContent::tool_call("c1", "lookup", json!({})),
+                crate::message::AssistantContent::tool_call("c2", "lookup", json!({})),
+            ])
+            .unwrap(),
+        },
+        Message::User {
+            content: OneOrMany::one(result(
+                "c1",
+                vec![
+                    ToolResultContent::text("one"),
+                    ToolResultContent::Document(doc),
+                ],
+            )),
+        },
+        Message::User {
+            content: OneOrMany::one(result("c2", vec![ToolResultContent::text("two")])),
+        },
+    ];
+    let body = openai::Client::new("k")
+        .completion_model("m")
+        .build_request_body(turn)
+        .unwrap();
+    let roles: Vec<&str> = body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["role"].as_str().unwrap())
+        .collect();
+    assert_eq!(roles[..5], ["system", "user", "assistant", "tool", "tool"]);
+    assert_eq!(roles[5], "user");
+    assert!(!body.to_string().contains("__runtara"));
+}
+
+/// Bedrock gets one message per turn: consecutive messages of one role are
+/// made one, as Converse requires.
+#[test]
+fn bedrock_makes_consecutive_messages_of_one_role_one() {
+    let mut turn = asked(RequestSettings::default());
+    turn.chat_history = vec![
+        Message::user("first"),
+        // An answer cut off before it began is no message to Bedrock.
+        Message::Assistant {
+            content: OneOrMany::one(crate::message::AssistantContent::text("")),
+        },
+        Message::user("fix it"),
+    ];
+    let body = bedrock::Client::from_connection_id("c")
+        .completion_model(None)
+        .build_request_body(turn)
+        .unwrap();
+    let messages = body["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["content"].as_array().unwrap().len(), 3);
+}
+
+/// Bedrock models take cache points where they can: Nova none in its tools,
+/// other models none at all.
+#[test]
+fn bedrock_asks_each_model_to_cache_only_where_it_can() {
+    let cached = RequestSettings {
+        cache: true,
+        ..Default::default()
+    };
+    let point = json!({"cachePoint": {"type": "default"}});
+    let nova = bedrock::Client::from_connection_id("c")
+        .completion_model(Some("amazon.nova-pro-v1:0"))
+        .build_request_body(asked(cached.clone()))
+        .unwrap();
+    assert_eq!(nova["system"][1], point);
+    assert!(
+        !nova["toolConfig"]["tools"]
+            .to_string()
+            .contains("cachePoint")
+    );
+    let llama = bedrock::Client::from_connection_id("c")
+        .completion_model(Some("meta.llama3-70b-instruct-v1:0"))
+        .build_request_body(asked(cached))
+        .unwrap();
+    assert!(!llama.to_string().contains("cachePoint"));
+}

@@ -408,6 +408,7 @@ impl OpenAICompletionModel {
 
         // User prompt (last)
         messages.extend(message_to_openai(&request.prompt));
+        let messages = tool_results_together(messages);
 
         let mut body = json!({
             "model": self.model,
@@ -434,7 +435,12 @@ impl OpenAICompletionModel {
             body["tool_choice"] = json!("auto");
         }
         let settings = &request.settings;
-        if let Some(choice) = &settings.tool_choice {
+        // A tool choice without tools is refused: there is nothing to choose.
+        if let Some(choice) = settings
+            .tool_choice
+            .as_ref()
+            .filter(|_| !request.tools.is_empty())
+        {
             body["tool_choice"] = match choice {
                 ToolChoice::Auto => json!("auto"),
                 ToolChoice::Required => json!("required"),
@@ -447,7 +453,7 @@ impl OpenAICompletionModel {
         }
         // OpenAI's protocol has an effort, not a budget: a budget alone is
         // taken as the effort nearest to it.
-        if let Some(reasoning) = &settings.reasoning {
+        if let Some(reasoning) = settings.reasoning() {
             let effort = reasoning.effort.unwrap_or(match reasoning.budget_tokens {
                 Some(budget) if budget < 4_096 => ReasoningEffort::Low,
                 Some(budget) if budget < 16_384 => ReasoningEffort::Medium,
@@ -681,6 +687,45 @@ struct ApiUsage {
 
 /// Convert one of our `Message` values into one or more OpenAI message
 /// JSON objects. A single `Message::User` with tool results expands into
+/// Marks, until [`tool_results_together`] takes it out, the user message
+/// that carries the documents tools returned.
+const RETURNED: &str = "__runtara_returned_documents";
+
+/// The conversation with each run of tool messages unbroken: OpenAI refuses
+/// a user message between the answers to one turn's calls, so the documents
+/// tools returned follow the last of them, in one message.
+fn tool_results_together(messages: Vec<Value>) -> Vec<Value> {
+    fn flush(out: &mut Vec<Value>, held: &mut Vec<Value>) {
+        if held.is_empty() {
+            return;
+        }
+        let mut content = vec![json!({
+            "type": "text",
+            "text": "The documents the tools returned:",
+        })];
+        for message in held.drain(..) {
+            if let Some(parts) = message["content"].as_array() {
+                content.extend(parts.iter().skip(1).cloned());
+            }
+        }
+        out.push(json!({ "role": "user", "content": content }));
+    }
+    let mut out: Vec<Value> = Vec::with_capacity(messages.len());
+    let mut held: Vec<Value> = Vec::new();
+    for message in messages {
+        if message.get(RETURNED).is_some() {
+            held.push(message);
+        } else if message["role"] == "tool" {
+            out.push(message);
+        } else {
+            flush(&mut out, &mut held);
+            out.push(message);
+        }
+    }
+    flush(&mut out, &mut held);
+    out
+}
+
 /// multiple `role: "tool"` messages.
 fn message_to_openai(msg: &Message) -> Vec<Value> {
     match msg {
@@ -708,6 +753,13 @@ fn message_to_openai(msg: &Message) -> Vec<Value> {
                             })
                             .collect::<Vec<_>>()
                             .join("\n");
+                        // OpenAI's protocol has no mark for a failed tool:
+                        // its answer says so.
+                        let text = if tr.is_error {
+                            format!("The tool failed: {text}")
+                        } else {
+                            text
+                        };
                         tool_results.push(json!({
                             "role": "tool",
                             "tool_call_id": tr.id,
@@ -757,7 +809,7 @@ fn message_to_openai(msg: &Message) -> Vec<Value> {
                     "text": "The documents the tools returned:",
                 })];
                 content.extend(returned);
-                out.push(json!({ "role": "user", "content": content }));
+                out.push(json!({ "role": "user", "content": content, RETURNED: true }));
             }
             out
         }

@@ -468,6 +468,12 @@ def document_cases(p):
             error is not None and error[0] == "INVALID_BLOB_REF", f"{error}")
 
 
+def no_tool_choice(p):
+    """Tools offered but not to be called this turn: "none" where the
+    provider takes it (Bedrock has no such choice: the model decides)."""
+    return {} if SERVED_BY[p.integration] == "bedrock" else {"tool_choice": "none"}
+
+
 def harness_cases(p):
     """What an unattended agent loop relies on, turn by turn."""
     p.expect("chat-turn says why it stopped, and what it spent", "chat-turn",
@@ -514,7 +520,7 @@ def harness_cases(p):
                  {"system_prompt": "Look orders up with the order_status tool; never guess. "
                                    "If the tool fails, say the lookup failed.",
                   "user_prompt": "What is the status of order 4711?",
-                  "tools": [ORDER_TOOL], "tool_choice": "none",
+                  "tools": [ORDER_TOOL], **no_tool_choice(p),
                   "chat_history": first["chat_history"], "iterations": first["iterations"],
                   "pending_tool_results": [{"tool_call_id": first["tool_calls"][0]["tool_call_id"],
                                             "content": "order service timed out", "is_error": True}]},
@@ -536,7 +542,7 @@ def harness_cases(p):
         p.expect("a document a tool returns is read", "chat-turn",
                  {"system_prompt": "Answer from what the tool returned. One word.",
                   "user_prompt": "What colour is the receipt? One word.", "tools": [fetch],
-                  "tool_choice": "none",
+                  **no_tool_choice(p),
                   "chat_history": asked["chat_history"], "iterations": asked["iterations"],
                   "pending_tool_results": [{"tool_call_id": asked["tool_calls"][0]["tool_call_id"],
                                             "content": [{"note": "the receipt"}, photo]}]},

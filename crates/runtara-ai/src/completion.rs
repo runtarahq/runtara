@@ -241,6 +241,15 @@ pub struct RequestSettings {
     pub reasoning: Option<Reasoning>,
 }
 
+impl RequestSettings {
+    /// The reasoning asked for, if it asks for anything.
+    pub fn reasoning(&self) -> Option<&Reasoning> {
+        self.reasoning
+            .as_ref()
+            .filter(|reasoning| !reasoning.is_empty())
+    }
+}
+
 /// Whether, and which, tools the model must call.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -291,6 +300,12 @@ impl ReasoningEffort {
 }
 
 impl Reasoning {
+    /// Whether it asks for nothing: neither an effort nor a budget. Such a
+    /// setting is no setting, for every provider.
+    pub fn is_empty(&self) -> bool {
+        self.effort.is_none() && self.budget_tokens.is_none()
+    }
+
     /// A thinking budget in tokens: the one given, or one for the effort.
     pub fn budget(&self) -> Option<u64> {
         self.budget_tokens
@@ -382,6 +397,7 @@ impl StopReason {
 /// answer the token limit cut off may hold nothing yet (a thinking model can
 /// spend every token thinking): it is then one empty text, and its stop
 /// reason says why.
+#[cfg(feature = "completion")]
 pub(crate) fn answer_contents(
     mut contents: Vec<crate::message::AssistantContent>,
     stop_reason: Option<StopReason>,

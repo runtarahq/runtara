@@ -124,23 +124,41 @@
   (some (fn [workflow] (when (= (tool-name workflow) called) workflow)) workflows))
 
 ;; What a finished tool run answers the model.
+;; A failure is marked `:failed`: an answer that merely has an `:error` key is
+;; an answer.
 (defn- tool-answer [done]
   (cond
-    (nil? done) {:error "The tool did not finish in time"}
-    (:outputOmitted done) {:error "The tool's answer was too large to pass on"}
+    (nil? done) {:failed {:error "The tool did not finish in time"}}
+    (:outputOmitted done) {:failed {:error "The tool's answer was too large to pass on"}}
     (= (:status done) "completed") (:output done)
-    :else {:error (or (:error done) (:status done))}))
+    :else {:failed {:error (or (:error done) (:status done))}}))
 
-;; At most the last `n` messages, cut only before an assistant message, so
-;; no tool result is kept without the call it answers.
+;; A user message of the person's (not a tool's results): where a kept
+;; conversation may begin. Providers take a conversation that begins with
+;; one, and a tool result needs the call before it.
+(defn- opens-a-turn? [message]
+  (and (= (:role message) "user")
+       (not (some (fn [part] (= (:type part) "tool_result")) (:content message)))))
+
+;; At most the last `n` messages, cut only before a user message of the
+;; person's.
 (defn- kept [messages n]
   (if (> (count messages) n)
     (let [from (- (count messages) n)
-          cut (or (some (fn [i] (when (= (:role (nth messages i)) "assistant") i))
+          cut (or (some (fn [i] (when (opens-a-turn? (nth messages i)) i))
                         (range from (count messages)))
                   (count messages))]
       (vec (drop cut messages)))
     (vec messages)))
+
+;; The conversation without a last turn's calls that no tool answered (the
+;; run stopped before running them): a call without its result is refused.
+(defn- settled [messages]
+  (let [last-one (last messages)]
+    (if (and (= (:role last-one) "assistant")
+             (some (fn [part] (some? (:function part))) (:content last-one)))
+      (vec (take (- (count messages) 1) messages))
+      (vec messages))))
 
 ;; Tokens spent so far, plus a turn's.
 (defn- tokens [usage k] (or (get usage k) 0))
@@ -223,7 +241,7 @@
                        :tool_call_log (:tool_call_log state)
                        :pending_tool_results (:pending state)})
                 usage (add-usage (:usage state) (:usage turn))
-                spent (assoc turn :usage usage)
+                spent (assoc turn :usage usage :compacted (:compacted state))
                 over-budget (and (some? budget) (>= (:total_tokens usage) budget))]
             (cond
               (= (:action turn) "complete") spent
@@ -239,6 +257,10 @@
                 (assoc spent :stop_reason "invalid"))
 
               over-budget (assoc spent :response nil :stop_reason "budget")
+
+              ;; The last turn allowed: its calls would be answered to no turn.
+              (>= (+ turns 1) max-iterations)
+              (assoc spent :response nil :stop_reason "max_iterations")
 
               :else
               (let [asked (or (:tool_calls turn) [])
@@ -293,7 +315,7 @@
                                                    (contains? r :content) (:content r)
                                                    (:failed (:started r)) {:failed (:failed (:started r))}
                                                    :else (tool-answer (get by-instance (:instanceId (:started r)))))
-                                          failed (or (some? (:failed answer)) (some? (:error answer)))]
+                                          failed (contains? answer :failed)]
                                       {:tool_call_id (:id r)
                                        :content (if (some? (:failed answer)) (:failed answer) answer)
                                        :is_error failed}))
@@ -306,16 +328,14 @@
                                             (ai/summarize-memory {:model (:model data)
                                                                   :max_messages (:compactAfter data)
                                                                   :state {:chat_history (:chat_history answered)}})]
-                                  (assoc answered :chat_history (:chat_history (:state short))))
+                                  (assoc answered :chat_history (:chat_history (:state short)) :compacted true))
                                 answered)]
-                (if (< (+ turns 1) max-iterations)
-                  (recur compacted (+ turns 1))
-                  (assoc compacted :stop_reason "max_iterations"))))))
+                (recur compacted (+ turns 1))))))
 
         ;; The conversation is saved over the version it was loaded at. A run
         ;; that parked for hours may find another run saved meanwhile: it
         ;; then adds its own messages to that one's, once.
-        said (kept (:chat_history final) max-messages)
+        said (kept (settled (:chat_history final)) max-messages)
         saved (if memory
                 ^{:id "memory-save" :connection (:connection memory)}
                 (pg/execute {:sql "INSERT INTO ai_agent_memory (conversation_id, messages, version) VALUES ($1, $2, 1) ON CONFLICT (conversation_id) DO UPDATE SET messages = EXCLUDED.messages, version = ai_agent_memory.version + 1 WHERE ai_agent_memory.version = $3"
@@ -328,7 +348,11 @@
                               (pg/query {:sql "SELECT messages, version FROM ai_agent_memory WHERE conversation_id = $1"
                                          :params [(:conversationId memory)]})
                         theirs (or (:messages (first (:rows again))) [])
-                        ours (drop (count history) (:chat_history final))]
+                        ;; This run's messages: those after what it loaded, or,
+                        ;; once it summarized the conversation, all of it.
+                        ours (if (:compacted final)
+                               (settled (:chat_history final))
+                               (drop (count history) (settled (:chat_history final))))]
                     ^{:id "memory-save-again" :connection (:connection memory)}
                     (pg/execute {:sql "UPDATE ai_agent_memory SET messages = $2, version = version + 1 WHERE conversation_id = $1 AND version = $3"
                                  :params [(:conversationId memory)
