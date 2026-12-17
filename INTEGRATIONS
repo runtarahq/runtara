@@ -2,5 +2,5 @@
 # runtara-integrations-<version>.tar.gz on runtara-integrations' rolling `dev`
 # pre-release, taken only by its SHA-256 (scripts/fetch-integrations.sh).
 # Bump both together, to a build made against this runtara.
-RUNTARA_INTEGRATIONS_VERSION=4c8c46e9e6c4
-RUNTARA_INTEGRATIONS_SHA256=4bd861454e3a44721d0d1b4737c79e5d1e73e569093caf54078a71bd50e804ef
+RUNTARA_INTEGRATIONS_VERSION=f37ea91d7a09
+RUNTARA_INTEGRATIONS_SHA256=740606127223e75f4612ee8005943dcd4b25a9602b56df4b1d6739839b4dafe9
