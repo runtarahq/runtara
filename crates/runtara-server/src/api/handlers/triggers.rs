@@ -1447,11 +1447,16 @@ mod tests {
         let json = serde_json::to_value(&request).unwrap();
         assert_eq!(json["address"], address);
 
-        for kind in [
-            TriggerType::Cron,
-            TriggerType::Email,
-            TriggerType::Application,
-        ] {
+        let email = addressed(sample_trigger(TriggerType::Email, None, None, None, None));
+        let email_addr = email
+            .address
+            .as_deref()
+            .expect("an email start has an inbound address");
+        assert!(email_addr.contains('@'), "{email_addr}");
+        let email_json = serde_json::to_value(&email).unwrap();
+        assert_eq!(email_json["address"], email_addr);
+
+        for kind in [TriggerType::Cron, TriggerType::Application] {
             let other = addressed(sample_trigger(kind.clone(), None, None, None, None));
             assert!(other.address.is_none(), "{kind:?}");
             let json = serde_json::to_value(&other).unwrap();
