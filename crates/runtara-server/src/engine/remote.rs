@@ -1711,6 +1711,18 @@ impl Engine for RemoteEngine {
         .await
     }
 
+    async fn run_step_decisions(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+    ) -> Result<Vec<crate::api::handlers::step_summaries::RunStepDecision>, String> {
+        self.ask(wire::RunStepDecisions {
+            tenant_id: tenant_id.to_owned(),
+            instance_id: instance_id.to_owned(),
+        })
+        .await
+    }
+
     fn queues_compilations(&self) -> bool {
         self.facts().is_none_or(|facts| facts.queues_compilations)
     }
@@ -3021,6 +3033,12 @@ mod tests {
             (
                 "ListPlatformOAuthApps",
                 vec![get("/api/runtime/workspace/oauth-apps")],
+            ),
+            (
+                "RunStepDecisions",
+                vec![get(
+                    "/api/runtime/workflows/{workflowId}/instances/{instanceId}/steps",
+                )],
             ),
         ];
         for (name, routes) in asked_by {

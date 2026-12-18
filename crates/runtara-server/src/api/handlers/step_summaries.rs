@@ -70,6 +70,26 @@ pub struct RunStepConnection {
     pub title: String,
 }
 
+/// Persisted human decision receipt joined onto a `WaitForSignal` step summary (SYN-987).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RunStepDecision {
+    pub request_id: String,
+    pub step_id: String,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered_by_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>)]
+    pub accepted_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<Value>,
+}
+
 /// One execution attempt of a step (historical retry attempt or current run).
 #[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -150,6 +170,9 @@ pub struct StepSummaryResponse {
     /// current version.
     #[serde(default)]
     pub from_version: Option<i32>,
+    /// Persisted decision metadata (note, approver, timestamp) for `WaitForSignal` steps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<RunStepDecision>,
 }
 
 fn error_from_output_envelope(outputs: Option<&Value>) -> Option<Value> {
@@ -893,6 +916,7 @@ pub async fn get_step_summaries(
                             scope_id: step.scope_id,
                             parent_scope_id: step.parent_scope_id,
                             from_version: None,
+                            decision: None,
                         }
                     })
                     .collect();
@@ -1009,6 +1033,19 @@ pub async fn get_step_summaries(
         ancestry.as_ref(),
         &upgrades,
     );
+
+    let has_wait_step = all_steps.iter().any(|s| {
+        s.get("stepType")
+            .and_then(Value::as_str)
+            .is_some_and(|t| t == "WaitForSignal")
+    });
+    if has_wait_step {
+        let decisions = client
+            .run_step_decisions(&tenant_id, &instance_id)
+            .await
+            .unwrap_or_default();
+        attach_step_decisions(&mut all_steps, &decisions);
+    }
 
     if query
         .sort_order
@@ -1386,9 +1423,80 @@ pub(crate) fn assemble_run_steps_over(
     }
 }
 
+/// Attach persisted decision receipts (`note`, `answeredBy`, `acceptedAt`, `value`)
+/// onto matching `WaitForSignal` run steps without mutating checkpointed workflow values.
+pub(crate) fn attach_step_decisions(steps: &mut [Value], decisions: &[RunStepDecision]) {
+    if decisions.is_empty() {
+        return;
+    }
+    let mut by_step: HashMap<&str, &RunStepDecision> = HashMap::new();
+    for decision in decisions {
+        let replace = match by_step.get(decision.step_id.as_str()) {
+            None => true,
+            Some(prev) => prev.status != "answered" && decision.status == "answered",
+        };
+        if replace {
+            by_step.insert(decision.step_id.as_str(), decision);
+        }
+    }
+    for step in steps {
+        let Some(obj) = step.as_object_mut() else {
+            continue;
+        };
+        let is_wait = obj
+            .get("stepType")
+            .and_then(Value::as_str)
+            .is_some_and(|t| t == "WaitForSignal");
+        if !is_wait {
+            continue;
+        }
+        let Some(step_id) = obj.get("stepId").and_then(Value::as_str) else {
+            continue;
+        };
+        let matched = by_step
+            .get(step_id)
+            .copied()
+            .or_else(|| (decisions.len() == 1).then_some(&decisions[0]));
+        if let Some(decision) = matched {
+            obj.insert(
+                "decision".to_string(),
+                serde_json::to_value(decision).unwrap_or(Value::Null),
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attach_step_decisions_surfaces_note_and_actor_without_overwriting_outputs() {
+        let mut steps = vec![json!({
+            "stepId": "approve-bill",
+            "stepType": "WaitForSignal",
+            "status": "completed",
+            "outputs": {}
+        })];
+        let now = Utc::now();
+        let decisions = vec![RunStepDecision {
+            request_id: "req-1".into(),
+            step_id: "approve-bill".into(),
+            status: "answered".into(),
+            answered_by: Some("local".into()),
+            answered_by_name: Some("Local User".into()),
+            note: Some("Approved by Operations Manager".into()),
+            accepted_at: Some(now),
+            value: Some(json!({})),
+        }];
+        attach_step_decisions(&mut steps, &decisions);
+        assert_eq!(steps[0]["outputs"], json!({}));
+        assert_eq!(
+            steps[0]["decision"]["note"],
+            json!("Approved by Operations Manager")
+        );
+        assert_eq!(steps[0]["decision"]["answeredByName"], json!("Local User"));
+    }
 
     /// A Log leaves only its `workflow_log` event; a finished run shows it as run, at the
     /// root and in each iteration of the loop it ran in.
