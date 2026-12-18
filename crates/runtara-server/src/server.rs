@@ -477,6 +477,13 @@ struct AppState {
     events: product_events::ProductEventSink,
     live_bus: Arc<crate::valkey::live_bus::LiveEventBus>,
     shutdown: crate::shutdown::ShutdownSignal,
+    auth_kind: crate::auth::AuthProviderKind,
+}
+
+impl axum::extract::FromRef<AppState> for crate::auth::AuthProviderKind {
+    fn from_ref(state: &AppState) -> Self {
+        state.auth_kind
+    }
 }
 
 impl axum::extract::FromRef<AppState> for crate::shutdown::ShutdownSignal {
@@ -682,6 +689,7 @@ async fn permissions_handler() -> Json<serde_json::Value> {
 /// could. `scope` is echoed alongside so a client can tell a narrowed key from a demoted user.
 /// See `docs/users.md`.
 async fn me_handler(
+    auth_kind: crate::auth::AuthProviderKind,
     axum::Extension(auth): axum::Extension<crate::auth::AuthContext>,
 ) -> Json<serde_json::Value> {
     let permissions = match auth.role {
@@ -724,6 +732,8 @@ async fn me_handler(
         "role": auth.role.map(|r| r.as_str()),
         "scope": auth.api_key_scope.as_str(),
         "permissions": permissions,
+        "auth_provider": auth_kind.as_str(),
+        "invitations_supported": auth_kind == crate::auth::AuthProviderKind::Oidc,
     }))
 }
 
@@ -1239,6 +1249,7 @@ fn api_app(parts: ApiParts) -> Router {
             events: product_event_sink.clone(),
             live_bus: live_bus.clone(),
             shutdown: shutdown.clone(),
+            auth_kind: auth_state.provider.kind(),
         })
         // Emit 12-digit zero-padded Live-Cursor on non-SSE 2xx GET responses inside
         // tenant scope (inside authenticate so tenant_scope::current() is active).
@@ -1304,6 +1315,7 @@ fn api_app(parts: ApiParts) -> Router {
             events: product_event_sink.clone(),
             live_bus: live_bus.clone(),
             shutdown: shutdown.clone(),
+            auth_kind: auth_state.provider.kind(),
         })
         .route_layer(from_fn_with_state(
             live_bus.clone(),
@@ -1332,6 +1344,7 @@ fn api_app(parts: ApiParts) -> Router {
             events: product_event_sink.clone(),
             live_bus: live_bus.clone(),
             shutdown: shutdown.clone(),
+            auth_kind: auth_state.provider.kind(),
         })
         .route_layer(from_fn(crate::middleware::authorization::authorize()))
         .route_layer(from_fn_with_state(
@@ -1355,6 +1368,7 @@ fn api_app(parts: ApiParts) -> Router {
             events: product_event_sink.clone(),
             live_bus: live_bus.clone(),
             shutdown: shutdown.clone(),
+            auth_kind: auth_state.provider.kind(),
         });
 
     let live_routes = Router::new()
@@ -1374,6 +1388,7 @@ fn api_app(parts: ApiParts) -> Router {
             events: product_event_sink.clone(),
             live_bus: live_bus.clone(),
             shutdown: shutdown.clone(),
+            auth_kind: auth_state.provider.kind(),
         })
         .route_layer(from_fn_with_state(
             live_bus.clone(),
@@ -1492,6 +1507,7 @@ fn api_app(parts: ApiParts) -> Router {
             events: product_event_sink.clone(),
             live_bus: live_bus.clone(),
             shutdown,
+            auth_kind: auth_state.provider.kind(),
         })
         .route_layer(from_fn(crate::middleware::authorization::authorize()))
         .route_layer(from_fn_with_state(
@@ -1574,8 +1590,14 @@ fn api_app(parts: ApiParts) -> Router {
     // `/me` — authenticated identity/role view for the SPA. Only the auth middleware
     // (which attaches AuthContext incl. the Valkey role); no per-resource authorization
     // gate, since every authenticated caller may read their own identity.
+    let me_auth_kind = auth_state.provider.kind();
     let me_routes = Router::new()
-        .route("/api/runtime/me", get(me_handler))
+        .route(
+            "/api/runtime/me",
+            get(move |auth: axum::Extension<crate::auth::AuthContext>| {
+                me_handler(me_auth_kind, auth)
+            }),
+        )
         .route_layer(from_fn_with_state(
             auth_state.clone(),
             crate::middleware::auth::authenticate,
@@ -5011,6 +5033,7 @@ mod openapi_doc_tests {
             events: product_events::ProductEventSink::new(event_tx),
             live_bus: live_bus.clone(),
             shutdown: crate::shutdown::ShutdownSignal::new(),
+            auth_kind: crate::auth::AuthProviderKind::Oidc,
         };
 
         let inject_auth = |role: crate::authz::Role| {
