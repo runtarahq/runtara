@@ -180,6 +180,7 @@ const SERVER_TABLES: &[Table] = &[
     by("workspace_invitations", "org_id = $1"),
     by("onboarding_setup", "org_id = $1"),
     by("space_grouping_dismissals", "org_id = $1"),
+    by("user_preferences", "org_id = $1"),
     by("object_schema_placements", "tenant_id = $1"),
 ];
 

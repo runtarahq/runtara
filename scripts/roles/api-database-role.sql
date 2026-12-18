@@ -38,7 +38,7 @@ GRANT USAGE ON SCHEMA public TO :"api_role";
 GRANT SELECT, INSERT, UPDATE, DELETE
     ON workflows, workflow_definitions, operations_views, api_keys,
        workspaces, dimensions, spaces,
-       onboarding_setup, space_grouping_dismissals
+       onboarding_setup, space_grouping_dismissals, user_preferences
     TO :"api_role";
 -- Who belongs and who is invited: the engine writes them; the API reads
 -- them, and places members in spaces.

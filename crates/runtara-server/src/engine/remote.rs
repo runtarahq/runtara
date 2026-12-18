@@ -1694,6 +1694,23 @@ impl Engine for RemoteEngine {
         .await
     }
 
+    async fn active_execution_count(&self, tenant_id: &str) -> Result<u64, String> {
+        self.ask(wire::ActiveExecutionCount {
+            tenant_id: tenant_id.to_owned(),
+        })
+        .await
+    }
+
+    async fn list_platform_oauth_apps(
+        &self,
+        tenant_id: &str,
+    ) -> Result<Vec<runtara_connections::oauth_apps::OAuthAppSummary>, String> {
+        self.ask(wire::ListPlatformOAuthApps {
+            tenant_id: tenant_id.to_owned(),
+        })
+        .await
+    }
+
     fn queues_compilations(&self) -> bool {
         self.facts().is_none_or(|facts| facts.queues_compilations)
     }
@@ -2996,6 +3013,14 @@ mod tests {
             (
                 "PutTenantBlobConfig",
                 vec![permission_for(&Method::PUT, "/api/runtime/workspace/blob-storage").unwrap()],
+            ),
+            (
+                "ActiveExecutionCount",
+                vec![get("/api/runtime/workspace/limits")],
+            ),
+            (
+                "ListPlatformOAuthApps",
+                vec![get("/api/runtime/workspace/oauth-apps")],
             ),
         ];
         for (name, routes) in asked_by {

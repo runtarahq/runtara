@@ -159,6 +159,10 @@ use runtime_client::RuntimeClient;
         // Workspace, spaces, dimensions, people & onboarding
         api::handlers::workspace::get_workspace,
         api::handlers::workspace::update_workspace,
+        api::handlers::workspace::get_workspace_limits,
+        api::handlers::workspace::get_platform_oauth_apps,
+        api::handlers::workspace::get_user_preferences,
+        api::handlers::workspace::update_user_preferences,
         api::handlers::spaces::list_spaces,
         api::handlers::spaces::create_space,
         api::handlers::spaces::update_space,
@@ -371,6 +375,13 @@ use runtime_client::RuntimeClient;
             api::dto::workspace::Workspace,
             api::dto::workspace::WorkspaceMe,
             api::dto::workspace::UpdateWorkspaceRequest,
+            api::dto::workspace::WorkspaceLimitsDto,
+            api::dto::workspace::WorkspaceUsageDto,
+            api::dto::workspace::WorkspaceLimitsResponse,
+            api::dto::workspace::PlatformOAuthAppsResponse,
+            api::dto::workspace::UserPreferences,
+            api::dto::workspace::UpdateUserPreferencesRequest,
+            runtara_connections::oauth_apps::OAuthAppSummary,
             api::dto::spaces::Tone,
             api::dto::spaces::StatusLabel,
             api::dto::spaces::Scope,
@@ -1164,6 +1175,19 @@ fn api_app(parts: ApiParts) -> Router {
             "/api/runtime/workspace",
             get(api::handlers::workspace::get_workspace)
                 .patch(api::handlers::workspace::update_workspace),
+        )
+        .route(
+            "/api/runtime/workspace/limits",
+            get(api::handlers::workspace::get_workspace_limits),
+        )
+        .route(
+            "/api/runtime/workspace/oauth-apps",
+            get(api::handlers::workspace::get_platform_oauth_apps),
+        )
+        .route(
+            "/api/runtime/me/preferences",
+            get(api::handlers::workspace::get_user_preferences)
+                .patch(api::handlers::workspace::update_user_preferences),
         )
         .route(
             "/api/runtime/workspace/blob-storage",

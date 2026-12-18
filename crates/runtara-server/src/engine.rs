@@ -669,6 +669,15 @@ pub trait Engine: Send + Sync {
         dry_run: bool,
     ) -> Result<SpaceVacated, String>;
 
+    /// Number of currently running workflow executions for `tenant_id`.
+    async fn active_execution_count(&self, tenant_id: &str) -> Result<u64, String>;
+
+    /// Non-secret summaries of configured platform OAuth apps allowed for `tenant_id`.
+    async fn list_platform_oauth_apps(
+        &self,
+        tenant_id: &str,
+    ) -> Result<Vec<runtara_connections::oauth_apps::OAuthAppSummary>, String>;
+
     /// Shared live event bus when running in-process on `Engine` (`LocalEngine`).
     fn live_bus(&self) -> Option<Arc<crate::valkey::live_bus::LiveEventBus>> {
         None
@@ -2277,6 +2286,44 @@ impl Engine for LocalEngine {
         }
         tx.commit().await.map_err(|e| e.to_string())?;
         Ok(vacated)
+    }
+
+    async fn active_execution_count(&self, tenant_id: &str) -> Result<u64, String> {
+        let Some(runtime) = self.runtime.as_ref() else {
+            return Ok(0);
+        };
+        let options = ListInstancesOptions::new()
+            .with_tenant_id(tenant_id)
+            .with_status(crate::runtime_types::InstanceStatus::Running)
+            .with_limit(1);
+        let result = runtime
+            .list_instances_with_options(options)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(result.total_count as u64)
+    }
+
+    async fn list_platform_oauth_apps(
+        &self,
+        tenant_id: &str,
+    ) -> Result<Vec<runtara_connections::oauth_apps::OAuthAppSummary>, String> {
+        let limits = crate::limits::for_tenant(tenant_id);
+        let pool = self.pool.clone();
+        let entered = runtara_store_postgres::tenant_scope::system(async move {
+            runtara_connections::oauth_apps::entered(&pool).await
+        })
+        .await?;
+        Ok(entered
+            .into_iter()
+            .filter(|app| limits.allows_oauth_app(&app.id))
+            .map(|app| runtara_connections::oauth_apps::OAuthAppSummary {
+                id: app.id,
+                integration_id: app.integration_id,
+                display_name: app.display_name,
+                scopes: app.scopes,
+                required_scopes: app.required_scopes,
+            })
+            .collect())
     }
 
     fn live_bus(&self) -> Option<Arc<crate::valkey::live_bus::LiveEventBus>> {
