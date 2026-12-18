@@ -179,6 +179,7 @@ use runtime_client::RuntimeClient;
         api::handlers::onboarding::get_setup,
         api::handlers::onboarding::patch_setup,
         api::handlers::onboarding::finish_setup,
+        api::handlers::onboarding::skip_setup,
         api::handlers::onboarding::get_organisation_suggestion,
         api::handlers::onboarding::create_organisation,
         api::handlers::onboarding::get_ai_tool,
@@ -1266,6 +1267,10 @@ fn api_app(parts: ApiParts) -> Router {
         .route(
             "/api/onboarding/setup/finish",
             post(api::handlers::onboarding::finish_setup),
+        )
+        .route(
+            "/api/onboarding/setup/skip",
+            post(api::handlers::onboarding::skip_setup),
         )
         .route(
             "/api/onboarding/structures/{structure}/suggestion",
@@ -4974,6 +4979,7 @@ mod openapi_doc_tests {
             "/api/runtime/people",
             "/api/onboarding/setup",
             "/api/onboarding/setup/finish",
+            "/api/onboarding/setup/skip",
             "/api/onboarding/structures/{structure}/suggestion",
             "/api/onboarding/organisation",
             "/api/onboarding/ai-tool",

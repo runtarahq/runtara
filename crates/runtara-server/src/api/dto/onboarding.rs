@@ -149,6 +149,11 @@ pub struct SetupState {
     pub company: SetupCompany,
     pub structure: Option<Structure>,
     pub finished: bool,
+    #[serde(default)]
+    pub skipped: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>)]
+    pub skipped_at: Option<DateTime<Utc>>,
 }
 
 /// Reads a field that is present, `null` included, as `Some`, so that with
@@ -321,6 +326,8 @@ mod tests {
             },
             structure: None,
             finished: false,
+            skipped: false,
+            skipped_at: None,
         };
         let v = serde_json::to_value(&state).unwrap();
         let obj = v.as_object().unwrap();

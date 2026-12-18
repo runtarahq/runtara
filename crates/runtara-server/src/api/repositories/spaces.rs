@@ -79,6 +79,7 @@ type OnboardingSetupTuple = (
     Option<String>,
     String,
     Option<DateTime<Utc>>,
+    Option<DateTime<Utc>>,
     DateTime<Utc>,
 );
 type WorkflowRecordTuple = (
@@ -166,6 +167,7 @@ pub struct OnboardingSetupRow {
     pub ai_tool: Option<AiTool>,
     pub ai_tool_status: AiToolStatus,
     pub ai_tool_connected_at: Option<DateTime<Utc>>,
+    pub skipped_at: Option<DateTime<Utc>>,
     pub updated_at: DateTime<Utc>,
 }
 
@@ -676,7 +678,7 @@ impl SpaceRepository {
         let row: OnboardingSetupTuple = sqlx::query_as(
             "SELECT org_id, page, areas, something_else, company_name, company_description, \
                     structure, finished, getting_started_dismissed, \
-                    ai_tool, ai_tool_status, ai_tool_connected_at, updated_at \
+                    ai_tool, ai_tool_status, ai_tool_connected_at, skipped_at, updated_at \
              FROM onboarding_setup WHERE org_id = $1",
         )
         .bind(org_id)
@@ -696,7 +698,8 @@ impl SpaceRepository {
             ai_tool: row.9.as_deref().and_then(AiTool::parse),
             ai_tool_status: AiToolStatus::parse(&row.10).unwrap_or(AiToolStatus::None),
             ai_tool_connected_at: row.11,
-            updated_at: row.12,
+            skipped_at: row.12,
+            updated_at: row.13,
         })
     }
 
@@ -715,6 +718,7 @@ impl SpaceRepository {
         ai_tool: Option<AiTool>,
         ai_tool_status: AiToolStatus,
         ai_tool_connected_at: Option<DateTime<Utc>>,
+        skipped_at: Option<DateTime<Utc>>,
     ) -> Result<OnboardingSetupRow, sqlx::Error> {
         let areas_val = serde_json::to_value(areas).unwrap_or_else(|_| Value::Array(vec![]));
         sqlx::query(
@@ -722,7 +726,7 @@ impl SpaceRepository {
              SET page = $2, areas = $3, something_else = $4, company_name = $5, \
                  company_description = $6, structure = $7, finished = $8, \
                  getting_started_dismissed = $9, ai_tool = $10, ai_tool_status = $11, \
-                 ai_tool_connected_at = $12, updated_at = NOW() \
+                 ai_tool_connected_at = $12, skipped_at = $13, updated_at = NOW() \
              WHERE org_id = $1",
         )
         .bind(org_id)
@@ -737,6 +741,7 @@ impl SpaceRepository {
         .bind(ai_tool.map(|t| t.as_str()))
         .bind(ai_tool_status.as_str())
         .bind(ai_tool_connected_at)
+        .bind(skipped_at)
         .execute(&self.pool)
         .await?;
 

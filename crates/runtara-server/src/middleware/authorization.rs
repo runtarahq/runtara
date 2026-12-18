@@ -1825,6 +1825,10 @@ mod tests {
             None
         );
         assert_eq!(
+            permission_for(&Method::POST, "/api/onboarding/setup/skip"),
+            None
+        );
+        assert_eq!(
             permission_for(&Method::POST, "/api/onboarding/organisation"),
             Some(Permission::WorkflowFolderRename)
         );
