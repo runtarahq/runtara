@@ -917,6 +917,11 @@ mod module {
             let Some(info) = tables::fail(fail.id) else {
                 return;
             };
+            // A `fail` inside `try` or a `future` is caught and does not fail the run;
+            // only uncaught fails emit a failed `Fail` step event for run attribution.
+            if info.caught {
+                return;
+            }
             let Ok(now) = event_time() else {
                 return;
             };
@@ -935,11 +940,7 @@ mod module {
                 "timestamp_ms": now,
             });
             let _ = event("step_debug_start", &start_payload);
-            let outputs = if info.caught {
-                json!({ "_caught": true, "error": err_val })
-            } else {
-                json!({ "_error": true, "error": err_val })
-            };
+            let outputs = json!({ "_error": true, "error": err_val });
             let end_payload = json!({
                 "step_id": info.id,
                 "step_name": Value::Null,

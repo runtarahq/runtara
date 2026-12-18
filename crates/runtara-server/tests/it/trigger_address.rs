@@ -32,6 +32,7 @@ async fn seed(
         remote_tenant_id: None,
         single_instance: true,
         name: Some("Orders".to_string()),
+        app: None,
     };
     repo.create(&request, Some(tenant), Some("u-1"))
         .await

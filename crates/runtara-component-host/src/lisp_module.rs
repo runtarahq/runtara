@@ -149,11 +149,21 @@ fn entries(value: &Value) -> Vec<runtara_durable_keys::Entry> {
         .collect()
 }
 
+/// A `fail` site the author wrote in the workflow's body: not a durable step,
+/// reported via `Hook::fail` with its compiler-assigned id (e.g. `fail-1`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModuleFail {
+    pub id: String,
+    pub group: Option<u32>,
+    pub caught: bool,
+}
+
 /// What a compiled module says of itself.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ModuleDescription {
     pub steps: Vec<ModuleStep>,
     pub sites: Vec<ModuleSite>,
+    pub fails: Vec<ModuleFail>,
     pub has_plug: bool,
     pub fingerprint: String,
     /// For each step, what each entry of its path is, as the durability keys read it.
@@ -279,6 +289,18 @@ impl ModuleDescription {
                 path: entries(site),
             });
         }
+        let fails = value["fails"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|fail| {
+                Some(ModuleFail {
+                    id: fail["id"].as_str()?.to_string(),
+                    group: fail["group"].as_u64().map(|g| g as u32),
+                    caught: fail["caught"].as_bool().unwrap_or(false),
+                })
+            })
+            .collect();
         let counted_in = value["steps"]
             .as_array()
             .into_iter()
@@ -288,6 +310,7 @@ impl ModuleDescription {
         let mut description = Self {
             steps,
             sites,
+            fails,
             counted_in,
             has_plug: value["hasPlug"].as_bool().unwrap_or(false),
             fingerprint: value["fingerprint"]

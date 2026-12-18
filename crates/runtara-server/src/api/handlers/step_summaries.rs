@@ -1379,11 +1379,12 @@ pub(crate) fn assemble_run_steps_over(
             .collect();
         let mut fail_rows: Vec<crate::runtime_types::StepSummary> = Vec::new();
         root_summary_by_step.retain(|_, rec| {
-            let is_uncaught_fail = rec.step_type == "Fail"
-                && (rec.status == StepStatus::Failed
-                    || error_from_output_envelope(rec.outputs.as_ref()).is_some());
-            if is_uncaught_fail {
-                fail_rows.push(rec.clone());
+            if rec.step_type == "Fail" {
+                let is_uncaught_fail = rec.status == StepStatus::Failed
+                    || error_from_output_envelope(rec.outputs.as_ref()).is_some();
+                if is_uncaught_fail {
+                    fail_rows.push(rec.clone());
+                }
                 false
             } else {
                 true
@@ -1391,11 +1392,12 @@ pub(crate) fn assemble_run_steps_over(
         });
         for recs in scoped_by_step.values_mut() {
             recs.retain(|rec| {
-                let is_uncaught_fail = rec.step_type == "Fail"
-                    && (rec.status == StepStatus::Failed
-                        || error_from_output_envelope(rec.outputs.as_ref()).is_some());
-                if is_uncaught_fail {
-                    fail_rows.push(rec.clone());
+                if rec.step_type == "Fail" {
+                    let is_uncaught_fail = rec.status == StepStatus::Failed
+                        || error_from_output_envelope(rec.outputs.as_ref()).is_some();
+                    if is_uncaught_fail {
+                        fail_rows.push(rec.clone());
+                    }
                     false
                 } else {
                     true

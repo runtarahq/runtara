@@ -15,7 +15,7 @@ use runtara_server::api::services::people::PeopleService;
 use runtara_server::api::services::spaces::{
     Placed, SpaceError, SpaceRemoved, SpaceService, SpaceUpdated,
 };
-use runtara_server::auth::{AuthContext, AuthMethod};
+use runtara_server::auth::{AuthContext, AuthMethod, AuthProviderKind};
 use runtara_server::authz::Role;
 use runtara_server::engine::Engine;
 use runtara_server::runtime_client::RuntimeClient;
@@ -191,9 +191,12 @@ async fn spaces_organisation_people_and_grouping_flow() {
     assert!(finished.finished);
 
     // Signing in seats nobody: the owner is a member because they were seated.
-    let people = scoped(tenant.clone(), people_svc.get_people(&tenant, &auth))
-        .await
-        .unwrap();
+    let people = scoped(
+        tenant.clone(),
+        people_svc.get_people(&tenant, &auth, AuthProviderKind::Oidc),
+    )
+    .await
+    .unwrap();
     assert!(people.members.is_empty());
     sqlx::query(
         "INSERT INTO workspace_members (org_id, user_id, email, name, role) \
@@ -203,9 +206,12 @@ async fn spaces_organisation_people_and_grouping_flow() {
     .execute(&pool)
     .await
     .unwrap();
-    let people = scoped(tenant.clone(), people_svc.get_people(&tenant, &auth))
-        .await
-        .unwrap();
+    let people = scoped(
+        tenant.clone(),
+        people_svc.get_people(&tenant, &auth, AuthProviderKind::Oidc),
+    )
+    .await
+    .unwrap();
     assert_eq!(people.members.len(), 1);
     assert!(people.members[0].you);
 
