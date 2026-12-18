@@ -463,8 +463,8 @@ mod tests {
 
     /// The patterns the way in use is tested with
     /// (`ordered_workflow_steps_aligns_all_seven_lisp_control_flow_patterns_with_manifest`
-    /// in the server), and what each gives here: a conditional, a `try` and
-    /// a `fail` are no steps.
+    /// in the server), and what each gives here: a conditional and a `try` are
+    /// no steps, while a `fail` carries its compiler id (`fail-1`).
     #[test]
     fn the_control_flow_patterns_have_the_steps_the_compiler_names() {
         let cases: &[(&str, &str, &[&str])] = &[
@@ -539,7 +539,7 @@ mod tests {
         (fail {:category :permanent :code "BOOM" :message "boom"})))
     (fn [err]
       ^{:id "caught"} (wf/log :error "caught"))))"#,
-                &["log", "caught"],
+                &["log", "fail-1", "caught"],
             ),
             (
                 "try_handler_is_one_named_step",

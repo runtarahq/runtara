@@ -38,6 +38,7 @@ use serde_json::Value;
 use crate::{ErrorCategory, ErrorSeverity, LabelConcurrency, WaitForInstancesMode};
 
 use super::flow_projection::{InsertAnchor, resolve_merge_owner};
+use super::visual_specs::{ConditionSpec, ReturnPayloadSpec};
 use super::model::{
     AgentExpr, Await, DelayExpr, Effect, EmbedWorkflowExpr, ErrorExpr, GetStateExpr, JournalExpr,
     LispChildVersion, LispLogLevel, LispWaitForSignalAction, LogExpr, OnWaitClause, SetStateExpr,
@@ -293,6 +294,8 @@ pub enum UiEdit {
         // If
         #[serde(default)]
         cond_expr: Option<String>,
+        #[serde(default)]
+        condition_spec: Option<ConditionSpec>,
         // Case
         #[serde(default)]
         scrutinee_expr: Option<String>,
@@ -301,6 +304,8 @@ pub enum UiEdit {
         // Cond
         #[serde(default)]
         arm_tests: Option<Vec<String>>,
+        #[serde(default)]
+        arm_condition_specs: Option<Vec<ConditionSpec>>,
         // Try
         #[serde(default)]
         error_var: Option<String>,
@@ -357,7 +362,12 @@ pub enum UiEdit {
         expr_source: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
-    UpdateReturnExpr { expr_source: String },
+    UpdateReturnExpr {
+        #[serde(default)]
+        expr_source: Option<String>,
+        #[serde(default)]
+        return_spec: Option<ReturnPayloadSpec>,
+    },
 
     // --- Container Refactors ---
     #[serde(rename_all = "camelCase")]
@@ -1020,9 +1030,11 @@ fn apply_edit_to_workflow(wf: &mut LispWorkflow, edit: UiEdit) -> Result<(), Dia
         UiEdit::UpdateControlExpr {
             node_id,
             cond_expr,
+            condition_spec,
             scrutinee_expr,
             case_match_values,
             arm_tests,
+            arm_condition_specs,
             error_var,
             catch_conds,
             branch_names,
@@ -1043,42 +1055,77 @@ fn apply_edit_to_workflow(wf: &mut LispWorkflow, edit: UiEdit) -> Result<(), Dia
             breakpoint,
             remove_arm_index,
             remove_else,
-        } => handle_update_control_expr(
-            wf,
-            &node_id,
-            ControlExprPatch {
-                cond_expr,
-                scrutinee_expr,
-                case_match_values,
-                arm_tests,
-                error_var,
-                catch_conds,
-                branch_names,
-                item_var,
-                index_var,
-                collection_expr,
-                parallelism,
-                dont_stop_on_failed,
-                prev_var,
-                condition_expr,
-                max_iterations,
-                id,
-                name,
-                max_retries,
-                retry_delay_ms,
-                timeout_ms,
-                durable,
-                breakpoint,
-                remove_arm_index,
-                remove_else,
-            },
-        ),
+        } => {
+            let cond_expr = match (cond_expr, condition_spec.as_ref()) {
+                (Some(s), _) => Some(s),
+                (None, Some(spec)) => {
+                    let alias = string_alias_for_wf(wf, spec.needs_string_require());
+                    Some(spec.to_lisp(&alias))
+                }
+                (None, None) => None,
+            };
+            let arm_tests = match (arm_tests, arm_condition_specs.as_ref()) {
+                (Some(v), _) => Some(v),
+                (None, Some(specs)) => {
+                    let needs_str = specs.iter().any(ConditionSpec::needs_string_require);
+                    let alias = string_alias_for_wf(wf, needs_str);
+                    Some(specs.iter().map(|s| s.to_lisp(&alias)).collect())
+                }
+                (None, None) => None,
+            };
+            handle_update_control_expr(
+                wf,
+                &node_id,
+                ControlExprPatch {
+                    cond_expr,
+                    scrutinee_expr,
+                    case_match_values,
+                    arm_tests,
+                    error_var,
+                    catch_conds,
+                    branch_names,
+                    item_var,
+                    index_var,
+                    collection_expr,
+                    parallelism,
+                    dont_stop_on_failed,
+                    prev_var,
+                    condition_expr,
+                    max_iterations,
+                    id,
+                    name,
+                    max_retries,
+                    retry_delay_ms,
+                    timeout_ms,
+                    durable,
+                    breakpoint,
+                    remove_arm_index,
+                    remove_else,
+                },
+            )
+        }
         UiEdit::UpdateBindingExpr {
             node_id,
             pattern,
             expr_source,
         } => handle_update_binding_expr(wf, &node_id, pattern.as_deref(), expr_source.as_deref()),
-        UiEdit::UpdateReturnExpr { expr_source } => handle_update_return_expr(wf, &expr_source),
+        UiEdit::UpdateReturnExpr {
+            expr_source,
+            return_spec,
+        } => {
+            let lowered = match (expr_source, return_spec.as_ref()) {
+                (Some(src), _) => src,
+                (None, Some(spec)) => spec.to_lisp(),
+                (None, None) => {
+                    return Err(Diagnostic::error(
+                        "L012",
+                        "updateReturnExpr requires `exprSource` or `returnSpec`",
+                        Span::default(),
+                    ));
+                }
+            };
+            handle_update_return_expr(wf, &lowered)
+        }
 
         // --- Container Refactors ---
         UiEdit::WrapInIf {
@@ -2518,6 +2565,17 @@ fn ensure_string_require(reqs: &mut Vec<RequireSpec>) {
     if !has_string_require(reqs) {
         reqs.push(string_require());
     }
+}
+
+fn string_alias_for_wf(wf: &mut LispWorkflow, needs_str: bool) -> String {
+    if needs_str {
+        ensure_string_require(&mut wf.requires);
+    }
+    wf.requires
+        .iter()
+        .find(|r| r.kind == RequireKind::RuntaraString)
+        .and_then(|r| r.alias.clone())
+        .unwrap_or_else(|| "str".to_string())
 }
 
 fn ensure_requires_for_expr(reqs: &mut Vec<RequireSpec>, expr: &Expr) {

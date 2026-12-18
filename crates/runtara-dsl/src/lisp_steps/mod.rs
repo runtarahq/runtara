@@ -31,6 +31,7 @@ pub mod summary;
 pub mod ui_edits;
 #[cfg(test)]
 mod ui_edits_tests;
+pub mod visual_specs;
 pub mod write;
 
 /// Parses a workflow, with the comments above its constructs kept as their

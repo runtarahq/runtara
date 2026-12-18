@@ -1144,7 +1144,7 @@ mod tests {
         let found = check(r#"{:name "x"}"#, &around("x"), Some(&catalog()));
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0].code, "E152");
-        assert!(found[0].message.contains("step id `x`"), "{found:?}");
+        assert!(found[0].message.contains("the id `x`"), "{found:?}");
         // An `:id` counts as a bound name does, whichever comes first.
         assert_eq!(
             codes(

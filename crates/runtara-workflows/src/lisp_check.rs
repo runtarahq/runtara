@@ -20,7 +20,7 @@ use runtara_dsl::lisp_steps::summary::each_spanned_node;
 use runtara_dsl::lisp_steps::{CORE_NAMESPACE, WORKFLOW_NAMESPACE_PREFIX};
 use runtara_lisp::ast::{EffectCallExpr, LispWorkflow};
 use runtara_lisp::{Diagnostic, DiagnosticSeverity};
-use runtara_lisp_analysis::validate::{ValidationOptions, validate_workflow_with};
+use runtara_lisp_analysis::validate::{ValidationOptions, validate_expr, validate_workflow_with};
 
 use crate::lisp_declarations::{declare_child_workflow, effect_declarations};
 use crate::lisp_step_rules::steps_where_they_stand;
@@ -83,6 +83,42 @@ pub fn check_lisp_workflow_against(
         &mut invalid,
     );
     found.extend(invalid);
+    if catalog.is_some_and(AgentCatalog::is_partial) {
+        found.retain(|diagnostic| !not_loaded_yet(diagnostic));
+    }
+    found
+}
+
+/// Validate a standalone Runtara Lisp expression in the scope of `workflow` at
+/// construct `at` (e.g. a canvas node id) plus any `extra_locals`, using the
+/// same effect declarations and form rules as [`check_lisp_workflow_against`].
+pub fn check_lisp_expr_against(
+    expr_source: &str,
+    workflow: &LispWorkflow,
+    at: Option<&str>,
+    extra_locals: &[&str],
+    catalog: Option<&AgentCatalog>,
+) -> Vec<Diagnostic> {
+    let declarations = catalog.map(|catalog| {
+        let mut declarations = effect_declarations(catalog, false);
+        for require in &workflow.requires {
+            if require.namespace.starts_with(WORKFLOW_NAMESPACE_PREFIX) {
+                declare_child_workflow(&mut declarations, &require.namespace);
+            }
+        }
+        declarations
+    });
+    let mut found = validate_expr(
+        expr_source,
+        workflow,
+        at,
+        extra_locals,
+        &ValidationOptions {
+            effects: declarations.as_ref(),
+            runtime_variables: &[],
+            forms: Some(&read_by_runtara),
+        },
+    );
     if catalog.is_some_and(AgentCatalog::is_partial) {
         found.retain(|diagnostic| !not_loaded_yet(diagnostic));
     }
