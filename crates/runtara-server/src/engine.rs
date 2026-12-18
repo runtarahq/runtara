@@ -669,6 +669,22 @@ pub trait Engine: Send + Sync {
         dry_run: bool,
     ) -> Result<SpaceVacated, String>;
 
+    /// Number of currently running workflow executions for `tenant_id`.
+    async fn active_execution_count(&self, tenant_id: &str) -> Result<u64, String>;
+
+    /// Non-secret summaries of configured platform OAuth apps allowed for `tenant_id`.
+    async fn list_platform_oauth_apps(
+        &self,
+        tenant_id: &str,
+    ) -> Result<Vec<runtara_connections::oauth_apps::OAuthAppSummary>, String>;
+
+    /// Persisted decision receipts for an instance's `WaitForSignal` steps (SYN-987).
+    async fn run_step_decisions(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+    ) -> Result<Vec<crate::api::handlers::step_summaries::RunStepDecision>, String>;
+
     /// Shared live event bus when running in-process on `Engine` (`LocalEngine`).
     fn live_bus(&self) -> Option<Arc<crate::valkey::live_bus::LiveEventBus>> {
         None
@@ -2277,6 +2293,130 @@ impl Engine for LocalEngine {
         }
         tx.commit().await.map_err(|e| e.to_string())?;
         Ok(vacated)
+    }
+
+    async fn active_execution_count(&self, tenant_id: &str) -> Result<u64, String> {
+        let Some(runtime) = self.runtime.as_ref() else {
+            return Ok(0);
+        };
+        let options = ListInstancesOptions::new()
+            .with_tenant_id(tenant_id)
+            .with_status(crate::runtime_types::InstanceStatus::Running)
+            .with_limit(1);
+        let result = runtime
+            .list_instances_with_options(options)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(result.total_count as u64)
+    }
+
+    async fn list_platform_oauth_apps(
+        &self,
+        tenant_id: &str,
+    ) -> Result<Vec<runtara_connections::oauth_apps::OAuthAppSummary>, String> {
+        let limits = crate::limits::for_tenant(tenant_id);
+        let pool = self.pool.clone();
+        let entered = runtara_store_postgres::tenant_scope::system(async move {
+            runtara_connections::oauth_apps::entered(&pool).await
+        })
+        .await?;
+        Ok(entered
+            .into_iter()
+            .filter(|app| limits.allows_oauth_app(&app.id))
+            .map(|app| runtara_connections::oauth_apps::OAuthAppSummary {
+                id: app.id,
+                integration_id: app.integration_id,
+                display_name: app.display_name,
+                scopes: app.scopes,
+                required_scopes: app.required_scopes,
+            })
+            .collect())
+    }
+
+    async fn run_step_decisions(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+    ) -> Result<Vec<crate::api::handlers::step_summaries::RunStepDecision>, String> {
+        let Some(runtime) = self.runtime.as_ref() else {
+            return Ok(Vec::new());
+        };
+        let rows = runtime
+            .list_decision_sources(tenant_id, true)
+            .await
+            .map_err(|e| e.to_string())?;
+        let matching: Vec<_> = rows
+            .into_iter()
+            .filter(|row| row.instance_id == instance_id)
+            .collect();
+        if matching.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let members: std::collections::HashMap<String, String> =
+            crate::api::repositories::spaces::SpaceRepository::new(self.pool.clone())
+                .list_members(tenant_id)
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|m| {
+                    let display = m.name.filter(|n| !n.trim().is_empty()).unwrap_or(m.email);
+                    if display.trim().is_empty() {
+                        None
+                    } else {
+                        Some((m.user_id, display))
+                    }
+                })
+                .collect();
+
+        Ok(matching
+            .into_iter()
+            .map(|row| {
+                let spec: Option<runtara_core::persistence::inputs::InputRequestSpec> =
+                    serde_json::from_str(&row.spec).ok();
+                let step_id = spec
+                    .as_ref()
+                    .and_then(|s| s.metadata.get("step_id").and_then(Value::as_str))
+                    .unwrap_or_default()
+                    .to_string();
+                let attr_val = row
+                    .acceptance_context
+                    .as_deref()
+                    .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok());
+                let answered_by = row.answered_by.clone().or_else(|| {
+                    attr_val.as_ref().and_then(|v| {
+                        v["userId"]
+                            .as_str()
+                            .or_else(|| v["principal"].as_str())
+                            .map(str::to_owned)
+                    })
+                });
+                let answered_by_name = answered_by
+                    .as_deref()
+                    .and_then(|id| members.get(id).cloned());
+                let value = row
+                    .accepted_payload
+                    .as_deref()
+                    .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok());
+                let status = if row.state == "accepted" && row.accepted_at.is_some() {
+                    "answered".to_string()
+                } else if row.state == "closed" {
+                    "closed".to_string()
+                } else {
+                    "open".to_string()
+                };
+                crate::api::handlers::step_summaries::RunStepDecision {
+                    request_id: row.request_id,
+                    step_id,
+                    status,
+                    answered_by,
+                    answered_by_name,
+                    note: row.note.filter(|n| !n.trim().is_empty()),
+                    accepted_at: row.accepted_at,
+                    value,
+                }
+            })
+            .collect())
     }
 
     fn live_bus(&self) -> Option<Arc<crate::valkey::live_bus::LiveEventBus>> {

@@ -6,7 +6,7 @@ use crate::api::dto::triggers::*;
 const TRIGGER_SELECT: &str = "id, tenant_id, workflow_id, trigger_type, active, configuration, \
     created_at, last_run, updated_at, remote_tenant_id, single_instance, \
     space_id, COALESCE(tags, '[]'::jsonb) AS tags, name, app, start_source, \
-    sample_status, sample_payload, received_via";
+    sample_status, sample_payload, received_via, suggestion_id";
 
 /// Repository for invocation trigger data access
 pub struct TriggerRepository {
@@ -40,8 +40,8 @@ impl TriggerRepository {
         let query = format!(
             r#"
             INSERT INTO public.invocation_trigger
-                (tenant_id, workflow_id, trigger_type, active, configuration, remote_tenant_id, single_instance, created_by, name)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                (tenant_id, workflow_id, trigger_type, active, configuration, remote_tenant_id, single_instance, created_by, name, app)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
             RETURNING {TRIGGER_SELECT}
             "#,
         );
@@ -55,6 +55,7 @@ impl TriggerRepository {
             .bind(request.single_instance)
             .bind(created_by)
             .bind(&request.name)
+            .bind(&request.app)
             .fetch_one(&self.pool)
             .await?;
 
@@ -73,14 +74,15 @@ impl TriggerRepository {
         name: Option<&str>,
         app: Option<&str>,
         start_source: &str,
+        suggestion_id: Option<&str>,
     ) -> Result<InvocationTrigger, sqlx::Error> {
         let tags_json = serde_json::to_value(tags).unwrap_or_else(|_| serde_json::json!([]));
         let query = format!(
             r#"
             INSERT INTO public.invocation_trigger
                 (tenant_id, workflow_id, trigger_type, active, configuration, remote_tenant_id, single_instance, created_by,
-                 space_id, tags, name, app, start_source, sample_status)
-            VALUES ($1, NULL, $2, true, $3, NULL, false, $4, $5, $6, $7, $8, $9, 'listening')
+                 space_id, tags, name, app, start_source, sample_status, suggestion_id)
+            VALUES ($1, NULL, $2, true, $3, NULL, false, $4, $5, $6, $7, $8, $9, 'listening', $10)
             RETURNING {TRIGGER_SELECT}
             "#,
         );
@@ -94,6 +96,7 @@ impl TriggerRepository {
             .bind(name)
             .bind(app)
             .bind(start_source)
+            .bind(suggestion_id)
             .fetch_one(&self.pool)
             .await
     }
@@ -430,7 +433,8 @@ impl TriggerRepository {
             RETURNING t.id, t.tenant_id, t.workflow_id, t.trigger_type, t.active, t.configuration,
                       t.created_at, t.last_run, t.updated_at, t.remote_tenant_id, t.single_instance,
                       t.space_id, COALESCE(t.tags, '[]'::jsonb) AS tags, t.name, t.app,
-                      t.start_source, t.sample_status, t.sample_payload, t.received_via
+                      t.start_source, t.sample_status, t.sample_payload, t.received_via,
+                      t.suggestion_id
             "#,
         )
         .bind(tenant_id)

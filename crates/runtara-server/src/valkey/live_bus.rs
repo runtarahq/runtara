@@ -2287,6 +2287,7 @@ mod tests {
                         source: "webhook".into(),
                         name: "Order hook".into(),
                         app: None,
+                        suggestion_id: None,
                         status: "received".into(),
                         payload: Some(json!({"hello": "world"})),
                         received_via: Some("https://example.test/hook".into()),

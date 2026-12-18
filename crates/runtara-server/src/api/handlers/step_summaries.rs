@@ -70,6 +70,26 @@ pub struct RunStepConnection {
     pub title: String,
 }
 
+/// Persisted human decision receipt joined onto a `WaitForSignal` step summary (SYN-987).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RunStepDecision {
+    pub request_id: String,
+    pub step_id: String,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered_by_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>)]
+    pub accepted_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<Value>,
+}
+
 /// One execution attempt of a step (historical retry attempt or current run).
 #[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -150,6 +170,9 @@ pub struct StepSummaryResponse {
     /// current version.
     #[serde(default)]
     pub from_version: Option<i32>,
+    /// Persisted decision metadata (note, approver, timestamp) for `WaitForSignal` steps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<RunStepDecision>,
 }
 
 fn error_from_output_envelope(outputs: Option<&Value>) -> Option<Value> {
@@ -552,15 +575,18 @@ async fn fetch_events_of(
     events
 }
 
-/// Add a completed step for each Log a run recorded (`workflow_log` events), in the scope it
-/// ran in, unless the run already has that step there.
+/// Add or enrich a completed step for each Log a run recorded (`workflow_log` events),
+/// in the scope it ran in. When a `Log` step already emitted `step_debug_end` with
+/// `outputs: null` (because `wf/log` returns `nil`), fill in `{ level, message, context? }`
+/// from its `workflow_log` event instead of leaving "Nothing recorded" (SYN-979).
 pub(crate) fn merge_log_steps(
     summaries: &mut Vec<crate::runtime_types::StepSummary>,
     log_events: &[crate::runtime_types::EventSummary],
 ) {
-    let mut seen: std::collections::HashSet<(String, Option<String>)> = summaries
+    let mut index_by_key: HashMap<(String, Option<String>), usize> = summaries
         .iter()
-        .map(|s| (s.step_id.clone(), s.scope_id.clone()))
+        .enumerate()
+        .map(|(idx, s)| ((s.step_id.clone(), s.scope_id.clone()), idx))
         .collect();
     for event in log_events {
         let Some(payload) = event.payload.as_ref() else {
@@ -577,7 +603,28 @@ pub(crate) fn merge_log_steps(
                 .map(str::to_owned)
         };
         let scope_id = text("scope_id");
-        if !seen.insert((step_id.to_owned(), scope_id.clone())) {
+        let mut log_out = serde_json::Map::new();
+        log_out.insert(
+            "level".to_string(),
+            payload.get("level").cloned().unwrap_or(Value::Null),
+        );
+        log_out.insert(
+            "message".to_string(),
+            payload.get("message").cloned().unwrap_or(Value::Null),
+        );
+        if let Some(ctx) = payload.get("context").filter(|v| !v.is_null()) {
+            log_out.insert("context".to_string(), ctx.clone());
+        }
+        let log_outputs = Value::Object(log_out);
+
+        let key = (step_id.to_owned(), scope_id.clone());
+        if let Some(&existing_idx) = index_by_key.get(&key) {
+            if let Some(existing) = summaries.get_mut(existing_idx) {
+                let needs_outputs = existing.outputs.as_ref().is_none_or(Value::is_null);
+                if needs_outputs {
+                    existing.outputs = Some(log_outputs);
+                }
+            }
             continue;
         }
         let at = payload
@@ -585,6 +632,7 @@ pub(crate) fn merge_log_steps(
             .and_then(Value::as_i64)
             .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis)
             .unwrap_or(event.created_at);
+        let new_idx = summaries.len();
         summaries.push(crate::runtime_types::StepSummary {
             step_id: step_id.to_owned(),
             step_name: text("step_name"),
@@ -596,14 +644,12 @@ pub(crate) fn merge_log_steps(
             launched_at_ms: None,
             settled_at_ms: None,
             inputs: None,
-            outputs: Some(json!({
-                "level": payload.get("level").cloned().unwrap_or(Value::Null),
-                "message": payload.get("message").cloned().unwrap_or(Value::Null),
-            })),
+            outputs: Some(log_outputs),
             error: None,
             scope_id,
             parent_scope_id: text("parent_scope_id"),
         });
+        index_by_key.insert(key, new_idx);
     }
 }
 
@@ -893,6 +939,7 @@ pub async fn get_step_summaries(
                             scope_id: step.scope_id,
                             parent_scope_id: step.parent_scope_id,
                             from_version: None,
+                            decision: None,
                         }
                     })
                     .collect();
@@ -1009,6 +1056,19 @@ pub async fn get_step_summaries(
         ancestry.as_ref(),
         &upgrades,
     );
+
+    let has_wait_step = all_steps.iter().any(|s| {
+        s.get("stepType")
+            .and_then(Value::as_str)
+            .is_some_and(|t| t == "WaitForSignal")
+    });
+    if has_wait_step {
+        let decisions = client
+            .run_step_decisions(&tenant_id, &instance_id)
+            .await
+            .unwrap_or_default();
+        attach_step_decisions(&mut all_steps, &decisions);
+    }
 
     if query
         .sort_order
@@ -1317,11 +1377,87 @@ pub(crate) fn assemble_run_steps_over(
                 }
             })
             .collect();
+        let mut fail_rows: Vec<crate::runtime_types::StepSummary> = Vec::new();
+        root_summary_by_step.retain(|_, rec| {
+            if rec.step_type == "Fail" {
+                let is_uncaught_fail = rec.status == StepStatus::Failed
+                    || error_from_output_envelope(rec.outputs.as_ref()).is_some();
+                if is_uncaught_fail {
+                    fail_rows.push(rec.clone());
+                }
+                false
+            } else {
+                true
+            }
+        });
+        for recs in scoped_by_step.values_mut() {
+            recs.retain(|rec| {
+                if rec.step_type == "Fail" {
+                    let is_uncaught_fail = rec.status == StepStatus::Failed
+                        || error_from_output_envelope(rec.outputs.as_ref()).is_some();
+                    if is_uncaught_fail {
+                        fail_rows.push(rec.clone());
+                    }
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        fail_rows.sort_by_key(|r| r.started_at);
+        for (i, rec) in fail_rows.into_iter().enumerate() {
+            let (outcome, eff_err) = run_step_status_and_error(
+                rec.status,
+                instance_status,
+                rec.outputs.as_ref(),
+                rec.error,
+            );
+            let err_str = eff_err.as_ref().map(format_attempt_error_text);
+            let text = attempt_text(outcome, err_str.as_deref());
+            let attempts = vec![RunStepAttempt {
+                at: rec.started_at.to_rfc3339(),
+                attempt: 1,
+                outcome: outcome.to_string(),
+                started_at: rec.started_at,
+                completed_at: rec.completed_at,
+                duration_ms: rec.duration_ms.unwrap_or(0),
+                waited_ms_before: None,
+                manual: false,
+                text,
+                error: err_str,
+            }];
+            let step_name = rec
+                .step_name
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| Some("Stop with an error".to_string()));
+            steps.push(build_run_step_json(
+                &rec.step_id,
+                numbered + 1 + i as i32,
+                step_name,
+                "Error",
+                "Stop with an error",
+                Some("fail"),
+                outcome,
+                Some(rec.started_at),
+                rec.completed_at,
+                rec.duration_ms,
+                rec.inputs,
+                rec.outputs,
+                eff_err,
+                None,
+                attempts,
+                None,
+                StepIdentity { named: false },
+            ));
+        }
+
+        let after_fails = steps.len() as i32;
         steps.extend(earlier_version_steps(
             root_summary_by_step,
             archived_by_step,
             instance_status,
-            numbered,
+            after_fails,
             conn_titles,
             upgrades,
         ));
@@ -1386,9 +1522,80 @@ pub(crate) fn assemble_run_steps_over(
     }
 }
 
+/// Attach persisted decision receipts (`note`, `answeredBy`, `acceptedAt`, `value`)
+/// onto matching `WaitForSignal` run steps without mutating checkpointed workflow values.
+pub(crate) fn attach_step_decisions(steps: &mut [Value], decisions: &[RunStepDecision]) {
+    if decisions.is_empty() {
+        return;
+    }
+    let mut by_step: HashMap<&str, &RunStepDecision> = HashMap::new();
+    for decision in decisions {
+        let replace = match by_step.get(decision.step_id.as_str()) {
+            None => true,
+            Some(prev) => prev.status != "answered" && decision.status == "answered",
+        };
+        if replace {
+            by_step.insert(decision.step_id.as_str(), decision);
+        }
+    }
+    for step in steps {
+        let Some(obj) = step.as_object_mut() else {
+            continue;
+        };
+        let is_wait = obj
+            .get("stepType")
+            .and_then(Value::as_str)
+            .is_some_and(|t| t == "WaitForSignal");
+        if !is_wait {
+            continue;
+        }
+        let Some(step_id) = obj.get("stepId").and_then(Value::as_str) else {
+            continue;
+        };
+        let matched = by_step
+            .get(step_id)
+            .copied()
+            .or_else(|| (decisions.len() == 1).then_some(&decisions[0]));
+        if let Some(decision) = matched {
+            obj.insert(
+                "decision".to_string(),
+                serde_json::to_value(decision).unwrap_or(Value::Null),
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attach_step_decisions_surfaces_note_and_actor_without_overwriting_outputs() {
+        let mut steps = vec![json!({
+            "stepId": "approve-bill",
+            "stepType": "WaitForSignal",
+            "status": "completed",
+            "outputs": {}
+        })];
+        let now = Utc::now();
+        let decisions = vec![RunStepDecision {
+            request_id: "req-1".into(),
+            step_id: "approve-bill".into(),
+            status: "answered".into(),
+            answered_by: Some("local".into()),
+            answered_by_name: Some("Local User".into()),
+            note: Some("Approved by Operations Manager".into()),
+            accepted_at: Some(now),
+            value: Some(json!({})),
+        }];
+        attach_step_decisions(&mut steps, &decisions);
+        assert_eq!(steps[0]["outputs"], json!({}));
+        assert_eq!(
+            steps[0]["decision"]["note"],
+            json!("Approved by Operations Manager")
+        );
+        assert_eq!(steps[0]["decision"]["answeredByName"], json!("Local User"));
+    }
 
     /// A Log leaves only its `workflow_log` event; a finished run shows it as run, at the
     /// root and in each iteration of the loop it ran in.
@@ -2648,5 +2855,144 @@ mod tests {
             json!({"id": "conn_unknown", "title": "conn_unknown"})
         );
         assert_eq!(priority_steps[0]["effect"], "http/http-request");
+    }
+
+    #[test]
+    fn merge_log_steps_enriches_existing_null_output_log_summary() {
+        let now = Utc::now();
+        let mut summaries = vec![crate::runtime_types::StepSummary {
+            step_id: "log-1".to_string(),
+            step_name: Some("Audit log".to_string()),
+            step_type: "Log".to_string(),
+            scope_id: None,
+            parent_scope_id: None,
+            status: StepStatus::Completed,
+            started_at: now,
+            completed_at: Some(now),
+            duration_ms: Some(1),
+            inputs: None,
+            outputs: Some(Value::Null),
+            error: None,
+            launched_at_ms: None,
+            settled_at_ms: None,
+        }];
+        let events = vec![crate::runtime_types::EventSummary {
+            id: 1,
+            instance_id: "inst-1".to_string(),
+            checkpoint_id: None,
+            event_type: "custom".to_string(),
+            subtype: Some("workflow_log".to_string()),
+            payload: Some(json!({
+                "step_id": "log-1",
+                "level": "info",
+                "message": "Order approved",
+                "context": {"orderId": "ORD-42"}
+            })),
+            created_at: now,
+        }];
+
+        merge_log_steps(&mut summaries, &events);
+
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(
+            summaries[0].outputs,
+            Some(json!({
+                "level": "info",
+                "message": "Order approved",
+                "context": {"orderId": "ORD-42"}
+            }))
+        );
+    }
+
+    #[test]
+    fn assemble_run_steps_surfaces_uncaught_fail_and_ignores_caught_fail() {
+        let now = Utc::now();
+        let ordered = vec![
+            ord_step(1, "log-1", "Check threshold", "Log", &[]),
+            ord_step(2, "log-2", "Record status", "Log", &[]),
+        ];
+        let completed_log = |id: &str| crate::runtime_types::StepSummary {
+            step_id: id.to_string(),
+            step_name: None,
+            step_type: "Log".to_string(),
+            scope_id: None,
+            parent_scope_id: None,
+            status: StepStatus::Completed,
+            started_at: now,
+            completed_at: Some(now),
+            duration_ms: Some(1),
+            inputs: None,
+            outputs: Some(json!({"level": "info", "message": "ok"})),
+            error: None,
+            launched_at_ms: None,
+            settled_at_ms: None,
+        };
+        let uncaught_fail = crate::runtime_types::StepSummary {
+            step_id: "fail-1".to_string(),
+            step_name: Some("Stop on empty order".to_string()),
+            step_type: "Fail".to_string(),
+            scope_id: None,
+            parent_scope_id: None,
+            status: StepStatus::Failed,
+            started_at: now,
+            completed_at: Some(now),
+            duration_ms: Some(0),
+            inputs: None,
+            outputs: Some(json!({
+                "_error": true,
+                "error": {"code": "EMPTY_ORDER", "message": "Order has no items"}
+            })),
+            error: None,
+            launched_at_ms: None,
+            settled_at_ms: None,
+        };
+        let caught_fail = crate::runtime_types::StepSummary {
+            step_id: "fail-2".to_string(),
+            step_name: None,
+            step_type: "Fail".to_string(),
+            scope_id: None,
+            parent_scope_id: None,
+            status: StepStatus::Completed,
+            started_at: now,
+            completed_at: Some(now),
+            duration_ms: Some(0),
+            inputs: None,
+            outputs: Some(json!({
+                "_caught": true,
+                "error": {"code": "RETRYABLE"}
+            })),
+            error: None,
+            launched_at_ms: None,
+            settled_at_ms: None,
+        };
+
+        let steps = assemble_run_steps_over(
+            InstanceStatus::Failed,
+            None,
+            None,
+            ordered,
+            vec![
+                completed_log("log-1"),
+                completed_log("log-2"),
+                caught_fail,
+                uncaught_fail,
+            ],
+            Vec::new(),
+            &HashMap::new(),
+            None,
+            &[],
+        );
+
+        assert_eq!(steps.len(), 3);
+        assert_eq!(steps[0]["status"], "completed");
+        assert_eq!(steps[1]["status"], "completed");
+        assert_eq!(steps[2]["number"], 3);
+        assert_eq!(steps[2]["stepId"], "fail-1");
+        assert_eq!(steps[2]["stepName"], "Stop on empty order");
+        assert_eq!(steps[2]["stepType"], "Error");
+        assert_eq!(steps[2]["kindLabel"], "Stop with an error");
+        assert_eq!(steps[2]["effect"], "fail");
+        assert_eq!(steps[2]["status"], "failed");
+        assert_eq!(steps[2]["error"]["code"], "EMPTY_ORDER");
     }
 }

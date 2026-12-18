@@ -26,14 +26,24 @@ use runtara_dsl::lisp_steps::summary::get_terminal_errors;
 use runtara_dsl::lisp_steps::ui_edits::{UiEdit, apply_ui_edit};
 use runtara_dsl::lisp_steps::{CORE_NAMESPACE, WORKFLOW_NAMESPACE_PREFIX};
 use runtara_lisp::ast::{LayoutSidecar, LispWorkflow, RequireKind};
+use runtara_lisp::span::FixKind;
 use runtara_lisp::{Diagnostic, DiagnosticSeverity, LineIndex, SourceSpanView};
 use runtara_lisp_analysis::format_workflow;
-use runtara_workflows::lisp_check::check_lisp_workflow_against;
+use runtara_workflows::lisp_check::{check_lisp_expr_against, check_lisp_workflow_against};
 use serde::Serialize;
 use serde_json::json;
 use wasm_bindgen::prelude::*;
 
 use crate::{cached_catalog, to_json_string};
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RelatedView {
+    span: SourceSpanView,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    node_id: Option<String>,
+    role: String,
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -46,6 +56,12 @@ struct DiagnosticView {
     span: SourceSpanView,
     #[serde(skip_serializing_if = "Option::is_none")]
     node_id: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    related: Vec<RelatedView>,
+    #[serde(skip_serializing_if = "serde_json::Map::is_empty")]
+    params: serde_json::Map<String, serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fix: Option<FixKind>,
 }
 
 impl DiagnosticView {
@@ -57,6 +73,17 @@ impl DiagnosticView {
             hint: d.hint.clone(),
             span: li.span_view(d.span),
             node_id: d.node_id.clone(),
+            related: d
+                .related
+                .iter()
+                .map(|r| RelatedView {
+                    span: li.span_view(r.span),
+                    node_id: r.node_id.clone(),
+                    role: r.role.clone(),
+                })
+                .collect(),
+            params: d.params.clone(),
+            fix: d.fix,
         }
     }
 }
@@ -197,6 +224,93 @@ pub(crate) fn validate_lisp_workflow_json_with_catalog(
         terminal_errors,
         flow_graph: Some(flow_graph),
     })
+}
+
+/// Validate a standalone Runtara Lisp expression in the scope of `workflow_source`
+/// at an optional canvas construct id `at_node_id` plus optional `extra_locals_json`
+/// (`["var1", "var2"]`). Returns `{ success, valid, diagnostics, errors, warnings }`.
+#[wasm_bindgen(js_name = validateLispExprJson)]
+pub fn validate_lisp_expr_json(
+    workflow_source: &str,
+    expr_source: &str,
+    at_node_id: Option<String>,
+    extra_locals_json: Option<String>,
+) -> String {
+    let catalog = cached_catalog();
+    validate_lisp_expr_json_with_catalog(
+        workflow_source,
+        expr_source,
+        at_node_id.as_deref(),
+        extra_locals_json.as_deref(),
+        &catalog,
+    )
+}
+
+pub(crate) fn validate_lisp_expr_json_with_catalog(
+    workflow_source: &str,
+    expr_source: &str,
+    at_node_id: Option<&str>,
+    extra_locals_json: Option<&str>,
+    catalog: &AgentCatalog,
+) -> String {
+    let extra_locals: Vec<String> = match extra_locals_json {
+        Some(raw) if !raw.trim().is_empty() => match serde_json::from_str(raw) {
+            Ok(list) => list,
+            Err(err) => {
+                return to_json_string(&json!({
+                    "success": false,
+                    "valid": false,
+                    "diagnostics": [],
+                    "errors": [format!("Invalid extraLocals JSON: {err}")],
+                    "warnings": [],
+                    "error": format!("Invalid extraLocals JSON: {err}")
+                }));
+            }
+        },
+        _ => Vec::new(),
+    };
+    let extra_refs: Vec<&str> = extra_locals.iter().map(String::as_str).collect();
+
+    let wf = match parse_workflow(workflow_source) {
+        Ok(wf) => wf,
+        Err(diag) => {
+            let li = LineIndex::new(workflow_source);
+            let dv = DiagnosticView::from_diag(&li, &diag);
+            return to_json_string(&json!({
+                "success": false,
+                "valid": false,
+                "diagnostics": [dv],
+                "errors": [diag.to_string()],
+                "warnings": [],
+                "error": diag.to_string()
+            }));
+        }
+    };
+
+    let diagnostics =
+        check_lisp_expr_against(expr_source, &wf, at_node_id, &extra_refs, Some(catalog));
+    let li = LineIndex::new(expr_source);
+    let mut errors = Vec::new();
+    let mut warnings = Vec::new();
+    for d in &diagnostics {
+        match d.severity {
+            DiagnosticSeverity::Error => errors.push(d.to_string()),
+            DiagnosticSeverity::Warning => warnings.push(d.to_string()),
+        }
+    }
+    let valid = errors.is_empty();
+    let diag_views: Vec<DiagnosticView> = diagnostics
+        .iter()
+        .map(|d| DiagnosticView::from_diag(&li, d))
+        .collect();
+
+    to_json_string(&json!({
+        "success": true,
+        "valid": valid,
+        "diagnostics": diag_views,
+        "errors": errors,
+        "warnings": warnings,
+    }))
 }
 
 /// Parse and canonically pretty-print a Runtara Lisp workflow.
@@ -1002,5 +1116,80 @@ mod tests {
             src.replace(";; Waits a moment.", ";; Waits longer.")
         );
         assert_eq!(node(&noted, "b")["note"], "Waits longer.");
+    }
+
+    #[test]
+    fn diagnostic_view_exposes_related_node_ids_params_and_fix_and_validates_expr_in_scope() {
+        let catalog = AgentCatalog::new();
+        // 1. Duplicate step IDs surface E152 with `params.id`, `fix: "rename-step"`,
+        //    and `related[0]` resolved to the first step's canvas `nodeId`.
+        let dup_src = r#"(ns demo.dup (:require [runtara.core :as wf]))
+(def config {:name "Dup"})
+(defn run [data]
+  (let [a ^{:id "step-a"} (wf/log :info "one")
+        b ^{:id "step-a"} (wf/log :info "two")]
+    {:ok true}))"#;
+        let res: Value = serde_json::from_str(&validate_lisp_workflow_json_with_catalog(
+            dup_src, None, None, &catalog,
+        ))
+        .unwrap();
+        assert_eq!(res["valid"], false);
+        let e152 = res["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["code"] == "E152")
+            .expect("expected E152 diagnostic");
+        assert_eq!(e152["params"]["id"], "step-a");
+        assert_eq!(e152["fix"], "rename-step");
+        let related = e152["related"].as_array().expect("expected related span");
+        assert!(!related.is_empty());
+        assert_eq!(related[0]["role"], "first-definition");
+        assert!(related[0]["nodeId"].as_str().is_some());
+
+        // 2. validateLispExprJson validates expressions in the scope of a node + extraLocals.
+        let wf_src = r#"(ns demo.expr (:require [runtara.core :as wf]))
+(def config {:name "Expr"})
+(defn run [data]
+  (let [first-step ^{:id "s1"} (wf/log :info "hi")
+        flag (> (:amount data) 10)]
+    (if flag
+      {:ok true}
+      {:ok false})))"#;
+        let ok_expr: Value = serde_json::from_str(&validate_lisp_expr_json_with_catalog(
+            wf_src,
+            "(and flag (> (:amount data) 50))",
+            Some("if-1"),
+            None,
+            &catalog,
+        ))
+        .unwrap();
+        assert_eq!(ok_expr["success"], true);
+        assert_eq!(ok_expr["valid"], true, "{ok_expr}");
+
+        let bad_expr: Value = serde_json::from_str(&validate_lisp_expr_json_with_catalog(
+            wf_src,
+            "(= unknown-var 1)",
+            Some("if-1"),
+            None,
+            &catalog,
+        ))
+        .unwrap();
+        assert_eq!(bad_expr["success"], true);
+        assert_eq!(bad_expr["valid"], false);
+        let d = &bad_expr["diagnostics"][0];
+        assert_eq!(d["code"], "L031", "{d}");
+        assert_eq!(d["params"]["name"], "unknown-var", "{d}");
+
+        // Passing `unknown-var` in extraLocals makes the same expression valid.
+        let with_extra: Value = serde_json::from_str(&validate_lisp_expr_json_with_catalog(
+            wf_src,
+            "(= unknown-var 1)",
+            Some("if-1"),
+            Some(r#"["unknown-var"]"#),
+            &catalog,
+        ))
+        .unwrap();
+        assert_eq!(with_extra["valid"], true, "{with_extra}");
     }
 }

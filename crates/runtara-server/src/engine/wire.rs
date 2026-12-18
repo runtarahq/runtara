@@ -867,6 +867,22 @@ operations! {
         .set_current_version(&op.tenant_id, &op.workflow_id, op.version)
         .await;
 
+    ActiveExecutionCount { tenant_id: String } -> Result<u64, String>,
+    needs [WorkflowRead],
+    |engine, op| for Some(&op.tenant_id) => engine.active_execution_count(&op.tenant_id).await;
+
+    ListPlatformOAuthApps { tenant_id: String }
+        -> Result<Vec<runtara_connections::oauth_apps::OAuthAppSummary>, String>,
+    needs [ConnectionRead],
+    |engine, op| for Some(&op.tenant_id) => engine.list_platform_oauth_apps(&op.tenant_id).await;
+
+    RunStepDecisions { tenant_id: String, instance_id: String }
+        -> Result<Vec<crate::api::handlers::step_summaries::RunStepDecision>, String>,
+    needs [InvocationHistoryRead],
+    |engine, op| for Some(&op.tenant_id) => engine
+        .run_step_decisions(&op.tenant_id, &op.instance_id)
+        .await;
+
     InvalidateCompilation { tenant_id: String, workflow_id: String, version: i32 }
         -> Result<(), String>,
     needs [WorkflowExecute, WorkflowCreate, WorkflowUpdate],

@@ -261,6 +261,7 @@ pub(crate) fn pending_start_from_trigger(t: &InvocationTrigger) -> PendingStart 
         source,
         name,
         app: t.app.clone(),
+        suggestion_id: t.suggestion_id.clone(),
         status,
         payload: t.sample_payload.clone(),
         received_via: t.received_via.clone(),
@@ -305,13 +306,22 @@ async fn ensure_app_stub_connection(
     }
 }
 
-/// The trigger as it is answered: a request start carries its address.
+/// The trigger as it is answered: request and email starts carry their inbound address.
 fn addressed(mut trigger: InvocationTrigger) -> InvocationTrigger {
-    if trigger.trigger_type == TriggerType::Http {
-        trigger.address = Some(crate::api::services::spaces::request_start_address(
-            trigger.tenant_id.as_deref().unwrap_or_default(),
-            &trigger.id,
-        ));
+    match trigger.trigger_type {
+        TriggerType::Http => {
+            trigger.address = Some(crate::api::services::spaces::request_start_address(
+                trigger.tenant_id.as_deref().unwrap_or_default(),
+                &trigger.id,
+            ));
+        }
+        TriggerType::Email => {
+            trigger.address = Some(format!(
+                "start+{}@inbound.runtara.local",
+                &trigger.id[..8.min(trigger.id.len())]
+            ));
+        }
+        _ => {}
     }
     trigger
 }
@@ -370,6 +380,29 @@ pub async fn create_invocation_trigger(
                         .source(source),
                 );
                 keep_webhook_checks_current(&pool, &connections, &tenant_id).await;
+                if trigger.trigger_type == TriggerType::Application
+                    && let Some(app_name) = trigger
+                        .app
+                        .as_deref()
+                        .or_else(|| {
+                            trigger
+                                .configuration
+                                .as_ref()
+                                .and_then(|c| c.get("app"))
+                                .and_then(Value::as_str)
+                        })
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                {
+                    ensure_app_stub_connection(
+                        &connections,
+                        &tenant_id,
+                        app_name,
+                        trigger.space_id.clone(),
+                        trigger.tags.clone(),
+                    )
+                    .await;
+                }
                 if let (Some(wf_id), Some(bus)) =
                     (trigger.workflow_id.as_deref(), engine.live_bus())
                 {
@@ -490,6 +523,7 @@ pub async fn create_invocation_trigger(
             issue.name.as_deref(),
             resolved_app.as_deref(),
             &issue.source,
+            issue.suggestion_id.as_deref(),
         )
         .await
         .map_err(|e| {
@@ -1161,6 +1195,15 @@ pub async fn create_workflow_from_trigger(
             _ => "Untitled workflow".to_string(),
         });
 
+    let suggestion_id = req
+        .suggestion_id
+        .as_deref()
+        .or(trigger.suggestion_id.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let starter_lisp = suggestion_id
+        .and_then(|sid| crate::api::services::starter_templates::starter_lisp_for(sid, &wf_name));
+
     let wf_repo = Arc::new(WorkflowRepository::new(pool.clone()));
     let wf_service = WorkflowService::new(wf_repo, engine.clone(), agent_catalog);
     let workflow_dto = wf_service
@@ -1174,7 +1217,7 @@ pub async fn create_workflow_from_trigger(
             None,
             resolved_space.clone(),
             resolved_tags.clone(),
-            None,
+            starter_lisp,
             None,
         )
         .await
@@ -1344,6 +1387,7 @@ mod tests {
             sample_status: sample_status.map(str::to_owned),
             sample_payload: sample_status.map(|_| json!({"ok": true})),
             received_via: received_via.map(str::to_owned),
+            suggestion_id: None,
             address: None,
         }
     }
@@ -1403,11 +1447,16 @@ mod tests {
         let json = serde_json::to_value(&request).unwrap();
         assert_eq!(json["address"], address);
 
-        for kind in [
-            TriggerType::Cron,
-            TriggerType::Email,
-            TriggerType::Application,
-        ] {
+        let email = addressed(sample_trigger(TriggerType::Email, None, None, None, None));
+        let email_addr = email
+            .address
+            .as_deref()
+            .expect("an email start has an inbound address");
+        assert!(email_addr.contains('@'), "{email_addr}");
+        let email_json = serde_json::to_value(&email).unwrap();
+        assert_eq!(email_json["address"], email_addr);
+
+        for kind in [TriggerType::Cron, TriggerType::Application] {
             let other = addressed(sample_trigger(kind.clone(), None, None, None, None));
             assert!(other.address.is_none(), "{kind:?}");
             let json = serde_json::to_value(&other).unwrap();

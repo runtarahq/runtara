@@ -196,8 +196,11 @@ pub struct GetWorkflowQuery {
 }
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct CloneWorkflowRequest {
     pub name: String,
+    #[serde(default)]
+    pub space_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -1315,15 +1318,21 @@ pub async fn clone_workflow_handler(
 
     // Delegate to service
     match service
-        .clone_workflow(&tenant_id, &workflow_id, &request.name, &user_id)
+        .clone_workflow(
+            &tenant_id,
+            &workflow_id,
+            &request.name,
+            request.space_id.as_deref(),
+            &user_id,
+        )
         .await
     {
-        Ok((new_workflow_id, versions_cloned)) => {
+        Ok(cloned) => {
             // A clone produces a brand-new workflow — record it as a creation, keyed on the
             // *new* workflow id.
             events.emit(
                 ProductEvent::from_auth(EventType::WorkflowCreated, &ctx)
-                    .resource(&new_workflow_id, "workflow")
+                    .resource(&cloned.workflow_id, "workflow")
                     .source(source),
             );
             live_events::publish_workflow_changed(
@@ -1331,7 +1340,7 @@ pub async fn clone_workflow_handler(
                 engine.as_ref(),
                 live_bus.as_ref(),
                 &tenant_id,
-                &new_workflow_id,
+                &cloned.workflow_id,
                 None,
                 &[],
             )
@@ -1340,9 +1349,13 @@ pub async fn clone_workflow_handler(
                 "success": true,
                 "message": format!("Workflow '{}' cloned successfully", workflow_id),
                 "sourceWorkflowId": workflow_id,
-                "newWorkflowId": new_workflow_id,
-                "newName": request.name,
-                "versionsCloned": versions_cloned,
+                "workflowId": cloned.workflow_id,
+                "newWorkflowId": cloned.workflow_id,
+                "slug": cloned.slug,
+                "spaceId": cloned.space_id,
+                "newName": request.name.trim(),
+                "version": 1,
+                "versionsCloned": cloned.versions_cloned,
                 "timestamp": chrono::Utc::now().to_rfc3339()
             });
             (StatusCode::OK, Json(response))

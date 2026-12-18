@@ -1949,9 +1949,12 @@ fn a_run_reports_its_steps_as_its_artifact_and_the_canvas_name_them() {
         .map(|step| step.step_id.as_str())
         .collect();
     assert_eq!(named_ids, ["b", "rows", "note", "caught", "last"]);
-    // The canvas names the same steps, and no other.
-    let ids: std::collections::BTreeSet<String> =
-        steps.iter().map(|step| step.step_id.clone()).collect();
+    // The canvas names the same steps and `fail` sites as the artifact, and no other.
+    let ids: std::collections::BTreeSet<String> = steps
+        .iter()
+        .map(|step| step.step_id.clone())
+        .chain(description.fails.iter().map(|fail| fail.id.clone()))
+        .collect();
     assert_eq!(canvas_steps(VIEWED), ids);
 
     let host = Arc::new(CheckpointingRuntimeHost::new());

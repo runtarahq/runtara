@@ -505,11 +505,14 @@ fn ui_edits_inspector_updates_for_steps_agent_embed_control_binding_and_return()
             instance_ids: None,
             wait_mode: None,
             deadline_ms: None,
+            wait_message: None,
+            wait_assignee: None,
             response_schema: None,
             action_key: None,
             action_correlation: None,
             action_context: None,
             on_wait_signal_var: None,
+            include_meta: None,
             parallelism: None,
             dont_stop_on_failed: None,
             max_iterations: None,
@@ -538,11 +541,14 @@ fn ui_edits_inspector_updates_for_steps_agent_embed_control_binding_and_return()
             instance_ids: None,
             wait_mode: None,
             deadline_ms: None,
+            wait_message: None,
+            wait_assignee: None,
             response_schema: None,
             action_key: None,
             action_correlation: None,
             action_context: None,
             on_wait_signal_var: None,
+            include_meta: None,
             parallelism: None,
             dont_stop_on_failed: None,
             max_iterations: None,
@@ -571,11 +577,14 @@ fn ui_edits_inspector_updates_for_steps_agent_embed_control_binding_and_return()
             instance_ids: None,
             wait_mode: None,
             deadline_ms: None,
+            wait_message: None,
+            wait_assignee: None,
             response_schema: None,
             action_key: Some(Some("approve".into())),
             action_correlation: Some(BTreeMap::from([("id".into(), "y".into())])),
             action_context: None,
             on_wait_signal_var: Some(Some("sig".into())),
+            include_meta: None,
             parallelism: None,
             dont_stop_on_failed: None,
             max_iterations: None,
@@ -604,11 +613,14 @@ fn ui_edits_inspector_updates_for_steps_agent_embed_control_binding_and_return()
             instance_ids: Some("[(:id data)]".into()),
             wait_mode: Some(WaitForInstancesMode::Any),
             deadline_ms: Some(Some("5000".into())),
+            wait_message: None,
+            wait_assignee: None,
             response_schema: None,
             action_key: None,
             action_correlation: None,
             action_context: None,
             on_wait_signal_var: None,
+            include_meta: None,
             parallelism: None,
             dont_stop_on_failed: None,
             max_iterations: None,
@@ -623,9 +635,11 @@ fn ui_edits_inspector_updates_for_steps_agent_embed_control_binding_and_return()
         UiEdit::UpdateControlExpr {
             node_id: "cond-v".into(),
             cond_expr: Some("(:other data)".into()),
+            condition_spec: None,
             scrutinee_expr: None,
             case_match_values: None,
             arm_tests: None,
+            arm_condition_specs: None,
             error_var: None,
             catch_conds: None,
             branch_names: None,
@@ -654,9 +668,11 @@ fn ui_edits_inspector_updates_for_steps_agent_embed_control_binding_and_return()
         UiEdit::UpdateControlExpr {
             node_id: "case-v".into(),
             cond_expr: None,
+            condition_spec: None,
             scrutinee_expr: Some("(:kind data)".into()),
             case_match_values: Some(vec![json!(":vip")]),
             arm_tests: None,
+            arm_condition_specs: None,
             error_var: None,
             catch_conds: None,
             branch_names: None,
@@ -685,9 +701,11 @@ fn ui_edits_inspector_updates_for_steps_agent_embed_control_binding_and_return()
         UiEdit::UpdateControlExpr {
             node_id: "cd-v".into(),
             cond_expr: None,
+            condition_spec: None,
             scrutinee_expr: None,
             case_match_values: None,
             arm_tests: Some(vec!["(:b data)".into()]),
+            arm_condition_specs: None,
             error_var: None,
             catch_conds: None,
             branch_names: None,
@@ -716,9 +734,11 @@ fn ui_edits_inspector_updates_for_steps_agent_embed_control_binding_and_return()
         UiEdit::UpdateControlExpr {
             node_id: "tr-v".into(),
             cond_expr: None,
+            condition_spec: None,
             scrutinee_expr: None,
             case_match_values: None,
             arm_tests: None,
+            arm_condition_specs: None,
             error_var: Some("ex".into()),
             catch_conds: Some(vec!["(= (:code ex) \"Y\")".into()]),
             branch_names: None,
@@ -747,9 +767,11 @@ fn ui_edits_inspector_updates_for_steps_agent_embed_control_binding_and_return()
         UiEdit::UpdateControlExpr {
             node_id: "par-v".into(),
             cond_expr: None,
+            condition_spec: None,
             scrutinee_expr: None,
             case_match_values: None,
             arm_tests: None,
+            arm_condition_specs: None,
             error_var: None,
             catch_conds: None,
             branch_names: Some(vec!["left".into(), "right".into()]),
@@ -778,9 +800,11 @@ fn ui_edits_inspector_updates_for_steps_agent_embed_control_binding_and_return()
         UiEdit::UpdateControlExpr {
             node_id: "sp".into(),
             cond_expr: None,
+            condition_spec: None,
             scrutinee_expr: None,
             case_match_values: None,
             arm_tests: None,
+            arm_condition_specs: None,
             error_var: None,
             catch_conds: None,
             branch_names: None,
@@ -810,9 +834,11 @@ fn ui_edits_inspector_updates_for_steps_agent_embed_control_binding_and_return()
         UiEdit::UpdateControlExpr {
             node_id: "wh-1".into(),
             cond_expr: None,
+            condition_spec: None,
             scrutinee_expr: None,
             case_match_values: None,
             arm_tests: None,
+            arm_condition_specs: None,
             error_var: None,
             catch_conds: None,
             branch_names: None,
@@ -840,7 +866,8 @@ fn ui_edits_inspector_updates_for_steps_agent_embed_control_binding_and_return()
     let s = apply_ui_edit(
         &s,
         UiEdit::UpdateReturnExpr {
-            expr_source: "{:y y :ag ag}".into(),
+            expr_source: Some("{:y y :ag ag}".into()),
+            return_spec: None,
         },
     )
     .unwrap();
@@ -894,11 +921,14 @@ fn ui_edits_inspector_updates_for_steps_agent_embed_control_binding_and_return()
             instance_ids: None,
             wait_mode: None,
             deadline_ms: None,
+            wait_message: None,
+            wait_assignee: None,
             response_schema: None,
             action_key: None,
             action_correlation: None,
             action_context: None,
             on_wait_signal_var: None,
+            include_meta: None,
             parallelism: None,
             dont_stop_on_failed: None,
             max_iterations: None,
@@ -1399,8 +1429,10 @@ fn node_layout_default_position_and_case_keyword_and_blank_name_validation() {
             UiEdit::UpdateControlExpr {
                 node_id: "case-1".into(),
                 cond_expr: None,
+                condition_spec: None,
                 scrutinee_expr: None,
                 arm_tests: None,
+                arm_condition_specs: None,
                 case_match_values: Some(vec![json!(bad_kw)]),
                 error_var: None,
                 catch_conds: None,
@@ -1494,7 +1526,7 @@ fn flow_projection_detail_formatters_preserve_custom_require_aliases() {
         .iter()
         .find(|n| n.kind == FlowNodeKind::Finish)
         .unwrap();
-    let FlowNodeDetail::Finish { return_expr } = &finish_node.detail else {
+    let FlowNodeDetail::Finish { return_expr, .. } = &finish_node.detail else {
         panic!("expected Finish detail");
     };
     assert!(return_expr.contains("s/lower-case"), "{return_expr}");
@@ -1980,7 +2012,8 @@ fn ui_edits_wrap_and_insert_inherited_containers_materialize_step_ids() {
     let upd_ret = apply_ui_edit(
         ret_tail,
         UiEdit::UpdateReturnExpr {
-            expr_source: "\"done\"".into(),
+            expr_source: Some("\"done\"".into()),
+            return_spec: None,
         },
     )
     .unwrap();
@@ -1996,7 +2029,8 @@ fn ui_edits_wrap_and_insert_inherited_containers_materialize_step_ids() {
     let upd_tail_if = apply_ui_edit(
         tail_if,
         UiEdit::UpdateReturnExpr {
-            expr_source: "\"done\"".into(),
+            expr_source: Some("\"done\"".into()),
+            return_spec: None,
         },
     )
     .unwrap();
@@ -2393,9 +2427,11 @@ fn ui_edits_add_arms_and_parallel_branches_avoid_l032_and_e152() {
         UiEdit::UpdateControlExpr {
             node_id: "parallel-1".into(),
             cond_expr: None,
+            condition_spec: None,
             scrutinee_expr: None,
             case_match_values: None,
             arm_tests: None,
+            arm_condition_specs: None,
             error_var: None,
             catch_conds: None,
             branch_names: Some(vec!["b".into(), "d".into()]),
@@ -2619,11 +2655,14 @@ fn ui_edits_insert_at_and_update_binding_materialize_wildcard_destructured_and_c
             instance_ids: None,
             wait_mode: None,
             deadline_ms: None,
+            wait_message: None,
+            wait_assignee: None,
             response_schema: None,
             action_key: None,
             action_correlation: None,
             action_context: None,
             on_wait_signal_var: None,
+            include_meta: None,
             parallelism: None,
             dont_stop_on_failed: None,
             max_iterations: None,
@@ -2638,7 +2677,8 @@ fn ui_edits_insert_at_and_update_binding_materialize_wildcard_destructured_and_c
     let upd_ret_ckpt = apply_ui_edit(
         log_src,
         UiEdit::UpdateReturnExpr {
-            expr_source: "(wf/delay 75)".into(),
+            expr_source: Some("(wf/delay 75)".into()),
+            return_spec: None,
         },
     )
     .unwrap();
@@ -4134,4 +4174,66 @@ fn wrapping_a_bound_log_line_in_a_loop_gives_the_loop_an_id_of_its_own() {
         "{out}"
     );
     assert!(flat(&out).contains(r#"^{:id "log-a-2"} (loop"#), "{out}");
+}
+
+#[test]
+fn visual_condition_spec_and_return_spec_round_trip_through_ui_edits() {
+    let src = r#"(ns spec.visual
+  (:require [runtara.core :as wf]))
+
+(def config {:name "Visual Builders" :durable true})
+
+(defn run [data]
+  (if (= (:status data) "ok")
+    ^{:id "log-ok"} (wf/log :info "ok")
+    ^{:id "log-bad"} (wf/log :warning "bad")))"#;
+
+    let out = edited(
+        src,
+        json!({
+            "op": "updateControlExpr",
+            "nodeId": "if-1",
+            "conditionSpec": {
+                "kind": "all",
+                "rules": [
+                    { "kind": "compare", "fieldPath": ["data", "amount"], "op": "gt", "value": 100 },
+                    { "kind": "compare", "fieldPath": ["data", "email"], "op": "contains", "value": "@acme.com" }
+                ]
+            }
+        }),
+    );
+    assert!(out.contains("[runtara.string :as str]"), "{out}");
+    assert!(
+        out.contains(r#"(and (> (:amount data) 100) (str/includes? (:email data) "@acme.com"))"#),
+        "{out}"
+    );
+
+    let out2 = edited(
+        &out,
+        json!({
+            "op": "updateReturnExpr",
+            "returnSpec": {
+                "kind": "fields",
+                "fields": [
+                    { "key": "approved", "expr": "true" },
+                    { "key": "amount", "expr": "(:amount data)" }
+                ]
+            }
+        }),
+    );
+    assert!(
+        out2.contains("{:approved true :amount (:amount data)}"),
+        "{out2}"
+    );
+    let wf = parse_workflow(&out2).unwrap();
+    let view = project_flow_graph(&wf, None);
+    let finish = view
+        .nodes
+        .iter()
+        .find(|n| n.kind == FlowNodeKind::Finish)
+        .unwrap();
+    let FlowNodeDetail::Finish { return_spec, .. } = &finish.detail else {
+        panic!("expected Finish");
+    };
+    assert!(return_spec.is_some());
 }

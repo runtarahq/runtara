@@ -923,6 +923,7 @@ mod tests {
             sample_status: None,
             sample_payload: None,
             received_via: None,
+            suggestion_id: None,
             address: None,
         }
     }

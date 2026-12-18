@@ -446,6 +446,8 @@ pub fn permission_for(method: &Method, path: &str) -> Option<Permission> {
         // ── Workspace, spaces, dimensions, people & onboarding ────────────
         ("GET", "/api/runtime/workspace") => WorkflowRead,
         ("PATCH", "/api/runtime/workspace") => UserManagementAccess,
+        ("GET", "/api/runtime/workspace/limits") => WorkflowRead,
+        ("GET", "/api/runtime/workspace/oauth-apps") => ConnectionRead,
         ("GET", "/api/runtime/workspace/blob-storage") => WorkflowRead,
         ("PUT", "/api/runtime/workspace/blob-storage") => UserManagementAccess,
         // ── BlobRef upload, metadata & previews ───────────────────────────
@@ -1822,6 +1824,10 @@ mod tests {
         );
         assert_eq!(
             permission_for(&Method::POST, "/api/onboarding/setup/finish"),
+            None
+        );
+        assert_eq!(
+            permission_for(&Method::POST, "/api/onboarding/setup/skip"),
             None
         );
         assert_eq!(

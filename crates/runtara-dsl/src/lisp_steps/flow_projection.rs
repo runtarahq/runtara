@@ -16,6 +16,7 @@ use runtara_lisp::ast::*;
 use super::model::*;
 use super::read::{on_wait_of, step_of_expr};
 use super::settings::read_settings;
+use super::visual_specs::{ConditionSpec, ReturnPayloadSpec};
 use super::{CORE_NAMESPACE, StepKind, WORKFLOW_NAMESPACE_PREFIX, step_of};
 use runtara_lisp::node_ids::{NodeIdMap, NodeIdOptions};
 use runtara_lisp::span::{Diagnostic, LineIndex, SourceSpanView, Span, Spanned};
@@ -156,12 +157,14 @@ pub enum InsertAnchor {
 }
 
 /// Summary of one `cond` arm.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct CondArmSummary {
     pub test_expr: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition_spec: Option<ConditionSpec>,
 }
 
 /// Summary of one `case` arm.
@@ -217,7 +220,11 @@ pub enum FlowNodeDetail {
         ctx_param: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
-    Finish { return_expr: String },
+    Finish {
+        return_expr: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        return_spec: Option<ReturnPayloadSpec>,
+    },
     #[serde(rename_all = "camelCase")]
     Binding {
         pattern: String,
@@ -273,6 +280,10 @@ pub enum FlowNodeDetail {
     WaitForSignal {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         timeout_ms: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        assignee: Option<String>,
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         response_schema: BTreeMap<String, Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -283,6 +294,8 @@ pub enum FlowNodeDetail {
         action_context: BTreeMap<String, String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         on_wait_signal_var: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_meta: Option<bool>,
         breakpoint: bool,
     },
     #[serde(rename_all = "camelCase")]
@@ -321,7 +334,12 @@ pub enum FlowNodeDetail {
         breakpoint: bool,
     },
     #[serde(rename_all = "camelCase")]
-    If { cond_expr: String, has_else: bool },
+    If {
+        cond_expr: String,
+        has_else: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        condition_spec: Option<ConditionSpec>,
+    },
     #[serde(rename_all = "camelCase")]
     Cond {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -653,6 +671,13 @@ fn project(
     let return_expr = tail_pure
         .map(|e| format_spanned_expr_in_workflow(wf, e))
         .unwrap_or_else(|| "nil".to_string());
+    let return_spec = tail_pure
+        .map(|e| ReturnPayloadSpec::from_expr(wf, e))
+        .or_else(|| {
+            Some(ReturnPayloadSpec::Raw {
+                expr: return_expr.clone(),
+            })
+        });
     builder.add_node(
         finish_id.clone(),
         None,
@@ -667,7 +692,10 @@ fn project(
         false,
         Vec::new(),
         BTreeMap::new(),
-        FlowNodeDetail::Finish { return_expr },
+        FlowNodeDetail::Finish {
+            return_expr,
+            return_spec,
+        },
     );
 
     for exit in exits {
@@ -764,10 +792,17 @@ pub fn find_node_at_offset(nodes: &[FlowNode], byte_offset: usize) -> Option<&Fl
     find_node_at_span(nodes, byte_offset, byte_offset)
 }
 
-/// Attach `Diagnostic.node_id` using deepest enclosing span matching against `nodes`.
+/// Attach `Diagnostic.node_id` and `Diagnostic.related[i].node_id` using
+/// deepest enclosing span matching against `nodes`.
 pub fn attach_diagnostic_node_ids(diagnostics: &mut [Diagnostic], nodes: &[FlowNode]) {
     for d in diagnostics {
         d.node_id = find_node_at_span(nodes, d.span.start, d.span.end).map(|n| n.id.clone());
+        for rel in &mut d.related {
+            if rel.node_id.is_none() {
+                rel.node_id =
+                    find_node_at_span(nodes, rel.span.start, rel.span.end).map(|n| n.id.clone());
+            }
+        }
     }
 }
 
@@ -1001,6 +1036,14 @@ impl<'a> FlowBuilder<'a> {
         {
             slot_returns.insert("else".to_string(), ret);
         }
+        let condition_spec = match &spanned.node {
+            Expr::If { cond, .. } | Expr::When { cond, .. } => {
+                Some(ConditionSpec::from_expr(self.wf, cond))
+            }
+            _ => Some(ConditionSpec::Raw {
+                expr: cond_str.clone(),
+            }),
+        };
         let node_idx = self.nodes.len();
         self.add_node(
             if_id.clone(),
@@ -1019,6 +1062,7 @@ impl<'a> FlowBuilder<'a> {
             FlowNodeDetail::If {
                 cond_expr: cond_str,
                 has_else: else_branch.is_some(),
+                condition_spec,
             },
         );
         self.connect(preds, &if_id);
@@ -1506,6 +1550,7 @@ impl<'a> FlowBuilder<'a> {
                     .iter()
                     .map(|(t, _)| CondArmSummary {
                         test_expr: format_spanned_expr_in_workflow(self.wf, t),
+                        condition_spec: Some(ConditionSpec::from_expr(self.wf, t)),
                     })
                     .collect();
                 let mut slot_returns = BTreeMap::new();
@@ -1780,11 +1825,11 @@ impl<'a> FlowBuilder<'a> {
                 ) =>
             {
                 let node_id = self.id_map.expr_node_ids.get(&spanned.id);
-                // The compiler names a step as the canvas names its node
-                // (`runtara_lisp_forms::lower` takes a step's id from the same
-                // `runtara_lisp::node_ids`). A `fail` is drawn as a step, and is a
-                // function: nothing reports it.
-                let rt_id = node_id.filter(|_| step.is_effect_step()).cloned();
+                // The compiler names every step and every `fail` as the canvas
+                // names its node (`runtara_lisp_forms::lower` takes both from
+                // `runtara_lisp::node_ids`, and `Hook::fail` reports a reached
+                // `fail` under that id).
+                let rt_id = node_id.cloned();
                 let alt_rt_ids = Vec::new();
                 let id = node_id.cloned().unwrap_or_else(|| "step".to_string());
                 let explicit_fail_label = fail_label(spanned);
@@ -2702,6 +2747,14 @@ fn step_meta(
                     .timeout_ms
                     .as_deref()
                     .map(|t| format_spanned_expr_in_workflow(wf, t)),
+                message: w
+                    .message
+                    .as_deref()
+                    .map(|m| format_spanned_expr_in_workflow(wf, m)),
+                assignee: w
+                    .assignee
+                    .as_deref()
+                    .map(|a| format_spanned_expr_in_workflow(wf, a)),
                 response_schema: format_schema_map_values(&w.response_schema),
                 action_key: w.action.as_ref().and_then(|a| a.key.clone()),
                 action_correlation: w
@@ -2715,6 +2768,7 @@ fn step_meta(
                     .map(|a| format_expr_map(wf, &a.context))
                     .unwrap_or_default(),
                 on_wait_signal_var: w.on_wait.as_ref().map(|ow| ow.signal_var.node.clone()),
+                include_meta: w.include_meta,
                 breakpoint: w.breakpoint.unwrap_or(false),
             };
             (FlowNodeKind::WaitForSignal, sub, is_container, detail)
@@ -2831,7 +2885,7 @@ mod tests {
             ]
         );
         assert!(view.nodes.iter().all(|n| n.alt_runtime_step_ids.is_empty()));
-        // `fail` is a function of the language: no run reports it.
+        // A reached `fail` is reported by `Hook::fail` under its compiler node id.
         let view = project(
             "(ns demo.t\n  (:require [runtara.core :as wf]))\n\n(defn run [data]\n  (try\n    (fn [] (wf/delay 10))\n    (fn [e] (fail {:code \"X\" :message \"boom\"}))))\n",
         );
@@ -2840,13 +2894,13 @@ mod tests {
             .iter()
             .find(|n| n.id.starts_with("fail-"))
             .unwrap();
-        assert_eq!(fail.runtime_step_id, None);
+        assert_eq!(fail.runtime_step_id.as_deref(), Some(fail.id.as_str()));
         // Without a `:name` the card keeps its id.
         assert_eq!(fail.label, fail.id);
     }
 
-    /// A `fail`'s card is called by the `:name` of the error it raises; the
-    /// card is still no step of the run.
+    /// A `fail`'s card is called by the `:name` of the error it raises, and
+    /// carries the compiler's `fail` id as its `runtime_step_id`.
     #[test]
     fn a_fail_s_card_is_called_by_its_error_s_name() {
         let view = project(
@@ -2858,7 +2912,7 @@ mod tests {
             .find(|n| n.id.starts_with("fail-"))
             .unwrap();
         assert_eq!(fail.label, "Reject unapproved bill");
-        assert_eq!(fail.runtime_step_id, None);
+        assert_eq!(fail.runtime_step_id.as_deref(), Some(fail.id.as_str()));
     }
 
     /// A read of the run's state is drawn from each write that may be the last

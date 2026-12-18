@@ -159,6 +159,10 @@ use runtime_client::RuntimeClient;
         // Workspace, spaces, dimensions, people & onboarding
         api::handlers::workspace::get_workspace,
         api::handlers::workspace::update_workspace,
+        api::handlers::workspace::get_workspace_limits,
+        api::handlers::workspace::get_platform_oauth_apps,
+        api::handlers::workspace::get_user_preferences,
+        api::handlers::workspace::update_user_preferences,
         api::handlers::spaces::list_spaces,
         api::handlers::spaces::create_space,
         api::handlers::spaces::update_space,
@@ -179,6 +183,7 @@ use runtime_client::RuntimeClient;
         api::handlers::onboarding::get_setup,
         api::handlers::onboarding::patch_setup,
         api::handlers::onboarding::finish_setup,
+        api::handlers::onboarding::skip_setup,
         api::handlers::onboarding::get_organisation_suggestion,
         api::handlers::onboarding::create_organisation,
         api::handlers::onboarding::get_ai_tool,
@@ -370,6 +375,13 @@ use runtime_client::RuntimeClient;
             api::dto::workspace::Workspace,
             api::dto::workspace::WorkspaceMe,
             api::dto::workspace::UpdateWorkspaceRequest,
+            api::dto::workspace::WorkspaceLimitsDto,
+            api::dto::workspace::WorkspaceUsageDto,
+            api::dto::workspace::WorkspaceLimitsResponse,
+            api::dto::workspace::PlatformOAuthAppsResponse,
+            api::dto::workspace::UserPreferences,
+            api::dto::workspace::UpdateUserPreferencesRequest,
+            runtara_connections::oauth_apps::OAuthAppSummary,
             api::dto::spaces::Tone,
             api::dto::spaces::StatusLabel,
             api::dto::spaces::Scope,
@@ -476,6 +488,13 @@ struct AppState {
     events: product_events::ProductEventSink,
     live_bus: Arc<crate::valkey::live_bus::LiveEventBus>,
     shutdown: crate::shutdown::ShutdownSignal,
+    auth_kind: crate::auth::AuthProviderKind,
+}
+
+impl axum::extract::FromRef<AppState> for crate::auth::AuthProviderKind {
+    fn from_ref(state: &AppState) -> Self {
+        state.auth_kind
+    }
 }
 
 impl axum::extract::FromRef<AppState> for crate::shutdown::ShutdownSignal {
@@ -681,6 +700,7 @@ async fn permissions_handler() -> Json<serde_json::Value> {
 /// could. `scope` is echoed alongside so a client can tell a narrowed key from a demoted user.
 /// See `docs/users.md`.
 async fn me_handler(
+    auth_kind: crate::auth::AuthProviderKind,
     axum::Extension(auth): axum::Extension<crate::auth::AuthContext>,
 ) -> Json<serde_json::Value> {
     let permissions = match auth.role {
@@ -723,6 +743,8 @@ async fn me_handler(
         "role": auth.role.map(|r| r.as_str()),
         "scope": auth.api_key_scope.as_str(),
         "permissions": permissions,
+        "auth_provider": auth_kind.as_str(),
+        "invitations_supported": auth_kind == crate::auth::AuthProviderKind::Oidc,
     }))
 }
 
@@ -1155,6 +1177,19 @@ fn api_app(parts: ApiParts) -> Router {
                 .patch(api::handlers::workspace::update_workspace),
         )
         .route(
+            "/api/runtime/workspace/limits",
+            get(api::handlers::workspace::get_workspace_limits),
+        )
+        .route(
+            "/api/runtime/workspace/oauth-apps",
+            get(api::handlers::workspace::get_platform_oauth_apps),
+        )
+        .route(
+            "/api/runtime/me/preferences",
+            get(api::handlers::workspace::get_user_preferences)
+                .patch(api::handlers::workspace::update_user_preferences),
+        )
+        .route(
             "/api/runtime/workspace/blob-storage",
             get(api::handlers::blobs::get_tenant_blob_config_handler)
                 .put(api::handlers::blobs::put_tenant_blob_config_handler),
@@ -1238,6 +1273,7 @@ fn api_app(parts: ApiParts) -> Router {
             events: product_event_sink.clone(),
             live_bus: live_bus.clone(),
             shutdown: shutdown.clone(),
+            auth_kind: auth_state.provider.kind(),
         })
         // Emit 12-digit zero-padded Live-Cursor on non-SSE 2xx GET responses inside
         // tenant scope (inside authenticate so tenant_scope::current() is active).
@@ -1266,6 +1302,10 @@ fn api_app(parts: ApiParts) -> Router {
         .route(
             "/api/onboarding/setup/finish",
             post(api::handlers::onboarding::finish_setup),
+        )
+        .route(
+            "/api/onboarding/setup/skip",
+            post(api::handlers::onboarding::skip_setup),
         )
         .route(
             "/api/onboarding/structures/{structure}/suggestion",
@@ -1299,6 +1339,7 @@ fn api_app(parts: ApiParts) -> Router {
             events: product_event_sink.clone(),
             live_bus: live_bus.clone(),
             shutdown: shutdown.clone(),
+            auth_kind: auth_state.provider.kind(),
         })
         .route_layer(from_fn_with_state(
             live_bus.clone(),
@@ -1327,6 +1368,7 @@ fn api_app(parts: ApiParts) -> Router {
             events: product_event_sink.clone(),
             live_bus: live_bus.clone(),
             shutdown: shutdown.clone(),
+            auth_kind: auth_state.provider.kind(),
         })
         .route_layer(from_fn(crate::middleware::authorization::authorize()))
         .route_layer(from_fn_with_state(
@@ -1350,6 +1392,7 @@ fn api_app(parts: ApiParts) -> Router {
             events: product_event_sink.clone(),
             live_bus: live_bus.clone(),
             shutdown: shutdown.clone(),
+            auth_kind: auth_state.provider.kind(),
         });
 
     let live_routes = Router::new()
@@ -1369,6 +1412,7 @@ fn api_app(parts: ApiParts) -> Router {
             events: product_event_sink.clone(),
             live_bus: live_bus.clone(),
             shutdown: shutdown.clone(),
+            auth_kind: auth_state.provider.kind(),
         })
         .route_layer(from_fn_with_state(
             live_bus.clone(),
@@ -1487,6 +1531,7 @@ fn api_app(parts: ApiParts) -> Router {
             events: product_event_sink.clone(),
             live_bus: live_bus.clone(),
             shutdown,
+            auth_kind: auth_state.provider.kind(),
         })
         .route_layer(from_fn(crate::middleware::authorization::authorize()))
         .route_layer(from_fn_with_state(
@@ -1569,8 +1614,14 @@ fn api_app(parts: ApiParts) -> Router {
     // `/me` — authenticated identity/role view for the SPA. Only the auth middleware
     // (which attaches AuthContext incl. the Valkey role); no per-resource authorization
     // gate, since every authenticated caller may read their own identity.
+    let me_auth_kind = auth_state.provider.kind();
     let me_routes = Router::new()
-        .route("/api/runtime/me", get(me_handler))
+        .route(
+            "/api/runtime/me",
+            get(move |auth: axum::Extension<crate::auth::AuthContext>| {
+                me_handler(me_auth_kind, auth)
+            }),
+        )
         .route_layer(from_fn_with_state(
             auth_state.clone(),
             crate::middleware::auth::authenticate,
@@ -4974,6 +5025,7 @@ mod openapi_doc_tests {
             "/api/runtime/people",
             "/api/onboarding/setup",
             "/api/onboarding/setup/finish",
+            "/api/onboarding/setup/skip",
             "/api/onboarding/structures/{structure}/suggestion",
             "/api/onboarding/organisation",
             "/api/onboarding/ai-tool",
@@ -5005,6 +5057,7 @@ mod openapi_doc_tests {
             events: product_events::ProductEventSink::new(event_tx),
             live_bus: live_bus.clone(),
             shutdown: crate::shutdown::ShutdownSignal::new(),
+            auth_kind: crate::auth::AuthProviderKind::Oidc,
         };
 
         let inject_auth = |role: crate::authz::Role| {

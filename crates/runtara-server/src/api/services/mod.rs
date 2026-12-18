@@ -17,6 +17,7 @@ pub mod pending_inputs;
 pub mod people;
 pub mod run_query;
 pub mod spaces;
+pub mod starter_templates;
 pub mod triggers;
 pub mod webhook_verification;
 pub mod workflow_runtime;

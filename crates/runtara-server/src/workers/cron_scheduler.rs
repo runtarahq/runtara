@@ -197,7 +197,7 @@ async fn get_active_cron_triggers(
         SELECT id, tenant_id, workflow_id, trigger_type, active, configuration,
                created_at, last_run, updated_at, remote_tenant_id, single_instance,
                space_id, COALESCE(tags, '[]'::jsonb) AS tags, name, app, start_source,
-               sample_status, sample_payload, received_via
+               sample_status, sample_payload, received_via, suggestion_id
         FROM invocation_trigger
         WHERE tenant_id = $1
           AND trigger_type = 'CRON'
@@ -432,6 +432,7 @@ mod tests {
             sample_status: None,
             sample_payload: None,
             received_via: None,
+            suggestion_id: None,
             address: None,
         };
 

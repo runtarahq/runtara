@@ -45,6 +45,7 @@ use super::model::{
 };
 use super::read::{read_fail, read_step};
 use super::settings::{DEFAULT_RATE_LIMIT_BUDGET_MS, read_settings};
+use super::visual_specs::{ConditionSpec, ReturnPayloadSpec};
 use super::write::{is_plain_key, schema_field_literal, write_node};
 use super::{CORE_NAMESPACE, Recorded, StepKind, WORKFLOW_NAMESPACE_PREFIX, step_of};
 
@@ -213,6 +214,10 @@ pub enum UiEdit {
         #[serde(default, deserialize_with = "deserialize_patch")]
         deadline_ms: Option<Option<String>>,
         // WaitForSignal
+        #[serde(default, deserialize_with = "deserialize_patch")]
+        wait_message: Option<Option<String>>,
+        #[serde(default, deserialize_with = "deserialize_patch")]
+        wait_assignee: Option<Option<String>>,
         #[serde(default)]
         response_schema: Option<BTreeMap<String, SchemaFieldInput>>,
         #[serde(default, deserialize_with = "deserialize_patch")]
@@ -223,6 +228,8 @@ pub enum UiEdit {
         action_context: Option<BTreeMap<String, String>>,
         #[serde(default, deserialize_with = "deserialize_patch")]
         on_wait_signal_var: Option<Option<String>>,
+        #[serde(default, deserialize_with = "deserialize_patch")]
+        include_meta: Option<Option<bool>>,
         // Split / While convenience
         #[serde(default, deserialize_with = "deserialize_patch")]
         parallelism: Option<Option<String>>,
@@ -287,6 +294,8 @@ pub enum UiEdit {
         // If
         #[serde(default)]
         cond_expr: Option<String>,
+        #[serde(default)]
+        condition_spec: Option<ConditionSpec>,
         // Case
         #[serde(default)]
         scrutinee_expr: Option<String>,
@@ -295,6 +304,8 @@ pub enum UiEdit {
         // Cond
         #[serde(default)]
         arm_tests: Option<Vec<String>>,
+        #[serde(default)]
+        arm_condition_specs: Option<Vec<ConditionSpec>>,
         // Try
         #[serde(default)]
         error_var: Option<String>,
@@ -351,7 +362,12 @@ pub enum UiEdit {
         expr_source: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
-    UpdateReturnExpr { expr_source: String },
+    UpdateReturnExpr {
+        #[serde(default)]
+        expr_source: Option<String>,
+        #[serde(default)]
+        return_spec: Option<ReturnPayloadSpec>,
+    },
 
     // --- Container Refactors ---
     #[serde(rename_all = "camelCase")]
@@ -772,11 +788,14 @@ fn apply_edit_to_workflow(wf: &mut LispWorkflow, edit: UiEdit) -> Result<(), Dia
                 instance_ids: None,
                 wait_mode: None,
                 deadline_ms: None,
+                wait_message: None,
+                wait_assignee: None,
                 response_schema: None,
                 action_key: None,
                 action_correlation: None,
                 action_context: None,
                 on_wait_signal_var: None,
+                include_meta: None,
                 parallelism: None,
                 dont_stop_on_failed: None,
                 max_iterations: None,
@@ -807,11 +826,14 @@ fn apply_edit_to_workflow(wf: &mut LispWorkflow, edit: UiEdit) -> Result<(), Dia
                 instance_ids: None,
                 wait_mode: None,
                 deadline_ms: None,
+                wait_message: None,
+                wait_assignee: None,
                 response_schema: None,
                 action_key: None,
                 action_correlation: None,
                 action_context: None,
                 on_wait_signal_var: None,
+                include_meta: None,
                 parallelism: None,
                 dont_stop_on_failed: None,
                 max_iterations: None,
@@ -842,11 +864,14 @@ fn apply_edit_to_workflow(wf: &mut LispWorkflow, edit: UiEdit) -> Result<(), Dia
                 instance_ids: None,
                 wait_mode: None,
                 deadline_ms: None,
+                wait_message: None,
+                wait_assignee: None,
                 response_schema: None,
                 action_key: None,
                 action_correlation: None,
                 action_context: None,
                 on_wait_signal_var: None,
+                include_meta: None,
                 parallelism: None,
                 dont_stop_on_failed: None,
                 max_iterations: None,
@@ -902,11 +927,14 @@ fn apply_edit_to_workflow(wf: &mut LispWorkflow, edit: UiEdit) -> Result<(), Dia
             instance_ids,
             wait_mode,
             deadline_ms,
+            wait_message,
+            wait_assignee,
             response_schema,
             action_key,
             action_correlation,
             action_context,
             on_wait_signal_var,
+            include_meta,
             parallelism,
             dont_stop_on_failed,
             max_iterations,
@@ -932,11 +960,14 @@ fn apply_edit_to_workflow(wf: &mut LispWorkflow, edit: UiEdit) -> Result<(), Dia
                 instance_ids,
                 wait_mode,
                 deadline_ms,
+                wait_message,
+                wait_assignee,
                 response_schema,
                 action_key,
                 action_correlation,
                 action_context,
                 on_wait_signal_var,
+                include_meta,
                 parallelism,
                 dont_stop_on_failed,
                 max_iterations,
@@ -999,9 +1030,11 @@ fn apply_edit_to_workflow(wf: &mut LispWorkflow, edit: UiEdit) -> Result<(), Dia
         UiEdit::UpdateControlExpr {
             node_id,
             cond_expr,
+            condition_spec,
             scrutinee_expr,
             case_match_values,
             arm_tests,
+            arm_condition_specs,
             error_var,
             catch_conds,
             branch_names,
@@ -1022,42 +1055,77 @@ fn apply_edit_to_workflow(wf: &mut LispWorkflow, edit: UiEdit) -> Result<(), Dia
             breakpoint,
             remove_arm_index,
             remove_else,
-        } => handle_update_control_expr(
-            wf,
-            &node_id,
-            ControlExprPatch {
-                cond_expr,
-                scrutinee_expr,
-                case_match_values,
-                arm_tests,
-                error_var,
-                catch_conds,
-                branch_names,
-                item_var,
-                index_var,
-                collection_expr,
-                parallelism,
-                dont_stop_on_failed,
-                prev_var,
-                condition_expr,
-                max_iterations,
-                id,
-                name,
-                max_retries,
-                retry_delay_ms,
-                timeout_ms,
-                durable,
-                breakpoint,
-                remove_arm_index,
-                remove_else,
-            },
-        ),
+        } => {
+            let cond_expr = match (cond_expr, condition_spec.as_ref()) {
+                (Some(s), _) => Some(s),
+                (None, Some(spec)) => {
+                    let alias = string_alias_for_wf(wf, spec.needs_string_require());
+                    Some(spec.to_lisp(&alias))
+                }
+                (None, None) => None,
+            };
+            let arm_tests = match (arm_tests, arm_condition_specs.as_ref()) {
+                (Some(v), _) => Some(v),
+                (None, Some(specs)) => {
+                    let needs_str = specs.iter().any(ConditionSpec::needs_string_require);
+                    let alias = string_alias_for_wf(wf, needs_str);
+                    Some(specs.iter().map(|s| s.to_lisp(&alias)).collect())
+                }
+                (None, None) => None,
+            };
+            handle_update_control_expr(
+                wf,
+                &node_id,
+                ControlExprPatch {
+                    cond_expr,
+                    scrutinee_expr,
+                    case_match_values,
+                    arm_tests,
+                    error_var,
+                    catch_conds,
+                    branch_names,
+                    item_var,
+                    index_var,
+                    collection_expr,
+                    parallelism,
+                    dont_stop_on_failed,
+                    prev_var,
+                    condition_expr,
+                    max_iterations,
+                    id,
+                    name,
+                    max_retries,
+                    retry_delay_ms,
+                    timeout_ms,
+                    durable,
+                    breakpoint,
+                    remove_arm_index,
+                    remove_else,
+                },
+            )
+        }
         UiEdit::UpdateBindingExpr {
             node_id,
             pattern,
             expr_source,
         } => handle_update_binding_expr(wf, &node_id, pattern.as_deref(), expr_source.as_deref()),
-        UiEdit::UpdateReturnExpr { expr_source } => handle_update_return_expr(wf, &expr_source),
+        UiEdit::UpdateReturnExpr {
+            expr_source,
+            return_spec,
+        } => {
+            let lowered = match (expr_source, return_spec.as_ref()) {
+                (Some(src), _) => src,
+                (None, Some(spec)) => spec.to_lisp(),
+                (None, None) => {
+                    return Err(Diagnostic::error(
+                        "L012",
+                        "updateReturnExpr requires `exprSource` or `returnSpec`",
+                        Span::default(),
+                    ));
+                }
+            };
+            handle_update_return_expr(wf, &lowered)
+        }
 
         // --- Container Refactors ---
         UiEdit::WrapInIf {
@@ -2499,6 +2567,17 @@ fn ensure_string_require(reqs: &mut Vec<RequireSpec>) {
     }
 }
 
+fn string_alias_for_wf(wf: &mut LispWorkflow, needs_str: bool) -> String {
+    if needs_str {
+        ensure_string_require(&mut wf.requires);
+    }
+    wf.requires
+        .iter()
+        .find(|r| r.kind == RequireKind::RuntaraString)
+        .and_then(|r| r.alias.clone())
+        .unwrap_or_else(|| "str".to_string())
+}
+
 fn ensure_requires_for_expr(reqs: &mut Vec<RequireSpec>, expr: &Expr) {
     let mut needs_core = false;
     let mut needs_str = false;
@@ -3408,11 +3487,14 @@ struct StepConfigPatch {
     instance_ids: Option<String>,
     wait_mode: Option<WaitForInstancesMode>,
     deadline_ms: Option<Option<String>>,
+    wait_message: Option<Option<String>>,
+    wait_assignee: Option<Option<String>>,
     response_schema: Option<BTreeMap<String, SchemaFieldInput>>,
     action_key: Option<Option<String>>,
     action_correlation: Option<BTreeMap<String, String>>,
     action_context: Option<BTreeMap<String, String>>,
     on_wait_signal_var: Option<Option<String>>,
+    include_meta: Option<Option<bool>>,
     parallelism: Option<Option<String>>,
     dont_stop_on_failed: Option<Option<bool>>,
     max_iterations: Option<Option<u32>>,
@@ -3678,6 +3760,8 @@ fn handle_update_step_config(
         .map(|s| parse_expr_in_wf(wf, s))
         .transpose()?;
     let deadline_patch = parse_optional_expr_patch(wf, patch.deadline_ms)?;
+    let wait_message_patch = parse_optional_expr_patch(wf, patch.wait_message)?;
+    let wait_assignee_patch = parse_optional_expr_patch(wf, patch.wait_assignee)?;
     let response_schema_parsed = patch
         .response_schema
         .map(|m| convert_step_schema_input(wf, m))
@@ -3898,6 +3982,18 @@ fn handle_update_step_config(
             };
             w.deadline_ms = dl;
         }
+        if let Some(msg) = wait_message_patch {
+            let M::WaitForSignal(w) = step_mut(&mut step, &mut target.node) else {
+                return Err(not_a("a `wf/wait-for-signal` step"));
+            };
+            w.message = msg;
+        }
+        if let Some(assignee) = wait_assignee_patch {
+            let M::WaitForSignal(w) = step_mut(&mut step, &mut target.node) else {
+                return Err(not_a("a `wf/wait-for-signal` step"));
+            };
+            w.assignee = assignee;
+        }
         if let Some(rs) = response_schema_parsed {
             let M::WaitForSignal(w) = step_mut(&mut step, &mut target.node) else {
                 return Err(not_a("a `wf/wait-for-signal` step"));
@@ -3949,6 +4045,12 @@ fn handle_update_step_config(
                 context_order: None,
             });
             act.context = ctx;
+        }
+        if let Some(inc) = patch.include_meta {
+            let M::WaitForSignal(w) = step_mut(&mut step, &mut target.node) else {
+                return Err(not_a("a `wf/wait-for-signal` step"));
+            };
+            w.include_meta = inc;
         }
         if let Some(ow_patch) = on_wait_var_patch {
             let M::WaitForSignal(w) = step_mut(&mut step, &mut target.node) else {

@@ -97,6 +97,28 @@ pub async fn finish_setup(
 }
 
 #[utoipa::path(
+    post,
+    path = "/api/onboarding/setup/skip",
+    responses(
+        (status = 200, description = "Onboarding setup deferred", body = ApiResponse<SetupState>),
+        (status = 500, description = "Internal server error", body = ErrorResponse)
+    ),
+    tag = "onboarding-controller",
+    security(("bearer_auth" = []))
+)]
+pub async fn skip_setup(
+    OrgId(tenant_id): OrgId,
+    Extension(auth): Extension<AuthContext>,
+    State(pool): State<PgPool>,
+) -> Response {
+    let service = OnboardingService::new(SpaceRepository::new(pool));
+    match service.skip_setup(&tenant_id, &auth).await {
+        Ok(state) => (StatusCode::OK, Json(ApiResponse::success(state))).into_response(),
+        Err(err) => err.into_response(),
+    }
+}
+
+#[utoipa::path(
     get,
     path = "/api/onboarding/structures/{structure}/suggestion",
     params(("structure" = String, Path, description = "Organisation structure key")),

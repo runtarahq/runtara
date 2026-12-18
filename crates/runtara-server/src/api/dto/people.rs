@@ -78,6 +78,10 @@ pub struct Invitation {
 pub struct People {
     pub members: Vec<Member>,
     pub invitations: Vec<Invitation>,
+    #[serde(default)]
+    pub auth_mode: String,
+    #[serde(default)]
+    pub invitations_supported: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

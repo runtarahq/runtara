@@ -123,6 +123,7 @@ trait OnboardingSetupStore: Send + Sync {
         ai_tool: Option<AiTool>,
         ai_tool_status: AiToolStatus,
         ai_tool_connected_at: Option<DateTime<Utc>>,
+        skipped_at: Option<DateTime<Utc>>,
     ) -> BoxFuture<'a, Result<OnboardingSetupRow, OnboardingError>>;
 }
 
@@ -184,6 +185,7 @@ impl OnboardingSetupStore for OnboardingService {
         ai_tool: Option<AiTool>,
         ai_tool_status: AiToolStatus,
         ai_tool_connected_at: Option<DateTime<Utc>>,
+        skipped_at: Option<DateTime<Utc>>,
     ) -> BoxFuture<'a, Result<OnboardingSetupRow, OnboardingError>> {
         Box::pin(async move {
             Ok(self
@@ -201,6 +203,7 @@ impl OnboardingSetupStore for OnboardingService {
                     ai_tool,
                     ai_tool_status,
                     ai_tool_connected_at,
+                    skipped_at,
                 )
                 .await?)
         })
@@ -249,6 +252,14 @@ impl OnboardingService {
         auth: &AuthContext,
     ) -> Result<SetupState, OnboardingError> {
         finish_setup_with_store(self, tenant_id, auth).await
+    }
+
+    pub async fn skip_setup(
+        &self,
+        tenant_id: &str,
+        auth: &AuthContext,
+    ) -> Result<SetupState, OnboardingError> {
+        skip_setup_with_store(self, tenant_id, auth).await
     }
 
     pub fn organisation_suggestion(structure: &str) -> Result<OrganisationSuggestion, SpaceError> {
@@ -794,6 +805,7 @@ async fn patch_setup_with_store(
             next_ai_tool,
             next_ai_status,
             next_ai_connected_at,
+            current.skipped_at,
         )
         .await?;
 
@@ -822,6 +834,37 @@ async fn finish_setup_with_store(
             current.ai_tool,
             current.ai_tool_status,
             current.ai_tool_connected_at,
+            None,
+        )
+        .await?;
+
+    Ok(setup_state_from_row(saved))
+}
+
+async fn skip_setup_with_store(
+    store: &impl OnboardingSetupStore,
+    tenant_id: &str,
+    auth: &AuthContext,
+) -> Result<SetupState, OnboardingError> {
+    store.ensure_workspace(tenant_id, auth).await?;
+    let current = store.get_setup(tenant_id).await?;
+    let skipped_at = current.skipped_at.or_else(|| Some(Utc::now()));
+
+    let saved = store
+        .save_setup(
+            tenant_id,
+            current.page,
+            &current.areas,
+            &current.something_else,
+            &current.company_name,
+            &current.company_description,
+            current.structure,
+            current.finished,
+            current.getting_started_dismissed,
+            current.ai_tool,
+            current.ai_tool_status,
+            current.ai_tool_connected_at,
+            skipped_at,
         )
         .await?;
 
@@ -839,6 +882,8 @@ fn setup_state_from_row(row: OnboardingSetupRow) -> SetupState {
         },
         structure: row.structure,
         finished: row.finished,
+        skipped: row.skipped_at.is_some(),
+        skipped_at: row.skipped_at,
     }
 }
 
@@ -909,6 +954,7 @@ mod tests {
                     ai_tool: None,
                     ai_tool_status: AiToolStatus::None,
                     ai_tool_connected_at: None,
+                    skipped_at: None,
                     updated_at: Utc::now(),
                 }),
             }
@@ -955,6 +1001,7 @@ mod tests {
             ai_tool: Option<AiTool>,
             ai_tool_status: AiToolStatus,
             ai_tool_connected_at: Option<DateTime<Utc>>,
+            skipped_at: Option<DateTime<Utc>>,
         ) -> BoxFuture<'a, Result<OnboardingSetupRow, OnboardingError>> {
             let areas = areas.to_vec();
             let something_else = something_else.to_string();
@@ -973,6 +1020,7 @@ mod tests {
                 guard.ai_tool = ai_tool;
                 guard.ai_tool_status = ai_tool_status;
                 guard.ai_tool_connected_at = ai_tool_connected_at;
+                guard.skipped_at = skipped_at;
                 guard.updated_at = Utc::now();
                 Ok(guard.clone())
             })
@@ -1010,6 +1058,35 @@ mod tests {
             .await
             .expect("viewer should finish onboarding");
         assert!(finished.finished);
+        assert!(!finished.skipped);
+        assert!(finished.skipped_at.is_none());
+    }
+
+    #[tokio::test]
+    async fn skip_setup_marks_deferred_without_company_and_finish_clears_it() {
+        let store = MockOnboardingStore::new();
+        let viewer = auth_with(Role::Viewer, ApiKeyScope::Full);
+
+        let skipped = skip_setup_with_store(&store, "acme", &viewer)
+            .await
+            .expect("viewer should be able to skip onboarding without naming a company");
+        assert!(skipped.skipped);
+        assert!(skipped.skipped_at.is_some());
+        assert!(!skipped.finished);
+
+        // Skipping again preserves the original timestamp.
+        let skipped_again = skip_setup_with_store(&store, "acme", &viewer)
+            .await
+            .expect("idempotent skip");
+        assert_eq!(skipped_again.skipped_at, skipped.skipped_at);
+
+        // Finishing later clears the deferred state.
+        let finished = finish_setup_with_store(&store, "acme", &viewer)
+            .await
+            .expect("finish after skip");
+        assert!(finished.finished);
+        assert!(!finished.skipped);
+        assert!(finished.skipped_at.is_none());
     }
 
     #[tokio::test]

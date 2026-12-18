@@ -63,6 +63,7 @@ async fn seed_trigger(pool: &PgPool, tenant: Option<&str>, workflow_id: &str) ->
         remote_tenant_id: None,
         single_instance: false,
         name: None,
+        app: None,
     };
     TriggerRepository::new(pool.clone())
         .create(&request, tenant, None)
@@ -323,6 +324,7 @@ async fn deactivate_orphaned_preserves_pending_triggers_with_null_workflow_id() 
             Some("Pending HTTP start"),
             None,
             "request",
+            None,
         )
         .await
         .expect("seed pending trigger");
