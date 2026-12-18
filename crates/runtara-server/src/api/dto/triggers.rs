@@ -99,6 +99,7 @@ pub struct InvocationTrigger {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub received_via: Option<String>,
+    #[sqlx(default)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suggestion_id: Option<String>,
     /// Where a request start is sent (HTTP triggers only): an absolute URL on

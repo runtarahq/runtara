@@ -433,7 +433,8 @@ impl TriggerRepository {
             RETURNING t.id, t.tenant_id, t.workflow_id, t.trigger_type, t.active, t.configuration,
                       t.created_at, t.last_run, t.updated_at, t.remote_tenant_id, t.single_instance,
                       t.space_id, COALESCE(t.tags, '[]'::jsonb) AS tags, t.name, t.app,
-                      t.start_source, t.sample_status, t.sample_payload, t.received_via
+                      t.start_source, t.sample_status, t.sample_payload, t.received_via,
+                      t.suggestion_id
             "#,
         )
         .bind(tenant_id)
