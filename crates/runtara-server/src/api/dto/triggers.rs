@@ -99,6 +99,8 @@ pub struct InvocationTrigger {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub received_via: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggestion_id: Option<String>,
     /// Where a request start is sent (HTTP triggers only): an absolute URL on
     /// the API's public origin. Derived when the trigger is answered, never
     /// stored.
@@ -201,6 +203,8 @@ pub struct IssueStartRequest {
     pub name: Option<String>,
     #[serde(default)]
     pub app: Option<String>,
+    #[serde(default)]
+    pub suggestion_id: Option<String>,
 }
 
 /// R2/R3 pending start response (`POST/GET /api/runtime/triggers/{id}`, `POST /sample`).
@@ -215,6 +219,8 @@ pub struct PendingStart {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggestion_id: Option<String>,
     pub status: String,
     #[schema(value_type = Option<Object>)]
     pub payload: Option<Value>,
@@ -240,6 +246,8 @@ pub struct CreateWorkflowFromTriggerRequest {
     pub name: Option<String>,
     #[serde(default)]
     pub open: bool,
+    #[serde(default)]
+    pub suggestion_id: Option<String>,
 }
 
 /// Response data for `POST /api/runtime/triggers/{id}/workflow`.
@@ -277,6 +285,7 @@ mod tests {
             source: "request".to_string(),
             name: "Orders".to_string(),
             app: None,
+            suggestion_id: None,
             status: "listening".to_string(),
             payload: None,
             received_via: None,

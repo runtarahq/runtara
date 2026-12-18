@@ -1645,6 +1645,70 @@ mod module {
         }
     }
 
+    /// Normalize `:assignee` from Lisp kebab-case keys (`:person-id`, `:team-id`, `:team-name`)
+    /// into the camelCase descriptor shape expected by the server's decision router.
+    fn normalize_wait_assignee(raw: &Value) -> Value {
+        let Some(obj) = raw.as_object() else {
+            return Value::Null;
+        };
+        let Some(kind) = obj.get("kind").and_then(Value::as_str) else {
+            return Value::Null;
+        };
+        match kind {
+            "person" => {
+                let person_id = obj
+                    .get("personId")
+                    .or_else(|| obj.get("person-id"))
+                    .or_else(|| obj.get("person_id"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let Some(person_id) = person_id else {
+                    return Value::Null;
+                };
+                let mut out = serde_json::Map::new();
+                out.insert("kind".into(), json!("person"));
+                out.insert("personId".into(), json!(person_id));
+                if let Some(name) = obj
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    out.insert("name".into(), json!(name));
+                }
+                Value::Object(out)
+            }
+            "team" => {
+                let team_id = obj
+                    .get("teamId")
+                    .or_else(|| obj.get("team-id"))
+                    .or_else(|| obj.get("team_id"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let Some(team_id) = team_id else {
+                    return Value::Null;
+                };
+                let mut out = serde_json::Map::new();
+                out.insert("kind".into(), json!("team"));
+                out.insert("teamId".into(), json!(team_id));
+                if let Some(name) = obj
+                    .get("teamName")
+                    .or_else(|| obj.get("team-name"))
+                    .or_else(|| obj.get("team_name"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    out.insert("teamName".into(), json!(name));
+                }
+                Value::Object(out)
+            }
+            _ => Value::Null,
+        }
+    }
+
     /// Make a wait's request, once: the id someone answers it under, and
     /// when it ends. A relaunch finds the request made.
     fn wait_request(call: &Call) -> Result<(String, Option<u64>), Stop> {
@@ -1673,7 +1737,7 @@ mod module {
                 "correlation": action["correlation"],
                 "context": action["context"],
                 "warning": Value::Null,
-                "assignee": Value::Null,
+                "assignee": normalize_wait_assignee(&call.input["assignee"]),
                 "on_timeout": on_timeout,
                 "timeout_ms": call.input["timeout-ms"],
             });

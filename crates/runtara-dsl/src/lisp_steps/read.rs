@@ -694,6 +694,7 @@ fn wait_for_signal<E: StepExpr>(
         name: options.name,
         timeout_ms: None,
         message: None,
+        assignee: None,
         response_schema: BTreeMap::new(),
         action: None,
         on_wait: None,
@@ -705,6 +706,7 @@ fn wait_for_signal<E: StepExpr>(
         match key {
             "timeout-ms" => wait.timeout_ms = Some(boxed(value)),
             "message" => wait.message = Some(boxed(value)),
+            "assignee" => wait.assignee = Some(boxed(value)),
             "response-schema" => wait.response_schema = schema_map(value, ":response-schema")?,
             "action" => wait.action = Some(wait_action(value)?),
             "on-wait" => {
@@ -752,6 +754,7 @@ fn wait_for_signal<E: StepExpr>(
                         "name",
                         "timeout-ms",
                         "message",
+                        "assignee",
                         "response-schema",
                         "action",
                         "on-wait",

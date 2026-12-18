@@ -244,6 +244,7 @@ impl KExpr {
             Self::Await(Await::WaitForSignal(w)) => {
                 opt(&mut out, &w.timeout_ms);
                 opt(&mut out, &w.message);
+                opt(&mut out, &w.assignee);
                 if let Some(act) = &w.action {
                     out.extend(act.correlation.values());
                     out.extend(act.context.values());
@@ -1062,6 +1063,7 @@ fn expand_call(call: &EffectCallExpr, span: Span) -> KExpr {
                 name: w.name.clone(),
                 timeout_ms: ex_opt(&w.timeout_ms),
                 message: ex_opt(&w.message),
+                assignee: ex_opt(&w.assignee),
                 response_schema: w.response_schema.clone(),
                 action: w.action.as_ref().map(expand_action),
                 on_wait: w.on_wait.as_ref().map(|o| OnWaitClause {

@@ -630,6 +630,7 @@ pub fn write_step(step: &StepNode<Expr>, original: &EffectCallExpr) -> Expr {
             parts.meta(&wait.id, &wait.name);
             parts.expr("timeout-ms", wait.timeout_ms.as_deref(), true);
             parts.expr("message", wait.message.as_deref(), true);
+            parts.expr("assignee", wait.assignee.as_deref(), true);
             if !wait.response_schema.is_empty() || parts.written("response-schema").is_some() {
                 let written = schema_map(parts.written("response-schema"), &wait.response_schema);
                 parts.put("response-schema", written, true);

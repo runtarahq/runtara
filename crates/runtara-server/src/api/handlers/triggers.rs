@@ -261,6 +261,7 @@ pub(crate) fn pending_start_from_trigger(t: &InvocationTrigger) -> PendingStart 
         source,
         name,
         app: t.app.clone(),
+        suggestion_id: t.suggestion_id.clone(),
         status,
         payload: t.sample_payload.clone(),
         received_via: t.received_via.clone(),
@@ -522,6 +523,7 @@ pub async fn create_invocation_trigger(
             issue.name.as_deref(),
             resolved_app.as_deref(),
             &issue.source,
+            issue.suggestion_id.as_deref(),
         )
         .await
         .map_err(|e| {
@@ -1193,6 +1195,15 @@ pub async fn create_workflow_from_trigger(
             _ => "Untitled workflow".to_string(),
         });
 
+    let suggestion_id = req
+        .suggestion_id
+        .as_deref()
+        .or(trigger.suggestion_id.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let starter_lisp = suggestion_id
+        .and_then(|sid| crate::api::services::starter_templates::starter_lisp_for(sid, &wf_name));
+
     let wf_repo = Arc::new(WorkflowRepository::new(pool.clone()));
     let wf_service = WorkflowService::new(wf_repo, engine.clone(), agent_catalog);
     let workflow_dto = wf_service
@@ -1206,7 +1217,7 @@ pub async fn create_workflow_from_trigger(
             None,
             resolved_space.clone(),
             resolved_tags.clone(),
-            None,
+            starter_lisp,
             None,
         )
         .await
@@ -1376,6 +1387,7 @@ mod tests {
             sample_status: sample_status.map(str::to_owned),
             sample_payload: sample_status.map(|_| json!({"ok": true})),
             received_via: received_via.map(str::to_owned),
+            suggestion_id: None,
             address: None,
         }
     }

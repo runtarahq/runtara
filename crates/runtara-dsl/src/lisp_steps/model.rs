@@ -190,6 +190,8 @@ pub struct WaitForSignalExpr<E = Expr> {
     pub timeout_ms: Option<Box<Spanned<E>>>,
     /// `:message`: what whoever answers is told, shown as the pending input's message.
     pub message: Option<Box<Spanned<E>>>,
+    /// `:assignee`: who this request waits on (`{:kind "person" :person-id ...}` or `{:kind "team" :team-id ...}`).
+    pub assignee: Option<Box<Spanned<E>>>,
     pub response_schema: BTreeMap<String, LispSchemaField>,
     pub action: Option<LispWaitForSignalAction<E>>,
     pub on_wait: Option<OnWaitClause<E>>,

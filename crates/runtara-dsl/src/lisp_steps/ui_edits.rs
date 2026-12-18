@@ -213,6 +213,10 @@ pub enum UiEdit {
         #[serde(default, deserialize_with = "deserialize_patch")]
         deadline_ms: Option<Option<String>>,
         // WaitForSignal
+        #[serde(default, deserialize_with = "deserialize_patch")]
+        wait_message: Option<Option<String>>,
+        #[serde(default, deserialize_with = "deserialize_patch")]
+        wait_assignee: Option<Option<String>>,
         #[serde(default)]
         response_schema: Option<BTreeMap<String, SchemaFieldInput>>,
         #[serde(default, deserialize_with = "deserialize_patch")]
@@ -223,6 +227,8 @@ pub enum UiEdit {
         action_context: Option<BTreeMap<String, String>>,
         #[serde(default, deserialize_with = "deserialize_patch")]
         on_wait_signal_var: Option<Option<String>>,
+        #[serde(default, deserialize_with = "deserialize_patch")]
+        include_meta: Option<Option<bool>>,
         // Split / While convenience
         #[serde(default, deserialize_with = "deserialize_patch")]
         parallelism: Option<Option<String>>,
@@ -772,11 +778,14 @@ fn apply_edit_to_workflow(wf: &mut LispWorkflow, edit: UiEdit) -> Result<(), Dia
                 instance_ids: None,
                 wait_mode: None,
                 deadline_ms: None,
+                wait_message: None,
+                wait_assignee: None,
                 response_schema: None,
                 action_key: None,
                 action_correlation: None,
                 action_context: None,
                 on_wait_signal_var: None,
+                include_meta: None,
                 parallelism: None,
                 dont_stop_on_failed: None,
                 max_iterations: None,
@@ -807,11 +816,14 @@ fn apply_edit_to_workflow(wf: &mut LispWorkflow, edit: UiEdit) -> Result<(), Dia
                 instance_ids: None,
                 wait_mode: None,
                 deadline_ms: None,
+                wait_message: None,
+                wait_assignee: None,
                 response_schema: None,
                 action_key: None,
                 action_correlation: None,
                 action_context: None,
                 on_wait_signal_var: None,
+                include_meta: None,
                 parallelism: None,
                 dont_stop_on_failed: None,
                 max_iterations: None,
@@ -842,11 +854,14 @@ fn apply_edit_to_workflow(wf: &mut LispWorkflow, edit: UiEdit) -> Result<(), Dia
                 instance_ids: None,
                 wait_mode: None,
                 deadline_ms: None,
+                wait_message: None,
+                wait_assignee: None,
                 response_schema: None,
                 action_key: None,
                 action_correlation: None,
                 action_context: None,
                 on_wait_signal_var: None,
+                include_meta: None,
                 parallelism: None,
                 dont_stop_on_failed: None,
                 max_iterations: None,
@@ -902,11 +917,14 @@ fn apply_edit_to_workflow(wf: &mut LispWorkflow, edit: UiEdit) -> Result<(), Dia
             instance_ids,
             wait_mode,
             deadline_ms,
+            wait_message,
+            wait_assignee,
             response_schema,
             action_key,
             action_correlation,
             action_context,
             on_wait_signal_var,
+            include_meta,
             parallelism,
             dont_stop_on_failed,
             max_iterations,
@@ -932,11 +950,14 @@ fn apply_edit_to_workflow(wf: &mut LispWorkflow, edit: UiEdit) -> Result<(), Dia
                 instance_ids,
                 wait_mode,
                 deadline_ms,
+                wait_message,
+                wait_assignee,
                 response_schema,
                 action_key,
                 action_correlation,
                 action_context,
                 on_wait_signal_var,
+                include_meta,
                 parallelism,
                 dont_stop_on_failed,
                 max_iterations,
@@ -3408,11 +3429,14 @@ struct StepConfigPatch {
     instance_ids: Option<String>,
     wait_mode: Option<WaitForInstancesMode>,
     deadline_ms: Option<Option<String>>,
+    wait_message: Option<Option<String>>,
+    wait_assignee: Option<Option<String>>,
     response_schema: Option<BTreeMap<String, SchemaFieldInput>>,
     action_key: Option<Option<String>>,
     action_correlation: Option<BTreeMap<String, String>>,
     action_context: Option<BTreeMap<String, String>>,
     on_wait_signal_var: Option<Option<String>>,
+    include_meta: Option<Option<bool>>,
     parallelism: Option<Option<String>>,
     dont_stop_on_failed: Option<Option<bool>>,
     max_iterations: Option<Option<u32>>,
@@ -3678,6 +3702,8 @@ fn handle_update_step_config(
         .map(|s| parse_expr_in_wf(wf, s))
         .transpose()?;
     let deadline_patch = parse_optional_expr_patch(wf, patch.deadline_ms)?;
+    let wait_message_patch = parse_optional_expr_patch(wf, patch.wait_message)?;
+    let wait_assignee_patch = parse_optional_expr_patch(wf, patch.wait_assignee)?;
     let response_schema_parsed = patch
         .response_schema
         .map(|m| convert_step_schema_input(wf, m))
@@ -3898,6 +3924,18 @@ fn handle_update_step_config(
             };
             w.deadline_ms = dl;
         }
+        if let Some(msg) = wait_message_patch {
+            let M::WaitForSignal(w) = step_mut(&mut step, &mut target.node) else {
+                return Err(not_a("a `wf/wait-for-signal` step"));
+            };
+            w.message = msg;
+        }
+        if let Some(assignee) = wait_assignee_patch {
+            let M::WaitForSignal(w) = step_mut(&mut step, &mut target.node) else {
+                return Err(not_a("a `wf/wait-for-signal` step"));
+            };
+            w.assignee = assignee;
+        }
         if let Some(rs) = response_schema_parsed {
             let M::WaitForSignal(w) = step_mut(&mut step, &mut target.node) else {
                 return Err(not_a("a `wf/wait-for-signal` step"));
@@ -3949,6 +3987,12 @@ fn handle_update_step_config(
                 context_order: None,
             });
             act.context = ctx;
+        }
+        if let Some(inc) = patch.include_meta {
+            let M::WaitForSignal(w) = step_mut(&mut step, &mut target.node) else {
+                return Err(not_a("a `wf/wait-for-signal` step"));
+            };
+            w.include_meta = inc;
         }
         if let Some(ow_patch) = on_wait_var_patch {
             let M::WaitForSignal(w) = step_mut(&mut step, &mut target.node) else {

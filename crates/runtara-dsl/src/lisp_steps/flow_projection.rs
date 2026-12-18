@@ -273,6 +273,10 @@ pub enum FlowNodeDetail {
     WaitForSignal {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         timeout_ms: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        assignee: Option<String>,
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         response_schema: BTreeMap<String, Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -283,6 +287,8 @@ pub enum FlowNodeDetail {
         action_context: BTreeMap<String, String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         on_wait_signal_var: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_meta: Option<bool>,
         breakpoint: bool,
     },
     #[serde(rename_all = "camelCase")]
@@ -2702,6 +2708,14 @@ fn step_meta(
                     .timeout_ms
                     .as_deref()
                     .map(|t| format_spanned_expr_in_workflow(wf, t)),
+                message: w
+                    .message
+                    .as_deref()
+                    .map(|m| format_spanned_expr_in_workflow(wf, m)),
+                assignee: w
+                    .assignee
+                    .as_deref()
+                    .map(|a| format_spanned_expr_in_workflow(wf, a)),
                 response_schema: format_schema_map_values(&w.response_schema),
                 action_key: w.action.as_ref().and_then(|a| a.key.clone()),
                 action_correlation: w
@@ -2715,6 +2729,7 @@ fn step_meta(
                     .map(|a| format_expr_map(wf, &a.context))
                     .unwrap_or_default(),
                 on_wait_signal_var: w.on_wait.as_ref().map(|ow| ow.signal_var.node.clone()),
+                include_meta: w.include_meta,
                 breakpoint: w.breakpoint.unwrap_or(false),
             };
             (FlowNodeKind::WaitForSignal, sub, is_container, detail)

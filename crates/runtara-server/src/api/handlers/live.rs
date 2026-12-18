@@ -1383,6 +1383,7 @@ mod tests {
             sample_status: Some("received".into()),
             sample_payload: None,
             received_via: Some("real".into()),
+            suggestion_id: None,
             address: None,
         };
 
