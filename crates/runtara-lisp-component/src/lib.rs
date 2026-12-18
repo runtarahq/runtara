@@ -909,6 +909,49 @@ mod module {
             };
             self.report_step(group, "step_debug_end", None, None, Some(outputs));
         }
+
+        fn fail(&mut self, fail: Place<'_>, error: &[u8]) {
+            if faulted().is_some() {
+                return;
+            }
+            let Some(info) = tables::fail(fail.id) else {
+                return;
+            };
+            let Ok(now) = event_time() else {
+                return;
+            };
+            let (scope, parent_scope) = info
+                .group
+                .and_then(|gid| tables::group(gid).map(|step| scopes(gid, &step, fail.path)))
+                .unwrap_or((None, None));
+            let err_val = crate::step_inputs::bound_step_outputs(outcome_json(error));
+            let start_payload = json!({
+                "step_id": info.id,
+                "step_name": Value::Null,
+                "step_type": "Fail",
+                "scope_id": scope,
+                "parent_scope_id": parent_scope,
+                "loop_indices": fail.path,
+                "timestamp_ms": now,
+            });
+            let _ = event("step_debug_start", &start_payload);
+            let outputs = if info.caught {
+                json!({ "_caught": true, "error": err_val })
+            } else {
+                json!({ "_error": true, "error": err_val })
+            };
+            let end_payload = json!({
+                "step_id": info.id,
+                "step_name": Value::Null,
+                "step_type": "Fail",
+                "scope_id": scope,
+                "parent_scope_id": parent_scope,
+                "loop_indices": fail.path,
+                "timestamp_ms": now,
+                "outputs": outputs,
+            });
+            let _ = event("step_debug_end", &end_payload);
+        }
     }
 
     /// Install the plug. A compiled workflow calls this before anything else.

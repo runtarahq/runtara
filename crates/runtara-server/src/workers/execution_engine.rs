@@ -1972,13 +1972,12 @@ impl ExecutionEngine {
         let mut explicit_failed_num = None;
         let mut running_num = None;
         let mut envelope_failed_num = None;
-        let mut last_executed_num = None;
+        let mut fail_node_summaries: Vec<&crate::runtime_types::StepSummary> = Vec::new();
         for summary in summaries {
             if let Some(num) =
                 Self::summary_step_number(ordered, &subgraph_counts, summary, ancestry)
             {
                 executed_numbers.insert(num);
-                last_executed_num = Some(last_executed_num.map_or(num, |m: i32| m.max(num)));
                 match summary.status {
                     crate::runtime_types::StepStatus::Failed => {
                         explicit_failed_num =
@@ -1999,12 +1998,29 @@ impl ExecutionEngine {
                         }
                     }
                 }
+            } else if summary.step_type == "Fail"
+                && (summary.status == crate::runtime_types::StepStatus::Failed
+                    || summary
+                        .outputs
+                        .as_ref()
+                        .and_then(|o| o.get("_error").and_then(|v| v.as_bool()))
+                        == Some(true))
+            {
+                fail_node_summaries.push(summary);
             }
         }
+        let fail_node_num = if !fail_node_summaries.is_empty() && !ordered.is_empty() {
+            fail_node_summaries.sort_by_key(|s| s.started_at);
+            let num = ordered.len() as i32 + fail_node_summaries.len() as i32;
+            executed_numbers.insert(num);
+            Some(num)
+        } else {
+            None
+        };
         let failed = explicit_failed_num
             .or(running_num)
             .or(envelope_failed_num)
-            .or(last_executed_num);
+            .or(fail_node_num);
         (failed, executed_numbers)
     }
 
@@ -4730,5 +4746,89 @@ mod tests {
         assert!(executed.contains(&4));
         assert!(validate_retry_from_step(&ordered, &executed, failed_num, 2).is_ok());
         assert!(validate_retry_from_step(&ordered, &executed, failed_num, 4).is_ok());
+    }
+
+    #[test]
+    fn failed_step_from_summaries_does_not_blame_completed_step_and_maps_uncaught_fail() {
+        use crate::api::services::spaces::OrderedWorkflowStep;
+        use crate::runtime_types::{StepStatus, StepSummary};
+
+        let ordered = vec![
+            OrderedWorkflowStep {
+                step_id: "log-1".into(),
+                number: 1,
+                step_name: "Step 1".into(),
+                step_type: "Log".into(),
+                kind_label: "Log".into(),
+                effect: None,
+                connection_id: None,
+                root_step_id: "log-1".into(),
+                loop_path: vec![],
+                named: true,
+            },
+            OrderedWorkflowStep {
+                step_id: "log-2".into(),
+                number: 2,
+                step_name: "Step 2".into(),
+                step_type: "Log".into(),
+                kind_label: "Log".into(),
+                effect: None,
+                connection_id: None,
+                root_step_id: "log-2".into(),
+                loop_path: vec![],
+                named: true,
+            },
+        ];
+
+        let now = chrono::Utc::now();
+        let ok_step = |id: &str| StepSummary {
+            step_id: id.to_string(),
+            step_name: None,
+            step_type: "Log".to_string(),
+            scope_id: None,
+            parent_scope_id: None,
+            status: StepStatus::Completed,
+            started_at: now,
+            completed_at: Some(now),
+            duration_ms: Some(1),
+            inputs: None,
+            outputs: Some(json!({"level": "info", "message": "done"})),
+            error: None,
+            launched_at_ms: None,
+            settled_at_ms: None,
+        };
+
+        // Two green completed steps and no failed step -> failed_step is None (not Step 2!).
+        let only_green = vec![ok_step("log-1"), ok_step("log-2")];
+        let (failed_num, executed) =
+            ExecutionEngine::failed_step_from_summaries(&ordered, &only_green);
+        assert_eq!(failed_num, None);
+        assert_eq!(executed, [1, 2].into_iter().collect());
+
+        // Adding an uncaught Fail node reports Step 3 (matching assemble_run_steps_over).
+        let with_fail = vec![
+            ok_step("log-1"),
+            ok_step("log-2"),
+            StepSummary {
+                step_id: "fail-1".to_string(),
+                step_name: None,
+                step_type: "Fail".to_string(),
+                scope_id: None,
+                parent_scope_id: None,
+                status: StepStatus::Failed,
+                started_at: now,
+                completed_at: Some(now),
+                duration_ms: Some(0),
+                inputs: None,
+                outputs: Some(json!({"_error": true, "error": {"code": "STOP"}})),
+                error: None,
+                launched_at_ms: None,
+                settled_at_ms: None,
+            },
+        ];
+        let (failed_num, executed) =
+            ExecutionEngine::failed_step_from_summaries(&ordered, &with_fail);
+        assert_eq!(failed_num, Some(3));
+        assert_eq!(executed, [1, 2, 3].into_iter().collect());
     }
 }
