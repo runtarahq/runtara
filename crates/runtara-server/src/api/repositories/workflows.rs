@@ -2333,19 +2333,19 @@ impl WorkflowRepository {
             .or(source_space_id);
 
         // Fetch the version definition, Lisp source, and layout sidecar to clone
-        let source_version: Option<(Value, Option<String>, Option<Value>, i32, i32)> =
-            sqlx::query_as(
-                r#"
+        type CloneVersionRow = (Value, Option<String>, Option<Value>, i32, i32);
+        let source_version: Option<CloneVersionRow> = sqlx::query_as(
+            r#"
                 SELECT definition, lisp_source, layout_sidecar, file_size, memory_mb
                 FROM workflow_definitions
                 WHERE tenant_id = $1 AND workflow_id = $2 AND version = $3 AND deleted_at IS NULL
                 "#,
-            )
-            .bind(tenant_id)
-            .bind(source_workflow_id)
-            .bind(version_to_clone)
-            .fetch_optional(&self.pool)
-            .await?;
+        )
+        .bind(tenant_id)
+        .bind(source_workflow_id)
+        .bind(version_to_clone)
+        .fetch_optional(&self.pool)
+        .await?;
 
         let (source_def, source_lisp, source_sidecar, _source_file_size, source_memory_mb) =
             match source_version {

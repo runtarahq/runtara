@@ -171,7 +171,10 @@ mod tests {
         for (id, name) in [
             ("sug_approvals", "Ask before paying large bills"),
             ("sug_documents", "Read invoices that arrive by email"),
-            ("sug_reconciliation", "Match yesterday's payouts to the books"),
+            (
+                "sug_reconciliation",
+                "Match yesterday's payouts to the books",
+            ),
             ("sug_support", "Sort support email and route it"),
             ("sug_orders", "Release new orders to the warehouse"),
         ] {
@@ -179,7 +182,8 @@ mod tests {
             let wf = runtara_dsl::lisp_steps::parse_workflow(&src)
                 .unwrap_or_else(|e| panic!("{id} failed to parse: {e}\n{src}"));
             assert_eq!(wf.name, name);
-            let diags = runtara_workflows::lisp_check::check_lisp_workflow_against(&wf, Some(&catalog));
+            let diags =
+                runtara_workflows::lisp_check::check_lisp_workflow_against(&wf, Some(&catalog));
             let errors: Vec<_> = diags
                 .iter()
                 .filter(|d| d.severity == DiagnosticSeverity::Error)

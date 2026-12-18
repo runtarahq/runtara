@@ -242,7 +242,8 @@ mod tests {
 
     #[tokio::test]
     async fn local_auth_rejects_creating_or_renewing_invitations_with_409() {
-        let mut auth = AuthContext::new("org_1".into(), "local".into(), AuthMethod::Unauthenticated);
+        let mut auth =
+            AuthContext::new("org_1".into(), "local".into(), AuthMethod::Unauthenticated);
         auth.role = Some(Role::Owner);
         let engine = crate::engine::without_runtime();
 

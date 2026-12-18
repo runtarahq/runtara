@@ -38,7 +38,6 @@ use serde_json::Value;
 use crate::{ErrorCategory, ErrorSeverity, LabelConcurrency, WaitForInstancesMode};
 
 use super::flow_projection::{InsertAnchor, resolve_merge_owner};
-use super::visual_specs::{ConditionSpec, ReturnPayloadSpec};
 use super::model::{
     AgentExpr, Await, DelayExpr, Effect, EmbedWorkflowExpr, ErrorExpr, GetStateExpr, JournalExpr,
     LispChildVersion, LispLogLevel, LispWaitForSignalAction, LogExpr, OnWaitClause, SetStateExpr,
@@ -46,6 +45,7 @@ use super::model::{
 };
 use super::read::{read_fail, read_step};
 use super::settings::{DEFAULT_RATE_LIMIT_BUDGET_MS, read_settings};
+use super::visual_specs::{ConditionSpec, ReturnPayloadSpec};
 use super::write::{is_plain_key, schema_field_literal, write_node};
 use super::{CORE_NAMESPACE, Recorded, StepKind, WORKFLOW_NAMESPACE_PREFIX, step_of};
 

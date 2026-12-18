@@ -2360,10 +2360,7 @@ impl Engine for LocalEngine {
                 .unwrap_or_default()
                 .into_iter()
                 .filter_map(|m| {
-                    let display = m
-                        .name
-                        .filter(|n| !n.trim().is_empty())
-                        .unwrap_or(m.email);
+                    let display = m.name.filter(|n| !n.trim().is_empty()).unwrap_or(m.email);
                     if display.trim().is_empty() {
                         None
                     } else {

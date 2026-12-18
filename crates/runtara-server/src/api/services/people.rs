@@ -117,7 +117,8 @@ mod tests {
 
     #[test]
     fn local_operator_member_defaults_to_local_user_owner() {
-        let mut auth = AuthContext::new("org_1".into(), "local".into(), AuthMethod::Unauthenticated);
+        let mut auth =
+            AuthContext::new("org_1".into(), "local".into(), AuthMethod::Unauthenticated);
         auth.role = Some(Role::Owner);
         let ts = Utc::now();
         let member = local_operator_member(&auth, ts);
@@ -130,8 +131,11 @@ mod tests {
 
     #[test]
     fn local_operator_member_respects_custom_name_and_role() {
-        let mut auth =
-            AuthContext::new("org_1".into(), "dev_alice".into(), AuthMethod::Unauthenticated);
+        let mut auth = AuthContext::new(
+            "org_1".into(),
+            "dev_alice".into(),
+            AuthMethod::Unauthenticated,
+        );
         auth.name = Some("Alice Ops".into());
         auth.email = Some("alice@local".into());
         auth.role = Some(Role::Admin);

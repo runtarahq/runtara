@@ -117,10 +117,7 @@ pub async fn get_workspace_limits(
     .fetch_one(&pool)
     .await
     .unwrap_or(0);
-    let active_executions = engine
-        .active_execution_count(&tenant_id)
-        .await
-        .unwrap_or(0);
+    let active_executions = engine.active_execution_count(&tenant_id).await.unwrap_or(0);
 
     let payload = WorkspaceLimitsResponse {
         limits,
@@ -268,7 +265,9 @@ pub async fn update_user_preferences(
         Err(msg) => {
             return (
                 StatusCode::UNPROCESSABLE_ENTITY,
-                Json(serde_json::to_value(ErrorResponse::with_code("invalid_request", msg)).unwrap()),
+                Json(
+                    serde_json::to_value(ErrorResponse::with_code("invalid_request", msg)).unwrap(),
+                ),
             );
         }
     };
