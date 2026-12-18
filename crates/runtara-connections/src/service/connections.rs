@@ -1271,11 +1271,12 @@ impl ConnectionService {
         // An interactive OAuth (authorization-code) connection is not usable until
         // the consent popup completes and the callback stores tokens + flips it to
         // ACTIVE. Public create cannot seed provider tokens or forge status;
-        // client-credentials and non-interactive types start ACTIVE.
+        // every other type starts UNKNOWN: its credentials have not been tried
+        // until the provider answers a request made with them.
         let initial_status = if requires_interactive_oauth(&integration_id) {
             ConnectionStatus::RequiresReconnection
         } else {
-            ConnectionStatus::Active
+            ConnectionStatus::Unknown
         };
 
         // A new authorization-code connection is registered with the callback
@@ -1735,8 +1736,20 @@ impl ConnectionService {
             || effective_parameters
                 .as_ref()
                 .is_some_and(|merged| self.sealed.holds_stale_tokens(&integration_id, merged));
-        let effective_status = authorization_change_requires_reconnect
-            .then_some(ConnectionStatus::RequiresReconnection);
+        // Secrets entered anew have not been tried: the connection is
+        // `UNKNOWN` until the provider answers a request made with them. An
+        // interactive OAuth connection's status is its authorization's.
+        let credentials_entered = !requires_interactive_oauth(&integration_id)
+            && effective_parameters
+                .as_ref()
+                .is_some_and(crate::sealed::has_entered_values);
+        let effective_status = if authorization_change_requires_reconnect {
+            Some(ConnectionStatus::RequiresReconnection)
+        } else if credentials_entered {
+            Some(ConnectionStatus::Unknown)
+        } else {
+            None
+        };
         if authorization_change_requires_reconnect
             && let Some(obj) = effective_parameters
                 .as_mut()

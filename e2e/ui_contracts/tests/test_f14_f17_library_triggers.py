@@ -131,7 +131,8 @@ def test_f14_t1_01_offer_create_with_space_and_tags(ctx: TestContext) -> None:
     conn_obj = body.get("data") if "data" in body and isinstance(body["data"], dict) else body.get("connection", body)
     assert conn_obj.get("spaceId") == setup.primary_space_id
     assert conn_obj.get("tags") == tags
-    assert conn_obj.get("status") == "ACTIVE"
+    # Entered, not yet tried: a new connection is UNKNOWN until a request uses it.
+    assert conn_obj.get("status") == "UNKNOWN"
 
 
 @test(
@@ -245,7 +246,8 @@ def test_f14_t1_03_summary_filters_and_sorting(ctx: TestContext) -> None:
         assert c_parent in cut_ids
         assert c_child not in cut_ids
 
-    # Unfiltered sort=health places PENDING_CONFIRMATION (needsAttention=True) before ACTIVE connections
+    # Unfiltered sort=health places PENDING_CONFIRMATION (needsAttention=True) before new connections,
+    # which are UNKNOWN (not tried yet) and need no attention
     health_res = ctx.client.get(
         ctx.client.runtime_path("/connections"),
         query={
@@ -264,12 +266,14 @@ def test_f14_t1_03_summary_filters_and_sorting(ctx: TestContext) -> None:
     ]
     active_indices = [
         idx for idx, item in enumerate(health_items)
-        if item.get("id") in (c_parent, c_child) and item.get("status") == "ACTIVE"
+        if item.get("id") in (c_parent, c_child)
+        and item.get("status") == "UNKNOWN"
+        and item.get("needsAttention") is False
     ]
     assert pending_indices, f"Expected PENDING_CONFIRMATION connection in sort=health results: {health_items!r}"
-    assert active_indices, f"Expected ACTIVE connections in sort=health results: {health_items!r}"
+    assert active_indices, f"Expected new (UNKNOWN) connections in sort=health results: {health_items!r}"
     assert max(pending_indices) < min(active_indices), (
-        f"Expected PENDING_CONFIRMATION (needsAttention=True) before ACTIVE in sort=health: {health_items!r}"
+        f"Expected PENDING_CONFIRMATION (needsAttention=True) before new connections in sort=health: {health_items!r}"
     )
 
     # flag=attention & sort=health prioritize non-ACTIVE connections

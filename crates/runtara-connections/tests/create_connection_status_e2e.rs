@@ -198,7 +198,8 @@ async fn create_assigns_reconnection_status_for_unauthorized_oauth() {
     .await;
     assert_eq!(status_of(&fx.pool, &c).await, "REQUIRES_RECONNECTION");
 
-    // D. Client-credentials OAuth (no interactive consent) → ACTIVE.
+    // D. Client-credentials OAuth (no interactive consent) → UNKNOWN: its
+    // credentials are untried until a token is minted with them.
     let d = create(
         &svc,
         "t",
@@ -211,7 +212,7 @@ async fn create_assigns_reconnection_status_for_unauthorized_oauth() {
         }),
     )
     .await;
-    assert_eq!(status_of(&fx.pool, &d).await, "ACTIVE");
+    assert_eq!(status_of(&fx.pool, &d).await, "UNKNOWN");
 }
 
 /// Authorization-sensitive fields are descriptor-owned. Editing one atomically
@@ -517,7 +518,8 @@ async fn explicit_secret_replace_clear_and_forbidden_clear_are_enforced() {
     assert!(runtara_connections::sealed::is_sealed(
         &switched["api_key_value"]
     ));
-    assert_eq!(status_of(&fx.pool, &id).await, "ACTIVE");
+    // A secret entered anew is untried until the provider answers a request.
+    assert_eq!(status_of(&fx.pool, &id).await, "UNKNOWN");
 
     let qb = create(
         &svc,

@@ -63,6 +63,7 @@ run_test "Wake scheduler drains a backlog in batches (regression)" "${SCRIPT_DIR
 # Connection named endpoints. Also self-contained (own server + Valkey); needs
 # docker + python3 + jq. Nothing egresses — every case fail-closes at the proxy.
 run_test "Connection named endpoints (QuickBooks Online)" "${SCRIPT_DIR}/test_connection_named_endpoint.sh"
+run_test "Connection status follows its provider's answers" "${SCRIPT_DIR}/test_connection_status.sh"
 
 # The instance protocol used to be covered here by two scripts driving the
 # standalone runtara-core binary. Core is a library now — runtara-server owns
