@@ -67,6 +67,30 @@ pub fn workflow_definition_checksum(definition: &Value) -> String {
     hex::encode(sha2::Sha256::digest(&bytes))
 }
 
+/// Rewrite the workflow `:name` in DSL 4.0 Lisp source when cloning a workflow.
+/// Falls back to the original source if parsing fails.
+pub(crate) fn rewrite_cloned_lisp_name(source: &str, new_name: &str) -> String {
+    runtara_dsl::lisp_steps::ui_edits::apply_ui_edit(
+        source,
+        runtara_dsl::lisp_steps::ui_edits::UiEdit::UpdateWorkflowConfig {
+            namespace: None,
+            name: Some(new_name.to_string()),
+            description: None,
+            durable: None,
+            carry_state_forward: None,
+            keep_latest_per_label: None,
+            label_concurrency: None,
+            label_required: None,
+            on_upgrade: None,
+            execution_timeout_ms: None,
+            rate_limit_budget_ms: None,
+            data_param: None,
+            ctx_param: None,
+        },
+    )
+    .unwrap_or_else(|_| source.to_string())
+}
+
 /// Canonical source checksum for either a native Lisp DSL 4.0 workflow (`lisp_source = Some`)
 /// or a legacy JSON workflow (`lisp_source = None`).
 pub fn workflow_source_checksum(definition: &Value, lisp_source: Option<&str>) -> String {
@@ -2262,53 +2286,91 @@ impl WorkflowRepository {
 
     /// Clone a workflow to a new workflow ID with a new name
     ///
-    /// Copies only the current version (or latest if current not set) to a new workflow.
+    /// Copies the current version (or latest if current not set) to a new workflow,
+    /// preserving DSL 4.0 Lisp source (`lisp_source`), `layout_sidecar`, space placement,
+    /// tags, and path metadata.
     /// The cloned workflow starts at version 1.
-    /// The new name is embedded in the cloned execution graph.
-    /// Returns 1 on success, 0 if source not found.
+    /// Returns `(versions_cloned, space_id)` (`versions_cloned == 0` if source not found).
     pub async fn clone_workflow(
         &self,
         tenant_id: &str,
         source_workflow_id: &str,
         new_workflow_id: &str,
         new_name: &str,
+        space_id_override: Option<&str>,
         created_by: Option<&str>,
-    ) -> Result<i32, sqlx::Error> {
+    ) -> Result<(i32, Option<String>), sqlx::Error> {
         // Get the current or latest version number
         let version_to_clone = match self
             .get_current_or_latest_version(tenant_id, source_workflow_id)
             .await?
         {
             Some(v) => v,
-            None => return Ok(0), // Source workflow not found
+            None => return Ok((0, None)), // Source workflow not found
         };
 
-        // Fetch the version definition to clone
-        let source_version: Option<(Value, i32, i32)> = sqlx::query_as(
+        // Fetch source workflow metadata (space, tags, path)
+        let source_meta: Option<(Option<String>, Value, Option<String>)> = sqlx::query_as(
             r#"
-            SELECT definition, file_size, memory_mb
-            FROM workflow_definitions
-            WHERE tenant_id = $1 AND workflow_id = $2 AND version = $3 AND deleted_at IS NULL
+            SELECT space_id, COALESCE(tags, '[]'::jsonb), path
+            FROM workflows
+            WHERE tenant_id = $1 AND workflow_id = $2 AND deleted_at IS NULL
             "#,
         )
         .bind(tenant_id)
         .bind(source_workflow_id)
-        .bind(version_to_clone)
         .fetch_optional(&self.pool)
         .await?;
 
-        let source_version = match source_version {
-            Some(v) => v,
-            None => return Ok(0), // Version not found
+        let (source_space_id, source_tags, source_path) = match source_meta {
+            Some(meta) => meta,
+            None => return Ok((0, None)),
         };
+        let target_space_id = space_id_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or(source_space_id);
+
+        // Fetch the version definition, Lisp source, and layout sidecar to clone
+        let source_version: Option<(Value, Option<String>, Option<Value>, i32, i32)> =
+            sqlx::query_as(
+                r#"
+                SELECT definition, lisp_source, layout_sidecar, file_size, memory_mb
+                FROM workflow_definitions
+                WHERE tenant_id = $1 AND workflow_id = $2 AND version = $3 AND deleted_at IS NULL
+                "#,
+            )
+            .bind(tenant_id)
+            .bind(source_workflow_id)
+            .bind(version_to_clone)
+            .fetch_optional(&self.pool)
+            .await?;
+
+        let (source_def, source_lisp, source_sidecar, _source_file_size, source_memory_mb) =
+            match source_version {
+                Some(v) => v,
+                None => return Ok((0, None)), // Version not found
+            };
 
         // Update name in the cloned execution graph
-        let mut cloned_definition = source_version.0.clone();
+        let mut cloned_definition = source_def;
         if let Some(obj) = cloned_definition.as_object_mut() {
             obj.insert("name".to_string(), serde_json::json!(new_name));
         }
-        let cloned_bytes = serde_json::to_vec(&cloned_definition).unwrap_or_default();
-        let cloned_size = cloned_bytes.len() as i32;
+
+        // Update workflow `:name` in DSL 4.0 Lisp source when present
+        let cloned_lisp = source_lisp
+            .as_deref()
+            .map(|src| rewrite_cloned_lisp_name(src, new_name));
+
+        let cloned_size = if let Some(ref lisp) = cloned_lisp {
+            lisp.len() as i32
+        } else {
+            serde_json::to_vec(&cloned_definition)
+                .unwrap_or_default()
+                .len() as i32
+        };
 
         // Use a transaction to ensure atomicity - all three operations must succeed together
         let mut tx = self.pool.begin().await?;
@@ -2320,51 +2382,58 @@ impl WorkflowRepository {
             r#"
             INSERT INTO workflows (
                 tenant_id, workflow_id,
-                latest_version, version_count, created_at, updated_at, created_by
+                latest_version, version_count, created_at, updated_at, created_by,
+                space_id, tags, path
             )
-            VALUES ($1, $2, 1, 1, NOW(), NOW(), $3)
+            VALUES ($1, $2, 1, 1, NOW(), NOW(), $3, $4, $5, $6)
             "#,
         )
         .bind(tenant_id)
         .bind(new_workflow_id)
         .bind(created_by)
+        .bind(&target_space_id)
+        .bind(&source_tags)
+        .bind(&source_path)
         .execute(&mut *tx)
         .await?;
 
-        // Clone the current version as version 1 with updated name
+        // Clone the current version as version 1 with updated name, Lisp source, and layout sidecar
         sqlx::query(
             r#"
             INSERT INTO workflow_definitions (
-                tenant_id, workflow_id, version, definition, file_size, memory_mb, created_at
+                tenant_id, workflow_id, version, definition, lisp_source, layout_sidecar,
+                file_size, memory_mb, created_at
             )
-            VALUES ($1, $2, 1, $3, $4, $5, NOW())
+            VALUES ($1, $2, 1, $3, $4, $5, $6, $7, NOW())
             "#,
         )
         .bind(tenant_id)
         .bind(new_workflow_id)
         .bind(&cloned_definition)
+        .bind(&cloned_lisp)
+        .bind(&source_sidecar)
         .bind(cloned_size)
-        .bind(source_version.2)
+        .bind(source_memory_mb)
         .execute(&mut *tx)
         .await?;
 
         // Set current_version to 1 (after version exists due to FK constraint)
-        sqlx::query!(
+        sqlx::query(
             r#"
             UPDATE workflows
             SET current_version = 1, updated_at = NOW()
             WHERE tenant_id = $1 AND workflow_id = $2
             "#,
-            tenant_id,
-            new_workflow_id
         )
+        .bind(tenant_id)
+        .bind(new_workflow_id)
         .execute(&mut *tx)
         .await?;
 
         // Commit the transaction
         tx.commit().await?;
 
-        Ok(1)
+        Ok((1, target_space_id))
     }
 
     /// Set the current version for a workflow
@@ -3148,5 +3217,24 @@ mod tests {
                 "{message:?} must not be read as a validation code"
             );
         }
+    }
+
+    #[test]
+    fn rewrite_cloned_lisp_name_updates_header_and_preserves_body() {
+        let src = r#"(ns ops.orders
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "Original Order Flow"
+   :inputs {:order_id {:type :string :required true}}})
+
+(defn run [data]
+  (wf/log :info (:order_id data)))
+"#;
+        let rewritten = rewrite_cloned_lisp_name(src, "Copied Order Flow");
+        let parsed = runtara_dsl::lisp_steps::parse_workflow(&rewritten).expect("valid lisp");
+        assert_eq!(parsed.name, "Copied Order Flow");
+        assert!(rewritten.contains(":order_id"));
+        assert!(rewritten.contains("wf/log"));
     }
 }

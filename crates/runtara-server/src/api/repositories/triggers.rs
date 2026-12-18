@@ -40,8 +40,8 @@ impl TriggerRepository {
         let query = format!(
             r#"
             INSERT INTO public.invocation_trigger
-                (tenant_id, workflow_id, trigger_type, active, configuration, remote_tenant_id, single_instance, created_by, name)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                (tenant_id, workflow_id, trigger_type, active, configuration, remote_tenant_id, single_instance, created_by, name, app)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
             RETURNING {TRIGGER_SELECT}
             "#,
         );
@@ -55,6 +55,7 @@ impl TriggerRepository {
             .bind(request.single_instance)
             .bind(created_by)
             .bind(&request.name)
+            .bind(&request.app)
             .fetch_one(&self.pool)
             .await?;
 

@@ -76,6 +76,14 @@ struct SavedLisp {
     checksum: String,
 }
 
+#[derive(Debug, Clone)]
+pub struct CloneWorkflowResult {
+    pub workflow_id: String,
+    pub slug: String,
+    pub space_id: Option<String>,
+    pub versions_cloned: i32,
+}
+
 /// What validates a closure for a [`WorkflowService`] with no engine: the
 /// root workflow's id, the closure and the agents there are.
 pub type ClosureValidator = dyn Fn(
@@ -1252,17 +1260,27 @@ impl WorkflowService {
     }
 
     /// Clone a workflow with a new name
+    /// Clone a workflow with a new name and optional target space.
     ///
     /// Generates a new UUID for the cloned workflow, validates source exists,
-    /// and delegates to repository to clone all versions.
-    /// Returns the new workflow ID and number of versions cloned.
+    /// clones the current/latest version (preserving DSL 4.0 Lisp source, layout sidecar,
+    /// space placement, and tags), sets version 1 current, assigns a fresh slug,
+    /// and enqueues compilation when the engine queues compilations.
     pub async fn clone_workflow(
         &self,
         tenant_id: &str,
         source_workflow_id: &str,
         new_name: &str,
+        space_id: Option<&str>,
         created_by: &str,
-    ) -> Result<(String, i32), ServiceError> {
+    ) -> Result<CloneWorkflowResult, ServiceError> {
+        let trimmed_name = new_name.trim();
+        if trimmed_name.is_empty() {
+            return Err(ServiceError::ValidationError(
+                "New workflow name cannot be empty".to_string(),
+            ));
+        }
+
         // Clones count toward `max_workflows` like fresh creates.
         self.check_workflow_count(tenant_id).await?;
 
@@ -1286,13 +1304,14 @@ impl WorkflowService {
         }
 
         // Delegate to repository
-        let versions_cloned = self
+        let (versions_cloned, resolved_space_id) = self
             .repository
             .clone_workflow(
                 tenant_id,
                 source_workflow_id,
                 &new_workflow_id,
-                new_name,
+                trimmed_name,
+                space_id,
                 Some(created_by),
             )
             .await
@@ -1319,14 +1338,35 @@ impl WorkflowService {
         // A clone is a NEW workflow — derive its own slug from the new name
         // (never inherit the source's; slugs are per-tenant unique).
         let slug = self
-            .resolve_new_slug(tenant_id, None, new_name, &new_workflow_id)
+            .resolve_new_slug(tenant_id, None, trimmed_name, &new_workflow_id)
             .await?;
         self.repository
             .set_slug(tenant_id, &new_workflow_id, &slug)
             .await
             .map_err(map_slug_db_error)?;
 
-        Ok((new_workflow_id, versions_cloned))
+        // Enqueue runner compilation for the cloned version so it becomes runnable
+        // without requiring an extra manual save.
+        if let Some(engine) = &self.engine
+            && engine.queues_compilations()
+            && let Err(err) = engine
+                .enqueue_compilation(tenant_id, &new_workflow_id, 1, false, None)
+                .await
+        {
+            tracing::warn!(
+                tenant_id = %tenant_id,
+                workflow_id = %new_workflow_id,
+                error = ?err,
+                "Failed to enqueue compilation for cloned workflow"
+            );
+        }
+
+        Ok(CloneWorkflowResult {
+            workflow_id: new_workflow_id,
+            slug,
+            space_id: resolved_space_id,
+            versions_cloned,
+        })
     }
 
     /// Set current version for a workflow

@@ -144,6 +144,11 @@ pub struct CreateInvocationTriggerRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(example = "Orders from the shop")]
     pub name: Option<String>,
+
+    /// External app name for `APPLICATION` triggers (e.g. `"Shopify"`, `"Stripe"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = "Shopify")]
+    pub app: Option<String>,
 }
 
 /// Request payload for updating an invocation trigger

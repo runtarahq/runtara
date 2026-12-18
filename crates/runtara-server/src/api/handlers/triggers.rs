@@ -305,13 +305,22 @@ async fn ensure_app_stub_connection(
     }
 }
 
-/// The trigger as it is answered: a request start carries its address.
+/// The trigger as it is answered: request and email starts carry their inbound address.
 fn addressed(mut trigger: InvocationTrigger) -> InvocationTrigger {
-    if trigger.trigger_type == TriggerType::Http {
-        trigger.address = Some(crate::api::services::spaces::request_start_address(
-            trigger.tenant_id.as_deref().unwrap_or_default(),
-            &trigger.id,
-        ));
+    match trigger.trigger_type {
+        TriggerType::Http => {
+            trigger.address = Some(crate::api::services::spaces::request_start_address(
+                trigger.tenant_id.as_deref().unwrap_or_default(),
+                &trigger.id,
+            ));
+        }
+        TriggerType::Email => {
+            trigger.address = Some(format!(
+                "start+{}@inbound.runtara.local",
+                &trigger.id[..8.min(trigger.id.len())]
+            ));
+        }
+        _ => {}
     }
     trigger
 }
@@ -370,6 +379,29 @@ pub async fn create_invocation_trigger(
                         .source(source),
                 );
                 keep_webhook_checks_current(&pool, &connections, &tenant_id).await;
+                if trigger.trigger_type == TriggerType::Application
+                    && let Some(app_name) = trigger
+                        .app
+                        .as_deref()
+                        .or_else(|| {
+                            trigger
+                                .configuration
+                                .as_ref()
+                                .and_then(|c| c.get("app"))
+                                .and_then(Value::as_str)
+                        })
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                {
+                    ensure_app_stub_connection(
+                        &connections,
+                        &tenant_id,
+                        app_name,
+                        trigger.space_id.clone(),
+                        trigger.tags.clone(),
+                    )
+                    .await;
+                }
                 if let (Some(wf_id), Some(bus)) =
                     (trigger.workflow_id.as_deref(), engine.live_bus())
                 {

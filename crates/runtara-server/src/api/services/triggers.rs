@@ -179,12 +179,28 @@ impl TriggerService {
                 }
             }
             TriggerType::Email => {
-                // Email triggers might have sender/subject filters
-                // Validation can be added here if needed
+                if let Some(config) = configuration {
+                    for key in ["sender", "subject"] {
+                        if let Some(val) = config.get(key)
+                            && !val.is_null()
+                            && !val.is_string()
+                        {
+                            return Err(format!("EMAIL trigger's '{key}' must be a string"));
+                        }
+                    }
+                }
             }
             TriggerType::Application => {
-                // Application triggers require connection information
-                // Validation can be added here if needed
+                if let Some(config) = configuration {
+                    for key in ["app", "connection_id", "event"] {
+                        if let Some(val) = config.get(key)
+                            && !val.is_null()
+                            && !val.is_string()
+                        {
+                            return Err(format!("APPLICATION trigger's '{key}' must be a string"));
+                        }
+                    }
+                }
             }
         }
         trigger_permissions(configuration.as_ref())?;
@@ -283,6 +299,37 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn email_and_application_triggers_validate_filter_types() {
+        let service = test_service();
+        assert!(
+            service
+                .validate_configuration(
+                    &TriggerType::Email,
+                    &Some(json!({"sender": "invoices@acme.com", "subject": "Invoice"})),
+                )
+                .is_ok()
+        );
+        assert!(
+            service
+                .validate_configuration(&TriggerType::Email, &Some(json!({"sender": 42})))
+                .is_err()
+        );
+        assert!(
+            service
+                .validate_configuration(
+                    &TriggerType::Application,
+                    &Some(json!({"app": "Shopify", "event": "order.created"})),
+                )
+                .is_ok()
+        );
+        assert!(
+            service
+                .validate_configuration(&TriggerType::Application, &Some(json!({"app": 123})))
+                .is_err()
+        );
+    }
+
     #[cfg(feature = "db-integration-tests")]
     #[tokio::test]
     async fn update_trigger_validates_configuration_without_trigger_type() {
@@ -302,6 +349,7 @@ mod tests {
                         remote_tenant_id: None,
                         single_instance: false,
                         name: None,
+                        app: None,
                     },
                     Some(&tenant),
                     "user-1",
