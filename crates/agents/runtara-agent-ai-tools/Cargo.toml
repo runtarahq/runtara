@@ -21,7 +21,7 @@ runtara-dsl = { workspace = true }
 runtara-agent-kit = { workspace = true }
 # An image sent for editing is a file of a multipart request: its bytes.
 base64 = { workspace = true }
-# Shared LLM completion logic for the `chat-completion` capability (the Ai Agent
+# Shared LLM completion logic for the `chat-completion` capability (the AI Agent
 # loop's LLM call). `default-features = false` drops `tracing` from the .wasm;
 # `completion` brings the provider clients and `run_completion_async`.
 runtara-ai = { path = "../../runtara-ai", default-features = false, features = ["completion"] }

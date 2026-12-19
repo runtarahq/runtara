@@ -645,15 +645,15 @@ async fn text_completion_bedrock(
 }
 
 // ============================================================================
-// Capability: Chat Completion (Ai Agent loop primitive)
+// Capability: Chat Completion (AI Agent loop primitive)
 // ============================================================================
 //
-// One LLM chat completion turn, the building block of the Ai Agent orchestration
+// One LLM chat completion turn, the building block of the AI Agent orchestration
 // loop. Unlike `text-completion` (which builds provider JSON directly and
 // returns plain text), this capability uses `runtara_ai::run_completion` — the
 // exact logic the generated `__ai_llm_durable` runs inline — and returns the
 // raw assistant `choice` (which may contain tool calls). This lets the
-// direct-WASM emitter run the Ai Agent loop without linking `runtara-ai` into
+// direct-WASM emitter run the AI Agent loop without linking `runtara-ai` into
 // every workflow.wasm, while staying byte-identical with the generated path.
 
 #[derive(Debug, Default, Serialize, Deserialize, CapabilityInput)]
@@ -797,7 +797,7 @@ pub struct ChatCompletionOutput {
     module = "ai_tools",
     display_name = "Chat Completion",
     summary = "Send a conversation to an AI model and get its next reply.",
-    description = "Run one LLM chat-completion turn and return the raw assistant choice (with tool calls). Primitive used by the Ai Agent loop.",
+    description = "Run one LLM chat-completion turn and return the raw assistant choice (with tool calls). Primitive used by the AI Agent loop.",
     side_effects = true,
     idempotent = false,
     rate_limited = true,
@@ -893,10 +893,10 @@ fn build_chat_completion_output(
 }
 
 // ============================================================================
-// Capability: Ai Agent Turn (tool-loop primitive)
+// Capability: AI Agent Turn (tool-loop primitive)
 // ============================================================================
 //
-// One turn of the Ai Agent tool loop. It appends the previous turn's tool
+// One turn of the AI Agent tool loop. It appends the previous turn's tool
 // results to the conversation, runs the LLM, and decides whether the agent is
 // done (`complete`) or wants to call tools (`tools`). All conversation state
 // management lives here (in Rust) so the direct-WASM emitter's core loop only
@@ -1096,9 +1096,9 @@ pub struct ChatTurnOutput {
 
 #[capability(
     module = "ai_tools",
-    display_name = "Ai Agent Turn",
+    display_name = "AI Agent Turn",
     summary = "Run one step of an AI agent: the model answers or asks to use a tool.",
-    description = "Run one turn of the Ai Agent tool loop: append prior tool results, call the LLM, and return either a `complete` response or `tools` to dispatch. Used by the direct emitter's tool loop.",
+    description = "Run one turn of the AI Agent tool loop: append prior tool results, call the LLM, and return either a `complete` response or `tools` to dispatch. Used by the direct emitter's tool loop.",
     side_effects = true,
     idempotent = false,
     rate_limited = true,
@@ -4864,7 +4864,7 @@ mod tests {
         assert!(err.message.len() < 1_000, "{}", err.message.len());
     }
 
-    /// `vision-to-text` shares `structured_response` with the Ai Agent
+    /// `vision-to-text` shares `structured_response` with the AI Agent
     /// capabilities: declaring an `output_schema` and getting back prose (a
     /// common vision-model behaviour) used to yield `structured_output: None`
     /// with no error at all.
