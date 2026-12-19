@@ -857,6 +857,7 @@ pub(crate) fn meta_to_dto(meta: &runtara_dsl::agent_meta::ConnectionTypeMeta) ->
         description: meta.description.map(|s| s.to_string()),
         summary: meta.summary.map(|s| s.to_string()),
         testable: crate::probe::testable(meta.integration_id),
+        testable_before_save: crate::probe::testable_before_save(meta.integration_id),
         category: meta.category.map(|s| s.to_string()),
         field_behaviors: meta
             .fields

@@ -171,6 +171,21 @@ fn slack_refused(body: &[u8]) -> bool {
 }
 
 /// Whether a connection of `integration_id` can be tested before it is
+/// saved, whatever its parameters: what `POST /connections/test` would try.
+pub fn testable_before_save(integration_id: &str) -> bool {
+    let probe = match compiled(integration_id) {
+        Some(Ok(probe)) => probe,
+        Some(Err(_)) => return false,
+        // A declared type's probe is a request to one of its endpoints.
+        None => match probe_for(integration_id, &Value::Null) {
+            Ok(probe) => probe,
+            Err(_) => return false,
+        },
+    };
+    testable_unsaved(integration_id, &probe)
+}
+
+/// Whether a connection of `integration_id` can be tested before it is
 /// saved: a request whose credential is the connection's own, with no token
 /// to fetch or keep for it first.
 pub fn testable_unsaved(integration_id: &str, probe: &Probe) -> bool {
@@ -226,6 +241,13 @@ mod tests {
             &probe_for("openai_api_key", &Value::Null).unwrap()
         ));
         assert!(!testable_unsaved("postgres", &Probe::Database));
+        assert!(testable_before_save("openai_api_key"));
+        // Its domain is a parameter; the probe is a request whatever it is.
+        assert!(testable_before_save("mailgun"));
+        assert!(!testable_before_save("postgres"));
+        assert!(!testable_before_save("sftp"));
+        assert!(!testable_before_save("http_oauth2_client_credentials"));
+        assert!(!testable_before_save("bedrock_api_key"));
         assert!(!testable_unsaved(
             "http_oauth2_client_credentials",
             &Probe::Token

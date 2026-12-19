@@ -757,6 +757,10 @@ pub struct ConnectionTypeDto {
     /// (`POST /connections/{id}/test`).
     #[serde(default)]
     pub testable: bool,
+    /// Whether a connection of the type can be tested before it is saved
+    /// (`POST /connections/test`). Implies `testable`.
+    #[serde(default)]
+    pub testable_before_save: bool,
     /// Canonical schema-driven form generated from the connection descriptor.
     pub form_definition: runtara_dsl::form::FormDefinition,
     /// Connection-domain behavior keyed by canonical form field name.
