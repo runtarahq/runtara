@@ -103,9 +103,9 @@
   },
   {
     "integrationId": "postgres",
-    "fieldCount": 1,
-    "serializedBytes": 538,
-    "fnv1a64": "8343227d3a476d3b"
+    "fieldCount": 6,
+    "serializedBytes": 2121,
+    "fnv1a64": "3f413e55b1bdd052"
   },
   {
     "integrationId": "s3_compatible",

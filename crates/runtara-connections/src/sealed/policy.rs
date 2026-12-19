@@ -450,6 +450,15 @@ impl PgProtection {
         }
     }
 
+    /// The `sslmode` a URL asks for it with.
+    pub fn sslmode(self) -> &'static str {
+        match self {
+            Self::Verified => "verify-full",
+            Self::Unverified => "require",
+            Self::Plaintext => "disable",
+        }
+    }
+
     /// What seal calls it in a policy.
     fn in_policy(self) -> &'static str {
         match self {

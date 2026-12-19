@@ -131,7 +131,11 @@
   },
   {
     "integrationId": "postgres",
-    "trimmedByTheServer": [],
+    "trimmedByTheServer": [
+      "host",
+      "database",
+      "username"
+    ],
     "trimmedFields": []
   },
   {

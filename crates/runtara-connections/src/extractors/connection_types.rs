@@ -526,7 +526,13 @@ fn default_mailgun_region() -> String {
 // PostgreSQL Database Connection Type (for Object Store)
 // ============================================================================
 
-/// Parameters for PostgreSQL database connection (used by Object Store agent)
+/// Parameters for a PostgreSQL database connection (used by the PostgreSQL agent).
+///
+/// Entered as its parts: where the database is, as whom, and how the session is
+/// protected, with the password apart. The server stores the parts as
+/// `database_target` (the URL without its password) and the password sealed in
+/// `database_url`, the name it has always been stored under. A caller may send
+/// `database_target` itself instead of the parts, but not both.
 #[derive(Debug, Deserialize, ConnectionParams)]
 #[connection(
     integration_id = "postgres",
@@ -535,14 +541,67 @@ fn default_mailgun_region() -> String {
     category = "database"
 )]
 pub struct PostgresDatabaseParams {
-    /// PostgreSQL connection string
+    /// The database server's hostname or IP address
     #[field(
-        display_name = "Database URL",
-        description = "PostgreSQL connection string (postgresql://user:pass@host:port/dbname)",
-        placeholder = "postgresql://user:password@localhost:5432/dbname",
+        display_name = "Host",
+        description = "The database server's hostname or IP address",
+        placeholder = "db.example.com",
+        trim
+    )]
+    pub host: String,
+
+    /// The database server's port (default: 5432)
+    #[serde(default = "default_postgres_port")]
+    #[field(
+        display_name = "Port",
+        description = "The database server's port (default: 5432)",
+        default = "5432"
+    )]
+    pub port: u16,
+
+    /// The database to connect to
+    #[field(
+        display_name = "Database",
+        description = "The name of the database",
+        placeholder = "app",
+        trim
+    )]
+    pub database: String,
+
+    /// The database user to log in as
+    #[field(
+        display_name = "Username",
+        description = "The database user to log in as",
+        placeholder = "app_user",
+        trim
+    )]
+    pub username: String,
+
+    /// The database user's password, stored sealed
+    #[field(
+        display_name = "Password",
+        description = "The database user's password",
         secret
     )]
     pub database_url: String,
+
+    /// How the session is protected
+    #[serde(default = "default_postgres_sslmode")]
+    #[field(
+        display_name = "TLS",
+        description = "verify-full: TLS, and the server's certificate is verified (default). require: TLS, without verifying the server. disable: no TLS, only for a host this deployment lets be reached without it.",
+        enum_values = "verify-full,require,disable",
+        default = "verify-full"
+    )]
+    pub sslmode: String,
+}
+
+fn default_postgres_port() -> u16 {
+    5432
+}
+
+fn default_postgres_sslmode() -> String {
+    "verify-full".to_string()
 }
 
 // ============================================================================

@@ -278,6 +278,17 @@ fn build_edit_projection(
         }
     }
 
+    // A PostgreSQL connection's target is stored as one URL: the form shows
+    // it as the fields it is entered as.
+    if integration_id == "postgres"
+        && let Some(target) = params
+            .map(|params| serde_json::Value::Object(params.clone()))
+            .as_ref()
+            .and_then(crate::sealed::policy::postgres_target)
+    {
+        values.extend(postgres_parts_of(&target));
+    }
+
     // A connection on a platform OAuth app names it, for the console to say
     // the client credentials are the platform's.
     if let Some(app) = params.and_then(|params| params.get(crate::oauth_apps::OAUTH_APP_PARAM)) {
@@ -536,13 +547,143 @@ fn with_sealed_stand_ins(params: &serde_json::Value) -> serde_json::Value {
 /// for each secret that is sealed, and without what is no field of the form.
 fn for_the_form(integration_id: &str, params: &serde_json::Value) -> serde_json::Value {
     let mut params = with_sealed_stand_ins(params);
-    if integration_id == "postgres"
-        && let Some(fields) = params.as_object_mut()
-    {
-        // Where a sealed database password may go: entered beside it.
-        fields.remove(crate::sealed::policy::PG_TARGET_FIELD);
+    if integration_id == "postgres" {
+        // Where a sealed database password may go is the form's fields: as
+        // they were entered, or as the URL a caller sent in their place.
+        let parts = crate::sealed::policy::postgres_target(&params);
+        if let Some(fields) = params.as_object_mut() {
+            fields.remove(crate::sealed::policy::PG_TARGET_FIELD);
+            if let Some(target) = parts {
+                fields.extend(postgres_parts_of(&target));
+            }
+        }
     }
     params
+}
+
+/// The fields a PostgreSQL connection's target is entered as.
+const PG_TARGET_PARTS: [&str; 5] = ["host", "port", "database", "username", "sslmode"];
+
+/// A stored PostgreSQL target as the form's fields.
+fn postgres_parts_of(
+    target: &crate::sealed::policy::PgTarget,
+) -> serde_json::Map<String, serde_json::Value> {
+    serde_json::Map::from_iter([
+        ("host".to_owned(), serde_json::json!(target.host)),
+        ("port".to_owned(), serde_json::json!(target.port)),
+        ("database".to_owned(), serde_json::json!(target.database)),
+        ("username".to_owned(), serde_json::json!(target.user)),
+        (
+            "sslmode".to_owned(),
+            serde_json::json!(target.tls.sslmode()),
+        ),
+    ])
+}
+
+/// Where a PostgreSQL connection logs in, from its fields as entered: the
+/// URL without its password, as it is stored (`database_target`). A field
+/// not given is taken from `held`, the target the connection has, if any.
+/// Each error names its field.
+fn postgres_target_from_parts(
+    parts: &serde_json::Map<String, serde_json::Value>,
+    held: Option<&crate::sealed::policy::PgTarget>,
+) -> Result<String, ServiceError> {
+    fn refused(field: &str, message: &str) -> ServiceError {
+        ServiceError::ValidationError(format!("{field}: {message}"))
+    }
+    let text = |field: &str| -> Result<Option<String>, ServiceError> {
+        match parts.get(field) {
+            None | Some(serde_json::Value::Null) => Ok(None),
+            Some(serde_json::Value::String(value)) => {
+                Ok(Some(value.trim().to_owned()).filter(|value| !value.is_empty()))
+            }
+            Some(_) => Err(refused(field, "must be text")),
+        }
+    };
+    let required = |field: &str, held: Option<String>| -> Result<String, ServiceError> {
+        text(field)?
+            .or(held)
+            .ok_or_else(|| refused(field, "is required"))
+    };
+    let host = required("host", held.map(|t| t.host.clone()))?;
+    let database = required("database", held.map(|t| t.database.clone()))?;
+    let username = required("username", held.map(|t| t.user.clone()))?;
+    let port = match parts.get("port") {
+        None | Some(serde_json::Value::Null) => held.map_or(5432, |t| t.port),
+        Some(serde_json::Value::Number(n)) => n
+            .as_u64()
+            .and_then(|n| u16::try_from(n).ok())
+            .filter(|n| *n > 0)
+            .ok_or_else(|| refused("port", "must be a port number, 1 to 65535"))?,
+        Some(serde_json::Value::String(n)) => n
+            .trim()
+            .parse::<u16>()
+            .ok()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| refused("port", "must be a port number, 1 to 65535"))?,
+        Some(_) => return Err(refused("port", "must be a port number, 1 to 65535")),
+    };
+    let sslmode = text("sslmode")?
+        .or_else(|| held.map(|t| t.tls.sslmode().to_owned()))
+        .unwrap_or_else(|| "verify-full".to_owned());
+    if !["verify-full", "require", "disable"].contains(&sslmode.as_str()) {
+        return Err(refused(
+            "sslmode",
+            "must be verify-full, require or disable",
+        ));
+    }
+    if database.contains('/') {
+        return Err(refused("database", "must be a database name"));
+    }
+
+    let mut url = url::Url::parse("postgres://localhost").expect("a URL");
+    url.set_host(Some(&host))
+        .map_err(|_| refused("host", "must be a hostname or an IP address"))?;
+    url.set_port(Some(port))
+        .map_err(|_| refused("port", "must be a port number, 1 to 65535"))?;
+    url.set_username(&username)
+        .map_err(|_| refused("username", "must be a user name"))?;
+    url.set_path(&format!("/{}", urlencoding::encode(&database)));
+    // Always named: a URL that names no mode gets `prefer`, which seal has no
+    // mode for. The stored target leaves `verify-full` out.
+    url.set_query(Some(&format!("sslmode={sslmode}")));
+    crate::sealed::policy::target_as_entered(url.as_str()).map_err(|_| {
+        ServiceError::ValidationError(format!(
+            "this connection's credentials cannot be stored: {}",
+            crate::sealed::policy::postgres_url_rules()
+        ))
+    })
+}
+
+/// A PostgreSQL connection's request with its target entered as fields: the
+/// fields become `database_target`, which a request may send instead of
+/// them but not as well. `held` is the target the connection has, for an
+/// edit that changes some fields only.
+fn fold_postgres_parts(
+    params: &mut serde_json::Map<String, serde_json::Value>,
+    held: Option<&crate::sealed::policy::PgTarget>,
+) -> Result<(), ServiceError> {
+    let parts: serde_json::Map<String, serde_json::Value> = PG_TARGET_PARTS
+        .iter()
+        .filter_map(|field| {
+            params
+                .remove(*field)
+                .map(|value| ((*field).to_owned(), value))
+        })
+        .collect();
+    if parts.is_empty() {
+        return Ok(());
+    }
+    let target_field = crate::sealed::policy::PG_TARGET_FIELD;
+    if params.contains_key(target_field) {
+        return Err(ServiceError::ValidationError(format!(
+            "send either `{target_field}` or the fields host, port, database, username and \
+             sslmode, not both"
+        )));
+    }
+    let target = postgres_target_from_parts(&parts, held)?;
+    params.insert(target_field.to_owned(), serde_json::Value::String(target));
+    Ok(())
 }
 
 /// A secret is never sent readable: one in a request is refused.
@@ -1208,6 +1349,11 @@ impl ConnectionService {
             {
                 *target = entered_database_target(target)?;
             }
+            if request.integration_id.as_deref() == Some("postgres")
+                && let Some(fields) = params.as_object_mut()
+            {
+                fold_postgres_parts(fields, None)?;
+            }
         }
 
         // A platform OAuth app, named in the reserved `oauth_app`, stands in for
@@ -1600,7 +1746,7 @@ impl ConnectionService {
         };
         // Where a database password sealed where it was entered may go comes
         // beside it, and is no field of the type's form.
-        let entered_target = match request.connection_parameter_patch.as_mut() {
+        let mut entered_target = match request.connection_parameter_patch.as_mut() {
             Some(patch) if integration_id == "postgres" => patch
                 .set
                 .remove(crate::sealed::policy::PG_TARGET_FIELD)
@@ -1608,6 +1754,23 @@ impl ConnectionService {
                 .transpose()?,
             _ => None,
         };
+        // Or the fields it is entered as, over the target the connection has.
+        if integration_id == "postgres"
+            && let Some(patch) = request.connection_parameter_patch.as_mut()
+        {
+            let mut entered = serde_json::Map::new();
+            if let Some(target) = entered_target.take() {
+                entered.insert(crate::sealed::policy::PG_TARGET_FIELD.to_owned(), target);
+            }
+            for field in PG_TARGET_PARTS {
+                if let Some(value) = patch.set.remove(field) {
+                    entered.insert(field.to_owned(), value);
+                }
+            }
+            let held = crate::sealed::policy::postgres_target(&old_params);
+            fold_postgres_parts(&mut entered, held.as_ref())?;
+            entered_target = entered.remove(crate::sealed::policy::PG_TARGET_FIELD);
+        }
         if let Some(patch) = request.connection_parameter_patch.as_mut() {
             trim_supplied(
                 &integration_id,
@@ -1925,6 +2088,142 @@ struct PreparedUpdate {
 
 #[cfg(test)]
 mod tests {
+    mod postgres_fields {
+        use super::super::*;
+        use serde_json::json;
+
+        fn folded(params: serde_json::Value) -> Result<serde_json::Value, ServiceError> {
+            let mut params = params.as_object().cloned().unwrap();
+            fold_postgres_parts(&mut params, None)?;
+            Ok(serde_json::Value::Object(params))
+        }
+
+        #[test]
+        fn the_fields_become_the_stored_target_and_round_trip() {
+            let params = folded(json!({
+                "host": "DB.Example.com",
+                "port": 6543,
+                "database": "sales data",
+                "username": "app@acme",
+                "sslmode": "require",
+                "database_url": "<sealed password>",
+            }))
+            .unwrap();
+            assert_eq!(
+                params[crate::sealed::policy::PG_TARGET_FIELD],
+                "postgres://app%40acme@db.example.com:6543/sales%20data?sslmode=require"
+            );
+            assert_eq!(params["database_url"], "<sealed password>");
+            for part in PG_TARGET_PARTS {
+                assert!(params.get(part).is_none(), "{part} is stored as the target");
+            }
+            let target = crate::sealed::policy::postgres_target(&params).unwrap();
+            assert_eq!(
+                serde_json::Value::Object(postgres_parts_of(&target)),
+                json!({
+                    "host": "db.example.com",
+                    "port": 6543,
+                    "database": "sales data",
+                    "username": "app@acme",
+                    "sslmode": "require",
+                })
+            );
+        }
+
+        #[test]
+        fn port_and_tls_have_defaults() {
+            let params = folded(json!({"host": "db", "database": "app", "username": "u"})).unwrap();
+            assert_eq!(
+                params[crate::sealed::policy::PG_TARGET_FIELD],
+                "postgres://u@db:5432/app"
+            );
+        }
+
+        #[test]
+        fn the_url_and_the_fields_are_not_both_taken() {
+            let error = folded(json!({
+                "host": "db",
+                "database": "app",
+                "username": "u",
+                "database_target": "postgres://u@db:5432/app",
+            }))
+            .unwrap_err();
+            assert!(matches!(error, ServiceError::ValidationError(m) if m.contains("not both")));
+        }
+
+        #[test]
+        fn each_error_names_its_field() {
+            for (params, field) in [
+                (json!({"database": "app", "username": "u"}), "host"),
+                (json!({"host": "db", "username": "u"}), "database"),
+                (json!({"host": "db", "database": "app"}), "username"),
+                (
+                    json!({"host": "db", "database": "app", "username": "u", "port": 70000}),
+                    "port",
+                ),
+                (
+                    json!({"host": "db", "database": "app", "username": "u", "sslmode": "prefer"}),
+                    "sslmode",
+                ),
+                (
+                    json!({"host": "db/x", "database": "app", "username": "u"}),
+                    "host",
+                ),
+            ] {
+                let error = folded(params).unwrap_err();
+                assert!(
+                    matches!(&error, ServiceError::ValidationError(m) if m.starts_with(&format!("{field}: "))),
+                    "{field}: {error:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn an_edit_of_some_fields_keeps_the_others() {
+            let held = crate::sealed::policy::postgres_target(&json!({
+                "database_target": "postgres://u@db:5433/app?sslmode=disable"
+            }))
+            .unwrap();
+            let mut params = serde_json::Map::from_iter([("host".to_owned(), json!("db2"))]);
+            fold_postgres_parts(&mut params, Some(&held)).unwrap();
+            assert_eq!(
+                params[crate::sealed::policy::PG_TARGET_FIELD],
+                "postgres://u@db2:5433/app?sslmode=disable"
+            );
+        }
+
+        #[test]
+        fn a_connection_made_with_a_url_reads_back_as_fields() {
+            let projection = build_edit_projection(
+                "postgres",
+                Some(&json!({
+                    "database_url": "<sealed>",
+                    "database_target": "postgres://u@db:5432/app",
+                })),
+                "v1".into(),
+            );
+            assert_eq!(projection.values["host"], "db");
+            assert_eq!(projection.values["port"], 5432);
+            assert_eq!(projection.values["database"], "app");
+            assert_eq!(projection.values["username"], "u");
+            assert_eq!(projection.values["sslmode"], "verify-full");
+            assert!(projection.secret_state["database_url"].configured);
+        }
+
+        #[test]
+        fn a_url_is_checked_as_the_form_s_fields() {
+            let checked = for_the_form(
+                "postgres",
+                &json!({
+                    "database_url": "<sealed>",
+                    "database_target": "postgres://u@db:5432/app",
+                }),
+            );
+            assert!(checked.get("database_target").is_none());
+            assert_eq!(checked["host"], "db");
+        }
+    }
+
     use super::{
         ServiceError, apply_connection_parameter_patch, apply_connection_parameter_patch_to_meta,
         build_edit_projection, build_grant_state, requires_interactive_oauth,
