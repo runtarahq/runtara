@@ -371,6 +371,11 @@ pub struct ExecutionSummaryRequest {
     pub space_id: Option<String>,
     pub cut: Option<String>,
     pub range: Option<RunRange>,
+    /// Only the runs this space's workflows handed to another space, as for
+    /// the listing: the totals of the runs `handoffFromSpaceId` lists.
+    pub handoff_from_space_id: Option<String>,
+    /// A dimension branch cut within `handoffFromSpaceId`.
+    pub handoff_cut: Option<String>,
 }
 
 impl ExecutionSummaryRequest {
@@ -384,6 +389,8 @@ impl ExecutionSummaryRequest {
             created_to: self.created_to,
             completed_from: self.completed_from,
             completed_to: self.completed_to,
+            handoff_from_space_id: self.handoff_from_space_id,
+            handoff_cut: self.handoff_cut,
             ..Default::default()
         }
     }
@@ -435,6 +442,14 @@ mod summary_tests {
         assert_eq!(scoped.space_id.as_deref(), Some("sp_1"));
         assert_eq!(scoped.cut.as_deref(), Some("sp_2"));
         assert_eq!(scoped.range, Some(RunRange::Today));
+        let handoffs: ExecutionSummaryRequest = serde_json::from_value(serde_json::json!({
+            "handoffFromSpaceId": "sp_1",
+            "handoffCut": "sp_2"
+        }))
+        .expect("handoffFromSpaceId and handoffCut should be accepted");
+        let listing = handoffs.listing();
+        assert_eq!(listing.handoff_from_space_id.as_deref(), Some("sp_1"));
+        assert_eq!(listing.handoff_cut.as_deref(), Some("sp_2"));
         for range in ["yesterday", "7d", "custom"] {
             assert!(
                 serde_json::from_value::<ExecutionSummaryRequest>(

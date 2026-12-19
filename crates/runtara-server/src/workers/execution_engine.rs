@@ -2698,21 +2698,26 @@ impl ExecutionEngine {
             Some(dt) => Some(inclusive_execution_date_bound(dt)?),
             None => None,
         };
-        let turned_away = self
-            .outbox
-            .count_label_refused_requests(
-                tenant_id,
-                filters.workflow_id.as_deref(),
-                filters.workflow_ids.as_deref(),
-                options.run_label.as_deref(),
-                filters.parent_instance_id.as_deref(),
-                filters.created_from,
-                created_to_bound,
-                filters.search.as_deref(),
-                &options.search_workflow_ids,
-            )
-            .await
-            .map_err(|e| ExecutionError::DatabaseError(e.to_string()))?;
+        // A request turned away for its run label never launched, so no
+        // space handed it anything: as the listing, none is a hand-off.
+        let turned_away = if filters.handoff.is_some() {
+            0
+        } else {
+            self.outbox
+                .count_label_refused_requests(
+                    tenant_id,
+                    filters.workflow_id.as_deref(),
+                    filters.workflow_ids.as_deref(),
+                    options.run_label.as_deref(),
+                    filters.parent_instance_id.as_deref(),
+                    filters.created_from,
+                    created_to_bound,
+                    filters.search.as_deref(),
+                    &options.search_workflow_ids,
+                )
+                .await
+                .map_err(|e| ExecutionError::DatabaseError(e.to_string()))?
+        };
         by_display_status.insert("turned_away".to_string(), turned_away);
         Ok(crate::api::dto::executions::ExecutionSummary {
             total,

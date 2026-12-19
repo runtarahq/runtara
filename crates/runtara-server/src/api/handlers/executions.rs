@@ -572,7 +572,8 @@ pub async fn execution_summary_handler(
     });
     let space_id = request.space_id.clone();
     let cut = request.cut.clone();
-    let mut filters = match parse_query(&request.listing()) {
+    let listing = request.listing();
+    let mut filters = match parse_query(&listing) {
         Ok(filters) => filters,
         Err(error) => return api_error(StatusCode::BAD_REQUEST, "invalid_query", error),
     };
@@ -596,6 +597,14 @@ pub async fn execution_summary_handler(
     filters.created_from = created_from;
     filters.created_to = created_to;
     filters.workflow_ids = wf_ids;
+    filters.handoff = match resolve_handoff(
+        &scope_data,
+        listing.handoff_from_space_id.as_deref(),
+        listing.handoff_cut.as_deref(),
+    ) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
 
     match engine.execution_summary(&tenant_id, filters).await {
         Ok(data) => (
