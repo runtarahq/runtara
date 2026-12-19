@@ -743,12 +743,24 @@ pub struct ConnectionTypeDto {
     pub integration_id: String,
     /// Display name for UI
     pub display_name: String,
-    /// Description of this connection type
+    /// Description of this connection type, for AI agents and tools (MCP)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// One plain sentence for a person choosing the app. Show `description`
+    /// where it is absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
     /// Category for grouping (e.g., "ecommerce", "file_storage", "llm")
     #[serde(skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
+    /// Whether a connection of the type can be tested
+    /// (`POST /connections/{id}/test`).
+    #[serde(default)]
+    pub testable: bool,
+    /// Whether a connection of the type can be tested before it is saved
+    /// (`POST /connections/test`). Implies `testable`.
+    #[serde(default)]
+    pub testable_before_save: bool,
     /// Canonical schema-driven form generated from the connection descriptor.
     pub form_definition: runtara_dsl::form::FormDefinition,
     /// Connection-domain behavior keyed by canonical form field name.

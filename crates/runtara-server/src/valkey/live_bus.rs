@@ -1773,6 +1773,7 @@ mod tests {
             waiting: 0,
             running: 0,
             handoffs_today: 0,
+            handoffs_since: None,
             workflows: 1,
             connections: 0,
             spaces: 1,

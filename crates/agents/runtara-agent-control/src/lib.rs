@@ -168,6 +168,7 @@ pub struct GetOutput {
     module = "control",
     id = "get",
     display_name = "Get Run",
+    summary = "Check on this run, or a run it started, and get its result.",
     description = "Read this run or one of its child runs, with its output or error once it finished.",
     side_effects = false,
     idempotent = true,
@@ -217,6 +218,7 @@ pub struct GetStateOutput {
     module = "control",
     id = "get-state",
     display_name = "Get Run State",
+    summary = "Read what a run has saved so far.",
     description = "Read the published state (what its SetState steps wrote) of this run or one of its child runs, without waking it.",
     side_effects = false,
     idempotent = true,
@@ -288,6 +290,7 @@ pub struct QueryInput {
     pub finished_before_ms: Option<u64>,
     #[field(
         display_name = "State Filters",
+        summary = "Only runs whose saved values match these conditions.",
         description = "Only runs whose published state matches every filter: [{field, op, value}] with op eq, ne, in, lt, lte, gt, gte or exists. A run without the field does not match; date-times compare in UTC.",
         example = r#"[{"field": "stage", "op": "eq", "value": "approval"}]"#
     )]
@@ -389,6 +392,7 @@ fn query_args(input: &QueryInput) -> Result<QueryArgs, String> {
     module = "control",
     id = "query",
     display_name = "Query Runs",
+    summary = "Find the runs this run started.",
     description = "Find this run's child runs, sorted by creation or finish time, a page at a time.",
     side_effects = false,
     idempotent = true,
@@ -543,6 +547,7 @@ fn signal_scope(input: &ListPendingSignalsInput) -> Result<SignalScope, String> 
     module = "control",
     id = "list-pending-signals",
     display_name = "List Pending Signals",
+    summary = "List the runs waiting for someone to answer them.",
     description = "List open WaitForSignal requests of a run, a workflow or this run's children.",
     side_effects = false,
     idempotent = true,
@@ -605,6 +610,7 @@ pub struct SendSignalInput {
     pub request_id: Option<String>,
     #[field(
         display_name = "Payload",
+        summary = "The answer, in the form the waiting run asked for.",
         description = "The response; it must match the request's response schema"
     )]
     #[serde(default)]
@@ -729,6 +735,7 @@ pub struct StartInput {
     pub version: Option<u32>,
     #[field(
         display_name = "Inputs",
+        summary = "What to give the new run.",
         description = "The child's {data, variables} input envelope"
     )]
     #[serde(default)]
@@ -828,6 +835,7 @@ fn start_args(input: &StartInput) -> Result<StartArgs, String> {
     module = "control",
     id = "send-signal",
     display_name = "Send Signal",
+    summary = "Answer a run that is waiting for a reply.",
     description = "Answer an open WaitForSignal request of a child, an ancestor, or a run whose request opted in with action.key. Replay-safe: a retried step answers once.",
     side_effects = true,
     tags = "runtime:requires-run",
@@ -873,6 +881,7 @@ pub async fn send_signal(input: SendSignalInput) -> Result<SendSignalOutput, Str
     module = "control",
     id = "cancel",
     display_name = "Cancel Run",
+    summary = "Stop a run this run started.",
     description = "Cancel a direct child: cooperatively, then forced after the grace period. A parked or queued child ends at once.",
     side_effects = true,
     tags = "runtime:requires-run",
@@ -909,6 +918,7 @@ pub async fn cancel(input: CancelInput) -> Result<CommandOutput, String> {
     module = "control",
     id = "pause",
     display_name = "Pause Run",
+    summary = "Pause a run this run started.",
     description = "Pause a direct child. A waiting child pauses at once; a running one at its next checkpoint.",
     side_effects = true,
     tags = "runtime:requires-run",
@@ -940,6 +950,7 @@ pub async fn pause(input: RunInput) -> Result<CommandOutput, String> {
     module = "control",
     id = "resume",
     display_name = "Resume Run",
+    summary = "Resume a paused run this run started.",
     description = "Resume an explicitly paused direct child. It never answers a WaitForSignal request.",
     side_effects = true,
     tags = "runtime:requires-run",
@@ -971,6 +982,7 @@ pub async fn resume(input: RunInput) -> Result<CommandOutput, String> {
     module = "control",
     id = "start",
     display_name = "Start Child Run",
+    summary = "Start another workflow as a run of its own, without waiting for it.",
     description = "Durably admit a child run of this run and return once it is accepted, without waiting for it to run. Replay-safe: a retried step returns the same child (replayed: true). The run label is unique per parent. Children count against the tenant concurrency limit and may hold at most max(1, floor(0.8 x limit)) slots.",
     side_effects = true,
     tags = "runtime:requires-run",
@@ -1077,6 +1089,7 @@ pub struct GetLatestRunOutput {
     module = "control",
     id = "get-latest-run",
     display_name = "Get Latest Run",
+    summary = "Get the latest run with a given label, and what it saved.",
     description = "Read the latest run of a run label in a workflow of this tenant, with its state: the current record for that key. The latest is the run whose state was written last, then the newest. Found is false when the label has no run.",
     tags = "runtime:requires-run",
     side_effects = false,
@@ -1123,6 +1136,7 @@ pub struct QueryWorkflowRunsInput {
     pub latest_per_label: bool,
     #[field(
         display_name = "Condition",
+        summary = "Which runs to keep.",
         description = "Which rows to keep: {op, arguments}. AND/OR take conditions, NOT one; EQ, NE, GT, GTE, LT, LTE, CONTAINS, STARTS_WITH, ENDS_WITH take [path, value]; IN, NOT_IN [path, [values]]; IS_DEFINED, IS_EMPTY, IS_NOT_EMPTY [path]. Paths: runId, label, status, version, createdAt, startedAt, finishedAt, updatedAt, state.<field>, state.a.b, state.items.0.sku, and in a condition state.items[*].sku for any element. A run's status is pending, running, suspended, completed, failed or cancelled",
         example = r#"{"op": "AND", "arguments": [{"op": "GTE", "arguments": ["state.fitScore", 9]}, {"op": "IS_DEFINED", "arguments": ["state.notifiedAt", false]}]}"#
     )]
@@ -1148,12 +1162,14 @@ pub struct QueryWorkflowRunsInput {
     pub group_by: Vec<String>,
     #[field(
         display_name = "Aggregates",
+        summary = "What to count or add up, for each group or for all runs.",
         description = "Per group, or over every row kept: [{fn: count | count_distinct | min | max | sum | avg, path, as}]"
     )]
     #[serde(default)]
     pub aggregates: Option<Value>,
     #[field(
         display_name = "Order By",
+        summary = "How to sort the results.",
         description = "[{path, desc}]: paths, or with groups the names of aggregates"
     )]
     #[serde(default)]
@@ -1210,6 +1226,7 @@ pub struct QueryWorkflowRunsOutput {
     module = "control",
     id = "query-workflow-runs",
     display_name = "Query Workflow Runs",
+    summary = "Find, count and group a workflow's runs.",
     description = "Find, group and aggregate the runs of a workflow of this tenant by their status, label and paths into their state, nested objects and arrays included: the workflow read as a store of records. latestPerLabel reads each label's current record; without it, every run.",
     tags = "runtime:requires-run",
     side_effects = false,
@@ -1253,6 +1270,7 @@ pub async fn query_workflow_runs(
 pub struct ListWorkflowsInput {
     #[field(
         display_name = "Scope",
+        summary = "Which spaces, tags or workflows to include or leave out.",
         description = "Which workflows: {allow: {spaces, tags, ids}, deny: {spaces, tags, ids}}. Deny wins; an empty allow lists nothing. spaces and tags are space ids (a workflow placed or tagged in the space or below it; tags: tagged only); ids are workflow ids.",
         example = "{\"allow\": {\"tags\": [\"ai-tool\"]}}"
     )]
@@ -1284,6 +1302,7 @@ pub struct ListWorkflowsOutput {
     module = "control",
     id = "list-workflows",
     display_name = "List Workflows",
+    summary = "List the workflows that can be started, and what each takes.",
     description = "List the workflows of this tenant a scope rule admits, with their name, description, current version and input and output schemas: what an AI agent offers a model as tools.",
     tags = "runtime:requires-run",
     side_effects = false,

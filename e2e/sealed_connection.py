@@ -17,10 +17,13 @@ true}`), and nothing readable leaves this process. A secret of the type's
 one often ends in a newline, and the server cannot trim a sealed value. A
 client that does not read `trimmedFields` seals it as entered. A Postgres URL
 is split as a client splits it: the password is the secret, and the rest of
-the URL goes beside it as `database_target`.
+the URL goes beside it as `database_target`. A Postgres connection entered as
+its parts (`host`, `port`, ...) has the password alone in `database_url`.
 
 To update, name the connection: `--update <id>` takes an update request
-(`{"version": ..., "connectionParameterPatch": {"write": {...}}}`).
+(`{"version": ..., "connectionParameterPatch": {"write": {...}}}`). To test a
+connection before it is saved, `--test` sends the request, sealed the same
+way, to `POST /connections/test` instead: nothing is stored.
 
 Prints the body of the answer to the save, or of the refusal that stopped it,
 and with `--status` the HTTP status on a last line of its own.
@@ -130,7 +133,9 @@ def enter(integration_id, secret, parameters, trimmed=frozenset()):
             value = parameters[name] = value.strip()
         if name not in secret or not isinstance(value, str) or not value:
             continue
-        if integration_id == "postgres" and name == PG_URL_FIELD:
+        # Entered as its parts (host, port, ...), `database_url` is the
+        # password alone; entered as one URL, the password is split out.
+        if integration_id == "postgres" and name == PG_URL_FIELD and "host" not in parameters:
             split = split_postgres_url(value)
             if split is None:
                 continue
@@ -164,8 +169,10 @@ def seal(offered, secrets):
         return json.loads(sealed.stdout)
 
 
-def save(api, request, update=None):
-    """Saves `request`, readable as written, with its secrets sealed."""
+def save(api, request, update=None, test=False):
+    """Saves `request`, readable as written, with its secrets sealed; with
+    `test`, tests it unsaved instead."""
+    final = "/connections/test" if test else None
     if update is None:
         method, path = "POST", "/connections"
         integration_id = request.get("integrationId") or ""
@@ -189,7 +196,7 @@ def save(api, request, update=None):
         if beside:
             patch.setdefault("set", {}).update(beside)
     if not secrets:
-        return api.send(method, path, request)
+        return api.send(method, final or path, request)
     status, offered = api.send("POST", path + "/offer", request)
     if status != 200:
         return status, offered
@@ -197,7 +204,7 @@ def save(api, request, update=None):
     request["sealedSecrets"] = seal(offered, secrets)
     if update is None:
         request["connectionId"] = offered["connectionId"]
-    return api.send(method, path, request)
+    return api.send(method, final or path, request)
 
 
 def main():
@@ -206,11 +213,16 @@ def main():
     parser.add_argument("--header", action="append", default=[], help="NAME: VALUE, repeatable")
     parser.add_argument("--update", metavar="ID", help="update this connection instead of creating one")
     parser.add_argument("--status", action="store_true", help="print the HTTP status on a last line")
+    parser.add_argument("--test", action="store_true", help="test the connection unsaved instead of saving it")
     parser.add_argument("--timeout", type=float, default=120)
     parser.add_argument("request", help="the request's JSON, or - for standard input")
     args = parser.parse_args()
     text = sys.stdin.read() if args.request == "-" else args.request
-    status, body = save(Api(args.api, args.header, args.timeout), json.loads(text), args.update)
+    if args.test and args.update:
+        parser.error("--test tests a connection not saved yet: it takes no --update")
+    status, body = save(
+        Api(args.api, args.header, args.timeout), json.loads(text), args.update, args.test
+    )
     print(body)
     if args.status:
         print(status)

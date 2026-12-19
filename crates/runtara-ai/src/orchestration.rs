@@ -3,8 +3,8 @@
 //! Shared AI-agent orchestration primitives.
 //!
 //! [`run_completion`] is the single source of truth for issuing one LLM chat
-//! completion in the Ai Agent loop. It backs the `chat-completion` agent
-//! capability that the direct-WASM emitter wires into the Ai Agent loop (see
+//! completion in the AI Agent loop. It backs the `chat-completion` agent
+//! capability that the direct-WASM emitter wires into the AI Agent loop (see
 //! `runtara-workflows/src/direct_wasm/compile/ai_agent_loop.rs`).
 
 use serde::{Deserialize, Serialize};

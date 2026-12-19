@@ -16,6 +16,53 @@ pub trait EnumVariants {
 /// Function pointer type for getting enum variant names
 pub type EnumVariantsFn = fn() -> &'static [&'static str];
 
+/// The longest a summary may be, in characters.
+pub const SUMMARY_MAX_CHARS: usize = 90;
+
+/// Words a summary does not use: internal terms and syntax, which are
+/// `description`'s, for AI agents. Compared ignoring case.
+pub const SUMMARY_BANNED: &[&str] = &[
+    "object store",
+    "channel trigger",
+    "positional",
+    "idempotent",
+    "parameterized",
+    "wasm",
+    "blobref",
+    "blobstore",
+    "`",
+    "{",
+    "}",
+];
+
+/// What is wrong with `summary` as one plain sentence for a person: empty,
+/// too long, not a sentence, or using a word of [`SUMMARY_BANNED`]. Empty
+/// when nothing is.
+pub fn summary_problems(summary: &str) -> Vec<String> {
+    let mut problems = Vec::new();
+    let text = summary.trim();
+    if text.is_empty() {
+        problems.push("is empty".to_owned());
+        return problems;
+    }
+    let chars = text.chars().count();
+    if chars > SUMMARY_MAX_CHARS {
+        problems.push(format!(
+            "is {chars} characters, more than {SUMMARY_MAX_CHARS}"
+        ));
+    }
+    if !text.ends_with('.') {
+        problems.push("does not end with a full stop".to_owned());
+    }
+    let lower = text.to_lowercase();
+    for banned in SUMMARY_BANNED {
+        if lower.contains(banned) {
+            problems.push(format!("uses `{banned}`"));
+        }
+    }
+    problems
+}
+
 /// Metadata for an agent capability
 #[derive(Debug, Clone)]
 pub struct CapabilityMeta {
@@ -31,8 +78,10 @@ pub struct CapabilityMeta {
     pub output_type: &'static str,
     /// Display name for UI
     pub display_name: Option<&'static str>,
-    /// Description of the capability
+    /// Description of the capability, for AI agents and tools
     pub description: Option<&'static str>,
+    /// One plain sentence for a person choosing it
+    pub summary: Option<&'static str>,
     /// Whether this capability has side effects
     pub has_side_effects: bool,
     /// Whether this capability is idempotent
@@ -106,8 +155,10 @@ pub struct InputFieldMeta {
     pub is_optional: bool,
     /// Display name for UI
     pub display_name: Option<&'static str>,
-    /// Description of the field
+    /// Description of the field, for AI agents and tools
     pub description: Option<&'static str>,
+    /// One plain sentence for a person filling it in
+    pub summary: Option<&'static str>,
     /// Example value
     pub example: Option<&'static str>,
     /// Default value as JSON string
@@ -236,8 +287,12 @@ pub struct CapabilityInfo {
     pub name: String,
     #[serde(rename = "displayName", skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
+    /// For AI agents and tools: what it does and how to call it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// One plain sentence for a person choosing it; `description` when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
     #[serde(rename = "inputType")]
     pub input_type: String,
     pub inputs: Vec<CapabilityField>,
@@ -304,6 +359,9 @@ pub struct CapabilityField {
     pub display_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// One plain sentence for a person filling it in; `description` when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
     #[serde(rename = "type")]
     pub type_name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -675,8 +733,10 @@ pub struct ConnectionFieldMeta {
     pub is_optional: bool,
     /// Display name for UI
     pub display_name: Option<&'static str>,
-    /// Description of the field
+    /// Description of the field, for AI agents and tools
     pub description: Option<&'static str>,
+    /// One plain sentence for a person filling it in
+    pub summary: Option<&'static str>,
     /// Placeholder text for the input
     pub placeholder: Option<&'static str>,
     /// Stable form order. The derive macro uses declaration order by default.
@@ -860,8 +920,10 @@ pub struct ConnectionTypeMeta {
     pub integration_id: &'static str,
     /// Display name for UI (e.g., "Bearer Token", "MCP Server")
     pub display_name: &'static str,
-    /// Description of this connection type
+    /// Description of this connection type, for AI agents and tools
     pub description: Option<&'static str>,
+    /// One plain sentence for a person choosing the app
+    pub summary: Option<&'static str>,
     /// Category for grouping (e.g., Ecommerce, FileStorage, Llm)
     pub category: Option<ConnectionCategory>,
     /// External service identifier (e.g., "shopify", "openai")
@@ -1117,6 +1179,7 @@ pub fn input_field_to_api(field: &InputFieldMeta) -> CapabilityField {
     CapabilityField {
         name: field.name.to_string(),
         display_name: field.display_name.map(|s| s.to_string()),
+        summary: field.summary.map(|s| s.to_string()),
         description: field.description.map(|s| s.to_string()),
         type_name: type_result.json_type,
         format: type_result.format,
@@ -1635,6 +1698,7 @@ fn capability_info(
         id: cap.capability_id.to_string(),
         name: cap.function_name.to_string(),
         display_name: cap.display_name.map(|s| s.to_string()),
+        summary: cap.summary.map(|s| s.to_string()),
         description: cap.description.map(|s| s.to_string()),
         input_type: cap.input_type.to_string(),
         inputs,
@@ -2060,6 +2124,7 @@ pub fn workflow_agent_info(
             id: WORKFLOW_AGENT_CAPABILITY_ID.to_string(),
             name: WORKFLOW_AGENT_CAPABILITY_ID.to_string(),
             display_name: Some(format!("Run {name}")),
+            summary: None,
             description: Some(if description.is_empty() {
                 format!("Run the '{name}' workflow as an agent capability")
             } else {
@@ -2097,6 +2162,7 @@ fn capability_field_from_schema(field_name: &str, field: &crate::SchemaField) ->
     CapabilityField {
         name: field_name.to_string(),
         display_name: field.label.clone(),
+        summary: None,
         description: field.description.clone(),
         type_name: field.field_type.as_str().to_string(),
         format: field.format.clone(),
@@ -2624,6 +2690,7 @@ mod output_schema_tests {
             input_type: "CapInput",
             output_type,
             display_name: None,
+            summary: None,
             description: None,
             has_side_effects: false,
             is_idempotent: true,
@@ -3080,6 +3147,7 @@ mod catalog_tests {
                 id: "hash".into(),
                 name: "hash".into(),
                 display_name: None,
+                summary: None,
                 description: None,
                 input_type: "HashInput".into(),
                 inputs: vec![],
@@ -3674,6 +3742,7 @@ mod tests {
             id: "http-request".to_string(),
             name: "http_request".to_string(),
             display_name: Some("HTTP Request".to_string()),
+            summary: None,
             description: Some("Make HTTP request".to_string()),
             input_type: "HttpRequestInput".to_string(),
             inputs: vec![],
@@ -3729,6 +3798,7 @@ mod tests {
             id: "random-double".to_string(),
             name: "random_double".to_string(),
             display_name: None,
+            summary: None,
             description: None,
             input_type: "RandomDoubleInput".to_string(),
             inputs: vec![],
@@ -3768,6 +3838,7 @@ mod input_field_type_tests {
             type_name,
             is_optional: false,
             display_name: None,
+            summary: None,
             description: None,
             example: None,
             default_value: None,

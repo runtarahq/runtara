@@ -2603,6 +2603,7 @@ impl ExecutionEngine {
 
         options.search = filters.search.clone();
         options.parent_instance_id = filters.parent_instance_id.clone();
+        options.handoff = filters.handoff.clone();
         options.state_filters = filters.state_filters.clone();
         options.state_sort = filters.state_sort.clone();
         options.run_label =
@@ -2697,21 +2698,26 @@ impl ExecutionEngine {
             Some(dt) => Some(inclusive_execution_date_bound(dt)?),
             None => None,
         };
-        let turned_away = self
-            .outbox
-            .count_label_refused_requests(
-                tenant_id,
-                filters.workflow_id.as_deref(),
-                filters.workflow_ids.as_deref(),
-                options.run_label.as_deref(),
-                filters.parent_instance_id.as_deref(),
-                filters.created_from,
-                created_to_bound,
-                filters.search.as_deref(),
-                &options.search_workflow_ids,
-            )
-            .await
-            .map_err(|e| ExecutionError::DatabaseError(e.to_string()))?;
+        // A request turned away for its run label never launched, so no
+        // space handed it anything: as the listing, none is a hand-off.
+        let turned_away = if filters.handoff.is_some() {
+            0
+        } else {
+            self.outbox
+                .count_label_refused_requests(
+                    tenant_id,
+                    filters.workflow_id.as_deref(),
+                    filters.workflow_ids.as_deref(),
+                    options.run_label.as_deref(),
+                    filters.parent_instance_id.as_deref(),
+                    filters.created_from,
+                    created_to_bound,
+                    filters.search.as_deref(),
+                    &options.search_workflow_ids,
+                )
+                .await
+                .map_err(|e| ExecutionError::DatabaseError(e.to_string()))?
+        };
         by_display_status.insert("turned_away".to_string(), turned_away);
         Ok(crate::api::dto::executions::ExecutionSummary {
             total,
@@ -2730,6 +2736,13 @@ impl ExecutionEngine {
     ) -> Result<PageWorkflowInstanceHistoryDto, ExecutionError> {
         let page = crate::api::utils::pagination::normalize_page(page);
         let size = size.unwrap_or(20).clamp(1, 200);
+
+        let mut filters = filters;
+        // A request turned away for its run label never launched, so no
+        // space handed it anything.
+        if filters.only_label_refused && filters.handoff.is_some() {
+            filters.workflow_ids = Some(Vec::new());
+        }
 
         if filters.only_label_refused {
             let normalized_label =

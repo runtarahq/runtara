@@ -1050,6 +1050,7 @@ mod tests {
         ConnectionTypeMeta {
             integration_id: "fixture",
             display_name: "Fixture",
+            summary: None,
             description: None,
             category: None,
             service_id: None,

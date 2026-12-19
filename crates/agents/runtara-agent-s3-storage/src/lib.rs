@@ -210,6 +210,7 @@ pub struct CreateBucketOutput {
     id = "storage-create-bucket",
     module = "s3-storage",
     display_name = "Create Bucket",
+    summary = "Create a storage bucket.",
     description = "Create a new bucket in S3-compatible storage",
     side_effects = true,
     idempotent = false
@@ -269,6 +270,7 @@ pub struct ListBucketsOutput {
     id = "storage-list-buckets",
     module = "s3-storage",
     display_name = "List Buckets",
+    summary = "List your storage buckets.",
     description = "List all buckets in S3-compatible storage",
     side_effects = false,
     idempotent = true
@@ -330,6 +332,7 @@ pub struct DeleteBucketOutput {
     id = "storage-delete-bucket",
     module = "s3-storage",
     display_name = "Delete Bucket",
+    summary = "Delete an empty storage bucket.",
     description = "Delete an empty bucket from S3-compatible storage",
     side_effects = true,
     idempotent = true
@@ -383,6 +386,7 @@ pub struct UploadFileInput {
 
     #[field(
         display_name = "Content",
+        summary = "The file's contents.",
         description = "File content as base64-encoded string (default) or plain text. Max 50 MB after decode.",
         example = "SGVsbG8gV29ybGQ="
     )]
@@ -398,6 +402,7 @@ pub struct UploadFileInput {
 
     #[field(
         display_name = "Is Base64",
+        summary = "Whether the contents are encoded binary data rather than text.",
         description = "Whether content is base64-encoded (default: true)",
         default = "true"
     )]
@@ -435,6 +440,7 @@ pub struct UploadFileOutput {
     id = "storage-upload-file",
     module = "s3-storage",
     display_name = "Upload File",
+    summary = "Save a file to storage.",
     description = "Upload a file to S3-compatible storage. Content can be base64-encoded binary or plain text.",
     side_effects = true,
     idempotent = false
@@ -528,6 +534,7 @@ pub struct DownloadFileInput {
 
     #[field(
         display_name = "As Text",
+        summary = "Get the file as text.",
         description = "Return content as UTF-8 text instead of base64 (default: false)",
         default = "false"
     )]
@@ -565,6 +572,7 @@ pub struct DownloadFileOutput {
     id = "storage-download-file",
     module = "s3-storage",
     display_name = "Download File",
+    summary = "Get a file from storage.",
     description = "Download a file from S3-compatible storage. Returns base64-encoded content by default, or UTF-8 text if as_text is true.",
     side_effects = false,
     idempotent = true
@@ -695,6 +703,7 @@ pub struct ListFilesOutput {
     id = "storage-list-files",
     module = "s3-storage",
     display_name = "List Files",
+    summary = "List the files in a bucket.",
     description = "List files in a bucket with optional prefix filter and pagination",
     side_effects = false,
     idempotent = true
@@ -788,6 +797,7 @@ pub struct GetFileInfoOutput {
     id = "storage-get-file-info",
     module = "s3-storage",
     display_name = "Get File Info",
+    summary = "Check a file's size, type and last change without downloading it.",
     description = "Get metadata about a file without downloading it (content type, size, last modified)",
     side_effects = false,
     idempotent = true
@@ -864,6 +874,7 @@ pub struct DeleteFileOutput {
     id = "storage-delete-file",
     module = "s3-storage",
     display_name = "Delete File",
+    summary = "Delete a file from storage.",
     description = "Delete a file from S3-compatible storage",
     side_effects = true,
     idempotent = true
@@ -927,6 +938,7 @@ pub struct CopyFileOutput {
     id = "storage-copy-file",
     module = "s3-storage",
     display_name = "Copy File",
+    summary = "Copy a file within storage.",
     description = "Copy a file within or across buckets in S3-compatible storage",
     side_effects = true,
     idempotent = true
@@ -1028,6 +1040,7 @@ pub struct GeneratePresignedUrlOutput {
     id = "storage-generate-presigned-url",
     module = "s3-storage",
     display_name = "Generate Presigned URL",
+    summary = "Make a link that lets someone get or upload a file for a while.",
     description = "Generate a time-limited presigned URL for downloading, uploading, or deleting an object. Callers consume the URL directly without going through runtara.",
     side_effects = false,
     idempotent = true
@@ -1154,6 +1167,7 @@ pub struct GetBlobOutput {
     id = "get-blob",
     module = "s3-storage",
     display_name = "Get Object as BlobRef",
+    summary = "Get a file from storage and keep it for later steps.",
     description = "Stream an S3 object directly into Runtara BlobStore on the host without buffering file bytes in WASM memory, returning an opaque BlobRef.",
     side_effects = false,
     idempotent = true
@@ -1204,6 +1218,7 @@ pub struct PutBlobInput {
     pub _connection: Option<RawConnection>,
     #[field(
         display_name = "Blob",
+        summary = "The file an earlier step kept.",
         description = "Canonical BlobRef object ({ \"$runtaraBlob\": \"blob_...\" }) or blob ID string"
     )]
     pub blob: serde_json::Value,
@@ -1258,6 +1273,7 @@ fn parse_blob_id(val: &serde_json::Value) -> Result<String, AgentError> {
     id = "put-blob",
     module = "s3-storage",
     display_name = "Put BlobRef to Object",
+    summary = "Save a file kept by an earlier step to storage.",
     description = "Stream a stored BlobRef directly to S3 on the host (single PUT or 5 MiB multipart) without loading file bytes into WASM memory.",
     side_effects = true,
     idempotent = false

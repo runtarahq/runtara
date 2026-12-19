@@ -175,6 +175,7 @@ fn materialize(declaration: &'static DeclaredConnectionType) -> &'static Connect
             type_name: field.type_name.as_str(),
             is_optional: field.optional,
             display_name: field.display_name.as_deref(),
+            summary: field.summary.as_deref(),
             description: field.description.as_deref(),
             placeholder: field.placeholder.as_deref(),
             order: order as i32,
@@ -284,6 +285,7 @@ fn materialize(declaration: &'static DeclaredConnectionType) -> &'static Connect
     Box::leak(Box::new(ConnectionTypeMeta {
         integration_id: declaration.integration_id.as_str(),
         display_name: declaration.display_name.as_str(),
+        summary: declaration.summary.as_deref(),
         description: declaration.description.as_deref(),
         category: declaration
             .category

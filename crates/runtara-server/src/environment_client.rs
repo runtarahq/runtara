@@ -1488,6 +1488,7 @@ fn list_instances_options(
         search: options.search.clone(),
         run_label: options.run_label.clone(),
         parent_instance_id: options.parent_instance_id.clone(),
+        handoff: options.handoff.clone(),
         search_workflow_ids: options.search_workflow_ids.clone(),
         tenant_id: options.tenant_id.clone(),
         statuses: (!options.statuses.is_empty()).then(|| {

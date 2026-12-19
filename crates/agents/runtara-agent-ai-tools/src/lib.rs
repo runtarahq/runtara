@@ -439,6 +439,7 @@ pub struct TextCompletionInput {
 
     #[field(
         display_name = "Output Schema",
+        summary = "The shape the answer must have, if it must have one.",
         description = "Optional JSON schema for structured output. When provided, the model returns JSON conforming to this schema.",
         example = "{\"type\": \"object\", \"properties\": {\"name\": {\"type\": \"string\"}}}"
     )]
@@ -478,6 +479,7 @@ pub struct TextCompletionOutput {
 #[capability(
     module = "ai_tools",
     display_name = "Text Completion",
+    summary = "Ask an AI model to write or answer something.",
     description = "Generate text completion using any LLM provider. Supports optional structured output via output_schema.",
     side_effects = true,
     idempotent = false,
@@ -643,15 +645,15 @@ async fn text_completion_bedrock(
 }
 
 // ============================================================================
-// Capability: Chat Completion (Ai Agent loop primitive)
+// Capability: Chat Completion (AI Agent loop primitive)
 // ============================================================================
 //
-// One LLM chat completion turn, the building block of the Ai Agent orchestration
+// One LLM chat completion turn, the building block of the AI Agent orchestration
 // loop. Unlike `text-completion` (which builds provider JSON directly and
 // returns plain text), this capability uses `runtara_ai::run_completion` — the
 // exact logic the generated `__ai_llm_durable` runs inline — and returns the
 // raw assistant `choice` (which may contain tool calls). This lets the
-// direct-WASM emitter run the Ai Agent loop without linking `runtara-ai` into
+// direct-WASM emitter run the AI Agent loop without linking `runtara-ai` into
 // every workflow.wasm, while staying byte-identical with the generated path.
 
 #[derive(Debug, Default, Serialize, Deserialize, CapabilityInput)]
@@ -698,6 +700,7 @@ pub struct ChatCompletionInput {
 
     #[field(
         display_name = "Chat History",
+        summary = "The conversation so far.",
         description = "Prior conversation messages (rig Message JSON)"
     )]
     #[serde(default)]
@@ -712,6 +715,7 @@ pub struct ChatCompletionInput {
 
     #[field(
         display_name = "Output Schema",
+        summary = "The shape the answer must have, if it must have one.",
         description = "Optional JSON Schema for structured output"
     )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -719,6 +723,7 @@ pub struct ChatCompletionInput {
 
     #[field(
         display_name = "Tool Choice",
+        summary = "Whether the model must use a tool, may choose, or must not.",
         description = "Whether the model must call tools: \"auto\" (it decides), \"required\" (any tool), \"none\" (no tool), or {\"tool\": \"<name>\"} (that tool)"
     )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -737,6 +742,7 @@ pub struct ChatCompletionInput {
     pub cache: bool,
     #[field(
         display_name = "Reasoning",
+        summary = "How much the model thinks before it answers.",
         description = "How much the model thinks before answering: \"low\", \"medium\", \"high\", or {\"effort\": ..., \"budget_tokens\": n}"
     )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -790,7 +796,8 @@ pub struct ChatCompletionOutput {
 #[capability(
     module = "ai_tools",
     display_name = "Chat Completion",
-    description = "Run one LLM chat-completion turn and return the raw assistant choice (with tool calls). Primitive used by the Ai Agent loop.",
+    summary = "Send a conversation to an AI model and get its next reply.",
+    description = "Run one LLM chat-completion turn and return the raw assistant choice (with tool calls). Primitive used by the AI Agent loop.",
     side_effects = true,
     idempotent = false,
     rate_limited = true,
@@ -886,10 +893,10 @@ fn build_chat_completion_output(
 }
 
 // ============================================================================
-// Capability: Ai Agent Turn (tool-loop primitive)
+// Capability: AI Agent Turn (tool-loop primitive)
 // ============================================================================
 //
-// One turn of the Ai Agent tool loop. It appends the previous turn's tool
+// One turn of the AI Agent tool loop. It appends the previous turn's tool
 // results to the conversation, runs the LLM, and decides whether the agent is
 // done (`complete`) or wants to call tools (`tools`). All conversation state
 // management lives here (in Rust) so the direct-WASM emitter's core loop only
@@ -918,6 +925,7 @@ pub struct ChatTurnInput {
     pub max_tokens: Option<i64>,
     #[field(
         display_name = "Output Schema",
+        summary = "The shape the answer must have, if it must have one.",
         description = "Optional JSON Schema for structured output"
     )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -940,6 +948,7 @@ pub struct ChatTurnInput {
     pub user_prompt: String,
     #[field(
         display_name = "Documents",
+        summary = "PDFs or images for the model to read with the first message.",
         description = "Documents the model reads with the first turn's prompt: BlobRefs, PDFs or images. They stay in the conversation by reference."
     )]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -953,6 +962,7 @@ pub struct ChatTurnInput {
 
     #[field(
         display_name = "Chat History",
+        summary = "The conversation so far.",
         description = "Accumulated conversation (rig Message JSON)"
     )]
     #[serde(default)]
@@ -968,6 +978,7 @@ pub struct ChatTurnInput {
     pub tool_call_log: Vec<Value>,
     #[field(
         display_name = "Pending Tool Results",
+        summary = "What the tools the model asked for returned.",
         description = "Results of tools dispatched after the previous turn: [{tool_call_id, content}]"
     )]
     #[serde(default)]
@@ -975,6 +986,7 @@ pub struct ChatTurnInput {
 
     #[field(
         display_name = "Tool Choice",
+        summary = "Whether the model must use a tool, may choose, or must not.",
         description = "Whether the model must call tools: \"auto\" (it decides), \"required\" (any tool), \"none\" (no tool), or {\"tool\": \"<name>\"} (that tool)"
     )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -993,18 +1005,21 @@ pub struct ChatTurnInput {
     pub cache: bool,
     #[field(
         display_name = "Reasoning",
+        summary = "How much the model thinks before it answers.",
         description = "How much the model thinks before answering: \"low\", \"medium\", \"high\", or {\"effort\": ..., \"budget_tokens\": n}"
     )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<Value>,
     #[field(
         display_name = "Stream",
+        summary = "Show the answer as it is written.",
         description = "Send the answer's text as it is written, as the run's `ai.output` events: `{text, turn}` pieces, then `{done: true, turn}`. Clients see them live (`run.output` on the run's topic)."
     )]
     #[serde(default)]
     pub stream: bool,
     #[field(
         display_name = "On Invalid",
+        summary = "What to do with an answer that does not have the shape asked for.",
         description = "With an output schema, what an answer that does not match it does: \"fail\" (the default) fails the turn; \"return\" returns action \"invalid\" with the errors and the conversation, for the loop to ask again"
     )]
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -1081,8 +1096,9 @@ pub struct ChatTurnOutput {
 
 #[capability(
     module = "ai_tools",
-    display_name = "Ai Agent Turn",
-    description = "Run one turn of the Ai Agent tool loop: append prior tool results, call the LLM, and return either a `complete` response or `tools` to dispatch. Used by the direct emitter's tool loop.",
+    display_name = "AI Agent Turn",
+    summary = "Run one step of an AI agent: the model answers or asks to use a tool.",
+    description = "Run one turn of the AI Agent tool loop: append prior tool results, call the LLM, and return either a `complete` response or `tools` to dispatch. Used by the direct emitter's tool loop.",
     side_effects = true,
     idempotent = false,
     rate_limited = true,
@@ -1450,6 +1466,7 @@ pub struct SummarizeMemoryInput {
     pub max_messages: u32,
     #[field(
         display_name = "State",
+        summary = "The conversation to shorten, as the agent step keeps it.",
         description = "Agent loop state ({chat_history, iterations, tool_call_log})"
     )]
     #[serde(default)]
@@ -1469,6 +1486,7 @@ pub struct SummarizeMemoryOutput {
 #[capability(
     module = "ai_tools",
     display_name = "Summarize Memory",
+    summary = "Shorten a long conversation by summarizing its oldest messages.",
     description = "Summarize-strategy memory compaction: replace the oldest messages beyond max_messages with a single LLM-generated summary.",
     side_effects = true,
     idempotent = false,
@@ -1701,6 +1719,7 @@ pub struct ImageGenerationOutput {
 #[capability(
     module = "ai_tools",
     display_name = "Image Generation",
+    summary = "Create images from a description.",
     description = "Generate images using AI image generation models",
     side_effects = true,
     idempotent = false,
@@ -1904,6 +1923,7 @@ pub struct VisionToTextInput {
 
     #[field(
         display_name = "Image Data",
+        summary = "The image itself, if you do not give its web address.",
         description = "Base64-encoded image data (provide either image_data or image_url)",
         example = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk..."
     )]
@@ -1944,6 +1964,7 @@ pub struct VisionToTextInput {
 
     #[field(
         display_name = "Output Schema",
+        summary = "The shape the answer must have, if it must have one.",
         description = "Optional JSON schema for structured output. When provided, the model returns JSON conforming to this schema.",
         example = "{\"type\": \"object\", \"properties\": {\"objects\": {\"type\": \"array\"}}}"
     )]
@@ -1977,6 +1998,7 @@ pub struct VisionToTextOutput {
 #[capability(
     module = "ai_tools",
     display_name = "Vision to Text",
+    summary = "Describe an image, or pull details out of it.",
     description = "Analyze images and generate text descriptions. Supports optional structured output via output_schema.",
     side_effects = true,
     idempotent = false,
@@ -2131,6 +2153,7 @@ pub struct VisionToImageInput {
 
     #[field(
         display_name = "Image Data",
+        summary = "The image to edit.",
         description = "Base64-encoded source image to edit",
         example = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk..."
     )]
@@ -2139,6 +2162,7 @@ pub struct VisionToImageInput {
 
     #[field(
         display_name = "Mask Data",
+        summary = "The part of the image to change, if not all of it.",
         description = "Optional base64-encoded mask for selective editing",
         example = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk..."
     )]
@@ -2211,6 +2235,7 @@ pub struct VisionToImageOutput {
 #[capability(
     module = "ai_tools",
     display_name = "Vision to Image",
+    summary = "Edit an image with an AI model.",
     description = "Edit and manipulate images using AI models",
     side_effects = true,
     idempotent = false,
@@ -2440,6 +2465,7 @@ pub struct EmbedTextOutput {
 #[capability(
     module = "ai_tools",
     display_name = "Embed Text",
+    summary = "Turn text into numbers that let you find similar text.",
     description = "Generate vector embeddings for one or more strings. Use the result to populate a Vector column for similarity search.",
     side_effects = true,
     idempotent = false,
@@ -3597,6 +3623,7 @@ pub struct AnalyzeDocumentInput {
 
     #[field(
         display_name = "Document",
+        summary = "A PDF or an image to read.",
         description = "A document to read: a BlobRef ({\"$runtaraBlob\": \"blob_...\", \"contentType\": ..., \"sizeBytes\": ...}), a PDF or an image"
     )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3604,6 +3631,7 @@ pub struct AnalyzeDocumentInput {
 
     #[field(
         display_name = "Documents",
+        summary = "Several PDFs or images to read together.",
         description = "Documents to read together: BlobRefs, PDFs or images"
     )]
     #[serde(default)]
@@ -3632,6 +3660,7 @@ pub struct AnalyzeDocumentInput {
 
     #[field(
         display_name = "Output Schema",
+        summary = "The shape the answer must have, if it must have one.",
         description = "Optional JSON Schema the answer must follow; the answer is validated against it"
     )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3665,12 +3694,14 @@ pub struct AnalyzeDocumentInput {
     pub cache: bool,
     #[field(
         display_name = "Reasoning",
+        summary = "How much the model thinks before it answers.",
         description = "How much the model thinks before answering: \"low\", \"medium\", \"high\", or {\"effort\": ..., \"budget_tokens\": n}"
     )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<Value>,
     #[field(
         display_name = "Repair Attempts",
+        summary = "How many times to ask again when an answer has the wrong shape.",
         description = "With an output schema, how many times an answer that does not match it is sent back with its errors to be answered again (default 1; 0 fails at once)"
     )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3751,6 +3782,7 @@ fn document_refs(
     id = "analyze-document",
     module = "ai_tools",
     display_name = "Analyze Document",
+    summary = "Ask an AI model about PDFs or images and get its answer.",
     description = "Ask a model about one or more documents (PDFs or images, as BlobRefs), read by the provider itself. With an output schema, the answer is validated against it.",
     side_effects = true,
     idempotent = false,
@@ -4832,7 +4864,7 @@ mod tests {
         assert!(err.message.len() < 1_000, "{}", err.message.len());
     }
 
-    /// `vision-to-text` shares `structured_response` with the Ai Agent
+    /// `vision-to-text` shares `structured_response` with the AI Agent
     /// capabilities: declaring an `output_schema` and getting back prose (a
     /// common vision-model behaviour) used to yield `structured_output: None`
     /// with no error at all.

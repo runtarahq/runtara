@@ -979,6 +979,57 @@ class ConnectionPathPrefixTest(unittest.TestCase):
         self.assertEqual(operation(sliced, "getOrders")["parameters"], [])
 
 
+class PlainSummaryTest(unittest.TestCase):
+    """A step's plain sentence for people, beside its description."""
+
+    def test_a_plain_description_needs_no_summary(self):
+        self.assertIsNone(cg.plain_summary("Create Refund", "Refund all or part of a payment."))
+
+    def test_the_first_sentence_of_developer_docs(self):
+        self.assertEqual(
+            cg.plain_summary("List Threads", "Lists the threads in the user's mailbox. For more "
+                             "information, see [Manage threads](https://example.com/threads)."),
+            "Lists the threads in the user's mailbox.",
+        )
+        self.assertEqual(
+            cg.plain_summary("Create a project", "Required scope: `projects:write` Create a new "
+                             "project in a workspace or team. Every project is required to be created."),
+            "Create a new project in a workspace or team.",
+        )
+
+    def test_none_where_the_first_sentence_is_jargon_too(self):
+        for description in (
+            "A specific, existing task can be updated by making a PUT request on the URL for it. More.",
+            "Field  Required Scope\n`team`  `teams:read`",
+            "Returns the `X-Message-Id` of the sent mail. See the docs.",
+            "Creating a conversation in chatwoot requires a source id. More text here.",
+        ):
+            self.assertIsNone(cg.plain_summary("Step", description), description)
+
+    def test_a_brand_written_in_camel_case_is_plain(self):
+        self.assertTrue(cg.plain("List your return policies for an eBay marketplace."))
+        self.assertFalse(cg.plain("Returns the compact records for all teams."))
+
+    def test_none_where_it_only_repeats_the_label(self):
+        self.assertIsNone(cg.plain_summary("Get user", "Get user. Returns the `user` object."))
+
+    def test_the_connector_s_own_wins_and_empty_means_none(self):
+        self.assertEqual(cg.plain_summary("Step", "anything", "Find orders by customer."),
+                         "Find orders by customer.")
+        self.assertIsNone(cg.plain_summary("Step", "Lists the threads. See `x`.", ""))
+
+    def test_summaries_set_each_operation_and_refuse_unknown_names(self):
+        spec = {"paths": {"/a": {"get": {"operationId": "listA", "x-runtara-summary": "List A",
+                                         "description": "Lists the things. Uses `cursor`."}},
+                          "/b": {"post": {"operationId": "makeB", "x-runtara-summary": "Make B",
+                                          "description": "`POST` it."}}}}
+        self.assertTrue(cg.plain_summaries(spec, {"makeB": "Make a new thing."}))
+        self.assertEqual(spec["paths"]["/a"]["get"]["x-runtara-plain"], "Lists the things.")
+        self.assertEqual(spec["paths"]["/b"]["post"]["x-runtara-plain"], "Make a new thing.")
+        with self.assertRaises(SystemExit):
+            cg.plain_summaries(spec, {"nope": "x"})
+
+
 class HtmlDescriptionsTest(unittest.TestCase):
     """`html_descriptions` turns a vendor's HTML descriptions (eBay's) into the
     plain text the step editor shows."""

@@ -2295,7 +2295,6 @@ impl SpaceService {
                     steps: inspected.steps,
                     referenced_connections: inspected.referenced_connections,
                     hands_work_to: inspected.hands_work_to,
-                    embed_steps: inspected.embed_steps,
                     app_triggers: app_trigger_names,
                     needs_connection,
                     start,
@@ -2336,6 +2335,7 @@ impl SpaceService {
 
         Ok(TelemetryContext {
             tree,
+            today_start_utc,
             workflows,
             workflow_by_id,
             connections,
@@ -2836,7 +2836,6 @@ struct WorkflowContext {
     steps: Vec<WorkflowStepSummary>,
     referenced_connections: Vec<String>,
     hands_work_to: Vec<String>,
-    embed_steps: HashMap<String, String>,
     app_triggers: Vec<String>,
     needs_connection: Option<String>,
     start: Option<Start>,
@@ -2851,11 +2850,30 @@ struct ConnectionContext {
 
 struct TelemetryContext {
     tree: SpaceTree,
+    /// The start of today in the workspace's time zone: what `*_today` count from.
+    today_start_utc: DateTime<Utc>,
     workflows: Vec<WorkflowContext>,
     workflow_by_id: HashMap<String, usize>,
     connections: Vec<ConnectionContext>,
     telemetry: runtara_environment::operations::SpaceRuntimeTelemetry,
     member_names: HashMap<String, String>,
+}
+
+/// Which runs are hand-offs from a scope: `from` are the scope's workflows
+/// (a hand-off's parent run is one of theirs), and `spaces` gives every
+/// workflow's effective space. The rollup's count and the run list's
+/// `handoffFromSpaceId` filter are both this one [`HandoffFilter`].
+pub(crate) fn handoff_filter<'a>(
+    spaces: impl IntoIterator<Item = (&'a str, &'a str)>,
+    from: impl IntoIterator<Item = &'a str>,
+) -> runtara_environment::handoff::HandoffFilter {
+    runtara_environment::handoff::HandoffFilter {
+        from_workflow_ids: from.into_iter().map(str::to_owned).collect(),
+        workflow_spaces: spaces
+            .into_iter()
+            .map(|(workflow, space)| (workflow.to_owned(), space.to_owned()))
+            .collect(),
+    }
 }
 
 fn compute_rollup_for_scope(
@@ -2919,51 +2937,41 @@ fn compute_rollup_for_scope(
         }
     }
 
+    let handoffs = handoff_filter(
+        data.workflows
+            .iter()
+            .map(|w| (w.record.workflow_id.as_str(), w.effective_space_id.as_str())),
+        matching_wfs.iter().map(|w| w.record.workflow_id.as_str()),
+    );
+    let is_handoff = handoffs.matcher();
     let mut handoffs_today = 0i64;
     let mut handoff_targets: HashMap<String, Handoff> = HashMap::new();
-    let mut record_handoff =
-        |parent_workflow_id: &str, child_workflow_id: &str, count_today: i64| {
-            if !wf_id_set.contains(parent_workflow_id) {
-                return;
-            }
-            let Some(&parent_idx) = data.workflow_by_id.get(parent_workflow_id) else {
-                return;
-            };
-            let Some(&child_idx) = data.workflow_by_id.get(child_workflow_id) else {
-                return;
-            };
-            let parent_wf = &data.workflows[parent_idx];
-            let child_wf = &data.workflows[child_idx];
-            if child_wf.effective_space_id != parent_wf.effective_space_id {
-                handoffs_today += count_today;
-                if !is_member(&child_wf.effective_space_id, &child_wf.tags) {
-                    let to_space_name = data
-                        .tree
-                        .get(&child_wf.effective_space_id)
-                        .map(|s| s.name.clone())
-                        .unwrap_or_default();
-                    let entry = handoff_targets
-                        .entry(child_wf.record.workflow_id.clone())
-                        .or_insert_with(|| Handoff {
-                            to_space_id: child_wf.effective_space_id.clone(),
-                            to_space_name,
-                            workflow_id: child_wf.record.workflow_id.clone(),
-                            workflow_name: child_wf.record.name.clone(),
-                            count_today: 0,
-                        });
-                    entry.count_today += count_today;
-                }
-            }
-        };
     for h in &data.telemetry.handoffs_today {
-        record_handoff(&h.parent_workflow_id, &h.child_workflow_id, h.count_today);
-    }
-    for e in &data.telemetry.embed_step_runs_today {
-        if let Some(&parent_idx) = data.workflow_by_id.get(&e.workflow_id)
-            && let Some(child_wf_id) = data.workflows[parent_idx].embed_steps.get(&e.step_id)
-        {
-            record_handoff(&e.workflow_id, child_wf_id, e.count_today);
+        if !is_handoff.is_handoff(&h.parent_workflow_id, &h.child_workflow_id) {
+            continue;
         }
+        let Some(child_wf) = data
+            .workflow_by_id
+            .get(&h.child_workflow_id)
+            .map(|&idx| &data.workflows[idx])
+        else {
+            continue;
+        };
+        handoffs_today += h.count_today;
+        let entry = handoff_targets
+            .entry(child_wf.record.workflow_id.clone())
+            .or_insert_with(|| Handoff {
+                to_space_id: child_wf.effective_space_id.clone(),
+                to_space_name: data
+                    .tree
+                    .get(&child_wf.effective_space_id)
+                    .map(|s| s.name.clone())
+                    .unwrap_or_default(),
+                workflow_id: child_wf.record.workflow_id.clone(),
+                workflow_name: child_wf.record.name.clone(),
+                count_today: 0,
+            });
+        entry.count_today += h.count_today;
     }
 
     let mut hands_work_to: Vec<Handoff> = handoff_targets.into_values().collect();
@@ -2992,6 +3000,7 @@ fn compute_rollup_for_scope(
         waiting,
         running,
         handoffs_today,
+        handoffs_since: Some(data.today_start_utc),
         workflows: workflows_count,
         connections: connections_count,
         spaces: spaces_count,
@@ -3273,7 +3282,6 @@ struct InspectedWorkflow {
     steps: Vec<WorkflowStepSummary>,
     referenced_connections: Vec<String>,
     hands_work_to: Vec<String>,
-    embed_steps: HashMap<String, String>,
 }
 
 fn push_unique(vec: &mut Vec<String>, seen: &mut HashSet<String>, value: &str) {
@@ -3380,9 +3388,6 @@ fn inspect_lisp_workflow(src: &str) -> Option<InspectedWorkflow> {
         }
     }
     for e in runtara_dsl::lisp_steps::summary::collect_embed_steps(&wf) {
-        out.embed_steps
-            .entry(e.step_id)
-            .or_insert_with(|| e.child_workflow_id.clone());
         push_unique(
             &mut out.hands_work_to,
             &mut seen_handoffs,
@@ -4314,6 +4319,7 @@ mod tests {
         let tree = SpaceTree::from_records(&[mk_space("top", "Acme", None, None)], &[]).unwrap();
         let data = TelemetryContext {
             tree,
+            today_start_utc: Utc::now(),
             workflows: vec![],
             workflow_by_id: HashMap::new(),
             connections: vec![],
@@ -4386,7 +4392,6 @@ mod tests {
             steps: vec![],
             referenced_connections: vec![],
             hands_work_to: vec![],
-            embed_steps: HashMap::new(),
             app_triggers: vec![],
             needs_connection: None,
             start: None,
@@ -4394,6 +4399,7 @@ mod tests {
         };
         let data = TelemetryContext {
             tree,
+            today_start_utc: Utc::now(),
             workflows: vec![wf],
             workflow_by_id: HashMap::from([("wf_eu".to_string(), 0)]),
             connections: vec![],
@@ -4417,62 +4423,21 @@ mod tests {
     /// A step's graph scope names the graph it is in: an `onWait` handler's
     /// step is told apart from the main graph's.
     #[test]
-    fn compute_rollup_counts_cross_space_embed_workflow_handoffs() {
+    fn compute_rollup_counts_launched_child_runs_in_other_spaces_and_sub_spaces() {
         let dims = vec![mk_dim("d_fn", "function", "team", 0)];
         let spaces = vec![
             mk_space("top", "Acme", None, None),
             mk_space("sp_a", "Sales", Some("top"), Some("d_fn")),
+            mk_space("sp_a_emea", "Sales EMEA", Some("sp_a"), None),
             mk_space("sp_b", "Finance", Some("top"), Some("d_fn")),
         ];
         let tree = SpaceTree::from_records(&spaces, &dims).unwrap();
         let now = Utc::now();
-
-        let parent_lisp = r#"
-            (ns test.parent
-              (:require [workflow.wf_child :as child]))
-            (def config {:name "Parent Flow"})
-            (defn run [data]
-              ^{:id "handoff"} (child/run {}))
-        "#;
-        let inspected_parent = inspect_workflow_full(None, Some(parent_lisp));
-        assert_eq!(
-            inspected_parent
-                .embed_steps
-                .get("handoff")
-                .map(String::as_str),
-            Some("wf_child")
-        );
-
-        let wf_parent = WorkflowContext {
+        let workflow = |id: &str, name: &str, space: &str| WorkflowContext {
             record: WorkflowRecord {
-                workflow_id: "wf_parent".to_string(),
-                name: "Parent Flow".to_string(),
-                space_id: Some("sp_a".to_string()),
-                tags: vec![],
-                created_by: None,
-                created_at: now,
-                updated_at: now,
-                definition: None,
-                lisp_source: Some(parent_lisp.to_string()),
-                version: 1,
-            },
-            effective_space_id: "sp_a".to_string(),
-            tags: vec![],
-            step_count: inspected_parent.step_count,
-            steps: inspected_parent.steps,
-            referenced_connections: vec![],
-            hands_work_to: inspected_parent.hands_work_to,
-            embed_steps: inspected_parent.embed_steps,
-            app_triggers: vec![],
-            needs_connection: None,
-            start: None,
-            samples_received: 0,
-        };
-        let wf_child = WorkflowContext {
-            record: WorkflowRecord {
-                workflow_id: "wf_child".to_string(),
-                name: "Child Flow".to_string(),
-                space_id: Some("sp_b".to_string()),
+                workflow_id: id.to_string(),
+                name: name.to_string(),
+                space_id: Some(space.to_string()),
                 tags: vec![],
                 created_by: None,
                 created_at: now,
@@ -4481,35 +4446,49 @@ mod tests {
                 lisp_source: None,
                 version: 1,
             },
-            effective_space_id: "sp_b".to_string(),
+            effective_space_id: space.to_string(),
             tags: vec![],
             step_count: 1,
             steps: vec![],
             referenced_connections: vec![],
             hands_work_to: vec![],
-            embed_steps: HashMap::new(),
             app_triggers: vec![],
             needs_connection: None,
             start: None,
             samples_received: 0,
         };
+        let workflows = vec![
+            workflow("wf_parent", "Parent Flow", "sp_a"),
+            workflow("wf_sibling", "Sibling Flow", "sp_a"),
+            workflow("wf_emea", "EMEA Flow", "sp_a_emea"),
+            workflow("wf_child", "Child Flow", "sp_b"),
+        ];
 
         let mut telemetry = runtara_environment::operations::SpaceRuntimeTelemetry::default();
-        telemetry.embed_step_runs_today.push(
-            runtara_environment::operations::RuntimeEmbedStepCount {
-                workflow_id: "wf_parent".to_string(),
-                step_id: "handoff".to_string(),
-                count_today: 2,
-            },
-        );
+        for (parent, child, count_today) in [
+            ("wf_parent", "wf_child", 2),
+            ("wf_parent", "wf_emea", 1),
+            ("wf_parent", "wf_sibling", 5),
+            ("wf_child", "wf_parent", 7),
+        ] {
+            telemetry
+                .handoffs_today
+                .push(runtara_environment::operations::RuntimeHandoffCount {
+                    parent_workflow_id: parent.to_string(),
+                    child_workflow_id: child.to_string(),
+                    count_today,
+                });
+        }
 
         let data = TelemetryContext {
             tree,
-            workflows: vec![wf_parent, wf_child],
-            workflow_by_id: HashMap::from([
-                ("wf_parent".to_string(), 0),
-                ("wf_child".to_string(), 1),
-            ]),
+            today_start_utc: now,
+            workflow_by_id: workflows
+                .iter()
+                .enumerate()
+                .map(|(i, w)| (w.record.workflow_id.clone(), i))
+                .collect(),
+            workflows,
             connections: vec![],
             telemetry,
             member_names: HashMap::new(),
@@ -4523,10 +4502,25 @@ mod tests {
             },
             None,
         );
-        assert_eq!(rollup.handoffs_today, 2);
-        assert_eq!(rollup.hands_work_to.len(), 1);
-        assert_eq!(rollup.hands_work_to[0].to_space_id, "sp_b");
-        assert_eq!(rollup.hands_work_to[0].workflow_id, "wf_child");
-        assert_eq!(rollup.hands_work_to[0].count_today, 2);
+        // Into another space (2) and into a sub-space (1); not to a workflow of
+        // the parent's own space, nor from outside the scope.
+        assert_eq!(rollup.handoffs_today, 3);
+        assert_eq!(rollup.handoffs_since, Some(now));
+        let rows: Vec<(&str, &str, i64)> = rollup
+            .hands_work_to
+            .iter()
+            .map(|h| {
+                (
+                    h.workflow_id.as_str(),
+                    h.to_space_id.as_str(),
+                    h.count_today,
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [("wf_child", "sp_b", 2), ("wf_emea", "sp_a_emea", 1)],
+            "every hand-off has its row, so the rows add up to the count"
+        );
     }
 }

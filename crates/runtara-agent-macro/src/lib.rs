@@ -162,9 +162,14 @@ struct CapabilityArgs {
     /// Display name for UI
     #[darling(default)]
     display_name: Option<String>,
-    /// Description of the capability
+    /// Description of the capability, for AI agents and tools: what it does
+    /// and how to call it.
     #[darling(default)]
     description: Option<String>,
+    /// One plain sentence for a person choosing it: no syntax, no internal
+    /// terms. `description` stays what AI agents read.
+    #[darling(default)]
+    summary: Option<String>,
     /// Whether this capability has side effects
     #[darling(default)]
     side_effects: bool,
@@ -205,6 +210,9 @@ struct InputFieldArgs {
     display_name: Option<String>,
     #[darling(default)]
     description: Option<String>,
+    /// One plain sentence for a person filling the field in.
+    #[darling(default)]
+    summary: Option<String>,
     #[darling(default)]
     example: Option<String>,
     #[darling(default)]
@@ -327,6 +335,7 @@ pub fn capability(attr: TokenStream, item: TokenStream) -> TokenStream {
 
     let display_name = args.display_name;
     let description = args.description;
+    let summary_token = option_to_tokens(&args.summary);
     let side_effects = args.side_effects;
     let idempotent = args.idempotent.unwrap_or(!side_effects);
     let rate_limited = args.rate_limited;
@@ -532,6 +541,7 @@ pub fn capability(attr: TokenStream, item: TokenStream) -> TokenStream {
             output_type: #output_type,
             display_name: #display_name_token,
             description: #description_token,
+            summary: #summary_token,
             has_side_effects: #side_effects,
             is_idempotent: #idempotent,
             rate_limited: #rate_limited,
@@ -675,6 +685,7 @@ pub fn derive_capability_input(input: TokenStream) -> TokenStream {
 
             let display_name_token = option_to_tokens(&f.display_name);
             let description_token = option_to_tokens(&f.description);
+            let summary_token = option_to_tokens(&f.summary);
             let example_token = option_to_tokens(&f.example);
             let default_token = option_to_tokens(&f.default);
 
@@ -692,6 +703,7 @@ pub fn derive_capability_input(input: TokenStream) -> TokenStream {
                     is_optional: #is_optional,
                     display_name: #display_name_token,
                     description: #description_token,
+                    summary: #summary_token,
                     example: #example_token,
                     default_value: #default_token,
                     enum_values_fn: #enum_values_fn_token,
@@ -736,6 +748,9 @@ struct ConnectionFieldArgs {
     display_name: Option<String>,
     #[darling(default)]
     description: Option<String>,
+    /// One plain sentence for a person filling the field in.
+    #[darling(default)]
+    summary: Option<String>,
     #[darling(default)]
     placeholder: Option<String>,
     /// Explicit field order; declaration order is used when absent.
@@ -833,6 +848,10 @@ struct ConnectionContainerArgs {
     /// Display name for UI
     #[darling(default)]
     display_name: Option<String>,
+    /// One plain sentence for a person choosing the app: no internal terms.
+    /// `description` stays what AI agents read.
+    #[darling(default)]
+    summary: Option<String>,
     /// Description of this connection type
     #[darling(default)]
     description: Option<String>,
@@ -1048,6 +1067,7 @@ pub fn derive_connection_params(input: TokenStream) -> TokenStream {
 
             let display_name_token = option_to_tokens(&f.display_name);
             let description_token = option_to_tokens(&f.description);
+            let summary_token = option_to_tokens(&f.summary);
             let placeholder_token = option_to_tokens(&f.placeholder);
             let order = f.order.unwrap_or(index as i32);
             let default_token = option_to_tokens(&f.default);
@@ -1139,6 +1159,7 @@ pub fn derive_connection_params(input: TokenStream) -> TokenStream {
                     is_optional: #is_optional,
                     display_name: #display_name_token,
                     description: #description_token,
+                    summary: #summary_token,
                     placeholder: #placeholder_token,
                     order: #order,
                     default_value: #default_token,
@@ -1181,6 +1202,7 @@ pub fn derive_connection_params(input: TokenStream) -> TokenStream {
     });
 
     let description_token = option_to_tokens(&args.description);
+    let summary_token = option_to_tokens(&args.summary);
 
     // Convert category string to typed enum variant
     let category_token = match &args.category {
@@ -1325,6 +1347,7 @@ pub fn derive_connection_params(input: TokenStream) -> TokenStream {
             integration_id: #integration_id,
             display_name: #display_name,
             description: #description_token,
+            summary: #summary_token,
             category: #category_token,
             service_id: #service_id_token,
             auth_type: #auth_type_token,

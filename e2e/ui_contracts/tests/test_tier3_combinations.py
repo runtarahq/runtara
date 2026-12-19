@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 import uuid
 from typing import Any
 
@@ -38,6 +39,7 @@ from ui_contracts.tests._helpers_m4 import (
     open_sse,
     parse_mcp_payload,
     poll_instance,
+    workflow_source,
     poll_instance_status,
     safe_delete_workflow,
     safe_stop_instance,
@@ -765,7 +767,7 @@ def test_t3_18_multistep_child_space_executions_search_detail_steps(ctx: TestCon
     id="T3-19",
     tier=3,
     feature="T3",
-    description="Cross-space EmbedWorkflow handoff populates workflow overviews, space handoffsToday, and child execution [F09, F16, F18]",
+    description="A call of a workflow in another space shows on workflow overviews but is no hand-off; a child run started there is one, and the space's handoffsToday is its hand-off list [F09, F16, F18]",
 )
 def test_t3_19_cross_space_embed_workflow_handoff(ctx: TestContext) -> None:
     setup = ensure_org_dimensions_and_spaces(ctx)
@@ -794,9 +796,57 @@ def test_t3_19_cross_space_embed_workflow_handoff(ctx: TestContext) -> None:
     child_ov = ctx.client.get(ctx.client.runtime_path(f"/workflows/{child_wf_id}/overview")).assert_envelope_ok(200)
     assert any(w["id"] == parent_wf_id for w in child_ov["startedFrom"])
 
+    # A call of another workflow runs inside the parent's run: no hand-off.
     sp_ov = ctx.client.get(ctx.client.runtime_path(f"/spaces/{setup.primary_space_id}/overview")).assert_envelope_ok(200)
-    assert sp_ov["rollup"]["handoffsToday"] >= 1
-    assert any(h["toSpaceId"] == setup.other_primary_space_id for h in sp_ov["rollup"]["handsWorkTo"])
+    assert not any(h["workflowId"] == child_wf_id for h in sp_ov["rollup"]["handsWorkTo"])
+
+    # A child run started in the other space is one, and the count is the list.
+    starter_name = f"wf-starter-{uid()}"
+    _, _, starter_run_id, _ = create_compile_execute_workflow(
+        ctx,
+        ctx.client,
+        name=starter_name,
+        source=workflow_source(
+            starter_name,
+            f"""(let [started ^{{:max-retries 0}} (control/start {{:workflowId "{child_wf_id}"
+                                         :parentClosePolicy "leave_running"
+                                         :inputs {{:data {{}} :variables {{}}}}}})]
+    {{:started (:instanceId started)}})""",
+            requires=("control :as control",),
+        ),
+        space_id=setup.primary_space_id,
+        wait_for_status="completed",
+    )
+    assert starter_run_id
+
+    def handoff_rows() -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        rollup = ctx.client.get(
+            ctx.client.runtime_path(f"/spaces/{setup.primary_space_id}/overview")
+        ).assert_envelope_ok(200)["rollup"]
+        return rollup, [h for h in rollup["handsWorkTo"] if h["workflowId"] == child_wf_id]
+
+    deadline = time.time() + 60
+    rollup, rows = handoff_rows()
+    while not rows and time.time() < deadline:
+        time.sleep(1)
+        rollup, rows = handoff_rows()
+    assert rows and rows[0]["toSpaceId"] == setup.other_primary_space_id
+    assert rollup["handoffsSince"], "the rollup says where its day starts"
+
+    def listed(**extra: str) -> int:
+        page = ctx.client.get(
+            ctx.client.runtime_path("/executions"),
+            query={
+                "handoffFromSpaceId": setup.primary_space_id,
+                "createdFrom": rollup["handoffsSince"],
+                "size": "100",
+                **extra,
+            },
+        ).assert_envelope_ok(200)
+        return int(page["totalElements"])
+
+    assert listed(workflowId=child_wf_id) == rows[0]["countToday"]
+    assert listed() == rollup["handoffsToday"]
 
     ex_page = ctx.client.get(
         ctx.client.runtime_path("/executions"),

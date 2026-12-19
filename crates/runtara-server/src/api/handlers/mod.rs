@@ -6,6 +6,7 @@ pub mod agent_testing;
 pub mod api_keys;
 pub mod blobs;
 pub mod common;
+pub mod connection_test;
 pub mod dry_run;
 pub mod events;
 pub mod executions;

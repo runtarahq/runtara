@@ -55,6 +55,7 @@ run_test() {
 # remaining e2e scripts drive a full runtara-server over HTTP for object-model /
 # SQL features.
 run_test "Postgres SQL (query / execute / execute-batch)" "${SCRIPT_DIR}/test_postgres_sql_workflow.sh"
+run_test "Testing a connection" "${SCRIPT_DIR}/test_connection_test.sh"
 run_test "Negative duration on suspend/relaunch (regression)" "${SCRIPT_DIR}/test_negative_duration_on_resume.sh"
 run_test "Stale artifact + trigger replay idempotency (regression)" "${SCRIPT_DIR}/test_trigger_replay_idempotency.sh"
 run_test "Pending input across concurrent branches (regression)" "${SCRIPT_DIR}/test_pending_input_concurrent_branches.sh"

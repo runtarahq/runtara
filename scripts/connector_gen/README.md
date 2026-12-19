@@ -500,6 +500,18 @@ operation_names:
     label: Search Products
 ```
 
+**Each step gets one plain sentence for people** (`summary`), shown beside
+its description, which AI agents read. Where the description is plain already,
+it serves; where it is written for developers, the step's summary is its first
+sentence when that one is plain (no code, field names or protocol words) and
+says more than the label. Where neither is, write the summary, keyed by the
+capability's operation name (after `operation_names`); an empty one gives none:
+
+```yaml
+summaries:
+  getOrder: Get one order with its items, payments and shipments.
+```
+
 **One object is declared as a query parameter per key**, at fixed indices, as
 Magento's search criteria are (`searchCriteria[filterGroups][0][filters][0][field]`,
 `searchCriteria[pageSize]`, …), which allow one filter and one sort order. Name

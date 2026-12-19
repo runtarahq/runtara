@@ -221,6 +221,9 @@ pub mod instance_repository;
 /// Narrow, capped instance reads for the control service.
 pub mod control_reads;
 
+/// Hand-offs: runs a space's workflows started in another space.
+pub mod handoff;
+
 pub mod operations;
 /// Removing a workflow's records: a label's next generation.
 pub mod record_removal;

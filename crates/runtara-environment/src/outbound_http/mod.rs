@@ -237,6 +237,10 @@ struct OutboundRequest {
     aws_service: Option<String>,
     endpoint: Option<String>,
     max_response_bytes: Option<usize>,
+    /// The connection itself, for one not saved yet (a test of it): used in
+    /// place of the stored one `connection_id` would name. Nothing is
+    /// recorded against it, since there is no connection to record against.
+    unsaved: Option<runtara_connections::repository::connections::ConnectionWithParameters>,
 }
 
 impl NativeOutboundHttp {
@@ -262,6 +266,7 @@ impl NativeOutboundHttp {
             aws_service: None,
             endpoint: None,
             max_response_bytes: Some(limit),
+            unsaved: None,
         };
         match request.destination {
             Destination::Public(url) => internal.url = url,
@@ -280,6 +285,50 @@ impl NativeOutboundHttp {
             }
         }
         Ok(internal)
+    }
+}
+
+impl NativeOutboundHttp {
+    /// A request through `connection`, a connection not saved yet, as a run's
+    /// request through a saved one is sent: its secrets are the ones seal
+    /// made for the id the offer gave, and seal, the base-URL pin, the egress
+    /// policy and the address guard apply as they do for any. Nothing is
+    /// recorded against it. A test of a connection before it is saved.
+    pub async fn request_unsaved(
+        &self,
+        tenant_id: &str,
+        connection: runtara_connections::repository::connections::ConnectionWithParameters,
+        request: RequestOptions,
+    ) -> Result<Response, OutboundError> {
+        let timeout = outbound_http::timeout(request.timeout_ms)?;
+        let context = OutboundContext {
+            tenant_id: tenant_id.to_owned(),
+            instance_id: None,
+        };
+        let mut internal = Self::prepared(&context, request)?;
+        if internal.connection_id.as_deref() != Some(connection.id.as_str()) {
+            return Err(outbound_http::error(
+                "HTTP_INVALID_REQUEST",
+                "The request names another connection",
+            ));
+        }
+        internal.unsaved = Some(connection);
+        let answered = tokio::time::timeout(
+            timeout,
+            execute_request(tenant_id, self, internal, Reading::Whole),
+        )
+        .await
+        .map_err(|_| {
+            outbound_http::error(
+                "HTTP_DEADLINE_EXCEEDED",
+                "HTTP request timeout: deadline elapsed",
+            )
+        })?
+        .map_err(|(status, body)| service_error(status, body))?;
+        match answered {
+            Answered::Whole(response) => Ok(response),
+            Answered::Streamed(_) => unreachable!("a whole answer was asked for"),
+        }
     }
 }
 
@@ -527,7 +576,7 @@ fn with_content(
 async fn execute_request(
     tenant_id: &str,
     host: &NativeOutboundHttp,
-    request: OutboundRequest,
+    mut request: OutboundRequest,
     reading: Reading,
 ) -> Result<Answered, (u16, Value)> {
     let facade: &ConnectionsFacade = &host.facade;
@@ -542,20 +591,26 @@ async fn execute_request(
     let mut sealed_connection: Option<(String, Value)> = None;
 
     // ── Connection credential injection ──────────────────────────────────
+    // A connection not saved yet records nothing: there is none to record against.
+    let unsaved = request.unsaved.take();
+    let records = unsaved.is_none();
     if let Some(ref connection_id) = request.connection_id {
-        let conn = facade
-            .get_with_parameters(connection_id, tenant_id)
-            .await
-            .map_err(|_e| (500, json!({"error": "Connection lookup failed"})))?
-            .ok_or_else(|| {
-                (
-                    404,
-                    json!({
-                        "error": format!("Connection '{}' not found", connection_id),
-                        "code": "CONNECTION_NOT_FOUND",
-                    }),
-                )
-            })?;
+        let conn = match unsaved {
+            Some(conn) => conn,
+            None => facade
+                .get_with_parameters(connection_id, tenant_id)
+                .await
+                .map_err(|_e| (500, json!({"error": "Connection lookup failed"})))?
+                .ok_or_else(|| {
+                    (
+                        404,
+                        json!({
+                            "error": format!("Connection '{}' not found", connection_id),
+                            "code": "CONNECTION_NOT_FOUND",
+                        }),
+                    )
+                })?,
+        };
 
         let integration_id = conn.integration_id.as_deref().unwrap_or("");
         ensure_ai_provider_connection_compatible(
@@ -612,13 +667,15 @@ async fn execute_request(
 
         // Record analytics off the request path. This can hit Redis and
         // PostgreSQL, and should not delay the upstream call.
-        record_credential_request_async(
-            facade,
-            connection_id,
-            tenant_id,
-            RateLimitEventType::Request,
-            None,
-        );
+        if records {
+            record_credential_request_async(
+                facade,
+                connection_id,
+                tenant_id,
+                RateLimitEventType::Request,
+                None,
+            );
+        }
 
         // ── Pin the request URL to the connection base URL (fail-closed) ─────
         // A connection-scoped request must never forward the injected
@@ -681,6 +738,7 @@ async fn execute_request(
         // 429 with Retry-After so the agent's #[resilient] retry loop can use
         // durable_sleep() (suspendable/resumable) to wait.
         if host.adaptive_rate_limiting
+            && records
             && let Err(retry_after_ms) = facade
                 .check_rate_limit(tenant_id, connection_id, &conn.rate_limit_config)
                 .await
@@ -773,7 +831,7 @@ async fn execute_request(
             track_upstream_429(
                 facade,
                 tenant_id,
-                Some(connection_id),
+                records.then_some(connection_id),
                 status,
                 retry_after(&headers),
             );
@@ -800,7 +858,7 @@ async fn execute_request(
         track_upstream_429(
             facade,
             tenant_id,
-            Some(connection_id),
+            records.then_some(connection_id),
             upstream.status,
             upstream
                 .headers
@@ -846,7 +904,7 @@ async fn execute_request(
         track_upstream_429(
             facade,
             tenant_id,
-            request.connection_id.as_deref(),
+            request.connection_id.as_deref().filter(|_| records),
             status,
             retry_after(&headers),
         );
@@ -886,7 +944,7 @@ async fn execute_request(
     track_upstream_429(
         facade,
         tenant_id,
-        request.connection_id.as_deref(),
+        request.connection_id.as_deref().filter(|_| records),
         status,
         resp_headers
             .get("retry-after")

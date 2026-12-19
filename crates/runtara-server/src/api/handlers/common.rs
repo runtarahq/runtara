@@ -12,6 +12,29 @@ use serde_json::{Value, json};
 
 use crate::workers::execution_engine::ExecutionError;
 
+/// A run that is the engine's but not yet the executor's: queued (or
+/// launching), or refused before it launched. It has a durable request but no
+/// runtime instance, so `authorize_execution` does not find it.
+///
+/// Per-run reads ask this after `authorize_execution` answers not found, and
+/// answer as for a run with nothing in it yet rather than `404`: a page opened
+/// the moment a run is started reads it before the executor has it. `None`
+/// when no run of `workflow_id` in `tenant_id` has that id.
+pub async fn run_not_launched(
+    engine: &dyn crate::engine::Engine,
+    tenant_id: &str,
+    workflow_id: &str,
+    instance_id: &str,
+) -> Option<crate::api::dto::workflows::WorkflowInstanceDto> {
+    let run = engine.get_execution(tenant_id, instance_id).await.ok()?;
+    (run.workflow_id == workflow_id).then_some(run)
+}
+
+/// Whether `err` says the run is not found (as opposed to refused or failed).
+pub fn is_not_found(err: &ExecutionError) -> bool {
+    matches!(err, ExecutionError::NotFound(_))
+}
+
 /// Standard error response for an `ExecutionError`.
 ///
 /// Status comes from `ExecutionError::http_status()`; body follows the

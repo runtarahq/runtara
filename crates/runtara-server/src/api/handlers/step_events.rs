@@ -240,6 +240,33 @@ pub async fn get_step_events(
 
             // Check for instance not found error
             if error_message.contains("not found") {
+                // Queued, or refused before it launched: no events yet.
+                if let Some(run) = crate::api::handlers::common::run_not_launched(
+                    engine.as_ref(),
+                    &tenant_id,
+                    &workflow_id,
+                    &instance_id,
+                )
+                .await
+                {
+                    return (
+                        StatusCode::OK,
+                        Json(json!({
+                            "success": true,
+                            "message": "The run has not started yet",
+                            "data": {
+                                "workflowId": workflow_id,
+                                "instanceId": instance_id,
+                                "status": run.status,
+                                "events": [],
+                                "count": 0,
+                                "totalCount": 0,
+                                "limit": limit,
+                                "offset": offset,
+                            }
+                        })),
+                    );
+                }
                 let error_response = json!({
                     "success": false,
                     "error": "not_found",
@@ -452,6 +479,25 @@ pub async fn get_pending_input(
         .authorize_execution(&workflow_id, &instance_id, &tenant_id)
         .await
     {
+        // Queued, or refused before it launched: nothing waits for input yet.
+        if crate::api::handlers::common::is_not_found(&error)
+            && crate::api::handlers::common::run_not_launched(
+                engine.as_ref(),
+                &tenant_id,
+                &workflow_id,
+                &instance_id,
+            )
+            .await
+            .is_some()
+        {
+            return (
+                StatusCode::OK,
+                Json(
+                    json!({"success":true,"message":"Pending inputs retrieved","data":
+                    crate::api::services::pending_inputs::PendingInputPage { instance_id: instance_id.clone(), pending_inputs: Vec::new(), count: 0 }}),
+                ),
+            );
+        }
         return workflow_runtime_error_response(
             crate::api::services::workflow_runtime::map_execution_error(error),
         );
@@ -531,6 +577,31 @@ pub async fn list_workflow_instance_open_actions(
         .authorize_execution(&workflow_id, &instance_id, &tenant_id)
         .await
     {
+        // Queued, or refused before it launched: no action is open yet.
+        if crate::api::handlers::common::is_not_found(&error)
+            && crate::api::handlers::common::run_not_launched(
+                engine.as_ref(),
+                &tenant_id,
+                &workflow_id,
+                &instance_id,
+            )
+            .await
+            .is_some()
+        {
+            return (
+                StatusCode::OK,
+                Json(json!({
+                    "success": true,
+                    "message": "Workflow instance actions retrieved",
+                    "data": {
+                        "workflowId": workflow_id,
+                        "instanceId": instance_id,
+                        "actions": [],
+                        "count": 0,
+                    },
+                })),
+            );
+        }
         return workflow_runtime_error_response(
             crate::api::services::workflow_runtime::map_execution_error(error),
         );

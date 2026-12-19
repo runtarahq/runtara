@@ -470,9 +470,13 @@ async fn queues_count_requests_filter_active_work_and_project_typed_state() {
         }),
         ..Default::default()
     };
-    let (status, Json(body)) =
-        query_executions_handler(OrgId(fx.tenant.clone()), State(engine.clone()), Json(query))
-            .await;
+    let (status, Json(body)) = query_executions_handler(
+        OrgId(fx.tenant.clone()),
+        State(engine.clone()),
+        State(fx.server.clone()),
+        Json(query),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["data"]["content"][0]["id"], large);
     assert_eq!(body["data"]["content"][1]["id"], small);
@@ -480,6 +484,7 @@ async fn queues_count_requests_filter_active_work_and_project_typed_state() {
     let (_, Json(body)) = query_executions_handler(
         OrgId(fx.tenant.clone()),
         State(engine.clone()),
+        State(fx.server.clone()),
         Json(QueryExecutionsRequest::default()),
     )
     .await;

@@ -190,6 +190,7 @@ pub struct HttpRequestInput {
 
     #[field(
         display_name = "Body",
+        summary = "What to send with the request.",
         description = "Request payload (any JSON value, or string for non-JSON bodies)",
         example = r#"{"name": "John Doe", "email": "john@example.com"}"#,
         default = "null"
@@ -338,6 +339,7 @@ pub enum HttpResponseBody {
 #[capability(
     module = "http",
     display_name = "HTTP Request",
+    summary = "Call a web address or an API and get its answer.",
     description = "Execute an HTTP request with the specified method, URL, headers, and body. \
                    When a connection is configured, credentials are injected server-side by the \
                    runtara HTTP proxy; otherwise the request is sent directly to the URL."
@@ -812,6 +814,7 @@ pub struct DownloadToBlobOutput {
     id = "download-to-blob",
     module = "http",
     display_name = "Download to Blob",
+    summary = "Download a file from a web address and keep it for later steps.",
     description = "Stream an HTTP response directly into Runtara BlobStore on the host without buffering file bytes in WASM memory, returning an opaque BlobRef.",
     side_effects = false,
     idempotent = true
@@ -878,6 +881,7 @@ pub struct UploadFromBlobInput {
     pub _connection: Option<RawConnection>,
     #[field(
         display_name = "Blob",
+        summary = "The file an earlier step kept.",
         description = "Canonical BlobRef object ({ \"$runtaraBlob\": \"blob_...\" }) or blob ID string"
     )]
     pub blob: Value,
@@ -966,6 +970,7 @@ fn extract_blob_id(val: &Value) -> Result<String, AgentError> {
     id = "upload-from-blob",
     module = "http",
     display_name = "Upload from Blob",
+    summary = "Send a file kept by an earlier step to a web address.",
     description = "Stream a stored BlobRef directly to an HTTP endpoint on the host (raw or multipart/form-data) without loading file bytes into WASM memory.",
     side_effects = true,
     idempotent = false

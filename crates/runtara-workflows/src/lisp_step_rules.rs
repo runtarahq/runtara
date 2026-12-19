@@ -789,6 +789,7 @@ mod tests {
         let field = |name: &str, required: bool| CapabilityField {
             name: name.into(),
             display_name: None,
+            summary: None,
             description: None,
             type_name: "string".into(),
             format: None,
@@ -803,6 +804,7 @@ mod tests {
             id: id.into(),
             name: id.into(),
             display_name: None,
+            summary: None,
             description: None,
             input_type: "Input".into(),
             inputs,
@@ -1272,6 +1274,7 @@ mod tests {
                 id: "run".into(),
                 name: "run".into(),
                 display_name: None,
+                summary: None,
                 description: None,
                 input_type: "Value".into(),
                 inputs: vec![],

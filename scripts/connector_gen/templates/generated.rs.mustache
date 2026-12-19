@@ -105,7 +105,8 @@ pub struct {{operationIdCamelCase}}Input {
     module = "{{agentId}}",
     id = "{{#lambda.kebabcase}}{{operationIdCamelCase}}{{/lambda.kebabcase}}",
     display_name = r##"{{{vendorExtensions.x-runtara-summary}}}"##{{#unescapedNotes}},
-    description = r##"{{{.}}}"##{{/unescapedNotes}}{{#vendorExtensions.x-runtara-side-effects}},
+    description = r##"{{{.}}}"##{{/unescapedNotes}}{{#vendorExtensions.x-runtara-plain}},
+    summary = r##"{{{.}}}"##{{/vendorExtensions.x-runtara-plain}}{{#vendorExtensions.x-runtara-side-effects}},
     side_effects = true{{/vendorExtensions.x-runtara-side-effects}}{{#rateLimited}},
     rate_limited = true{{/rateLimited}}
 )]

@@ -336,10 +336,9 @@ pub async fn get_capability_handler(
 ) -> Result<Response, Response> {
     // The agent's version, when the catalog has it, answers a repeat ask
     // without fetching the agent.
-    let version = catalog_of(engine.as_ref(), &tenant_id)
-        .await?
-        .agent(&name)
-        .map(|agent| agent.version());
+    let catalog = catalog_of(engine.as_ref(), &tenant_id).await?;
+    let catalog_agent = catalog.agent(&name);
+    let version = catalog_agent.map(|agent| agent.version());
     if let Some(version) = &version
         && if_none_match(&headers, &format!("W/\"{version}\""))
     {
@@ -355,10 +354,35 @@ pub async fn get_capability_handler(
                 .find(|capability| capability.id.eq_ignore_ascii_case(&capability_id))
         })
         .ok_or_else(|| StatusCode::NOT_FOUND.into_response())?;
+    // The connection types it takes, by name, as the catalog's summary of it
+    // says (the engine resolves them against the connection types it offers).
+    let connection_types = catalog_agent
+        .and_then(|agent| {
+            agent
+                .capabilities
+                .iter()
+                .find(|summary| summary.id == capability.id)
+        })
+        .map(|summary| summary.connection_types.clone())
+        .unwrap_or_default();
+    let capability = CapabilityWithConnectionTypes {
+        capability,
+        connection_types,
+    };
     match version {
         Some(version) => cached(&headers, &version, || Ok(capability)),
         None => Ok(Json(capability).into_response()),
     }
+}
+
+/// A capability as `GET /api/runtime/agents/{name}/capabilities/{capability_id}`
+/// answers it: its metadata, and the connection types it takes by name.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CapabilityWithConnectionTypes {
+    #[serde(flatten)]
+    capability: runtara_dsl::agent_meta::CapabilityInfo,
+    connection_types: Vec<crate::api::dto::operators::ConnectionTypeRef>,
 }
 
 /// The agent lookup routes over an engine with no built-in agents, for tests

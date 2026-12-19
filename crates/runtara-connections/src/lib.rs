@@ -13,6 +13,7 @@ pub mod hooks;
 pub mod integration_compatibility;
 pub mod net;
 pub mod oauth_apps;
+pub mod probe;
 pub mod registry;
 pub mod repository;
 pub mod resolution;

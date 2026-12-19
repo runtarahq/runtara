@@ -20,7 +20,7 @@ use unicode_normalization::char::is_combining_mark;
 
 use crate::api::dto::operators::{
     AgentCapabilitiesPage, AgentsPage, CapabilitySearchGroup, CapabilitySearchResponse,
-    CapabilitySummary, CatalogAgentSummary,
+    CapabilitySummary, CatalogAgentSummary, ConnectionTypeRef,
 };
 
 /// Page size when none is given.
@@ -79,22 +79,60 @@ impl std::fmt::Display for CatalogError {
 
 // ---- Building the snapshot -----------------------------------------------------
 
-/// The summary of a capability.
-pub fn capability_summary(capability: &CapabilityInfo) -> CapabilitySummary {
+/// The summary of a capability of `agent`.
+pub fn capability_summary(agent: &AgentInfo, capability: &CapabilityInfo) -> CapabilitySummary {
     CapabilitySummary {
         id: capability.id.clone(),
         name: capability.name.clone(),
         display_name: capability.display_name.clone(),
         description: capability.description.clone(),
+        summary: capability.summary.clone(),
         tags: capability.tags.clone(),
         has_side_effects: capability.has_side_effects,
+        connection_types: connection_types_for(agent, capability),
     }
+}
+
+/// The tag a capability carries for each connection type it takes.
+const CONNECTION_TAG: &str = "connection:";
+
+/// The connection types `capability` of `agent` takes: those its
+/// `connection:<id>` tags name, else its agent's `integration_ids`, in order
+/// and once each. A type this deployment does not offer is left out: no
+/// connection of it can be made here.
+pub fn connection_types_for(
+    agent: &AgentInfo,
+    capability: &CapabilityInfo,
+) -> Vec<ConnectionTypeRef> {
+    let tagged: Vec<&str> = capability
+        .tags
+        .iter()
+        .filter_map(|tag| tag.strip_prefix(CONNECTION_TAG))
+        .collect();
+    let ids: Vec<&str> = if tagged.is_empty() {
+        agent.integration_ids.iter().map(String::as_str).collect()
+    } else {
+        tagged
+    };
+    let mut seen = std::collections::HashSet::new();
+    ids.into_iter()
+        .filter(|id| seen.insert(*id))
+        .filter_map(|id| {
+            runtara_connections::registry::find_connection_type(id).map(|meta| ConnectionTypeRef {
+                integration_id: id.to_owned(),
+                display_name: meta.display_name.to_owned(),
+            })
+        })
+        .collect()
 }
 
 /// The catalog's entry for an agent.
 pub fn catalog_agent(info: &AgentInfo, published: bool) -> CatalogAgent {
-    let mut capabilities: Vec<CapabilitySummary> =
-        info.capabilities.iter().map(capability_summary).collect();
+    let mut capabilities: Vec<CapabilitySummary> = info
+        .capabilities
+        .iter()
+        .map(|capability| capability_summary(info, capability))
+        .collect();
     capabilities.sort_by(|a, b| a.id.cmp(&b.id));
     let mut hasher = Sha256::new();
     hasher.update([u8::from(published)]);
@@ -509,6 +547,53 @@ mod tests {
             integration_ids: vec![],
             capabilities: caps,
         }
+    }
+
+    fn names(types: &[ConnectionTypeRef]) -> Vec<(&str, &str)> {
+        types
+            .iter()
+            .map(|t| (t.integration_id.as_str(), t.display_name.as_str()))
+            .collect()
+    }
+
+    #[test]
+    fn a_capability_takes_the_connection_types_its_tags_name() {
+        let mut chat = capability("chat", None, "");
+        chat.tags = vec![
+            "ai".into(),
+            "connection:anthropic_api_key".into(),
+            "connection:mistral_api_key".into(),
+            "connection:anthropic_api_key".into(),
+        ];
+        let mut agent = agent("ai-tools", "AI", "", vec![chat.clone()]);
+        agent.integration_ids = vec!["openai_api_key".into()];
+        assert_eq!(
+            names(&connection_types_for(&agent, &chat)),
+            [
+                ("anthropic_api_key", "Anthropic"),
+                ("mistral_api_key", "Mistral AI")
+            ]
+        );
+    }
+
+    #[test]
+    fn without_tags_a_capability_takes_its_agents_connection_types() {
+        let query = capability("query", None, "");
+        let mut agent = agent("postgres", "PostgreSQL", "", vec![query.clone()]);
+        agent.integration_ids = vec!["postgres".into(), "no_such_type".into()];
+        let summary = &catalog_agent(&agent, false).capabilities[0];
+        assert_eq!(
+            names(&summary.connection_types),
+            [("postgres", "PostgreSQL Database")],
+            "a type this deployment does not offer is left out"
+        );
+    }
+
+    #[test]
+    fn a_capability_of_an_agent_without_connections_takes_none() {
+        let hash = capability("hash", None, "");
+        let agent = agent("utils", "Utils", "", vec![hash.clone()]);
+        assert!(connection_types_for(&agent, &hash).is_empty());
     }
 
     fn catalog(agents: &[AgentInfo]) -> CatalogSnapshot {

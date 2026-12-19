@@ -24,6 +24,7 @@ pub mod workflow_runtime;
 pub mod workflows;
 
 pub mod blob_host;
+pub mod connection_test;
 pub mod control;
 pub mod database;
 pub mod database_guard;

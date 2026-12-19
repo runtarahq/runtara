@@ -81,11 +81,32 @@ pub struct CapabilitySummary {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
+    /// For AI agents and tools: what it does and how to call it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// One plain sentence for a person choosing it. Show `description` where
+    /// it is absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
     #[serde(default)]
     pub tags: Vec<String>,
     pub has_side_effects: bool,
+    /// The connection types this capability takes, each with its own display
+    /// name: those its `connection:<id>` tags name, else its agent's
+    /// `integrationIds`. Empty for a capability of an agent that takes none.
+    /// Only types this deployment offers are listed.
+    #[serde(default)]
+    pub connection_types: Vec<ConnectionTypeRef>,
+}
+
+/// A connection type a capability takes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionTypeRef {
+    /// The connection type's id (a connection's `integrationId`).
+    pub integration_id: String,
+    /// The connection type's own display name (e.g. `Anthropic`).
+    pub display_name: String,
 }
 
 /// Query of `GET /api/runtime/agents`. Without any of them the answer is the

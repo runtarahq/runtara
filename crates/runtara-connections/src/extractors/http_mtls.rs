@@ -14,6 +14,7 @@ use serde::Deserialize;
 #[connection(
     integration_id = "http_mtls",
     display_name = "HTTP mTLS",
+    summary = "Call any API that asks for a client certificate.",
     description = "Authenticate HTTPS requests with a client certificate and private key",
     category = "http",
     auth_type = "custom"

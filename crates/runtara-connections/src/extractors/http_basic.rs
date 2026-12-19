@@ -11,6 +11,7 @@ use serde::Deserialize;
 #[connection(
     integration_id = "http_basic",
     display_name = "HTTP Basic Auth",
+    summary = "Call any API that takes a username and password.",
     description = "Authenticate HTTP requests with a username and password (HTTP Basic)",
     category = "http",
     auth_type = "username_password"

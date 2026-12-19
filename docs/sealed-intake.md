@@ -117,7 +117,11 @@ with its secrets readable.
 - **A Postgres URL is sent in two parts.** The password is the secret
   (`database_url`), and the URL without it goes beside it as `database_target`, as it
   was typed. The server holds it to the rules of a whole URL (a stated `sslmode`,
-  nothing else in the query), and stores it as before.
+  nothing else in the query), and stores it as before. The form enters that URL as
+  its parts instead (`host`, `port`, `database`, `username`, `sslmode`), which the
+  server makes into `database_target`; a request sends the parts or
+  `database_target`, not both, and an edit reads the stored target back as the
+  parts. The password stays the secret named `database_url`.
 - **One save enters at most 16 secrets**, which is what an intake envelope holds. An
   MCP connection with more extra headers than that is saved in parts.
 - **A new connection's id may come from the caller**, since the offer gives it before
