@@ -155,6 +155,8 @@ pub struct ListInstancesOptions {
     pub run_label: Option<String>,
     /// Only the children of this run (`control:start`).
     pub parent_instance_id: Option<String>,
+    /// Only the runs a space's workflows handed to another space.
+    pub handoff: Option<crate::handoff::HandoffFilter>,
     /// Workflow IDs whose names match search, resolved in the server database.
     pub search_workflow_ids: Vec<String>,
     /// Filter by tenant ID.

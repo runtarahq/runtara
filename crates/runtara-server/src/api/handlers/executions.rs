@@ -152,6 +152,57 @@ fn resolve_scoped_workflows(
     Ok((root_id, Some(wf_ids)))
 }
 
+/// The runs `from_space` (cut to `cut`) handed to another space, as the
+/// space rollup counts them (`handoffsToday`): `None` without `from_space`.
+fn resolve_handoff(
+    scope_data: &RunScopeData,
+    from_space: Option<&str>,
+    cut: Option<&str>,
+) -> Result<Option<runtara_environment::handoff::HandoffFilter>, ApiErrorResponse> {
+    let Some(from_space) = from_space.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let cut = cut
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    if scope_data.tree.get(from_space).is_none() {
+        return Err(api_error(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "No such space.",
+        ));
+    }
+    if let Some(cid) = cut.as_deref()
+        && scope_data.tree.get(cid).is_none()
+    {
+        return Err(api_error(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "No such cut space.",
+        ));
+    }
+    let scope = Scope {
+        space_id: from_space.to_owned(),
+        cut,
+    };
+    Ok(Some(crate::api::services::spaces::handoff_filter(
+        scope_data
+            .workflows
+            .values()
+            .map(|w| (w.workflow_id.as_str(), w.effective_space_id.as_str())),
+        scope_data
+            .workflows
+            .values()
+            .filter(|w| {
+                scope_data
+                    .tree
+                    .in_scope(&w.effective_space_id, &w.tags, &scope)
+            })
+            .map(|w| w.workflow_id.as_str()),
+    )))
+}
+
 pub(crate) fn dto_to_run_summary(
     dto: WorkflowInstanceDto,
     scope_data: &RunScopeData,
@@ -244,7 +295,8 @@ pub async fn list_all_executions_handler(
 
     if !is_summary_view {
         let size = query.size.map(|s| s.clamp(1, 100));
-        if query.space_id.is_some() || query.cut.is_some() {
+        if query.space_id.is_some() || query.cut.is_some() || query.handoff_from_space_id.is_some()
+        {
             let spaces = SpaceService::new(SpaceRepository::new(pool.clone()));
             let scope_data = match spaces.load_run_scope_data(&tenant_id).await {
                 Ok(data) => data,
@@ -259,6 +311,14 @@ pub async fn list_all_executions_handler(
                 Err(resp) => return resp,
             };
             filters.workflow_ids = wf_ids;
+            filters.handoff = match resolve_handoff(
+                &scope_data,
+                query.handoff_from_space_id.as_deref(),
+                query.handoff_cut.as_deref(),
+            ) {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
         }
         return match engine
             .list_all_executions(&tenant_id, query.page, size, filters)
@@ -347,6 +407,14 @@ pub async fn list_all_executions_handler(
     filters.created_from = created_from;
     filters.created_to = created_to;
     filters.workflow_ids = wf_ids;
+    filters.handoff = match resolve_handoff(
+        &scope_data,
+        query.handoff_from_space_id.as_deref(),
+        query.handoff_cut.as_deref(),
+    ) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
     filters.display_statuses = display_statuses;
     filters.exclude_label_refused = exclude_label_refused;
     filters.only_label_refused = only_label_refused;
@@ -432,16 +500,32 @@ fn default_summary_range(
 pub async fn query_executions_handler(
     crate::middleware::tenant_auth::OrgId(tenant_id): crate::middleware::tenant_auth::OrgId,
     State(engine): State<Arc<dyn Engine>>,
+    State(pool): State<PgPool>,
     Json(request): Json<QueryExecutionsRequest>,
 ) -> (StatusCode, Json<Value>) {
     let listing = request.listing();
     let filters = parse_query(&request);
-    let filters = match filters {
+    let mut filters = match filters {
         Ok(filters) => filters,
         Err(e) => {
             return api_error(StatusCode::BAD_REQUEST, "invalid_query", e);
         }
     };
+    if request.handoff_from_space_id.is_some() {
+        let spaces = SpaceService::new(SpaceRepository::new(pool.clone()));
+        let scope_data = match spaces.load_run_scope_data(&tenant_id).await {
+            Ok(data) => data,
+            Err(e) => return space_error_response(e),
+        };
+        filters.handoff = match resolve_handoff(
+            &scope_data,
+            request.handoff_from_space_id.as_deref(),
+            request.handoff_cut.as_deref(),
+        ) {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+    }
     match engine
         .list_all_executions(&tenant_id, listing.page, listing.size, filters)
         .await
@@ -743,6 +827,7 @@ pub(crate) fn parse_filters(query: &ListAllExecutionsQuery) -> Result<ExecutionF
         workflow_ids: None,
         exclude_label_refused: false,
         only_label_refused: false,
+        handoff: None,
         exact_instance_id: None,
     })
 }
@@ -947,13 +1032,34 @@ mod tests {
         use axum::{Router, body::Body, http::Request, routing::post};
         use tower::ServiceExt;
 
-        let engine: Arc<dyn Engine> = crate::engine::without_runtime();
+        #[derive(Clone)]
+        struct TestState {
+            engine: Arc<dyn Engine>,
+            pool: PgPool,
+        }
+        impl axum::extract::FromRef<TestState> for Arc<dyn Engine> {
+            fn from_ref(state: &TestState) -> Self {
+                state.engine.clone()
+            }
+        }
+        impl axum::extract::FromRef<TestState> for PgPool {
+            fn from_ref(state: &TestState) -> Self {
+                state.pool.clone()
+            }
+        }
+        let state = TestState {
+            engine: crate::engine::without_runtime(),
+            // Never connected: the request is refused before it reads a space.
+            pool: sqlx::postgres::PgPoolOptions::new()
+                .connect_lazy("postgres://localhost/unused")
+                .unwrap(),
+        };
         let app = Router::new()
             .route(
                 "/api/runtime/executions/query",
                 post(query_executions_handler),
             )
-            .with_state(engine)
+            .with_state(state)
             .layer(axum::middleware::from_fn(
                 |mut req: axum::extract::Request, next: axum::middleware::Next| async move {
                     req.extensions_mut().insert(crate::auth::AuthContext {

@@ -576,33 +576,6 @@ impl InstanceRepository {
         .fetch_all(&mut *tx)
         .await?;
 
-        let vocabulary = crate::step_vocabulary::workflow_steps();
-        let embed_step_rows: Vec<(String, String, i64)> = sqlx::query_as(
-            "SELECT split_part(img.name, ':', 1) AS workflow_id, \
-                    (CASE WHEN ie.subtype = $2 THEN convert_from(ie.payload, 'UTF8')::json ->> $3 END) AS step_id, \
-                    COUNT(DISTINCT ie.instance_id) \
-             FROM instance_events ie \
-             JOIN instances i ON i.instance_id = ie.instance_id \
-             JOIN instance_images ii ON ii.instance_id = i.instance_id \
-             JOIN images img ON img.image_id = ii.image_id \
-             WHERE i.tenant_id = $1 \
-               AND ie.subtype = $2 \
-               AND starts_with((CASE WHEN ie.subtype = $2 THEN convert_from(ie.payload, 'UTF8')::json ->> $4 END), $6) \
-               AND (CASE WHEN ie.subtype = $2 THEN convert_from(ie.payload, 'UTF8')::json ->> $3 END) IS NOT NULL \
-               AND i.created_at >= $5 \
-             GROUP BY 1, 2",
-        )
-        .bind(tenant)
-        .bind(vocabulary.start_subtype())
-        .bind(vocabulary.correlation_key())
-        .bind(vocabulary.kind_key())
-        .bind(window_start_utc)
-        // A call of another workflow's `run` is its step's kind
-        // (`workflow.<id>/run`).
-        .bind(runtara_dsl::lisp_steps::WORKFLOW_NAMESPACE_PREFIX)
-        .fetch_all(&mut *tx)
-        .await?;
-
         let hourly_counts = if let (Some(&earliest_bucket), Some(&latest_bucket)) =
             (hour_buckets_utc.first(), hour_buckets_utc.last())
         {
@@ -732,17 +705,6 @@ impl InstanceRepository {
             )
             .collect();
 
-        let embed_step_runs_today = embed_step_rows
-            .into_iter()
-            .map(
-                |(workflow_id, step_id, count_today)| RuntimeEmbedStepCount {
-                    workflow_id,
-                    step_id,
-                    count_today,
-                },
-            )
-            .collect();
-
         Ok(SpaceRuntimeTelemetry {
             workflow_runs_today,
             workflow_running,
@@ -752,7 +714,6 @@ impl InstanceRepository {
             recent_failures,
             open_decisions,
             handoffs_today,
-            embed_step_runs_today,
             hourly_counts,
             has_any_run,
             has_any_decision,
@@ -777,11 +738,10 @@ pub struct SpaceRuntimeTelemetry {
     pub recent_failures: Vec<RuntimeFailureItem>,
     /// Currently open actionable decisions across live instances.
     pub open_decisions: Vec<RuntimeOpenDecision>,
-    /// Cross-workflow handoffs recorded today.
+    /// Runs started today by another run, per (parent workflow, child
+    /// workflow). Which of them are hand-offs from a space is
+    /// [`crate::handoff::HandoffFilter::is_handoff`]'s to say.
     pub handoffs_today: Vec<RuntimeHandoffCount>,
-    /// Executed calls of another workflow recorded today per `(workflow_id, step_id)`.
-    #[serde(default)]
-    pub embed_step_runs_today: Vec<RuntimeEmbedStepCount>,
     /// Hourly run counts mapped into caller-provided UTC bucket indices.
     pub hourly_counts: Vec<WorkflowHourBucket>,
     /// Whether the tenant has any recorded run.
@@ -841,17 +801,6 @@ pub struct RuntimeHandoffCount {
     /// Child workflow ID.
     pub child_workflow_id: String,
     /// Number of handoffs today.
-    pub count_today: i64,
-}
-
-/// Count of executed calls of another workflow recorded today for `(workflow_id, step_id)`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RuntimeEmbedStepCount {
-    /// Parent workflow ID.
-    pub workflow_id: String,
-    /// Step ID of the call.
-    pub step_id: String,
-    /// Number of runs today that executed that step.
     pub count_today: i64,
 }
 

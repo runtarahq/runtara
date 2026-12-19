@@ -550,6 +550,9 @@ pub struct ListInstancesOptions {
     /// Only the children of this run (`control:start`).
     #[serde(default)]
     pub parent_instance_id: Option<String>,
+    /// Only the runs a space's workflows handed to another space.
+    #[serde(default)]
+    pub handoff: Option<runtara_environment::handoff::HandoffFilter>,
     /// Workflow IDs whose names match search, resolved in the server database.
     #[serde(default)]
     pub search_workflow_ids: Vec<String>,

@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Space telemetry against a real database: an open decision is titled as the
 //! decisions queue titles it, and carries its run's label; and a run's end
-//! is read back as the decisions it closed.
+//! is read back as the decisions it closed; and the space's hand-off count
+//! and hand-off list agree.
 //!
 //! Requires the explicit `db-integration-tests` feature and a live Postgres.
 
@@ -218,10 +219,17 @@ async fn a_runs_end_is_read_back_as_the_decisions_it_closed() {
         .unwrap();
 }
 
-/// A call of another workflow's `run` is counted by its step, for the space's
-/// handoffs: its step's kind is `workflow.<id>/run`. Other steps are not.
+/// The space's hand-off count and its hand-off list are one test: for a space
+/// that hands work to two others and to a sub-space of its own, the runs the
+/// rollup counts (telemetry pairs that `HandoffFilter::is_handoff` keeps) are
+/// the runs the list filtered by the same `HandoffFilter` returns, in total
+/// and per child workflow. A run within the parent's own space, one started
+/// from outside the space, and one with no parent are neither.
 #[tokio::test]
-async fn a_call_of_another_workflow_is_counted_as_its_step() {
+async fn the_handoff_count_is_the_handoff_list() {
+    use runtara_environment::handoff::HandoffFilter;
+    use runtara_environment::instance_repository::ListInstancesOptions;
+
     let admin = PgPool::connect(&url()).await.unwrap();
     let name = format!("space_telemetry_{}", Uuid::new_v4().simple());
     sqlx::query(&format!("CREATE DATABASE {name}"))
@@ -235,58 +243,99 @@ async fn a_call_of_another_workflow_is_counted_as_its_step() {
         .expect("migrations");
 
     let tenant = "acme";
-    sqlx::query(
-        "INSERT INTO images (image_id, tenant_id, name, binary_path) VALUES ('img', $1, 'orders:1', '/x')",
-    )
-    .bind(tenant)
-    .execute(&pool)
-    .await
-    .unwrap();
-    for (step_id, step_type) in [("handoff", "workflow.billing/run"), ("note", "SetState")] {
-        let run = Uuid::new_v4().to_string();
+    for workflow in ["sales_a", "sales_b", "sales_emea", "finance", "ops"] {
         sqlx::query(
-            "INSERT INTO instances (instance_id, tenant_id, status) \
-             VALUES ($1, $2, 'completed'::instance_status)",
+            "INSERT INTO images (image_id, tenant_id, name, binary_path) VALUES ($1, $2, $3, '/x')",
         )
-        .bind(&run)
+        .bind(format!("img_{workflow}"))
         .bind(tenant)
-        .execute(&pool)
-        .await
-        .unwrap();
-        sqlx::query(
-            "INSERT INTO instance_images (instance_id, image_id, tenant_id) VALUES ($1, 'img', $2)",
-        )
-        .bind(&run)
-        .bind(tenant)
-        .execute(&pool)
-        .await
-        .unwrap();
-        sqlx::query(
-            "INSERT INTO instance_events (instance_id, event_type, subtype, payload) \
-             VALUES ($1, 'custom'::instance_event_type, 'step_debug_start', $2)",
-        )
-        .bind(&run)
-        .bind(
-            json!({"step_id": step_id, "step_type": step_type})
-                .to_string()
-                .into_bytes(),
-        )
+        .bind(format!("{workflow}:1"))
         .execute(&pool)
         .await
         .unwrap();
     }
+    async fn run(pool: &PgPool, tenant: &str, workflow: &str, parent: Option<&str>) -> String {
+        let id = Uuid::new_v4().to_string();
+        sqlx::query(
+            "INSERT INTO instances \
+             (instance_id, tenant_id, status, parent_instance_id, parent_close_policy, admitted_at) \
+             VALUES ($1, $2, 'completed'::instance_status, $3, \
+                     CASE WHEN $3::text IS NULL THEN NULL ELSE 'cancel' END, \
+                     CASE WHEN $3::text IS NULL THEN NULL ELSE NOW() END)",
+        )
+        .bind(&id)
+        .bind(tenant)
+        .bind(parent)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO instance_images (instance_id, image_id, tenant_id) VALUES ($1, $2, $3)",
+        )
+        .bind(&id)
+        .bind(format!("img_{workflow}"))
+        .bind(tenant)
+        .execute(pool)
+        .await
+        .unwrap();
+        id
+    }
+    let sales = run(&pool, tenant, "sales_a", None).await;
+    for child in ["finance", "finance", "ops", "sales_emea", "sales_b"] {
+        run(&pool, tenant, child, Some(&sales)).await;
+    }
+    // Started from outside the space: not the space's hand-off.
+    let finance = run(&pool, tenant, "finance", None).await;
+    run(&pool, tenant, "ops", Some(&finance)).await;
+    // No parent: no hand-off.
+    run(&pool, tenant, "ops", None).await;
+
+    let filter = HandoffFilter {
+        from_workflow_ids: vec!["sales_a".into(), "sales_b".into(), "sales_emea".into()],
+        workflow_spaces: vec![
+            ("sales_a".into(), "sales".into()),
+            ("sales_b".into(), "sales".into()),
+            ("sales_emea".into(), "sales_emea".into()),
+            ("finance".into(), "finance".into()),
+            ("ops".into(), "ops".into()),
+        ],
+    };
 
     let now = chrono::Utc::now();
-    let telemetry = InstanceRepository::new(pool.clone())
+    let repository = InstanceRepository::new(pool.clone());
+    let telemetry = repository
         .space_runtime_telemetry(tenant, now - chrono::Duration::days(1), &[])
         .await
         .expect("telemetry reads");
-    let counted: Vec<(String, String, i64)> = telemetry
-        .embed_step_runs_today
-        .iter()
-        .map(|c| (c.workflow_id.clone(), c.step_id.clone(), c.count_today))
-        .collect();
-    assert_eq!(counted, [("orders".to_owned(), "handoff".to_owned(), 1)]);
+    let matcher = filter.matcher();
+    let counted = |child: Option<&str>| -> i64 {
+        telemetry
+            .handoffs_today
+            .iter()
+            .filter(|h| matcher.is_handoff(&h.parent_workflow_id, &h.child_workflow_id))
+            .filter(|h| child.is_none_or(|c| h.child_workflow_id == c))
+            .map(|h| h.count_today)
+            .sum()
+    };
+    let listed = |child: Option<&str>| {
+        let mut options = ListInstancesOptions {
+            tenant_id: Some(tenant.to_owned()),
+            handoff: Some(filter.clone()),
+            limit: 100,
+            ..Default::default()
+        };
+        if let Some(child) = child {
+            options.image_name_prefix = Some(format!("{child}:"));
+        }
+        let repository = &repository;
+        async move { repository.list(&options).await.expect("list").total_count }
+    };
+
+    assert_eq!(counted(None), 4, "finance twice, ops, and the sub-space");
+    assert_eq!(listed(None).await, counted(None));
+    for child in ["finance", "ops", "sales_emea", "sales_b"] {
+        assert_eq!(listed(Some(child)).await, counted(Some(child)), "{child}");
+    }
 
     pool.close().await;
     sqlx::query(&format!("DROP DATABASE {name}"))

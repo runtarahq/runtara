@@ -2603,6 +2603,7 @@ impl ExecutionEngine {
 
         options.search = filters.search.clone();
         options.parent_instance_id = filters.parent_instance_id.clone();
+        options.handoff = filters.handoff.clone();
         options.state_filters = filters.state_filters.clone();
         options.state_sort = filters.state_sort.clone();
         options.run_label =
@@ -2730,6 +2731,13 @@ impl ExecutionEngine {
     ) -> Result<PageWorkflowInstanceHistoryDto, ExecutionError> {
         let page = crate::api::utils::pagination::normalize_page(page);
         let size = size.unwrap_or(20).clamp(1, 200);
+
+        let mut filters = filters;
+        // A request turned away for its run label never launched, so no
+        // space handed it anything.
+        if filters.only_label_refused && filters.handoff.is_some() {
+            filters.workflow_ids = Some(Vec::new());
+        }
 
         if filters.only_label_refused {
             let normalized_label =

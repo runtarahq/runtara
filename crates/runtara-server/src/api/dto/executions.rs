@@ -28,6 +28,17 @@ pub struct ListAllExecutionsQuery {
     /// steps started.
     #[serde(default, rename = "parentInstanceId")]
     pub parent_instance_id: Option<String>,
+    /// Only the runs this space's workflows handed to another space: runs
+    /// started by a run of one of its workflows whose own workflow is in a
+    /// different space from that parent's (a sub-space counts). Only runs that
+    /// launched; it is the space rollup's `handoffsToday` when given its
+    /// `handoffsSince` as `createdFrom`. Combine with `workflowId` for one of
+    /// its `handsWorkTo` rows.
+    #[serde(default, rename = "handoffFromSpaceId")]
+    pub handoff_from_space_id: Option<String>,
+    /// A dimension branch cut within `handoffFromSpaceId`, as the rollup's.
+    #[serde(default, rename = "handoffCut")]
+    pub handoff_cut: Option<String>,
     /// Page number (0-based, default: 0)
     #[serde(default)]
     pub page: Option<i32>,
@@ -95,6 +106,13 @@ pub struct QueryExecutionsRequest {
     pub search: Option<String>,
     pub run_label: Option<String>,
     pub parent_instance_id: Option<String>,
+    /// Only the runs this space's workflows handed to another space, as for
+    /// the GET listing.
+    #[serde(default)]
+    pub handoff_from_space_id: Option<String>,
+    /// A dimension branch cut within `handoffFromSpaceId`.
+    #[serde(default)]
+    pub handoff_cut: Option<String>,
     /// Page number (0-based, default 0).
     pub page: Option<i32>,
     /// Page size (default 20, max 100).
@@ -125,6 +143,8 @@ impl QueryExecutionsRequest {
             search: self.search.clone(),
             run_label: self.run_label.clone(),
             parent_instance_id: self.parent_instance_id.clone(),
+            handoff_from_space_id: self.handoff_from_space_id.clone(),
+            handoff_cut: self.handoff_cut.clone(),
             page: self.page,
             size: self.size,
             workflow_id: self.workflow_id.clone(),
@@ -273,6 +293,10 @@ pub struct ExecutionFilters {
     /// Optional exact instance ID match (for global search).
     #[serde(default)]
     pub exact_instance_id: Option<String>,
+    /// Only the runs a space's workflows handed to another space
+    /// (`handoffFromSpaceId`, resolved against the space tree).
+    #[serde(default)]
+    pub handoff: Option<runtara_environment::handoff::HandoffFilter>,
 }
 
 impl Default for ExecutionFilters {
@@ -297,6 +321,7 @@ impl Default for ExecutionFilters {
             exclude_label_refused: false,
             only_label_refused: false,
             exact_instance_id: None,
+            handoff: None,
         }
     }
 }

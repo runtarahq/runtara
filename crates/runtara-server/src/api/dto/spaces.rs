@@ -180,7 +180,16 @@ pub struct Rollup {
     pub failing: i64,
     pub waiting: i64,
     pub running: i64,
+    /// Runs this scope's workflows handed to another space today: runs
+    /// started by a run of one of its workflows whose own workflow is in a
+    /// different space from that parent's (a sub-space counts). Only runs that
+    /// launched; a call of another workflow within a run is no hand-off.
     pub handoffs_today: i64,
+    /// The start of the day `handoffsToday` counts, in the workspace's time
+    /// zone. Pass it as `createdFrom`, with `handoffFromSpaceId` (and
+    /// `handoffCut`), to list the runs counted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoffs_since: Option<chrono::DateTime<chrono::Utc>>,
     pub workflows: i64,
     pub connections: i64,
     pub spaces: i64,
@@ -413,6 +422,7 @@ mod tests {
             waiting: 0,
             running: 0,
             handoffs_today: 0,
+            handoffs_since: None,
             workflows: 3,
             connections: 1,
             spaces: 1,
