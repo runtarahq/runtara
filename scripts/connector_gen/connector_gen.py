@@ -461,6 +461,75 @@ def clean_text(text: str) -> str:
     return text.replace('"#', '" #')
 
 
+# What a step's one plain sentence for people (`summary`) must not hold: code,
+# markup, links, field or type names, protocol words and ids. A description
+# that is plain already needs no summary beside it.
+JARGON = re.compile(
+    r"`|<|>|\{|\}|\[|\]|https?:|\||\*|#|\s\s|\b[a-z0-9]+_[a-z0-9_]+\b|\b(?!eBay\b|iPhone\b|iOS\b)[a-z]+[A-Z][A-Za-z]*\b"
+    r"|\b(?:GET|POST|PUT|PATCH|DELETE)\b|\b(?:API|JSON|base64|ID|id|ids|endpoint|request|requires|parameters?)\b"
+    r"|\b(?:compact|specified|metadata|asynchronous|pagination|paginated|query|URLs?|HTTPS?|Collection"
+    r"|resolved|object|payload|representation|tenant|resource|instance|entity|entities|operations?|and/or)\b"
+)
+NOT_A_SUMMARY = ("This method", "This endpoint", "This API", "This call", "This operation", "Use this",
+                 "Note", "Deprecated", "Required", "Optional", "If ", "When ", "Internal", "Beta", "Field ",
+                 "Patch ", "Toggle ", "Listing ", "Perform ", "Retrieve ", "Creates ", "Updates ")
+
+
+def plain(text: str) -> bool:
+    """Whether `text` is one plain sentence a person reads without the API's docs."""
+    text = text.strip()
+    return (12 <= len(text) <= 110 and "\n" not in text and text[:1].isupper()
+            and not text.startswith(NOT_A_SUMMARY) and not JARGON.search(text))
+
+
+def first_sentence(description: str) -> str:
+    """The description's first sentence, without a leading scope note and with
+    a link's text in place of the link."""
+    text = re.sub(r"^Required scopes?:\s*(?:`[^`]*`[\s,]*)+", "", description.strip()).strip()
+    text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)
+    text = text.split("\n\n")[0].split("\n")[0].strip()
+    text = re.sub(r"\b(?:e\.g|i\.e|etc|vs)\.", lambda m: m.group(0).replace(".", "\0"), text)
+    match = re.match(r"(.+?[.!?])(?:\s|$)", text)
+    sentence = (match.group(1) if match else text).replace("\0", ".").strip()
+    return sentence if sentence.endswith((".", "!", "?")) else sentence + "."
+
+
+def plain_summary(label: str, description: str, written=None):
+    """A step's `summary`: the connector's own (`summaries:`; empty for none),
+    else, where the description is not plain, its first sentence when that is
+    and says more than the label. `None` where the description serves."""
+    if written is not None:
+        return clean_text(written.strip()) or None
+    description = (description or "").strip()
+    if not description or plain(description):
+        return None
+    sentence = first_sentence(description)
+    if not plain(sentence) or sentence.rstrip(".").lower() == label.strip().rstrip(".").lower():
+        return None
+    return clean_text(sentence)
+
+
+def plain_summaries(spec: dict, written: dict) -> bool:
+    """Set each operation's `x-runtara-plain` from `plain_summary`. Returns
+    whether any was set. A `summaries:` key naming no operation is an error."""
+    names, changed = set(), False
+    for item in spec.get("paths", {}).values():
+        for method, op in item.items():
+            if method not in HTTP_METHODS or not isinstance(op, dict):
+                continue
+            name = op.get("operationId")
+            names.add(name)
+            summary = plain_summary(op.get("x-runtara-summary") or "", op.get("description") or "",
+                                    written.get(name))
+            if summary:
+                op["x-runtara-plain"] = summary
+                changed = True
+    unknown = sorted(set(written) - names)
+    if unknown:
+        sys.exit(f"summaries {unknown} name no operation")
+    return changed
+
+
 class PlainText(html.parser.HTMLParser):
     """The text of an HTML description as the step editor shows it: line
     breaks for `<br>`, paragraphs and list items, backticks for `<code>`, a
@@ -2906,6 +2975,10 @@ def render(crate: Path) -> str:
                 handed["openapi"] = "3.1.0"
         candidate, has_form = form_bodies_as_json(handed or sliced)
         if has_form:
+            handed = candidate
+        # A plain sentence for people, beside the description AI agents read.
+        candidate = copy.deepcopy(handed or sliced)
+        if plain_summaries(candidate, config.get("summaries") or {}):
             handed = candidate
         if handed is not None:
             spec_path = Path(tmp) / "spec.slice.json"
