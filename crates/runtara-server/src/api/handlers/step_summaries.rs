@@ -833,6 +833,37 @@ pub async fn get_step_summaries(
         .await
     {
         Ok(info) => info,
+        Err(e) if crate::api::handlers::common::is_not_found(&e) => {
+            // Queued, or refused before it launched: the executor has no
+            // record of it yet, and it has no steps.
+            return match crate::api::handlers::common::run_not_launched(
+                client.as_ref(),
+                &tenant_id,
+                &workflow_id,
+                &instance_id,
+            )
+            .await
+            {
+                Some(run) => (
+                    StatusCode::OK,
+                    Json(json!({
+                        "success": true,
+                        "message": "The run has not started yet",
+                        "data": {
+                            "workflowId": workflow_id,
+                            "instanceId": instance_id,
+                            "status": run.status,
+                            "steps": [],
+                            "count": 0,
+                            "totalCount": 0,
+                            "limit": query.limit.map(|l| l.min(1000)).unwrap_or(100),
+                            "offset": query.offset.unwrap_or(0),
+                        }
+                    })),
+                ),
+                None => crate::api::handlers::common::execution_error_response(&e),
+            };
+        }
         Err(e) => return crate::api::handlers::common::execution_error_response(&e),
     };
 

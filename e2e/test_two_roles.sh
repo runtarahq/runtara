@@ -525,6 +525,16 @@ FIRST=$(execute); all_complete 120 "${FIRST}"
     || { print_error "a run's record does not name its workflow"; exit 1; }
 [ "$(http_status "${API}/workflows/${WORKFLOW}/instances/${FIRST}/steps")" = "200" ] \
     || { print_error "a run's steps are not read through the API"; exit 1; }
+# A run read the moment it is started, before an executor has it, is a run
+# with no steps yet, not one that does not exist; a run that exists nowhere is.
+JUST_STARTED=$(execute)
+for read in steps step-events actions pending-input; do
+    [ "$(http_status "${API}/workflows/${WORKFLOW}/instances/${JUST_STARTED}/${read}")" = "200" ] \
+        || { print_error "a run just started is not found for its ${read}"; exit 1; }
+done
+[ "$(http_status "${API}/workflows/${WORKFLOW}/instances/$(uuidgen | tr 'A-Z' 'a-z')/steps")" = "404" ] \
+    || { print_error "a run that exists nowhere is found"; exit 1; }
+all_complete 120 "${JUST_STARTED}"
 # Run and waited for: the answer is held until the run is over. The request
 # itself is the run's input, so this is a workflow that asks for none.
 ANSWER_SOURCE=$(cat <<'LISP'

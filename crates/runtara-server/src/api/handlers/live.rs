@@ -220,6 +220,12 @@ async fn run_exists_in_tenant(
     if engine.available() && engine.get_instance_info(tenant_id, run_id).await.is_ok() {
         return true;
     }
+    // A run still queued (or refused before it launched) has no runtime
+    // instance yet, but it is this tenant's run: keep its topic, so a page
+    // that subscribes the moment it starts the run gets its first steps.
+    if engine.available() && engine.get_execution(tenant_id, run_id).await.is_ok() {
+        return true;
+    }
     // Also allow sample runs attached to triggers in this tenant.
     let triggers = TriggerRepository::new(pool.clone())
         .list(Some(tenant_id))
