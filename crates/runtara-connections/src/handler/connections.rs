@@ -855,6 +855,7 @@ pub(crate) fn meta_to_dto(meta: &runtara_dsl::agent_meta::ConnectionTypeMeta) ->
         integration_id: meta.integration_id.to_string(),
         display_name: meta.display_name.to_string(),
         description: meta.description.map(|s| s.to_string()),
+        summary: meta.summary.map(|s| s.to_string()),
         category: meta.category.map(|s| s.to_string()),
         field_behaviors: meta
             .fields

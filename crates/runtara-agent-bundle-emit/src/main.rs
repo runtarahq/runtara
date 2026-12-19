@@ -136,6 +136,41 @@ mod tests {
         );
     }
 
+    /// Every platform capability has a plain summary for a person choosing
+    /// it, apart from the description AI agents read; and every input
+    /// field's summary is plain too.
+    #[test]
+    fn every_capability_has_a_plain_summary() {
+        use runtara_dsl::agent_meta::summary_problems;
+        let mut problems = Vec::new();
+        for (agent, info) in agents() {
+            if agent == "testkit" {
+                continue;
+            }
+            for capability in &info.capabilities {
+                let id = format!("{agent}/{}", capability.id);
+                match &capability.summary {
+                    None => problems.push(format!("{id} has no summary")),
+                    Some(summary) => problems.extend(
+                        summary_problems(summary)
+                            .into_iter()
+                            .map(|p| format!("{id}'s summary {p}")),
+                    ),
+                }
+                for field in &capability.inputs {
+                    if let Some(summary) = &field.summary {
+                        problems.extend(
+                            summary_problems(summary)
+                                .into_iter()
+                                .map(|p| format!("{id}.{}'s summary {p}", field.name)),
+                        );
+                    }
+                }
+            }
+        }
+        assert!(problems.is_empty(), "{problems:#?}");
+    }
+
     #[test]
     fn every_agent_s_metadata_is_compact() {
         for (id, info) in agents() {

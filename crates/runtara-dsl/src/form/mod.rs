@@ -56,6 +56,10 @@ impl Default for FormDefinition {
 pub struct FormField {
     #[serde(flatten)]
     pub schema: SchemaField,
+    /// One plain sentence for a person filling the field in. The schema's
+    /// `description` stays what AI agents read; show it where this is absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub control: Option<FormControl>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -432,6 +436,7 @@ pub fn connection_form_definition(meta: &crate::agent_meta::ConnectionTypeMeta) 
         fields.insert(
             field.name.to_string(),
             FormField {
+                summary: field.summary.map(str::to_string),
                 schema: SchemaField {
                     field_type: field_type.clone(),
                     description: field.description.map(str::to_string),
@@ -617,6 +622,7 @@ pub fn schema_fields_form_definition(fields: &HashMap<String, SchemaField>) -> F
                     name.clone(),
                     FormField {
                         schema,
+                        summary: None,
                         control: None,
                         section: None,
                         conditions: FormConditions {
@@ -1152,6 +1158,7 @@ mod tests {
     fn field(field_type: SchemaFieldType) -> FormField {
         FormField {
             schema: schema(field_type),
+            summary: None,
             control: None,
             section: None,
             conditions: FormConditions::default(),
@@ -1406,6 +1413,7 @@ mod tests {
                 type_name: "String",
                 is_optional: false,
                 display_name: Some("Environment"),
+                summary: None,
                 description: None,
                 placeholder: None,
                 order: 0,
@@ -1433,6 +1441,7 @@ mod tests {
                 type_name: "String",
                 is_optional: true,
                 display_name: Some("Private Key"),
+                summary: None,
                 description: None,
                 placeholder: None,
                 order: 1,
@@ -1459,6 +1468,7 @@ mod tests {
         let meta = ConnectionTypeMeta {
             integration_id: "fixture",
             display_name: "Fixture",
+            summary: None,
             description: None,
             category: None,
             service_id: None,

@@ -143,6 +143,7 @@ fn materialize(
             type_name: "String",
             is_optional: false,
             display_name: Some(leak(&param.display_name)),
+            summary: None,
             description: leak_opt(&param.description),
             placeholder: leak_opt(&param.placeholder),
             order: order as i32,
@@ -183,6 +184,7 @@ fn materialize(
     Box::leak(Box::new(ConnectionTypeMeta {
         integration_id: leak(&declaration.integration_id),
         display_name: leak(&declaration.display_name),
+        summary: base.summary,
         description: leak_opt(&declaration.description).or(base.description),
         category: declaration
             .category

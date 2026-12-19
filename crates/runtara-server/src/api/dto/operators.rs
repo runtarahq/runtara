@@ -81,8 +81,13 @@ pub struct CapabilitySummary {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
+    /// For AI agents and tools: what it does and how to call it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// One plain sentence for a person choosing it. Show `description` where
+    /// it is absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
     #[serde(default)]
     pub tags: Vec<String>,
     pub has_side_effects: bool,

@@ -86,6 +86,7 @@ pub fn capability_summary(agent: &AgentInfo, capability: &CapabilityInfo) -> Cap
         name: capability.name.clone(),
         display_name: capability.display_name.clone(),
         description: capability.description.clone(),
+        summary: capability.summary.clone(),
         tags: capability.tags.clone(),
         has_side_effects: capability.has_side_effects,
         connection_types: connection_types_for(agent, capability),

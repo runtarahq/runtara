@@ -28,3 +28,36 @@ pub static CONNECTION_TYPES: &[&ConnectionTypeMeta] = &[
     &crate::extractors::connection_types::__CONNECTION_META_OpenAiCompatibleParams,
     &crate::extractors::connection_types::__CONNECTION_META_McpConnectionParams,
 ];
+
+#[cfg(test)]
+mod tests {
+    use runtara_dsl::agent_meta::summary_problems;
+
+    /// Every compiled connection type has a plain summary for a person
+    /// choosing it, apart from the description AI agents read; and every
+    /// field summary is plain too.
+    #[test]
+    fn every_compiled_type_has_a_plain_summary() {
+        let mut problems = Vec::new();
+        for meta in super::CONNECTION_TYPES {
+            match meta.summary {
+                None => problems.push(format!("{} has no summary", meta.integration_id)),
+                Some(summary) => problems.extend(
+                    summary_problems(summary)
+                        .into_iter()
+                        .map(|p| format!("{}'s summary {p}", meta.integration_id)),
+                ),
+            }
+            for field in meta.fields {
+                if let Some(summary) = field.summary {
+                    problems.extend(
+                        summary_problems(summary).into_iter().map(|p| {
+                            format!("{}.{}'s summary {p}", meta.integration_id, field.name)
+                        }),
+                    );
+                }
+            }
+        }
+        assert!(problems.is_empty(), "{problems:#?}");
+    }
+}

@@ -11,6 +11,7 @@ use serde::Deserialize;
 #[connection(
     integration_id = "http_bearer",
     display_name = "HTTP Bearer Token",
+    summary = "Call any API that takes an access token.",
     description = "Authenticate HTTP requests using a Bearer token",
     category = "http",
     auth_type = "api_key"

@@ -20,6 +20,7 @@ use std::collections::HashMap;
 #[connection(
     integration_id = "openai_api_key",
     display_name = "OpenAI",
+    summary = "Use OpenAI models to write text, create images and more.",
     description = "Connect to OpenAI API for LLM, embeddings, and image generation",
     category = "llm"
 )]
@@ -68,6 +69,7 @@ pub const GEMINI_API_BASE_URL: &str = "https://generativelanguage.googleapis.com
 #[connection(
     integration_id = "gemini_api_key",
     display_name = "Google Gemini",
+    summary = "Use Google's Gemini models with your Google AI Studio key.",
     description = "Connect to Gemini models with a Google AI Studio API key",
     category = "llm",
     auth_type = "api_key"
@@ -96,6 +98,7 @@ pub const MISTRAL_API_BASE_URL: &str = "https://api.mistral.ai";
 #[connection(
     integration_id = "mistral_api_key",
     display_name = "Mistral AI",
+    summary = "Use Mistral AI models with your Mistral API key.",
     description = "Connect to Mistral models with a La Plateforme API key",
     category = "llm",
     auth_type = "api_key"
@@ -121,6 +124,7 @@ pub struct MistralApiKeyParams {
 #[connection(
     integration_id = "openai_compatible",
     display_name = "OpenAI-compatible API",
+    summary = "Use any AI service that works like OpenAI's, such as Ollama or OpenRouter.",
     description = "Connect to any LLM API that speaks OpenAI's chat-completions protocol (vLLM, Ollama, OpenRouter, a gateway)",
     category = "llm",
     auth_type = "api_key"
@@ -160,6 +164,7 @@ pub const ANTHROPIC_API_VERSION: &str = "2023-06-01";
 #[connection(
     integration_id = "anthropic_api_key",
     display_name = "Anthropic",
+    summary = "Use Anthropic's Claude models with your Anthropic API key.",
     description = "Connect to Claude models with an Anthropic API key",
     category = "llm",
     auth_type = "api_key"
@@ -186,6 +191,7 @@ pub struct AnthropicApiKeyParams {
 #[connection(
     integration_id = "bedrock_api_key",
     display_name = "Amazon Bedrock API key",
+    summary = "Use AI models on Amazon Bedrock with a Bedrock API key.",
     description = "Connect to models on Amazon Bedrock with a Bedrock API key",
     category = "llm",
     auth_type = "api_key"
@@ -221,6 +227,7 @@ pub struct BedrockApiKeyParams {
 #[connection(
     integration_id = "aws_credentials",
     display_name = "AWS Credentials",
+    summary = "Use your AWS account's access keys for Bedrock and other AWS services.",
     description = "AWS credentials for Bedrock and other AWS services",
     category = "llm"
 )]
@@ -295,6 +302,7 @@ fn default_aws_region() -> String {
 #[connection(
     integration_id = "telegram_bot",
     display_name = "Telegram Bot",
+    summary = "Let people start and talk to workflows through your Telegram bot.",
     description = "Connect a Telegram Bot for conversational channel triggers",
     category = "messaging",
     auth_type = "api_key"
@@ -334,6 +342,7 @@ pub struct TelegramBotParams {
     integration_id = "slack_bot",
     named_endpoint(name = "files", url = "https://files.slack.com/files-pri"),
     display_name = "Slack Bot",
+    summary = "Let people start and talk to workflows through your Slack bot.",
     description = "Connect a Slack Bot for conversational channel triggers",
     category = "messaging",
     auth_type = "api_key"
@@ -373,6 +382,7 @@ pub struct SlackBotParams {
 #[connection(
     integration_id = "microsoft_entra_client_credentials",
     display_name = "Microsoft Entra OAuth2 (Client Credentials)",
+    summary = "Call APIs that Microsoft Entra protects, as your registered app.",
     description = "Connect to Microsoft Entra-protected APIs using OAuth2 client credentials",
     category = "api",
     service_id = "microsoft_entra",
@@ -475,6 +485,7 @@ fn default_microsoft_entra_authority_host() -> String {
         url = "https://storage.eu.mailgun.net/v3/domains/{domain}/messages"
     ),
     display_name = "Mailgun",
+    summary = "Send email through your Mailgun account.",
     description = "Connect to Mailgun for sending and receiving emails",
     category = "email",
     auth_type = "api_key"
@@ -537,6 +548,7 @@ fn default_mailgun_region() -> String {
 #[connection(
     integration_id = "postgres",
     display_name = "PostgreSQL Database",
+    summary = "Read and write your own PostgreSQL database.",
     description = "Connect to a PostgreSQL database for Object Store operations",
     category = "database"
 )]
@@ -617,6 +629,7 @@ fn default_postgres_sslmode() -> String {
 #[connection(
     integration_id = "sftp",
     display_name = "SFTP Server",
+    summary = "Read and write files on your SFTP server.",
     description = "Connect to an SFTP server over SSH with pinned host keys and sealed credentials",
     category = "storage"
 )]
@@ -731,6 +744,7 @@ fn sftp_auth_is_password() -> runtara_dsl::ConditionExpression {
 #[connection(
     integration_id = "s3_compatible",
     display_name = "S3-Compatible Storage",
+    summary = "Store and read files in Amazon S3, or any storage that works like it.",
     description = "Connect to S3-compatible object storage (RustFS, MinIO, AWS S3)",
     category = "storage"
 )]
@@ -798,6 +812,7 @@ fn default_path_style() -> Option<bool> {
 #[connection(
     integration_id = "gcs",
     display_name = "Google Cloud Storage",
+    summary = "Store and read files in your Google Cloud Storage buckets.",
     description = "Connect to Google Cloud Storage using sealed HMAC interoperability keys",
     category = "storage"
 )]
@@ -871,6 +886,7 @@ fn default_gcs_region() -> String {
 #[connection(
     integration_id = "mcp",
     display_name = "MCP Server",
+    summary = "Give AI agents the tools an MCP server offers.",
     description = "Connect to an external MCP (Model Context Protocol) server for dynamic tool discovery and invocation from AI Agent steps.",
     category = "api",
     auth_type = "api_key"
@@ -985,6 +1001,7 @@ fn default_mcp_auth_mode() -> String {
 #[connection(
     integration_id = "http_oauth2_client_credentials",
     display_name = "HTTP OAuth2 (Client Credentials)",
+    summary = "Call your own API with a token your sign-in server gives your app.",
     description = "Authenticate HTTP requests with an OAuth2 client-credentials (M2M) token minted from your own token endpoint",
     category = "http",
     auth_type = "oauth2_client_credentials"
@@ -1078,6 +1095,7 @@ fn default_generic_token_auth() -> String {
 #[connection(
     integration_id = "http_oauth2_authorization_code",
     display_name = "HTTP OAuth2 (Authorization Code)",
+    summary = "Call your own API as someone who signs in to it once.",
     description = "Interactive OAuth2 authorization-code flow against your own endpoints; runtara captures and refreshes the token",
     category = "http",
     auth_type = "oauth2_authorization_code",

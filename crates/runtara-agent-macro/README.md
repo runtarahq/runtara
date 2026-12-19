@@ -69,6 +69,14 @@ pub fn add(i: AddInput) -> Result<i64, String> { Ok(i.a + i.b) }
 
 Standalone WASM agents depend on this macro crate directly.
 
+`description` is for AI agents and tools (MCP, capability search): what a
+capability, field or connection type does and how to call it, with whatever
+detail that takes. `summary` (on `#[capability]`, `#[field]` and
+`#[connection]`) is one plain sentence for a person choosing it, at most 90
+characters, without syntax or internal terms (`runtara_dsl::agent_meta::summary_problems`
+says what a summary may not be). The console shows `summary` and falls back to
+`description`; every platform capability and compiled connection type has one.
+
 ## Inside Runtara
 
 - Primary consumers: standalone component crates under `crates/agents/runtara-agent-*`.

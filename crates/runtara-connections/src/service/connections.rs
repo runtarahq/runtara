@@ -2563,6 +2563,7 @@ mod tests {
             type_name: "u32",
             is_optional: false,
             display_name: Some("One-time number"),
+            summary: None,
             description: None,
             placeholder: None,
             order: 0,
@@ -2588,6 +2589,7 @@ mod tests {
         static META: ConnectionTypeMeta = ConnectionTypeMeta {
             integration_id: "write_only_fixture",
             display_name: "Write-only fixture",
+            summary: None,
             description: None,
             category: None,
             service_id: None,

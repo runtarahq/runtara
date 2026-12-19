@@ -308,6 +308,7 @@ pub struct QueryInput {
 
     #[field(
         display_name = "SQL",
+        summary = "The SQL query that reads the rows.",
         description = "One read-only PostgreSQL SELECT statement with positional parameters ($1..$n). Executed in a READ ONLY transaction with server-enforced statement timeout, row cap, and response byte cap.",
         example = "SELECT id, email FROM users WHERE active = $1 ORDER BY created_at DESC LIMIT 50"
     )]
@@ -315,6 +316,7 @@ pub struct QueryInput {
 
     #[field(
         display_name = "Parameters",
+        summary = "Values for $1, $2 and so on in your query, in order.",
         description = "Positional parameters bound in order ($1 = first). Plain JSON values bind automatically; use {\"type\":\"uuid|timestamptz|date|time|decimal|integer|text|boolean|json|vector\",\"value\":...} when an explicit PostgreSQL type is needed.",
         example = r#"[true]"#
     )]
@@ -367,6 +369,7 @@ async fn run_query(client: &impl SqlClient, input: QueryInput) -> Result<QueryOu
 #[capability(
     module = "postgres",
     display_name = "Query",
+    summary = "Read rows from your database with a SQL query.",
     description = "Run one read-only parameterized SQL query against a PostgreSQL connection. Enforces a READ ONLY transaction, statement timeout, and row/byte caps.",
     side_effects = false,
     errors(
@@ -401,6 +404,7 @@ pub struct ExecuteInput {
 
     #[field(
         display_name = "SQL",
+        summary = "The SQL statement that changes the rows or tables.",
         description = "One parameterized PostgreSQL write statement (INSERT, UPDATE, DELETE, TRUNCATE, or DDL) with positional placeholders ($1..$n). Write idempotent SQL (e.g. ON CONFLICT) for at-least-once safety.",
         example = "INSERT INTO orders (external_id, total) VALUES ($1, $2) ON CONFLICT (external_id) DO UPDATE SET total = EXCLUDED.total RETURNING id"
     )]
@@ -408,6 +412,7 @@ pub struct ExecuteInput {
 
     #[field(
         display_name = "Parameters",
+        summary = "Values for $1, $2 and so on in your statement, in order.",
         description = "Positional parameters bound in order ($1 = first). Plain JSON values bind automatically; use {\"type\":\"...\",\"value\":...} for explicit PostgreSQL types.",
         example = r#"["ord_123", {"type": "decimal", "value": "49.99"}]"#
     )]
@@ -472,6 +477,7 @@ async fn run_execute(
 #[capability(
     module = "postgres",
     display_name = "Execute",
+    summary = "Change rows or tables in your database with one SQL statement.",
     description = "Run one parameterized SQL write statement (INSERT, UPDATE, DELETE, DDL) against a PostgreSQL connection. Retries transient errors only when the host confirms the write did not commit; unknown outcomes fail permanently.",
     side_effects = true,
     errors(
@@ -519,6 +525,7 @@ pub struct ExecuteBatchInput {
 
     #[field(
         display_name = "Statements",
+        summary = "The SQL statements to run, in order.",
         description = "Array of SQL statement objects ({sql, params?, returning?}) executed in order (max 1,000 statements).",
         example = r#"[{"sql": "UPDATE accounts SET balance = balance - $1 WHERE id = $2", "params": [100, 1]}, {"sql": "UPDATE accounts SET balance = balance + $1 WHERE id = $2", "params": [100, 2]}]"#
     )]
@@ -627,6 +634,7 @@ async fn run_execute_batch(
 #[capability(
     module = "postgres",
     display_name = "Execute Batch",
+    summary = "Run several SQL statements against your database, all or none.",
     description = "Run a batch of parameterized SQL statements against a PostgreSQL connection (atomically in one transaction by default).",
     side_effects = true,
     errors(

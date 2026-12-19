@@ -201,6 +201,7 @@ pub struct McpToolSearchOutput {
 #[capability(
     module = "mcp",
     display_name = "MCP Tool Search",
+    summary = "Find the tools an MCP server offers for a task.",
     description = "Discover relevant tools from a connected MCP server using a free-text query. Returns the top-K ranked by token overlap with tool names, descriptions, and configured hints.",
     side_effects = false,
     tags = "mcp:search"
@@ -251,6 +252,7 @@ pub struct McpToolInvokeInput {
 
     #[field(
         display_name = "Arguments",
+        summary = "What to give the tool.",
         description = "JSON arguments matching the tool's input schema.",
         example = r#"{"title": "Bug report"}"#
     )]
@@ -259,6 +261,7 @@ pub struct McpToolInvokeInput {
 
     #[field(
         display_name = "Fail On Tool Error",
+        summary = "Stop the workflow when the tool says it failed.",
         description = "Fail the step when the server marks the tool's result as an error (`isError`), instead of returning it with `is_error` set. For a workflow step that must not go on after a refused call; an AI Agent's tool loop leaves it off so the model reads the error.",
         default = "false"
     )]
@@ -303,6 +306,7 @@ pub struct McpToolInvokeOutput {
 #[capability(
     module = "mcp",
     display_name = "MCP Tool Invoke",
+    summary = "Use one of an MCP server's tools.",
     description = "Invoke a specific tool on a connected MCP server. The tool name must be one returned by mcp_tool_search; arguments must match its input schema.",
     side_effects = true,
     tags = "mcp:invoke"

@@ -181,6 +181,7 @@ pub async fn run_list<C: SftpClient>(
     id = "list",
     module = "sftp",
     display_name = "List Directory",
+    summary = "List the files in a folder on your SFTP server.",
     description = "List files and subdirectories in a remote SFTP directory.",
     side_effects = false,
     idempotent = true,
@@ -260,6 +261,7 @@ pub async fn run_stat<C: SftpClient>(
     id = "stat",
     module = "sftp",
     display_name = "Stat Path",
+    summary = "Check the size, kind and last change of a file or folder.",
     description = "Inspect metadata (size, kind, permissions, modified time) for a remote SFTP path.",
     side_effects = false,
     idempotent = true
@@ -288,6 +290,7 @@ pub struct ReadInput {
 
     #[field(
         display_name = "As Text",
+        summary = "Get the file as text.",
         description = "Return UTF-8 text in content_text instead of base64 in content_base64 (default false)",
         default = "false"
     )]
@@ -371,6 +374,7 @@ pub async fn run_read<C: SftpClient>(
     id = "read",
     module = "sftp",
     display_name = "Read File",
+    summary = "Get a file from your SFTP server.",
     description = "Download a bounded file (or byte range via offset/max_bytes) from an SFTP server. For files over 16 MiB, use transfer-to-storage.",
     side_effects = false,
     idempotent = true
@@ -399,6 +403,7 @@ pub struct WriteInput {
 
     #[field(
         display_name = "Content Text",
+        summary = "The file's contents, as text.",
         description = "UTF-8 file contents (provide either content_text or content_base64)"
     )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -406,6 +411,7 @@ pub struct WriteInput {
 
     #[field(
         display_name = "Content Base64",
+        summary = "The file's contents, as encoded binary data.",
         description = "Base64-encoded binary file contents (provide either content_text or content_base64)"
     )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -472,6 +478,7 @@ pub async fn run_write<C: SftpClient>(
     id = "write",
     module = "sftp",
     display_name = "Write File",
+    summary = "Save a file to your SFTP server.",
     description = "Upload a bounded file to an SFTP server. For large files, use transfer-from-storage.",
     side_effects = true,
     idempotent = false
@@ -542,6 +549,7 @@ pub async fn run_mkdir<C: SftpClient>(
     id = "mkdir",
     module = "sftp",
     display_name = "Create Directory",
+    summary = "Create a folder on your SFTP server.",
     description = "Create a remote directory on an SFTP server.",
     side_effects = true,
     idempotent = true
@@ -625,6 +633,7 @@ pub async fn run_rename<C: SftpClient>(
     id = "rename",
     module = "sftp",
     display_name = "Rename / Move",
+    summary = "Rename or move a file or folder on your SFTP server.",
     description = "Rename or move a file or directory on an SFTP server.",
     side_effects = true,
     idempotent = false
@@ -700,6 +709,7 @@ pub async fn run_delete<C: SftpClient>(
     id = "delete",
     module = "sftp",
     display_name = "Delete Path",
+    summary = "Delete a file or folder on your SFTP server.",
     description = "Delete a remote file or directory on an SFTP server.",
     side_effects = true,
     idempotent = true
@@ -819,6 +829,7 @@ pub async fn run_transfer_to_storage<C: SftpClient>(
     id = "transfer-to-storage",
     module = "sftp",
     display_name = "Transfer File to Storage",
+    summary = "Copy a file of any size from your SFTP server to cloud storage.",
     description = "Stream a file of arbitrary size directly from an SFTP server into a tenant object-storage connection without loading file bytes into workflow memory or checkpoints.",
     side_effects = true,
     idempotent = true
@@ -960,6 +971,7 @@ pub async fn run_transfer_from_storage<C: SftpClient>(
     id = "transfer-from-storage",
     module = "sftp",
     display_name = "Transfer File from Storage",
+    summary = "Copy a file of any size from cloud storage to your SFTP server.",
     description = "Stream an object of arbitrary size directly from a tenant object-storage connection onto an SFTP server without loading file bytes into workflow memory or checkpoints.",
     side_effects = true,
     idempotent = false
@@ -987,6 +999,7 @@ pub struct TransferToBlobInput {
     #[serde(default)]
     #[field(
         display_name = "Filename",
+        summary = "A name for the kept file, if not the file's own.",
         description = "Optional filename override for the BlobRef"
     )]
     pub filename: Option<String>,
@@ -1068,6 +1081,7 @@ async fn run_transfer_to_blob<C: SftpClient>(
     id = "transfer-to-blob",
     module = "sftp",
     display_name = "Transfer File to BlobRef",
+    summary = "Get a file from your SFTP server and keep it for later steps.",
     description = "Stream a remote SFTP file directly into Runtara BlobStore on the host without loading file bytes into WASM memory, returning an opaque BlobRef.",
     side_effects = false,
     idempotent = true
@@ -1085,6 +1099,7 @@ pub struct TransferFromBlobInput {
     pub _connection: Option<RawConnection>,
     #[field(
         display_name = "Blob",
+        summary = "The file an earlier step kept.",
         description = "Canonical BlobRef object ({ \"$runtaraBlob\": \"blob_...\" }) or blob ID string"
     )]
     pub blob: serde_json::Value,
@@ -1200,6 +1215,7 @@ async fn run_transfer_from_blob<C: SftpClient>(
     id = "transfer-from-blob",
     module = "sftp",
     display_name = "Transfer File from BlobRef",
+    summary = "Save a file kept by an earlier step to your SFTP server.",
     description = "Stream a stored BlobRef directly onto an SFTP server on the host without loading file bytes into WASM memory.",
     side_effects = true,
     idempotent = false

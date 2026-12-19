@@ -11,6 +11,7 @@ use serde::Deserialize;
 #[connection(
     integration_id = "http_api_key",
     display_name = "HTTP API Key",
+    summary = "Call any API that takes an API key.",
     description = "Authenticate HTTP requests using an API key header",
     category = "http",
     auth_type = "api_key"

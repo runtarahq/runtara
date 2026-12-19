@@ -42,6 +42,7 @@ fn default_code_type() -> String {
 #[capability(
     module = "utils",
     display_name = "Country to ISO Code",
+    summary = "Turn a country's name into its two-letter code.",
     description = "Convert country name to ISO code"
 )]
 pub fn country_name_to_iso_code(input: CountryNameToIsoCodeInput) -> Result<String, String> {
