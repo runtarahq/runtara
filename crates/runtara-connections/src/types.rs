@@ -753,6 +753,10 @@ pub struct ConnectionTypeDto {
     /// Category for grouping (e.g., "ecommerce", "file_storage", "llm")
     #[serde(skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
+    /// Whether a connection of the type can be tested
+    /// (`POST /connections/{id}/test`).
+    #[serde(default)]
+    pub testable: bool,
     /// Canonical schema-driven form generated from the connection descriptor.
     pub form_definition: runtara_dsl::form::FormDefinition,
     /// Connection-domain behavior keyed by canonical form field name.

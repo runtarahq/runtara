@@ -104,6 +104,11 @@ pub struct DeclaredConnectionType {
     pub oauth: Option<DeclaredOAuth>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub named_endpoints: Vec<DeclaredNamedEndpoint>,
+    /// The named endpoint a test of a connection asks (`GET`): a cheap
+    /// request whose answer says whether the credentials work. Without one,
+    /// a connection of the type cannot be tested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe: Option<String>,
     /// The only requests the connection's credential may be used for. Empty:
     /// any under the base URL.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1579,6 +1584,11 @@ impl DeclaredConnectionType {
                 }
                 check_text(&format!("header `{}`", header.name), &header.value)?;
             }
+        }
+        if let Some(probe) = &self.probe
+            && !endpoint_names.contains(probe)
+        {
+            return fail(format!("probe `{probe}` is not one of its named endpoints"));
         }
         for allowed in &self.allowed_requests {
             check_methods(Some(&allowed.methods))

@@ -861,6 +861,52 @@ impl ConnectionsFacade {
             .map_err(|e| ConnectionsError::Internal(format!("{:?}", e)))
     }
 
+    /// What a test of the connection said of its credentials: `accepted`
+    /// makes it `ACTIVE`, refused `INVALID_CREDENTIALS`. A connection waiting
+    /// for a member to confirm it keeps waiting. When the status changes,
+    /// open pages are told as of any change to the connection. The status
+    /// the connection has after the test; `None` if there is no such
+    /// connection.
+    pub async fn note_tested(
+        &self,
+        connection_id: &str,
+        tenant_id: &str,
+        accepted: bool,
+    ) -> Result<Option<ConnectionStatus>, ConnectionsError> {
+        let repo = self.repo();
+        let Some(connection) = repo
+            .get_by_id(connection_id, tenant_id)
+            .await
+            .map_err(ConnectionsError::Database)?
+        else {
+            return Ok(None);
+        };
+        let now = if accepted {
+            ConnectionStatus::Active
+        } else {
+            ConnectionStatus::InvalidCredentials
+        };
+        if connection.status == ConnectionStatus::PendingConfirmation || connection.status == now {
+            return Ok(Some(connection.status));
+        }
+        repo.update_status(connection_id, tenant_id, now.as_str())
+            .await
+            .map_err(ConnectionsError::Database)?;
+        let _ = self
+            .state
+            .host_hooks
+            .on_connection_changed(
+                tenant_id,
+                connection_id,
+                crate::config::ConnectionChangeKind::Upserted {
+                    prev_space_id: None,
+                    prev_tags: Vec::new(),
+                },
+            )
+            .await;
+        Ok(Some(now))
+    }
+
     /// Check the token bucket for a connection and consume a token.
     ///
     /// Returns `Ok(())` if the request is allowed.

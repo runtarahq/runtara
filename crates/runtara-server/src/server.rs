@@ -121,6 +121,8 @@ use runtime_client::RuntimeClient;
         runtara_connections::handler::connections::offer_for_create_handler,
         runtara_connections::handler::connections::offer_for_update_handler,
         api::handlers::ssh_keyscan::ssh_keyscan_handler,
+        api::handlers::connection_test::test_connection_handler,
+        api::handlers::connection_test::test_unsaved_connection_handler,
         runtara_connections::handler::connections::list_connections_handler,
         runtara_connections::handler::connections::get_connection_handler,
         runtara_connections::handler::connections::get_connection_overview_handler,
@@ -341,6 +343,8 @@ use runtime_client::RuntimeClient;
             api::handlers::ssh_keyscan::SshKeyscanRequest,
             api::handlers::ssh_keyscan::SshKeyscanKeyDto,
             api::handlers::ssh_keyscan::SshKeyscanResponse,
+            api::services::connection_test::ConnectionTestResult,
+            api::services::connection_test::TestResult,
             runtara_connections::types::UpdateConnectionRequest,
             runtara_connections::types::DeleteConnectionResponse,
             runtara_connections::types::ConnectionCategory,
@@ -3420,15 +3424,16 @@ async fn start_as_platform(
     let connection_resolver: Arc<dyn runtara_component_host::ConnectionResolverHost> = Arc::new(
         runtara_environment::outbound_http::NativeConnectionResolver(connections_facade.clone()),
     );
+    let native_outbound_http = Arc::new(runtara_environment::outbound_http::NativeOutboundHttp {
+        stand_in_api_bases: crate::stand_in_api_bases().clone(),
+        adaptive_rate_limiting: config::adaptive_rate_limiting_enabled(),
+        ..runtara_environment::outbound_http::NativeOutboundHttp::new(
+            connections_facade.clone(),
+            crate::egress_client::build_proxy_client(),
+        )
+    });
     let outbound_http: Arc<dyn runtara_component_host::OutboundHttpHost> =
-        Arc::new(runtara_environment::outbound_http::NativeOutboundHttp {
-            stand_in_api_bases: crate::stand_in_api_bases().clone(),
-            adaptive_rate_limiting: config::adaptive_rate_limiting_enabled(),
-            ..runtara_environment::outbound_http::NativeOutboundHttp::new(
-                connections_facade.clone(),
-                crate::egress_client::build_proxy_client(),
-            )
-        });
+        native_outbound_http.clone();
     let presign_host: Arc<dyn runtara_component_host::PresignHost> = Arc::new(
         runtara_environment::outbound_http::PresignService(connections_facade.clone()),
     );
@@ -3480,8 +3485,8 @@ async fn start_as_platform(
         Some(native_control.clone() as Arc<dyn runtara_component_host::control_host::ControlHost>),
         connection_resolver,
         Some(connection_scope_host),
-        database,
-        sftp_host,
+        database.clone(),
+        sftp_host.clone(),
         Some(blob_service.clone() as Arc<dyn runtara_component_host::BlobHost>),
         outbound_http,
         execution_timeout_policy,
@@ -4330,6 +4335,25 @@ async fn start_as_platform(
                     "/connections/ssh-keyscan",
                     post(api::handlers::ssh_keyscan::ssh_keyscan_handler),
                 )
+                .route(
+                    "/connections/test",
+                    post(api::handlers::connection_test::test_unsaved_connection_handler),
+                )
+                .route(
+                    "/connections/{id}/test",
+                    post(api::handlers::connection_test::test_connection_handler),
+                )
+                .layer(axum::Extension(Arc::new(
+                    api::services::connection_test::ConnectionTester {
+                        facade: connections_facade.clone(),
+                        outbound: native_outbound_http.clone(),
+                        database: database.clone(),
+                        sftp: sftp_host.clone(),
+                        connections: runtara_connections::config::ConnectionsState::from_config(
+                            connections_config.clone(),
+                        ),
+                    },
+                )))
                 .layer(axum::middleware::from_fn(
                     crate::middleware::tenant_auth::inject_connections_tenant_id,
                 ))

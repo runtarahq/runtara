@@ -410,6 +410,14 @@ pub fn permission_for(method: &Method, path: &str) -> Option<Permission> {
         ("POST", "/api/runtime/connections/{id}/offer") | ("POST", "/connections/{id}/offer") => {
             ConnectionUpdate
         }
+        // A test writes the connection's status; one before the save is asked
+        // by whoever may make the save.
+        ("POST", "/api/runtime/connections/{id}/test") | ("POST", "/connections/{id}/test") => {
+            ConnectionUpdate
+        }
+        ("POST", "/api/runtime/connections/test") | ("POST", "/connections/test") => {
+            ConnectionCreate
+        }
         ("GET", "/api/runtime/connections") | ("GET", "/connections") => ConnectionRead,
         ("GET", "/api/runtime/connections/{id}") | ("GET", "/connections/{id}") => ConnectionRead,
         ("GET", "/api/runtime/connections/{id}/overview")

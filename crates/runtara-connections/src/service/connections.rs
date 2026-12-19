@@ -995,6 +995,44 @@ impl ConnectionService {
     /// Create a new connection. Its secrets come sealed
     /// (`request.sealed_secrets`), under the offer [`Self::offer_for_create`]
     /// made for this same request.
+    /// A connection as [`Self::create_connection`] would save it, to test
+    /// before it is saved: the same checks, and the parameters seal makes of
+    /// the request and its envelope, under the id the offer gave. Nothing is
+    /// stored. The id, the type, and the parameters, their secrets sealed.
+    pub async fn admit_for_test(
+        &self,
+        request: CreateConnectionRequest,
+        tenant_id: &str,
+    ) -> Result<(String, String, serde_json::Value), ServiceError> {
+        let PreparedCreate {
+            mut request,
+            integration_id,
+            ..
+        } = self.prepare_create(request, tenant_id).await?;
+        let connection_id = match request.connection_id.take() {
+            Some(id) => offered_id(&id)?,
+            None => Uuid::new_v4().to_string(),
+        };
+        let intake = request.sealed_secrets.take();
+        let params = request
+            .connection_parameters
+            .unwrap_or_else(|| serde_json::json!({}));
+        let params = self
+            .sealed
+            .admit_parameters(
+                tenant_id,
+                &connection_id,
+                &integration_id,
+                &params,
+                None,
+                intake.as_ref(),
+            )
+            .await
+            .map_err(sealing_error)?
+            .unwrap_or(params);
+        Ok((connection_id, integration_id, params))
+    }
+
     pub async fn create_connection(
         &self,
         request: CreateConnectionRequest,

@@ -191,7 +191,7 @@ macro_rules! operations {
                             // What anyone may have done has no caller to
                             // verify: it is answered in its tenant's scope.
                             Some(tenant) if for_anyone => {
-                                scoped(tenant, operation.ask(engine)).await
+                                scoped(tenant, Box::pin(operation.ask(engine))).await
                             }
                             Some(tenant) => {
                                 match caller {
@@ -210,10 +210,13 @@ macro_rules! operations {
                                     let answered = async {
                                         match asker {
                                             Some(asker) => {
-                                                approvals::asked_by(asker, operation.ask(engine))
-                                                    .await
+                                                approvals::asked_by(
+                                                    asker,
+                                                    Box::pin(operation.ask(engine)),
+                                                )
+                                                .await
                                             }
-                                            None => operation.ask(engine).await,
+                                            None => Box::pin(operation.ask(engine)).await,
                                         }
                                     };
                                     match caller_scope {
@@ -226,7 +229,7 @@ macro_rules! operations {
                                 })
                                 .await
                             }
-                            None => operation.ask(engine).await,
+                            None => Box::pin(operation.ask(engine)).await,
                         };
                         serde_json::to_vec(&answer)
                             .map_err(|error| Refused::Unreadable(error.to_string()))
