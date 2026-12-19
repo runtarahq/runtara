@@ -289,6 +289,7 @@ use runtime_client::RuntimeClient;
             api::dto::operators::AgentsPage,
             api::dto::operators::CatalogAgentSummary,
             api::dto::operators::CapabilitySummary,
+            api::dto::operators::ConnectionTypeRef,
             api::dto::operators::AgentCapabilitiesPage,
             api::dto::operators::CapabilitySearchGroup,
             api::dto::operators::CapabilitySearchResponse,
