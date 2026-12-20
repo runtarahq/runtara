@@ -1040,7 +1040,13 @@ pub async fn list_workflows_handler(
         )
         .await
     {
-        Ok((workflows, total, current_page, current_page_size)) => {
+        Ok((mut workflows, total, current_page, current_page_size)) => {
+            let agents = engine.workflow_agents(&tenant_id).await;
+            let published_by_wf =
+                crate::api::services::spaces::published_agents_by_workflow(&agents);
+            for dto in &mut workflows {
+                dto.published_agent = published_by_wf.get(&dto.id).cloned();
+            }
             let query_duration = query_start.elapsed();
             let total_duration = handler_start.elapsed();
             tracing::debug!(
@@ -1148,7 +1154,12 @@ pub async fn get_workflow_handler(
         .get_workflow(&tenant_id, &workflow_id, query.version_number)
         .await
     {
-        Ok(workflow_dto) => {
+        Ok(mut workflow_dto) => {
+            let agents = engine.workflow_agents(&tenant_id).await;
+            workflow_dto.published_agent =
+                crate::api::services::spaces::published_agents_by_workflow(&agents)
+                    .get(&workflow_dto.id)
+                    .cloned();
             let response = ApiResponse::success(workflow_dto);
             (
                 StatusCode::OK,
@@ -2977,6 +2988,16 @@ pub(crate) fn map_service_error_to_response(error: ServiceError) -> (StatusCode,
             });
             (StatusCode::CONFLICT, Json(response))
         }
+        ServiceError::WorkflowAgentPublished(slug) => {
+            let msg = ServiceError::WorkflowAgentPublished(slug).to_string();
+            let response = json!({
+                "success": false,
+                "error": "WORKFLOW_AGENT_PUBLISHED",
+                "code": "WORKFLOW_AGENT_PUBLISHED",
+                "message": msg
+            });
+            (StatusCode::CONFLICT, Json(response))
+        }
         ServiceError::DatabaseError(msg) => {
             let response = json!({
                 "success": false,
@@ -3954,5 +3975,17 @@ mod lisp_only_tests {
             lisp_source_only(&request(json!({"lispSource": "(ns a)"}))).unwrap(),
             "(ns a)"
         );
+    }
+
+    #[test]
+    fn workflow_agent_published_maps_to_409_conflict_code() {
+        let (status, body) = super::map_service_error_to_response(
+            super::ServiceError::WorkflowAgentPublished("my-agent".to_string()),
+        );
+        assert_eq!(status, axum::http::StatusCode::CONFLICT);
+        assert_eq!(body.0["success"], false);
+        assert_eq!(body.0["error"], "WORKFLOW_AGENT_PUBLISHED");
+        assert_eq!(body.0["code"], "WORKFLOW_AGENT_PUBLISHED");
+        assert!(body.0["message"].as_str().unwrap().contains("my-agent"));
     }
 }

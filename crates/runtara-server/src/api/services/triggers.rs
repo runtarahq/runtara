@@ -461,4 +461,86 @@ mod tests {
                 .is_err()
         );
     }
+
+    #[tokio::test]
+    async fn email_and_application_triggers_validate_and_reject_run_permissions() {
+        let service = test_service();
+        let valid_email = json!({
+            "sender": "invoices@acme.com",
+            "subject": "Invoice",
+            "permissions": {
+                "start": { "allow": { "tags": ["billing"] } },
+                "connections": "declared",
+                "publicHttp": "none",
+                "signal": "lineage",
+                "control": "children",
+                "reads": "lineage"
+            }
+        });
+        assert!(
+            service
+                .validate_configuration(&TriggerType::Email, &Some(valid_email.clone()))
+                .is_ok()
+        );
+        let parsed_email = trigger_permissions(Some(&valid_email))
+            .expect("valid email permissions")
+            .expect("present");
+        assert!(!parsed_email.is_unrestricted());
+
+        let valid_app = json!({
+            "app": "Shopify",
+            "connection_id": "conn-shopify-1",
+            "event": "orders/create",
+            "permissions": {
+                "connections": { "allow": { "ids": ["conn-shopify-1"] } },
+                "publicHttp": "none"
+            }
+        });
+        assert!(
+            service
+                .validate_configuration(&TriggerType::Application, &Some(valid_app.clone()))
+                .is_ok()
+        );
+        let parsed_app = trigger_permissions(Some(&valid_app))
+            .expect("valid application permissions")
+            .expect("present");
+        assert!(!parsed_app.is_unrestricted());
+
+        let malformed_permissions = json!({
+            "permissions": {
+                "unknownDomain": "none"
+            }
+        });
+        assert!(
+            service
+                .validate_configuration(&TriggerType::Email, &Some(malformed_permissions.clone()))
+                .is_err()
+        );
+        assert!(
+            service
+                .validate_configuration(
+                    &TriggerType::Application,
+                    &Some(malformed_permissions.clone()),
+                )
+                .is_err()
+        );
+        assert!(trigger_permissions(Some(&malformed_permissions)).is_err());
+
+        let invalid_rule = json!({
+            "permissions": {
+                "publicHttp": { "allowHosts": ["https://bad-host/path"] }
+            }
+        });
+        assert!(
+            service
+                .validate_configuration(&TriggerType::Email, &Some(invalid_rule.clone()))
+                .is_err()
+        );
+        assert!(
+            service
+                .validate_configuration(&TriggerType::Application, &Some(invalid_rule.clone()))
+                .is_err()
+        );
+        assert!(trigger_permissions(Some(&invalid_rule)).is_err());
+    }
 }

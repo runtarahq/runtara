@@ -1725,6 +1725,8 @@ mod tests {
         WorkflowSummary {
             id: id.to_string(),
             name: id.to_string(),
+            slug: None,
+            published_agent: None,
             space_id: space_id.to_string(),
             space_path: String::new(),
             tags: vec![],

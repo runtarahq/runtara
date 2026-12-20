@@ -86,6 +86,7 @@ type WorkflowRecordTuple = (
     String,
     String,
     Option<String>,
+    Option<String>,
     Value,
     Option<String>,
     DateTime<Utc>,
@@ -175,6 +176,7 @@ pub struct OnboardingSetupRow {
 pub struct WorkflowRecord {
     pub workflow_id: String,
     pub name: String,
+    pub slug: Option<String>,
     pub space_id: Option<String>,
     pub tags: Vec<String>,
     pub created_by: Option<String>,
@@ -838,6 +840,7 @@ impl SpaceRepository {
         let rows: Vec<WorkflowRecordTuple> = sqlx::query_as(
             "SELECT w.workflow_id, \
                     COALESCE(NULLIF(wd.definition->>'name', ''), w.workflow_id) AS name, \
+                    w.slug, \
                     w.space_id, \
                     COALESCE(w.tags, '[]'::jsonb) AS tags, \
                     w.created_by, \
@@ -864,14 +867,15 @@ impl SpaceRepository {
             .map(|r| WorkflowRecord {
                 workflow_id: r.0,
                 name: r.1,
-                space_id: r.2,
-                tags: serde_json::from_value(r.3).unwrap_or_default(),
-                created_by: r.4,
-                created_at: r.5,
-                updated_at: r.6,
-                definition: r.7,
-                lisp_source: r.8,
-                version: r.9,
+                slug: r.2,
+                space_id: r.3,
+                tags: serde_json::from_value(r.4).unwrap_or_default(),
+                created_by: r.5,
+                created_at: r.6,
+                updated_at: r.7,
+                definition: r.8,
+                lisp_source: r.9,
+                version: r.10,
             })
             .collect())
     }

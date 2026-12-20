@@ -298,3 +298,47 @@ pub async fn get_suggestions(
         Err(err) => err.into_response(),
     }
 }
+
+#[utoipa::path(
+    get,
+    path = "/api/runtime/templates",
+    responses(
+        (status = 200, description = "Canonical starter workflow templates", body = ApiResponse<StarterTemplatesResponse>)
+    ),
+    tag = "onboarding-controller",
+    security(("bearer_auth" = []))
+)]
+pub async fn list_templates_handler() -> Response {
+    let templates = crate::api::services::starter_templates::list_canonical_templates();
+    (
+        StatusCode::OK,
+        Json(ApiResponse::success(StarterTemplatesResponse { templates })),
+    )
+        .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn list_templates_handler_returns_canonical_templates() {
+        let response = list_templates_handler().await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let parsed: ApiResponse<StarterTemplatesResponse> = serde_json::from_slice(&body).unwrap();
+        assert!(parsed.success);
+        let ids: Vec<_> = parsed
+            .data
+            .templates
+            .iter()
+            .map(|t| t.id.as_str())
+            .collect();
+        assert_eq!(
+            ids,
+            vec!["ai-agent", "document-extraction-eval", "approval-tool"]
+        );
+    }
+}

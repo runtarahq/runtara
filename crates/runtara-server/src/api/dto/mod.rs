@@ -2,6 +2,7 @@
 // NOTE: Connection and rate limit DTOs are now in the runtara-connections crate.
 
 pub mod agent_testing;
+pub mod ai_usage;
 pub mod common;
 
 pub mod dry_run;

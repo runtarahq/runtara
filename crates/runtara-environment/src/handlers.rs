@@ -1074,6 +1074,19 @@ pub async fn handle_stop_instance(
         match launches.cancel_waiting(&request.instance_id).await {
             // A run waiting for its label has no runner: it ends here.
             Ok(Some(cancelled)) => {
+                if let Err(err) = crate::ai_usage::materialize_instance_ai_usage(
+                    &state.pool,
+                    &cancelled.tenant_id,
+                    &request.instance_id,
+                )
+                .await
+                {
+                    warn!(
+                        instance_id = %request.instance_id,
+                        error = %err,
+                        "Failed to materialize AI usage on waiting launch cancellation"
+                    );
+                }
                 state
                     .lifecycle_observers
                     .notify_released(&cancelled, "cancelled");
@@ -1104,6 +1117,19 @@ pub async fn handle_stop_instance(
     if let Some(active) = active {
         match launches.cancel_before_start(&active.launch_id).await {
             Ok(CancelOutcome::Cancelled(cancelled)) => {
+                if let Err(err) = crate::ai_usage::materialize_instance_ai_usage(
+                    &state.pool,
+                    &cancelled.tenant_id,
+                    &request.instance_id,
+                )
+                .await
+                {
+                    warn!(
+                        instance_id = %request.instance_id,
+                        error = %err,
+                        "Failed to materialize AI usage on pre-start cancellation"
+                    );
+                }
                 state
                     .lifecycle_observers
                     .notify_released(&cancelled, "cancelled");
@@ -1158,6 +1184,19 @@ pub async fn handle_stop_instance(
         .await?
         .is_some_and(|instance| instance.status.is_terminal())
     {
+        if let Err(err) = crate::ai_usage::materialize_instance_ai_usage(
+            &state.pool,
+            &instance.tenant_id,
+            &request.instance_id,
+        )
+        .await
+        {
+            warn!(
+                instance_id = %request.instance_id,
+                error = %err,
+                "Failed to materialize AI usage on immediate stop cancellation"
+            );
+        }
         return Ok(StopInstanceResponse {
             success: true,
             error: None,
@@ -2230,6 +2269,19 @@ pub async fn handle_send_signal(
             .cancel_suspended_instances(Some(instance_id), 1)
             .await?
         {
+            if let Err(err) = crate::ai_usage::materialize_instance_ai_usage(
+                &state.pool,
+                &cancelled.tenant_id,
+                &cancelled.instance_id,
+            )
+            .await
+            {
+                warn!(
+                    instance_id = %cancelled.instance_id,
+                    error = %err,
+                    "Failed to materialize AI usage on suspended instance cancellation"
+                );
+            }
             state.lifecycle_observers.notify_instance_released(
                 cancelled.tenant_id,
                 cancelled.instance_id,
@@ -2732,6 +2784,33 @@ pub async fn handle_get_scope_ancestors(
     }
 
     Ok(ancestors)
+}
+
+/// Materialize per-(instance, model) AI token usage from `step_debug_end` events.
+pub async fn handle_materialize_instance_ai_usage(
+    state: &EnvironmentHandlerState,
+    tenant_id: &str,
+    instance_id: &str,
+) -> Result<usize> {
+    crate::ai_usage::materialize_instance_ai_usage(&state.pool, tenant_id, instance_id).await
+}
+
+/// Query aggregated AI token usage across workflows in a time window.
+pub async fn handle_query_ai_usage_rollup(
+    state: &EnvironmentHandlerState,
+    tenant_id: &str,
+    workflow_ids: Option<&[String]>,
+    since_utc: DateTime<Utc>,
+    until_utc: DateTime<Utc>,
+) -> Result<crate::ai_usage::AiUsageRollup> {
+    crate::ai_usage::query_ai_usage_rollup(
+        &state.pool,
+        tenant_id,
+        workflow_ids,
+        since_utc,
+        until_utc,
+    )
+    .await
 }
 
 /// Identity and metadata for an uploaded image.

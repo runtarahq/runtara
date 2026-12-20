@@ -300,6 +300,27 @@ pub struct SuggestionsResponse {
     pub ai_tool: Option<AiTool>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StarterTemplateDto {
+    /// Stable identifier, e.g. "ai-agent", "document-extraction-eval", "approval-tool".
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// Human-readable description.
+    pub description: String,
+    /// Discovery category / tag (e.g., "ai-agent", "eval", "approvals").
+    pub category: String,
+    /// Complete runnable Runtara Lisp source.
+    pub lisp_source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StarterTemplatesResponse {
+    pub templates: Vec<StarterTemplateDto>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

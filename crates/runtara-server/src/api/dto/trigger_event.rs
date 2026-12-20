@@ -300,6 +300,78 @@ impl TriggerEvent {
         }
     }
 
+    /// Create a new email trigger event.
+    #[allow(clippy::too_many_arguments)]
+    pub fn email(
+        instance_id: String,
+        tenant_id: String,
+        workflow_id: String,
+        version: Option<i32>,
+        inputs: Value,
+        trigger_id: String,
+        from: String,
+        subject: Option<String>,
+        debug: bool,
+    ) -> Self {
+        Self {
+            run_label: None,
+            started_by_user: None,
+            execution_timeout_ms: None,
+            permissions: None,
+            parent_instance_id: None,
+            parent_close_policy: None,
+            request_id: None,
+            instance_id,
+            tenant_id,
+            workflow_id,
+            version,
+            inputs,
+            trigger: TriggerSource::Email {
+                trigger_id,
+                from,
+                subject,
+            },
+            requested_at: chrono::Utc::now().timestamp_millis(),
+            debug,
+        }
+    }
+
+    /// Create a new application webhook trigger event.
+    #[allow(clippy::too_many_arguments)]
+    pub fn application(
+        instance_id: String,
+        tenant_id: String,
+        workflow_id: String,
+        version: Option<i32>,
+        inputs: Value,
+        trigger_id: String,
+        connection_id: String,
+        event_type: String,
+        debug: bool,
+    ) -> Self {
+        Self {
+            run_label: None,
+            started_by_user: None,
+            execution_timeout_ms: None,
+            permissions: None,
+            parent_instance_id: None,
+            parent_close_policy: None,
+            request_id: None,
+            instance_id,
+            tenant_id,
+            workflow_id,
+            version,
+            inputs,
+            trigger: TriggerSource::Application {
+                trigger_id,
+                connection_id,
+                event_type,
+            },
+            requested_at: chrono::Utc::now().timestamp_millis(),
+            debug,
+        }
+    }
+
     /// Get the trigger ID if this event came from a registered trigger
     pub fn trigger_id(&self) -> Option<&str> {
         match &self.trigger {
@@ -379,6 +451,14 @@ impl TriggerEvent {
     ) -> Self {
         self.permissions = permissions.and_then(|p| p.into_narrowed());
         self
+    }
+
+    /// Parse and attach optional `permissions` from a trigger's stored
+    /// `configuration` JSON, failing closed if the stored permission set is
+    /// invalid.
+    pub fn with_trigger_permissions(self, config: Option<&Value>) -> Result<Self, String> {
+        let permissions = crate::api::services::triggers::trigger_permissions(config)?;
+        Ok(self.with_permissions(permissions))
     }
 
     /// The parent link a `control:start` child launches with: its parent,
@@ -540,5 +620,94 @@ mod tests {
         let parsed: TriggerEvent =
             serde_json::from_str(&serde_json::to_string(&event).unwrap()).unwrap();
         assert_eq!(parsed.run_label.as_deref(), Some("order-42"));
+    }
+
+    #[test]
+    fn email_and_application_events_attach_and_roundtrip_trigger_permissions() {
+        let config = json!({
+            "permissions": {
+                "connections": "declared",
+                "publicHttp": "none",
+                "reads": "lineage"
+            }
+        });
+
+        let email = TriggerEvent::email(
+            "inst-email".to_string(),
+            "tenant-1".to_string(),
+            "wf-email".to_string(),
+            Some(2),
+            json!({"data": {"from": "a@b.com"}, "variables": {}}),
+            "trig-email".to_string(),
+            "a@b.com".to_string(),
+            Some("Invoice".to_string()),
+            false,
+        )
+        .with_trigger_permissions(Some(&config))
+        .expect("valid email trigger permissions");
+
+        assert_eq!(email.trigger_id(), Some("trig-email"));
+        assert_eq!(email.trigger_type(), "email");
+        assert!(email.permissions.is_some());
+        let email_roundtrip: TriggerEvent =
+            serde_json::from_str(&serde_json::to_string(&email).unwrap()).unwrap();
+        assert_eq!(email_roundtrip.permissions, email.permissions);
+
+        let app = TriggerEvent::application(
+            "inst-app".to_string(),
+            "tenant-1".to_string(),
+            "wf-app".to_string(),
+            None,
+            json!({"data": {}, "variables": {}}),
+            "trig-app".to_string(),
+            "conn-1".to_string(),
+            "orders/create".to_string(),
+            true,
+        )
+        .with_trigger_permissions(Some(&config))
+        .expect("valid application trigger permissions");
+
+        assert_eq!(app.trigger_id(), Some("trig-app"));
+        assert_eq!(app.trigger_type(), "application");
+        assert!(app.permissions.is_some());
+        let app_roundtrip: TriggerEvent =
+            serde_json::from_str(&serde_json::to_string(&app).unwrap()).unwrap();
+        assert_eq!(app_roundtrip.permissions, app.permissions);
+
+        let bad_config = json!({
+            "permissions": {
+                "publicHttp": { "allowHosts": ["https://bad-host/path"] }
+            }
+        });
+        assert!(
+            TriggerEvent::email(
+                "inst-bad".to_string(),
+                "tenant-1".to_string(),
+                "wf-email".to_string(),
+                None,
+                json!({}),
+                "trig-bad".to_string(),
+                "a@b.com".to_string(),
+                None,
+                false,
+            )
+            .with_trigger_permissions(Some(&bad_config))
+            .is_err()
+        );
+        assert!(
+            TriggerEvent::application(
+                "inst-bad-app".to_string(),
+                "tenant-1".to_string(),
+                "wf-app".to_string(),
+                None,
+                json!({}),
+                "trig-bad-app".to_string(),
+                "conn-1".to_string(),
+                "orders/create".to_string(),
+                false,
+            )
+            .with_trigger_permissions(Some(&bad_config))
+            .is_err()
+        );
     }
 }

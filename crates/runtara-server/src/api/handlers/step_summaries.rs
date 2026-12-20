@@ -8,22 +8,22 @@ use axum::{
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 /// Query parameters for step summaries endpoint
-#[derive(Debug, Deserialize, IntoParams)]
+#[derive(Debug, Default, Deserialize, IntoParams)]
 #[serde(rename_all = "camelCase")]
 pub struct StepSummariesQuery {
     /// Limit number of results (default: 100, max: 1000)
     pub limit: Option<u32>,
     /// Pagination offset
     pub offset: Option<u32>,
-    /// Sort order: "asc" (oldest first) or "desc" (newest first, default)
+    /// Sort order: "asc" (oldest first) or "desc" (newest first when legacy filters are set, else "asc")
     pub sort_order: Option<String>,
-    /// Filter by status: "running", "suspended", "completed", or "failed".
+    /// Filter by status: "running", "suspended", "completed", "failed", or "not_run".
     /// An unfinished step reads "suspended" while its instance is suspended
     /// and takes the instance's status once the instance is terminal.
     pub status: Option<String>,
@@ -38,6 +38,11 @@ pub struct StepSummariesQuery {
     /// Comma-separated list of step IDs to restrict the result to
     /// (step IDs containing commas cannot be filtered on)
     pub step_ids: Option<String>,
+    /// When true, emit one enriched RunStep per executed loop/split iteration
+    /// instead of collapsing scoped steps into a single representative row
+    /// (defaults to false for backwards compatibility).
+    #[serde(default)]
+    pub expand_scopes: Option<bool>,
 }
 
 /// Response wrapper for step summaries (used for OpenAPI documentation)
@@ -123,6 +128,9 @@ pub struct StepSummaryResponse {
     /// UI-friendly step kind label
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kind_label: Option<String>,
+    /// Effect identifier for Agent/Fail steps (e.g., "ai-tools/chat-turn")
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect: Option<String>,
     /// Step execution status: "not_run", "running", "suspended", "completed", "failed"
     /// (or legacy MCP "completed" / "suspended" when filtered)
     pub status: String,
@@ -164,6 +172,15 @@ pub struct StepSummaryResponse {
     /// Parent scope ID for nesting
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent_scope_id: Option<String>,
+    /// 0-based iteration index for steps executed inside a loop/split scope
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iteration_index: Option<u32>,
+    /// Ordered list of direct child scope IDs executed inside a loop/split step
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_scope_ids: Option<Vec<String>>,
+    /// Whether the author explicitly named this step
+    #[serde(default)]
+    pub named: bool,
     /// The version the step ran on, for a step of an earlier version of the
     /// workflow that the run's current version does not have (the run was
     /// moved onto another version since); `null` for a step of the run's
@@ -219,6 +236,7 @@ fn status_filter(requested: &str, unfinished_label: &str) -> Option<(StepStatus,
     }
 }
 
+#[cfg(test)]
 fn step_status_and_error(
     status: StepStatus,
     unfinished_label: &str,
@@ -418,6 +436,95 @@ fn resolve_step_connection(
     Some(json!({ "id": cid, "title": title }))
 }
 
+#[derive(Debug, Clone, Default)]
+struct RunStepScopeMeta {
+    launched_at_ms: Option<i64>,
+    settled_at_ms: Option<i64>,
+    scope_id: Option<String>,
+    parent_scope_id: Option<String>,
+    iteration_index: Option<u32>,
+    child_scope_ids: Option<Vec<String>>,
+}
+
+impl RunStepScopeMeta {
+    fn from_summary(
+        rec: &crate::runtime_types::StepSummary,
+        ancestry: Option<&ScopeAncestry>,
+        child_scope_ids: Option<Vec<String>>,
+    ) -> Self {
+        let scope_id = rec.scope_id.clone();
+        let parent_scope_id = scope_id
+            .as_deref()
+            .and_then(|sid| resolve_parent_scope_id(sid, rec.parent_scope_id.as_deref(), ancestry));
+        let iteration_index = scope_id
+            .as_deref()
+            .and_then(|sid| resolve_iteration_index(sid, ancestry));
+        Self {
+            launched_at_ms: rec.launched_at_ms,
+            settled_at_ms: rec.settled_at_ms,
+            scope_id,
+            parent_scope_id,
+            iteration_index,
+            child_scope_ids: child_scope_ids.filter(|v| !v.is_empty()),
+        }
+    }
+
+    fn for_scope(
+        scope_id: &str,
+        rec: Option<&crate::runtime_types::StepSummary>,
+        ancestry: Option<&ScopeAncestry>,
+        child_scope_ids: Option<Vec<String>>,
+    ) -> Self {
+        let parent_scope_id = resolve_parent_scope_id(
+            scope_id,
+            rec.and_then(|r| r.parent_scope_id.as_deref()),
+            ancestry,
+        );
+        let iteration_index = resolve_iteration_index(scope_id, ancestry);
+        Self {
+            launched_at_ms: rec.and_then(|r| r.launched_at_ms),
+            settled_at_ms: rec.and_then(|r| r.settled_at_ms),
+            scope_id: Some(scope_id.to_string()),
+            parent_scope_id,
+            iteration_index,
+            child_scope_ids: child_scope_ids.filter(|v| !v.is_empty()),
+        }
+    }
+}
+
+fn resolve_parent_scope_id(
+    scope_id: &str,
+    raw_parent: Option<&str>,
+    ancestry: Option<&ScopeAncestry>,
+) -> Option<String> {
+    if let Some(p) = raw_parent.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(p.to_string());
+    }
+    if let Some(p) = ancestry
+        .and_then(|a| a.parents.get(scope_id))
+        .and_then(|opt| opt.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(p.to_string());
+    }
+    runtara_durable_keys::parse(scope_id)
+        .ok()
+        .and_then(|key| runtara_dsl::lisp_steps::pass_scopes(key.frames()).1)
+}
+
+fn resolve_iteration_index(scope_id: &str, ancestry: Option<&ScopeAncestry>) -> Option<u32> {
+    runtara_durable_keys::parse(scope_id)
+        .ok()
+        .and_then(|key| {
+            key.frames()
+                .iter()
+                .rev()
+                .find_map(|f| f.passes().last().copied())
+        })
+        .or_else(|| ancestry.and_then(|a| a.indices.get(scope_id).copied()))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_run_step_json(
     step_id: &str,
@@ -437,6 +544,7 @@ fn build_run_step_json(
     attempts: Vec<RunStepAttempt>,
     iteration_stats: Option<Value>,
     identity: StepIdentity,
+    scope_meta: RunStepScopeMeta,
 ) -> Value {
     let effective_outputs = if status == "failed" {
         Value::Null
@@ -454,6 +562,12 @@ fn build_run_step_json(
     obj.insert("startedAt".to_string(), json!(started_at));
     obj.insert("completedAt".to_string(), json!(completed_at));
     obj.insert("durationMs".to_string(), json!(duration_ms));
+    if let Some(launched_at_ms) = scope_meta.launched_at_ms {
+        obj.insert("launchedAtMs".to_string(), json!(launched_at_ms));
+    }
+    if let Some(settled_at_ms) = scope_meta.settled_at_ms {
+        obj.insert("settledAtMs".to_string(), json!(settled_at_ms));
+    }
     obj.insert("inputs".to_string(), inputs.unwrap_or(Value::Null));
     obj.insert("outputs".to_string(), effective_outputs);
     obj.insert("error".to_string(), error.unwrap_or(Value::Null));
@@ -465,6 +579,20 @@ fn build_run_step_json(
     obj.insert("fromVersion".to_string(), Value::Null);
     if let Some(stats) = iteration_stats {
         obj.insert("iterationStats".to_string(), stats);
+    }
+    if let Some(scope_id) = scope_meta.scope_id {
+        obj.insert("scopeId".to_string(), json!(scope_id));
+    }
+    if let Some(parent_scope_id) = scope_meta.parent_scope_id {
+        obj.insert("parentScopeId".to_string(), json!(parent_scope_id));
+    }
+    if let Some(iteration_index) = scope_meta.iteration_index {
+        obj.insert("iterationIndex".to_string(), json!(iteration_index));
+    }
+    if let Some(child_scope_ids) = scope_meta.child_scope_ids
+        && !child_scope_ids.is_empty()
+    {
+        obj.insert("childScopeIds".to_string(), json!(child_scope_ids));
     }
     Value::Object(obj)
 }
@@ -501,6 +629,7 @@ async fn fetch_all_step_summaries(
 pub(crate) struct ScopeAncestry {
     pub parents: HashMap<String, Option<String>>,
     pub steps: HashMap<String, String>,
+    pub indices: HashMap<String, u32>,
 }
 
 pub(crate) fn build_scope_ancestry_from_events<'a>(
@@ -537,6 +666,14 @@ pub(crate) fn build_scope_ancestry_from_events<'a>(
                 .steps
                 .entry(scope_id.to_string())
                 .or_insert_with(|| step_id.to_string());
+        }
+        if ev.subtype.as_deref() == Some("scope_enter")
+            && let Some(idx) = json
+                .get("index")
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+        {
+            ancestry.indices.entry(scope_id.to_string()).or_insert(idx);
         }
     }
     ancestry
@@ -873,155 +1010,16 @@ pub async fn get_step_summaries(
         || query.parent_scope_id.is_some()
         || query.root_scopes_only.is_some()
         || query.step_ids.is_some();
+    let expand_scopes = query.expand_scopes.unwrap_or(false)
+        || query.scope_id.is_some()
+        || query.parent_scope_id.is_some()
+        || query.root_scopes_only == Some(false);
 
     let limit = query.limit.map(|l| l.min(1000)).unwrap_or(100);
     let offset = query.offset.unwrap_or(0);
 
-    if has_legacy_filters {
-        let mut options = ListStepSummariesOptions::new()
-            .with_limit(limit)
-            .with_offset(offset);
-
-        if let Some(sort_order_str) = &query.sort_order {
-            let sort_order = match sort_order_str.to_lowercase().as_str() {
-                "asc" => StepSortOrder::Asc,
-                "desc" => StepSortOrder::Desc,
-                _ => StepSortOrder::Desc,
-            };
-            options = options.with_sort_order(sort_order);
-        }
-
-        let unfinished_label = unfinished_step_label(Some(instance_info.status));
-
-        let mut filter_matches = true;
-        if let Some(status_str) = &query.status
-            && let Some((status, matches)) = status_filter(status_str, unfinished_label)
-        {
-            options = options.with_status(status);
-            filter_matches = matches;
-        }
-
-        if let Some(step_type) = &query.step_type {
-            options = options.with_step_type(step_type);
-        }
-
-        if let Some(scope_id) = &query.scope_id {
-            options = options.with_scope_id(scope_id);
-        }
-
-        if let Some(parent_scope_id) = &query.parent_scope_id {
-            options = options.with_parent_scope_id(parent_scope_id);
-        }
-
-        if query.root_scopes_only == Some(true) {
-            options = options.with_root_scopes_only();
-        }
-
-        if let Some(step_ids) = &query.step_ids {
-            let ids: Vec<&str> = step_ids
-                .split(',')
-                .map(str::trim)
-                .filter(|id| !id.is_empty())
-                .collect();
-            if !ids.is_empty() {
-                options = options.with_step_ids(ids);
-            }
-        }
-
-        return match client
-            .list_step_summaries(&tenant_id, &instance_id, Some(options))
-            .await
-        {
-            Ok(mut result) => {
-                if !filter_matches {
-                    result.steps.clear();
-                    result.total_count = 0;
-                }
-
-                let steps: Vec<StepSummaryResponse> = result
-                    .steps
-                    .into_iter()
-                    .map(|step| {
-                        let (status, error) = step_status_and_error(
-                            step.status,
-                            unfinished_label,
-                            step.outputs.as_ref(),
-                            step.error,
-                        );
-
-                        StepSummaryResponse {
-                            step_id: step.step_id,
-                            number: None,
-                            step_name: step.step_name,
-                            step_type: step.step_type,
-                            kind_label: None,
-                            status,
-                            started_at: Some(step.started_at),
-                            completed_at: step.completed_at,
-                            duration_ms: step.duration_ms,
-                            launched_at_ms: step.launched_at_ms,
-                            settled_at_ms: step.settled_at_ms,
-                            inputs: step.inputs,
-                            outputs: step.outputs,
-                            error,
-                            connection: None,
-                            attempts: Vec::new(),
-                            iteration_stats: None,
-                            scope_id: step.scope_id,
-                            parent_scope_id: step.parent_scope_id,
-                            from_version: None,
-                            decision: None,
-                        }
-                    })
-                    .collect();
-
-                let count = steps.len();
-                let response = json!({
-                    "success": true,
-                    "message": "Step summaries retrieved successfully",
-                    "data": {
-                        "workflowId": workflow_id,
-                        "instanceId": instance_id,
-                        "steps": steps,
-                        "count": count,
-                        "totalCount": result.total_count,
-                        "limit": result.limit,
-                        "offset": result.offset
-                    }
-                });
-                (StatusCode::OK, Json(response))
-            }
-            Err(e) => {
-                let error_message = e.to_string();
-                if error_message.contains("not found") {
-                    return (
-                        StatusCode::NOT_FOUND,
-                        Json(json!({
-                            "success": false,
-                            "error": "not_found",
-                            "code": "not_found",
-                            "message": format!("Instance not found: {}", instance_id),
-                            "data": Value::Null
-                        })),
-                    );
-                }
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({
-                        "success": false,
-                        "error": "internal_error",
-                        "code": "internal_error",
-                        "message": format!("Failed to retrieve step summaries: {}", error_message),
-                        "data": Value::Null
-                    })),
-                )
-            }
-        };
-    }
-
-    // M4 RunStep projection (ordered from the artifact's lispModule record, ascending by default)
-
-    let runtime_summaries =
+    // Unified enriched RunStep projection (ordered from the artifact's lispModule record)
+    let mut runtime_summaries =
         match fetch_all_step_summaries(client.as_ref(), &tenant_id, &instance_id).await {
             Ok(steps) => steps,
             Err(e) => {
@@ -1040,7 +1038,6 @@ pub async fn get_step_summaries(
 
     // A Log step leaves no start/end pair, only its `workflow_log` event: it is a
     // step that ran all the same.
-    let mut runtime_summaries = runtime_summaries;
     let log_events =
         fetch_events_of(client.as_ref(), &tenant_id, &instance_id, "workflow_log").await;
     merge_log_steps(&mut runtime_summaries, &log_events);
@@ -1086,6 +1083,7 @@ pub async fn get_step_summaries(
         &conn_titles,
         ancestry.as_ref(),
         &upgrades,
+        expand_scopes,
     );
 
     let has_wait_step = all_steps.iter().any(|s| {
@@ -1101,16 +1099,11 @@ pub async fn get_step_summaries(
         attach_step_decisions(&mut all_steps, &decisions);
     }
 
-    if query
-        .sort_order
-        .as_deref()
-        .is_some_and(|s| s.eq_ignore_ascii_case("desc"))
-    {
-        all_steps.reverse();
-    }
+    let filtered_steps =
+        filter_and_sort_run_steps(all_steps, &query, instance_info.status, has_legacy_filters);
 
-    let total_count = all_steps.len() as i64;
-    let paged_steps: Vec<Value> = all_steps
+    let total_count = filtered_steps.len() as i64;
+    let paged_steps: Vec<Value> = filtered_steps
         .into_iter()
         .skip(offset as usize)
         .take(limit as usize)
@@ -1133,6 +1126,88 @@ pub async fn get_step_summaries(
             }
         })),
     )
+}
+
+fn filter_and_sort_run_steps(
+    mut steps: Vec<Value>,
+    query: &StepSummariesQuery,
+    instance_status: InstanceStatus,
+    has_legacy_filters: bool,
+) -> Vec<Value> {
+    let unfinished_label = unfinished_step_label(Some(instance_status));
+    let requested_step_ids: Option<HashSet<&str>> = query.step_ids.as_deref().and_then(|raw| {
+        let set: HashSet<&str> = raw
+            .split(',')
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .collect();
+        (!set.is_empty()).then_some(set)
+    });
+
+    steps.retain(|step| {
+        if let Some(target_scope) = query.scope_id.as_deref()
+            && step.get("scopeId").and_then(Value::as_str) != Some(target_scope)
+        {
+            return false;
+        }
+        if let Some(target_parent) = query.parent_scope_id.as_deref()
+            && step.get("parentScopeId").and_then(Value::as_str) != Some(target_parent)
+        {
+            return false;
+        }
+        if query.root_scopes_only == Some(true)
+            && step.get("scopeId").and_then(Value::as_str).is_some()
+        {
+            return false;
+        }
+        if let Some(ids) = &requested_step_ids {
+            let matches = step
+                .get("stepId")
+                .and_then(Value::as_str)
+                .is_some_and(|id| ids.contains(id));
+            if !matches {
+                return false;
+            }
+        }
+        if let Some(target_type) = query.step_type.as_deref() {
+            let matches = step
+                .get("stepType")
+                .and_then(Value::as_str)
+                .is_some_and(|t| t.eq_ignore_ascii_case(target_type));
+            if !matches {
+                return false;
+            }
+        }
+        if let Some(requested_status) = query.status.as_deref() {
+            let step_status = step.get("status").and_then(Value::as_str).unwrap_or("");
+            let req_lower = requested_status.trim().to_ascii_lowercase();
+            if req_lower == "not_run" {
+                if step_status != "not_run" {
+                    return false;
+                }
+            } else {
+                if step_status == "not_run" {
+                    return false;
+                }
+                if let Some((_, matches_unfinished)) = status_filter(&req_lower, unfinished_label)
+                    && (!matches_unfinished || step_status != req_lower)
+                {
+                    return false;
+                }
+            }
+        }
+        true
+    });
+
+    let sort_desc = match query.sort_order.as_deref() {
+        Some(s) if s.eq_ignore_ascii_case("asc") => false,
+        Some(s) if s.eq_ignore_ascii_case("desc") => true,
+        _ => has_legacy_filters,
+    };
+    if sort_desc {
+        steps.reverse();
+    }
+    steps
 }
 
 /// Assemble `RunStep` JSON objects over `ordered`, the steps of the run's
@@ -1174,6 +1249,7 @@ fn earlier_version_steps(
     left.into_iter()
         .enumerate()
         .map(|(i, (rec, version))| {
+            let scope_meta = RunStepScopeMeta::from_summary(&rec, None, None);
             let (outcome, eff_err) = run_step_status_and_error(
                 rec.status,
                 instance_status,
@@ -1220,11 +1296,384 @@ fn earlier_version_steps(
                 attempts,
                 None,
                 StepIdentity { named: true },
+                scope_meta,
             );
             step["fromVersion"] = json!(version);
             step
         })
         .collect()
+}
+
+fn is_loop_step_type(step_type: &str) -> bool {
+    matches!(step_type, "While" | "Split")
+}
+
+fn scope_ancestor_at_depth(
+    scope_id: &str,
+    levels_up: usize,
+    ancestry: Option<&ScopeAncestry>,
+) -> Option<String> {
+    let mut cur = scope_id.to_string();
+    for _ in 0..levels_up {
+        cur = resolve_parent_scope_id(&cur, None, ancestry)?;
+    }
+    Some(cur)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn child_scopes_for_loop(
+    loop_meta: &crate::api::services::spaces::OrderedWorkflowStep,
+    enclosing_scope_filter: Option<Option<&str>>,
+    ordered: &[crate::api::services::spaces::OrderedWorkflowStep],
+    subgraph_counts: &HashMap<String, usize>,
+    scoped_by_step: &HashMap<String, Vec<crate::runtime_types::StepSummary>>,
+    archived_scoped_by_step: &HashMap<String, Vec<runtara_core::persistence::StepAttemptRecord>>,
+    ancestry: Option<&ScopeAncestry>,
+) -> Vec<String> {
+    if !is_loop_step_type(&loop_meta.step_type) {
+        return Vec::new();
+    }
+    let mut child_loop_path = loop_meta.loop_path.clone();
+    child_loop_path.push((loop_meta.step_type.clone(), loop_meta.step_id.clone()));
+
+    let mut candidates: HashMap<String, (DateTime<Utc>, u32)> = HashMap::new();
+    let mut record = |scope_id: &str, started_at: Option<DateTime<Utc>>| {
+        let iter_idx = resolve_iteration_index(scope_id, ancestry).unwrap_or(u32::MAX);
+        let at = started_at.unwrap_or(DateTime::<Utc>::MAX_UTC);
+        candidates
+            .entry(scope_id.to_string())
+            .and_modify(|(earliest, _)| {
+                if at < *earliest {
+                    *earliest = at;
+                }
+            })
+            .or_insert((at, iter_idx));
+    };
+
+    for child_meta in ordered {
+        if child_meta.loop_path == child_loop_path {
+            let allow_opaque = subgraph_counts
+                .get(&child_meta.step_id)
+                .copied()
+                .unwrap_or(0)
+                == 1;
+            if let Some(entries) = scoped_by_step.get(&child_meta.step_id) {
+                for rec in entries {
+                    if let Some(sid) = rec.scope_id.as_deref()
+                        && scope_id_matches_step(sid, child_meta, allow_opaque, ancestry)
+                    {
+                        let matches_parent = match enclosing_scope_filter {
+                            Some(expected) => {
+                                resolve_parent_scope_id(
+                                    sid,
+                                    rec.parent_scope_id.as_deref(),
+                                    ancestry,
+                                )
+                                .as_deref()
+                                    == expected
+                            }
+                            None => true,
+                        };
+                        if matches_parent {
+                            record(sid, Some(rec.started_at));
+                        }
+                    }
+                }
+            }
+            if let Some(entries) = archived_scoped_by_step.get(&child_meta.step_id) {
+                for att in entries {
+                    if let Some(sid) = att.scope_id.as_deref()
+                        && scope_id_matches_step(sid, child_meta, allow_opaque, ancestry)
+                    {
+                        let matches_parent = match enclosing_scope_filter {
+                            Some(expected) => {
+                                resolve_parent_scope_id(
+                                    sid,
+                                    att.parent_scope_id.as_deref(),
+                                    ancestry,
+                                )
+                                .as_deref()
+                                    == expected
+                            }
+                            None => true,
+                        };
+                        if matches_parent {
+                            record(sid, Some(att.started_at));
+                        }
+                    }
+                }
+            }
+        } else if child_meta.loop_path.len() > child_loop_path.len()
+            && child_meta.loop_path.starts_with(&child_loop_path)
+        {
+            let allow_opaque = subgraph_counts
+                .get(&child_meta.step_id)
+                .copied()
+                .unwrap_or(0)
+                == 1;
+            let depth_diff = child_meta.loop_path.len() - child_loop_path.len();
+            if let Some(entries) = scoped_by_step.get(&child_meta.step_id) {
+                for rec in entries {
+                    if let Some(sid) = rec.scope_id.as_deref()
+                        && scope_id_matches_step(sid, child_meta, allow_opaque, ancestry)
+                        && let Some(anc_sid) = scope_ancestor_at_depth(sid, depth_diff, ancestry)
+                    {
+                        let matches_parent = match enclosing_scope_filter {
+                            Some(expected) => {
+                                resolve_parent_scope_id(&anc_sid, None, ancestry).as_deref()
+                                    == expected
+                            }
+                            None => true,
+                        };
+                        if matches_parent {
+                            record(&anc_sid, Some(rec.started_at));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(anc) = ancestry {
+        for (sid, owner_step_id) in &anc.steps {
+            if owner_step_id == &loop_meta.step_id
+                && runtara_core::persistence::checkpoint_scope::scope_id_matches_loop_path(
+                    sid,
+                    &child_loop_path,
+                    Some(&anc.parents),
+                    Some(&anc.steps),
+                )
+            {
+                let matches_parent = match enclosing_scope_filter {
+                    Some(expected) => {
+                        resolve_parent_scope_id(sid, None, ancestry).as_deref() == expected
+                    }
+                    None => true,
+                };
+                if matches_parent {
+                    record(sid, None);
+                }
+            }
+        }
+    }
+
+    let mut items: Vec<(String, DateTime<Utc>, u32)> = candidates
+        .into_iter()
+        .map(|(sid, (dt, idx))| (sid, dt, idx))
+        .collect();
+    items.sort_by(|a, b| {
+        a.1.cmp(&b.1)
+            .then_with(|| a.2.cmp(&b.2))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    items.into_iter().map(|(sid, _, _)| sid).collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_expanded_scope_steps(
+    target_loop_path: &[(String, String)],
+    enclosing_scope: Option<&str>,
+    ordered: &[crate::api::services::spaces::OrderedWorkflowStep],
+    subgraph_counts: &HashMap<String, usize>,
+    instance_status: InstanceStatus,
+    retried_at: Option<DateTime<Utc>>,
+    retried_from_step: Option<i32>,
+    root_summary_by_step: &HashMap<String, crate::runtime_types::StepSummary>,
+    scoped_by_step: &HashMap<String, Vec<crate::runtime_types::StepSummary>>,
+    archived_by_step: &HashMap<String, Vec<runtara_core::persistence::StepAttemptRecord>>,
+    archived_scoped_by_step: &HashMap<String, Vec<runtara_core::persistence::StepAttemptRecord>>,
+    conn_titles: &HashMap<String, String>,
+    ancestry: Option<&ScopeAncestry>,
+    consumed_summaries: &mut HashSet<(String, Option<String>)>,
+    out: &mut Vec<Value>,
+) {
+    for meta in ordered {
+        if meta.loop_path != target_loop_path {
+            continue;
+        }
+        let identity = StepIdentity::of(meta);
+        let allow_opaque = subgraph_counts.get(&meta.step_id).copied().unwrap_or(0) == 1;
+        let is_loop = is_loop_step_type(&meta.step_type);
+        let child_scope_ids = if is_loop {
+            child_scopes_for_loop(
+                meta,
+                Some(enclosing_scope),
+                ordered,
+                subgraph_counts,
+                scoped_by_step,
+                archived_scoped_by_step,
+                ancestry,
+            )
+        } else {
+            Vec::new()
+        };
+
+        let rec_opt: Option<crate::runtime_types::StepSummary> = match enclosing_scope {
+            None => root_summary_by_step.get(&meta.step_id).cloned(),
+            Some(scope_id) => scoped_by_step.get(&meta.step_id).and_then(|entries| {
+                entries
+                    .iter()
+                    .find(|rec| {
+                        rec.scope_id.as_deref() == Some(scope_id)
+                            && scope_id_matches_step(scope_id, meta, allow_opaque, ancestry)
+                    })
+                    .cloned()
+            }),
+        };
+
+        let mut archived_records: Vec<runtara_core::persistence::StepAttemptRecord> =
+            match enclosing_scope {
+                None => archived_by_step
+                    .get(&meta.step_id)
+                    .cloned()
+                    .unwrap_or_default(),
+                Some(scope_id) => archived_scoped_by_step
+                    .get(&meta.step_id)
+                    .map(|entries| {
+                        entries
+                            .iter()
+                            .filter(|att| {
+                                att.scope_id.as_deref() == Some(scope_id)
+                                    && scope_id_matches_step(scope_id, meta, allow_opaque, ancestry)
+                            })
+                            .cloned()
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            };
+        archived_records.sort_by_key(|a| (a.attempt, a.started_at));
+        let mut attempts: Vec<RunStepAttempt> = archived_records
+            .into_iter()
+            .map(build_archived_attempt)
+            .collect();
+
+        if let Some(rec) = rec_opt {
+            consumed_summaries.insert((rec.step_id.clone(), rec.scope_id.clone()));
+            let (outcome, eff_err) = run_step_status_and_error(
+                rec.status,
+                instance_status,
+                rec.outputs.as_ref(),
+                rec.error.clone(),
+            );
+            let next_attempt = attempts.iter().map(|a| a.attempt).max().unwrap_or(0) + 1;
+            let is_manual =
+                retried_at.is_some() && retried_from_step.is_some_and(|fs| meta.number >= fs);
+            let err_str = eff_err.as_ref().map(format_attempt_error_text);
+            let text = attempt_text(outcome, err_str.as_deref());
+            attempts.push(RunStepAttempt {
+                at: rec.started_at.to_rfc3339(),
+                attempt: next_attempt,
+                outcome: outcome.to_string(),
+                started_at: rec.started_at,
+                completed_at: rec.completed_at,
+                duration_ms: rec.duration_ms.unwrap_or(0),
+                waited_ms_before: None,
+                manual: is_manual,
+                text,
+                error: err_str,
+            });
+            let conn_val = resolve_step_connection(
+                meta.connection_id.as_deref(),
+                rec.inputs.as_ref(),
+                conn_titles,
+            );
+            let scope_meta = match enclosing_scope {
+                Some(scope_id) => RunStepScopeMeta::for_scope(
+                    scope_id,
+                    Some(&rec),
+                    ancestry,
+                    (!child_scope_ids.is_empty()).then(|| child_scope_ids.clone()),
+                ),
+                None => RunStepScopeMeta::from_summary(
+                    &rec,
+                    ancestry,
+                    (!child_scope_ids.is_empty()).then(|| child_scope_ids.clone()),
+                ),
+            };
+            out.push(build_run_step_json(
+                &meta.step_id,
+                meta.number,
+                Some(meta.step_name.clone()),
+                &meta.step_type,
+                &meta.kind_label,
+                meta.effect.as_deref(),
+                outcome,
+                Some(rec.started_at),
+                rec.completed_at,
+                rec.duration_ms,
+                rec.inputs,
+                rec.outputs,
+                eff_err,
+                conn_val,
+                attempts,
+                None,
+                identity,
+                scope_meta,
+            ));
+        } else if enclosing_scope.is_none() || !attempts.is_empty() || !child_scope_ids.is_empty() {
+            // Omit unexecuted `not_run` inner branches inside loop iterations to avoid N*bloat;
+            // still emit root `not_run` steps and any inner step that has archived attempts or
+            // executed child scopes.
+            let conn_val =
+                resolve_step_connection(meta.connection_id.as_deref(), None, conn_titles);
+            let scope_meta = match enclosing_scope {
+                Some(scope_id) => RunStepScopeMeta::for_scope(
+                    scope_id,
+                    None,
+                    ancestry,
+                    (!child_scope_ids.is_empty()).then(|| child_scope_ids.clone()),
+                ),
+                None => RunStepScopeMeta {
+                    child_scope_ids: (!child_scope_ids.is_empty()).then(|| child_scope_ids.clone()),
+                    ..Default::default()
+                },
+            };
+            out.push(build_run_step_json(
+                &meta.step_id,
+                meta.number,
+                Some(meta.step_name.clone()),
+                &meta.step_type,
+                &meta.kind_label,
+                meta.effect.as_deref(),
+                "not_run",
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                conn_val,
+                attempts,
+                None,
+                identity,
+                scope_meta,
+            ));
+        }
+
+        if is_loop && !child_scope_ids.is_empty() {
+            let mut next_loop_path = target_loop_path.to_vec();
+            next_loop_path.push((meta.step_type.clone(), meta.step_id.clone()));
+            for child_scope in child_scope_ids {
+                emit_expanded_scope_steps(
+                    &next_loop_path,
+                    Some(&child_scope),
+                    ordered,
+                    subgraph_counts,
+                    instance_status,
+                    retried_at,
+                    retried_from_step,
+                    root_summary_by_step,
+                    scoped_by_step,
+                    archived_by_step,
+                    archived_scoped_by_step,
+                    conn_titles,
+                    ancestry,
+                    consumed_summaries,
+                    out,
+                );
+            }
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1238,6 +1687,7 @@ pub(crate) fn assemble_run_steps_over(
     conn_titles: &HashMap<String, String>,
     ancestry: Option<&ScopeAncestry>,
     upgrades: &[runtara_environment::run_upgrade::RunUpgradeRecord],
+    expand_scopes: bool,
 ) -> Vec<Value> {
     let mut archived_by_step: HashMap<String, Vec<runtara_core::persistence::StepAttemptRecord>> =
         HashMap::new();
@@ -1276,138 +1726,204 @@ pub(crate) fn assemble_run_steps_over(
 
     let subgraph_counts = subgraph_step_counts_by_id(&ordered);
     if !ordered.is_empty() {
-        let numbered = ordered.len() as i32;
-        let mut steps: Vec<Value> = ordered
-            .into_iter()
-            .map(|meta| {
-                let identity = StepIdentity::of(&meta);
-                let allow_opaque = subgraph_counts.get(&meta.step_id).copied().unwrap_or(0) == 1;
-                let archived_records = if meta.loop_path.is_empty() {
-                    archived_by_step.remove(&meta.step_id).unwrap_or_default()
-                } else {
-                    merge_scoped_archived_attempts(take_matching_scoped_attempts(
-                        &mut archived_scoped_by_step,
+        let mut steps: Vec<Value> = if expand_scopes {
+            let mut out = Vec::new();
+            let mut consumed_summaries = HashSet::new();
+            emit_expanded_scope_steps(
+                &[],
+                None,
+                &ordered,
+                &subgraph_counts,
+                instance_status,
+                retried_at,
+                retried_from_step,
+                &root_summary_by_step,
+                &scoped_by_step,
+                &archived_by_step,
+                &archived_scoped_by_step,
+                conn_titles,
+                ancestry,
+                &mut consumed_summaries,
+                &mut out,
+            );
+            root_summary_by_step.retain(|k, _| !consumed_summaries.contains(&(k.clone(), None)));
+            for recs in scoped_by_step.values_mut() {
+                recs.retain(|r| {
+                    !consumed_summaries.contains(&(r.step_id.clone(), r.scope_id.clone()))
+                });
+            }
+            out
+        } else {
+            let ordered_clone = ordered.clone();
+            ordered
+                .into_iter()
+                .map(|meta| {
+                    let identity = StepIdentity::of(&meta);
+                    let allow_opaque =
+                        subgraph_counts.get(&meta.step_id).copied().unwrap_or(0) == 1;
+                    let child_scope_ids = if is_loop_step_type(&meta.step_type) {
+                        let filter = if meta.loop_path.is_empty() {
+                            Some(None)
+                        } else {
+                            None
+                        };
+                        child_scopes_for_loop(
+                            &meta,
+                            filter,
+                            &ordered_clone,
+                            &subgraph_counts,
+                            &scoped_by_step,
+                            &archived_scoped_by_step,
+                            ancestry,
+                        )
+                    } else {
+                        Vec::new()
+                    };
+                    let archived_records = if meta.loop_path.is_empty() {
+                        archived_by_step.remove(&meta.step_id).unwrap_or_default()
+                    } else {
+                        merge_scoped_archived_attempts(take_matching_scoped_attempts(
+                            &mut archived_scoped_by_step,
+                            &meta,
+                            allow_opaque,
+                            ancestry,
+                        ))
+                    };
+                    let mut attempts: Vec<RunStepAttempt> = archived_records
+                        .into_iter()
+                        .map(build_archived_attempt)
+                        .collect();
+
+                    let scoped_children = take_matching_scoped_summaries(
+                        &mut scoped_by_step,
                         &meta,
                         allow_opaque,
                         ancestry,
-                    ))
-                };
-                let mut attempts: Vec<RunStepAttempt> = archived_records
-                    .into_iter()
-                    .map(build_archived_attempt)
-                    .collect();
-
-                let scoped_children = take_matching_scoped_summaries(
-                    &mut scoped_by_step,
-                    &meta,
-                    allow_opaque,
-                    ancestry,
-                );
-                let iteration_stats = if scoped_children.is_empty() {
-                    None
-                } else {
-                    let total = scoped_children.len();
-                    let mut completed = 0usize;
-                    let mut failed = 0usize;
-                    for c in &scoped_children {
-                        let (outcome, _) = run_step_status_and_error(
-                            c.status,
-                            instance_status,
-                            c.outputs.as_ref(),
-                            c.error.clone(),
-                        );
-                        match outcome {
-                            "completed" => completed += 1,
-                            "failed" => failed += 1,
-                            _ => {}
+                    );
+                    let iteration_stats = if scoped_children.is_empty() {
+                        None
+                    } else {
+                        let total = scoped_children.len();
+                        let mut completed = 0usize;
+                        let mut failed = 0usize;
+                        for c in &scoped_children {
+                            let (outcome, _) = run_step_status_and_error(
+                                c.status,
+                                instance_status,
+                                c.outputs.as_ref(),
+                                c.error.clone(),
+                            );
+                            match outcome {
+                                "completed" => completed += 1,
+                                "failed" => failed += 1,
+                                _ => {}
+                            }
                         }
+                        Some(json!({
+                            "total": total,
+                            "completed": completed,
+                            "failed": failed,
+                        }))
+                    };
+
+                    let rec_opt = if meta.loop_path.is_empty() {
+                        root_summary_by_step.remove(&meta.step_id)
+                    } else {
+                        select_representative_scoped_summary(scoped_children, instance_status)
+                    };
+
+                    if let Some(rec) = rec_opt {
+                        let (outcome, eff_err) = run_step_status_and_error(
+                            rec.status,
+                            instance_status,
+                            rec.outputs.as_ref(),
+                            rec.error.clone(),
+                        );
+                        let next_attempt =
+                            attempts.iter().map(|a| a.attempt).max().unwrap_or(0) + 1;
+                        let is_manual = retried_at.is_some()
+                            && retried_from_step.is_some_and(|fs| meta.number >= fs);
+                        let err_str = eff_err.as_ref().map(format_attempt_error_text);
+                        let text = attempt_text(outcome, err_str.as_deref());
+                        attempts.push(RunStepAttempt {
+                            at: rec.started_at.to_rfc3339(),
+                            attempt: next_attempt,
+                            outcome: outcome.to_string(),
+                            started_at: rec.started_at,
+                            completed_at: rec.completed_at,
+                            duration_ms: rec.duration_ms.unwrap_or(0),
+                            waited_ms_before: None,
+                            manual: is_manual,
+                            text,
+                            error: err_str,
+                        });
+                        let conn_val = resolve_step_connection(
+                            meta.connection_id.as_deref(),
+                            rec.inputs.as_ref(),
+                            conn_titles,
+                        );
+                        let scope_meta = RunStepScopeMeta::from_summary(
+                            &rec,
+                            ancestry,
+                            (!child_scope_ids.is_empty()).then_some(child_scope_ids),
+                        );
+                        build_run_step_json(
+                            &meta.step_id,
+                            meta.number,
+                            Some(meta.step_name),
+                            &meta.step_type,
+                            &meta.kind_label,
+                            meta.effect.as_deref(),
+                            outcome,
+                            Some(rec.started_at),
+                            rec.completed_at,
+                            rec.duration_ms,
+                            rec.inputs,
+                            rec.outputs,
+                            eff_err,
+                            conn_val,
+                            attempts,
+                            iteration_stats,
+                            identity,
+                            scope_meta,
+                        )
+                    } else {
+                        let conn_val = resolve_step_connection(
+                            meta.connection_id.as_deref(),
+                            None,
+                            conn_titles,
+                        );
+                        let scope_meta = RunStepScopeMeta {
+                            child_scope_ids: (!child_scope_ids.is_empty())
+                                .then_some(child_scope_ids),
+                            ..Default::default()
+                        };
+                        build_run_step_json(
+                            &meta.step_id,
+                            meta.number,
+                            Some(meta.step_name),
+                            &meta.step_type,
+                            &meta.kind_label,
+                            meta.effect.as_deref(),
+                            "not_run",
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            conn_val,
+                            attempts,
+                            None,
+                            identity,
+                            scope_meta,
+                        )
                     }
-                    Some(json!({
-                        "total": total,
-                        "completed": completed,
-                        "failed": failed,
-                    }))
-                };
+                })
+                .collect()
+        };
 
-                let rec_opt = if meta.loop_path.is_empty() {
-                    root_summary_by_step.remove(&meta.step_id)
-                } else {
-                    select_representative_scoped_summary(scoped_children, instance_status)
-                };
-
-                if let Some(rec) = rec_opt {
-                    let (outcome, eff_err) = run_step_status_and_error(
-                        rec.status,
-                        instance_status,
-                        rec.outputs.as_ref(),
-                        rec.error,
-                    );
-                    let next_attempt = attempts.iter().map(|a| a.attempt).max().unwrap_or(0) + 1;
-                    let is_manual = retried_at.is_some()
-                        && retried_from_step.is_some_and(|fs| meta.number >= fs);
-                    let err_str = eff_err.as_ref().map(format_attempt_error_text);
-                    let text = attempt_text(outcome, err_str.as_deref());
-                    attempts.push(RunStepAttempt {
-                        at: rec.started_at.to_rfc3339(),
-                        attempt: next_attempt,
-                        outcome: outcome.to_string(),
-                        started_at: rec.started_at,
-                        completed_at: rec.completed_at,
-                        duration_ms: rec.duration_ms.unwrap_or(0),
-                        waited_ms_before: None,
-                        manual: is_manual,
-                        text,
-                        error: err_str,
-                    });
-                    let conn_val = resolve_step_connection(
-                        meta.connection_id.as_deref(),
-                        rec.inputs.as_ref(),
-                        conn_titles,
-                    );
-                    build_run_step_json(
-                        &meta.step_id,
-                        meta.number,
-                        Some(meta.step_name),
-                        &meta.step_type,
-                        &meta.kind_label,
-                        meta.effect.as_deref(),
-                        outcome,
-                        Some(rec.started_at),
-                        rec.completed_at,
-                        rec.duration_ms,
-                        rec.inputs,
-                        rec.outputs,
-                        eff_err,
-                        conn_val,
-                        attempts,
-                        iteration_stats,
-                        identity,
-                    )
-                } else {
-                    let conn_val =
-                        resolve_step_connection(meta.connection_id.as_deref(), None, conn_titles);
-                    build_run_step_json(
-                        &meta.step_id,
-                        meta.number,
-                        Some(meta.step_name),
-                        &meta.step_type,
-                        &meta.kind_label,
-                        meta.effect.as_deref(),
-                        "not_run",
-                        None,
-                        None,
-                        None,
-                        None,
-                        None,
-                        None,
-                        conn_val,
-                        attempts,
-                        None,
-                        identity,
-                    )
-                }
-            })
-            .collect();
+        let numbered = steps.len() as i32;
         let mut fail_rows: Vec<crate::runtime_types::StepSummary> = Vec::new();
         root_summary_by_step.retain(|_, rec| {
             if rec.step_type == "Fail" {
@@ -1441,7 +1957,7 @@ pub(crate) fn assemble_run_steps_over(
                 rec.status,
                 instance_status,
                 rec.outputs.as_ref(),
-                rec.error,
+                rec.error.clone(),
             );
             let err_str = eff_err.as_ref().map(format_attempt_error_text);
             let text = attempt_text(outcome, err_str.as_deref());
@@ -1462,6 +1978,7 @@ pub(crate) fn assemble_run_steps_over(
                 .clone()
                 .filter(|s| !s.trim().is_empty())
                 .or_else(|| Some("Stop with an error".to_string()));
+            let scope_meta = RunStepScopeMeta::from_summary(&rec, ancestry, None);
             steps.push(build_run_step_json(
                 &rec.step_id,
                 numbered + 1 + i as i32,
@@ -1480,6 +1997,7 @@ pub(crate) fn assemble_run_steps_over(
                 attempts,
                 None,
                 StepIdentity { named: false },
+                scope_meta,
             ));
         }
 
@@ -1494,8 +2012,16 @@ pub(crate) fn assemble_run_steps_over(
         ));
         steps
     } else {
-        let mut collected: Vec<_> = root_summary_by_step.into_values().collect();
-        collected.sort_by_key(|s| s.started_at);
+        let mut collected: Vec<_> = root_summary_by_step
+            .into_values()
+            .chain(scoped_by_step.into_values().flatten())
+            .collect();
+        collected.sort_by(|a, b| {
+            a.started_at
+                .cmp(&b.started_at)
+                .then_with(|| a.step_id.cmp(&b.step_id))
+                .then_with(|| a.scope_id.cmp(&b.scope_id))
+        });
         collected
             .into_iter()
             .enumerate()
@@ -1505,14 +2031,31 @@ pub(crate) fn assemble_run_steps_over(
                     rec.status,
                     instance_status,
                     rec.outputs.as_ref(),
-                    rec.error,
+                    rec.error.clone(),
                 );
-                let mut attempts: Vec<RunStepAttempt> = archived_by_step
-                    .remove(&rec.step_id)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(build_archived_attempt)
-                    .collect();
+                let mut attempts: Vec<RunStepAttempt> = match rec.scope_id.as_deref() {
+                    None => archived_by_step.remove(&rec.step_id).unwrap_or_default(),
+                    Some(sid) => archived_scoped_by_step
+                        .get_mut(&rec.step_id)
+                        .map(|entries| {
+                            let mut matched = Vec::new();
+                            let mut remaining = Vec::new();
+                            for att in entries.drain(..) {
+                                if att.scope_id.as_deref() == Some(sid) {
+                                    matched.push(att);
+                                } else {
+                                    remaining.push(att);
+                                }
+                            }
+                            *entries = remaining;
+                            matched
+                        })
+                        .unwrap_or_default(),
+                }
+                .into_iter()
+                .map(build_archived_attempt)
+                .collect();
+                attempts.sort_by_key(|a| (a.attempt, a.started_at));
                 let next_attempt = attempts.iter().map(|a| a.attempt).max().unwrap_or(0) + 1;
                 let err_str = eff_err.as_ref().map(format_attempt_error_text);
                 let text = attempt_text(outcome, err_str.as_deref());
@@ -1529,6 +2072,7 @@ pub(crate) fn assemble_run_steps_over(
                     error: err_str,
                 });
                 let conn_val = resolve_step_connection(None, rec.inputs.as_ref(), conn_titles);
+                let scope_meta = RunStepScopeMeta::from_summary(&rec, ancestry, None);
                 build_run_step_json(
                     &rec.step_id,
                     num,
@@ -1547,6 +2091,7 @@ pub(crate) fn assemble_run_steps_over(
                     attempts,
                     None,
                     StepIdentity { named: true },
+                    scope_meta,
                 )
             })
             .collect()
@@ -1560,6 +2105,7 @@ pub(crate) fn attach_step_decisions(steps: &mut [Value], decisions: &[RunStepDec
         return;
     }
     let mut by_step: HashMap<&str, &RunStepDecision> = HashMap::new();
+    let mut by_step_scope: HashMap<(&str, String), &RunStepDecision> = HashMap::new();
     for decision in decisions {
         let replace = match by_step.get(decision.step_id.as_str()) {
             None => true,
@@ -1567,6 +2113,18 @@ pub(crate) fn attach_step_decisions(steps: &mut [Value], decisions: &[RunStepDec
         };
         if replace {
             by_step.insert(decision.step_id.as_str(), decision);
+        }
+        if let Ok(key) = runtara_durable_keys::parse(&decision.request_id)
+            && let Some(scope_id) = runtara_dsl::lisp_steps::pass_scope(key.frames())
+        {
+            let scoped_key = (decision.step_id.as_str(), scope_id);
+            let replace_scoped = match by_step_scope.get(&scoped_key) {
+                None => true,
+                Some(prev) => prev.status != "answered" && decision.status == "answered",
+            };
+            if replace_scoped {
+                by_step_scope.insert(scoped_key, decision);
+            }
         }
     }
     for step in steps {
@@ -1583,9 +2141,10 @@ pub(crate) fn attach_step_decisions(steps: &mut [Value], decisions: &[RunStepDec
         let Some(step_id) = obj.get("stepId").and_then(Value::as_str) else {
             continue;
         };
-        let matched = by_step
-            .get(step_id)
-            .copied()
+        let step_scope = obj.get("scopeId").and_then(Value::as_str);
+        let matched = step_scope
+            .and_then(|sid| by_step_scope.get(&(step_id, sid.to_string())).copied())
+            .or_else(|| by_step.get(step_id).copied())
             .or_else(|| (decisions.len() == 1).then_some(&decisions[0]));
         if let Some(decision) = matched {
             obj.insert(
@@ -1734,6 +2293,7 @@ mod tests {
             &HashMap::new(),
             None,
             &[],
+            false,
         );
         let got: Vec<(&str, &str)> = steps
             .iter()
@@ -1794,6 +2354,7 @@ mod tests {
             &HashMap::new(),
             None,
             &moved,
+            false,
         );
         let got: Vec<(&str, i64, Value)> = steps
             .iter()
@@ -1825,6 +2386,7 @@ mod tests {
             &HashMap::new(),
             None,
             &[],
+            false,
         );
         assert_eq!(steps.len(), 2);
     }
@@ -2004,6 +2566,7 @@ mod tests {
             vec![attempt],
             None,
             StepIdentity::default(),
+            RunStepScopeMeta::default(),
         );
         assert_eq!(failed_step["outputs"], Value::Null);
         assert_eq!(failed_step["effect"], "http/http-request");
@@ -2030,6 +2593,7 @@ mod tests {
             vec![finished_attempt],
             Some(json!({"total": 3, "completed": 3, "failed": 0})),
             StepIdentity { named: true },
+            RunStepScopeMeta::default(),
         );
         assert_eq!(loop_step["effect"], Value::Null);
         assert_eq!(loop_step["named"], true);
@@ -2205,6 +2769,7 @@ mod tests {
             &HashMap::new(),
             None,
             &[],
+            false,
         );
         assert_eq!(steps.len(), 3);
         assert_eq!(steps[0]["stepId"], "dup");
@@ -2352,6 +2917,7 @@ mod tests {
             &HashMap::new(),
             None,
             &[],
+            false,
         );
         let body_step = steps.iter().find(|s| s["stepId"] == "loop_body").unwrap();
         assert_eq!(body_step["status"], "failed");
@@ -2451,6 +3017,7 @@ mod tests {
             &HashMap::new(),
             None,
             &[],
+            false,
         );
         assert_eq!(steps.len(), 2, "expected container + inner step: {steps:?}");
         assert_eq!(steps[0]["stepId"], "my_split");
@@ -2525,6 +3092,7 @@ mod tests {
             &HashMap::new(),
             Some(&ancestry),
             &[],
+            false,
         );
         let children: Vec<_> = steps.iter().filter(|s| s["stepId"] == "child").collect();
         assert_eq!(children.len(), 2, "{steps:?}");
@@ -2583,6 +3151,7 @@ mod tests {
             &HashMap::new(),
             None,
             &[],
+            false,
         );
         let listed: Vec<(i64, &str, &str, &str, &str, Value)> = steps
             .iter()
@@ -2685,6 +3254,7 @@ mod tests {
             &HashMap::new(),
             None,
             &[],
+            false,
         );
 
         assert_eq!(steps.len(), 4);
@@ -2821,6 +3391,7 @@ mod tests {
             &conn_titles,
             None,
             &upgrades,
+            false,
         );
 
         assert_eq!(steps.len(), 5);
@@ -2880,6 +3451,7 @@ mod tests {
             &conn_titles,
             None,
             &[],
+            false,
         );
         assert_eq!(
             priority_steps[0]["connection"],
@@ -3012,6 +3584,7 @@ mod tests {
             &HashMap::new(),
             None,
             &[],
+            false,
         );
 
         assert_eq!(steps.len(), 3);
@@ -3025,5 +3598,675 @@ mod tests {
         assert_eq!(steps[2]["effect"], "fail");
         assert_eq!(steps[2]["status"], "failed");
         assert_eq!(steps[2]["error"]["code"], "EMPTY_ORDER");
+    }
+
+    #[test]
+    fn expand_scopes_emits_per_iteration_enriched_steps_for_nested_loops() {
+        use crate::api::services::lisp_module_steps::{ordered_module_steps, steps_of_description};
+
+        let module_steps = steps_of_description(&json!({
+            "steps": [
+                {
+                    "stepId": "turns",
+                    "kind": "Loop",
+                    "name": "Agent loop",
+                    "path": [],
+                    "named": true,
+                    "effect": null,
+                },
+                {
+                    "stepId": "turn",
+                    "kind": "Agent",
+                    "name": "Chat turn",
+                    "path": [0],
+                    "parent": 0,
+                    "named": true,
+                    "effect": "ai-tools/chat-turn",
+                },
+                {
+                    "stepId": "progress",
+                    "kind": "Log",
+                    "name": "Log turn",
+                    "path": [0],
+                    "parent": 0,
+                    "named": true,
+                    "effect": null,
+                },
+                {
+                    "stepId": "unused_branch",
+                    "kind": "Agent",
+                    "name": "Fallback branch",
+                    "path": [0],
+                    "parent": 0,
+                    "named": true,
+                    "effect": "http/http-request",
+                },
+                {
+                    "stepId": "dispatch",
+                    "kind": "Each",
+                    "name": "Dispatch tools",
+                    "path": [0],
+                    "parent": 0,
+                    "named": true,
+                    "effect": null,
+                },
+                {
+                    "stepId": "tool-start",
+                    "kind": "Agent",
+                    "name": "Run tool",
+                    "path": [0, 4],
+                    "parent": 4,
+                    "named": true,
+                    "effect": "mcp/call-tool",
+                },
+                {
+                    "stepId": "done",
+                    "kind": "Log",
+                    "name": "Finish",
+                    "path": [],
+                    "named": true,
+                    "effect": null,
+                },
+            ],
+            "sites": [],
+        }))
+        .unwrap();
+        let ordered = ordered_module_steps(&module_steps);
+
+        let base = DateTime::<Utc>::from_timestamp(1_765_000_000, 0).unwrap();
+        let t = |secs: i64| base + chrono::Duration::seconds(secs);
+
+        let make_step = |step_id: &str,
+                         step_type: &str,
+                         scope_id: Option<&str>,
+                         at_s: i64,
+                         inputs: Option<Value>,
+                         outputs: Option<Value>| {
+            crate::runtime_types::StepSummary {
+                step_id: step_id.to_string(),
+                step_name: Some(step_id.to_string()),
+                step_type: step_type.to_string(),
+                scope_id: scope_id.map(str::to_string),
+                parent_scope_id: None,
+                status: StepStatus::Completed,
+                started_at: t(at_s),
+                completed_at: Some(t(at_s + 1)),
+                duration_ms: Some(1000),
+                launched_at_ms: Some(t(at_s).timestamp_millis()),
+                settled_at_ms: Some(t(at_s + 1).timestamp_millis()),
+                inputs,
+                outputs,
+                error: None,
+            }
+        };
+
+        let mut summaries = vec![
+            make_step("turns", "While", None, 0, None, Some(json!({"done": true}))),
+            make_step(
+                "turn",
+                "Agent",
+                Some("turns~0"),
+                1,
+                Some(json!({"connectionId": "conn_openai", "turn": 0})),
+                Some(json!({"usage": {"prompt_tokens": 100, "completion_tokens": 20}})),
+            ),
+            make_step(
+                "dispatch",
+                "Split",
+                Some("turns~0"),
+                3,
+                None,
+                Some(json!(["a", "b"])),
+            ),
+            make_step(
+                "tool-start",
+                "Agent",
+                Some("turns~0.dispatch~0"),
+                4,
+                Some(json!({"connectionId": "conn_mcp", "tool": "search"})),
+                Some(json!({"hits": 2})),
+            ),
+            make_step(
+                "tool-start",
+                "Agent",
+                Some("turns~0.dispatch~1"),
+                5,
+                Some(json!({"connectionId": "conn_mcp", "tool": "read"})),
+                Some(json!({"ok": true})),
+            ),
+            make_step(
+                "turn",
+                "Agent",
+                Some("turns~1"),
+                10,
+                Some(json!({"connectionId": "conn_openai", "turn": 1})),
+                Some(json!({"usage": {"prompt_tokens": 150, "completion_tokens": 30}})),
+            ),
+            make_step("done", "Log", None, 20, None, None),
+        ];
+
+        let log_events = vec![
+            crate::runtime_types::EventSummary {
+                id: 1,
+                instance_id: "inst-1".to_string(),
+                checkpoint_id: None,
+                event_type: "custom".to_string(),
+                subtype: Some("workflow_log".to_string()),
+                payload: Some(json!({
+                    "step_id": "progress",
+                    "level": "info",
+                    "message": "Turn 0 dispatching 2 tools",
+                    "scope_id": "turns~0",
+                    "timestamp_ms": t(2).timestamp_millis(),
+                })),
+                created_at: t(2),
+            },
+            crate::runtime_types::EventSummary {
+                id: 2,
+                instance_id: "inst-1".to_string(),
+                checkpoint_id: None,
+                event_type: "custom".to_string(),
+                subtype: Some("workflow_log".to_string()),
+                payload: Some(json!({
+                    "step_id": "progress",
+                    "level": "info",
+                    "message": "Turn 1 final answer",
+                    "scope_id": "turns~1",
+                    "timestamp_ms": t(11).timestamp_millis(),
+                })),
+                created_at: t(11),
+            },
+        ];
+        merge_log_steps(&mut summaries, &log_events);
+
+        let conn_titles: HashMap<String, String> = [
+            ("conn_openai".to_string(), "OpenAI Prod".to_string()),
+            ("conn_mcp".to_string(), "Workspace MCP".to_string()),
+        ]
+        .into_iter()
+        .collect();
+
+        // 1. Collapsed mode (expand_scopes = false) preserves unique static rows and adds childScopeIds.
+        let collapsed = assemble_run_steps_over(
+            InstanceStatus::Completed,
+            None,
+            None,
+            ordered.clone(),
+            summaries.clone(),
+            vec![],
+            &conn_titles,
+            None,
+            &[],
+            false,
+        );
+        assert_eq!(collapsed.len(), 7);
+        assert_eq!(collapsed[0]["stepId"], "turns");
+        assert_eq!(collapsed[0]["childScopeIds"], json!(["turns~0", "turns~1"]));
+        assert_eq!(collapsed[3]["stepId"], "unused_branch");
+        assert_eq!(collapsed[3]["status"], "not_run");
+
+        // 2. Expanded mode (expand_scopes = true) emits every executed iteration in order,
+        // omits unexecuted inner branches inside iterations, and resolves nested parentScopeId/childScopeIds.
+        let expanded = assemble_run_steps_over(
+            InstanceStatus::Completed,
+            None,
+            None,
+            ordered,
+            summaries,
+            vec![],
+            &conn_titles,
+            None,
+            &[],
+            true,
+        );
+        type ExpandedSummaryRow<'a> = (i64, &'a str, Option<&'a str>, Option<&'a str>, Option<u64>);
+        let summary_rows: Vec<ExpandedSummaryRow<'_>> = expanded
+            .iter()
+            .map(|s| {
+                (
+                    s["number"].as_i64().unwrap(),
+                    s["stepId"].as_str().unwrap(),
+                    s.get("scopeId").and_then(Value::as_str),
+                    s.get("parentScopeId").and_then(Value::as_str),
+                    s.get("iterationIndex").and_then(Value::as_u64),
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary_rows,
+            vec![
+                (1, "turns", None, None, None),
+                (2, "turn", Some("turns~0"), None, Some(0)),
+                (3, "progress", Some("turns~0"), None, Some(0)),
+                (5, "dispatch", Some("turns~0"), None, Some(0)),
+                (
+                    6,
+                    "tool-start",
+                    Some("turns~0.dispatch~0"),
+                    Some("turns~0"),
+                    Some(0),
+                ),
+                (
+                    6,
+                    "tool-start",
+                    Some("turns~0.dispatch~1"),
+                    Some("turns~0"),
+                    Some(1),
+                ),
+                (2, "turn", Some("turns~1"), None, Some(1)),
+                (3, "progress", Some("turns~1"), None, Some(1)),
+                (7, "done", None, None, None),
+            ]
+        );
+        assert_eq!(expanded[0]["childScopeIds"], json!(["turns~0", "turns~1"]));
+        assert_eq!(
+            expanded[3]["childScopeIds"],
+            json!(["turns~0.dispatch~0", "turns~0.dispatch~1"])
+        );
+        assert_eq!(expanded[1]["effect"], "ai-tools/chat-turn");
+        assert_eq!(
+            expanded[1]["connection"],
+            json!({"id": "conn_openai", "title": "OpenAI Prod"})
+        );
+        assert_eq!(expanded[1]["named"], true);
+        assert_eq!(
+            expanded[2]["outputs"]["message"],
+            "Turn 0 dispatching 2 tools"
+        );
+        assert_eq!(expanded[4]["effect"], "mcp/call-tool");
+        assert_eq!(
+            expanded[4]["connection"],
+            json!({"id": "conn_mcp", "title": "Workspace MCP"})
+        );
+        assert!(expanded[4].get("launchedAtMs").is_some());
+        assert!(expanded[4].get("settledAtMs").is_some());
+        assert!(
+            !expanded.iter().any(|s| s["stepId"] == "unused_branch"),
+            "unexecuted inner branches must be omitted inside iterations: {expanded:?}"
+        );
+    }
+
+    #[test]
+    fn filtered_scope_id_parent_scope_id_status_and_sort_order_parity() {
+        use crate::api::services::lisp_module_steps::{ordered_module_steps, steps_of_description};
+
+        let module_steps = steps_of_description(&json!({
+            "steps": [
+                {"stepId": "turns", "kind": "Loop", "name": "Turns", "path": [], "named": true},
+                {
+                    "stepId": "turn",
+                    "kind": "Agent",
+                    "name": "Chat turn",
+                    "path": [0],
+                    "parent": 0,
+                    "named": true,
+                    "effect": "ai-tools/chat-turn",
+                },
+                {
+                    "stepId": "dispatch",
+                    "kind": "Each",
+                    "name": "Dispatch",
+                    "path": [0],
+                    "parent": 0,
+                    "named": true,
+                },
+                {
+                    "stepId": "tool",
+                    "kind": "Agent",
+                    "name": "Tool",
+                    "path": [0, 2],
+                    "parent": 2,
+                    "named": true,
+                    "effect": "http/http-request",
+                },
+                {"stepId": "after", "kind": "Log", "name": "After", "path": [], "named": true},
+            ],
+            "sites": [],
+        }))
+        .unwrap();
+        let ordered = ordered_module_steps(&module_steps);
+        let now = Utc::now();
+        let mk = |step_id: &str, step_type: &str, scope: Option<&str>, status: StepStatus| {
+            crate::runtime_types::StepSummary {
+                step_id: step_id.to_string(),
+                step_name: Some(step_id.to_string()),
+                step_type: step_type.to_string(),
+                scope_id: scope.map(str::to_string),
+                parent_scope_id: None,
+                status,
+                started_at: now,
+                completed_at: (status != StepStatus::Running).then_some(now),
+                duration_ms: Some(5),
+                inputs: Some(json!({"connectionId": "conn_1"})),
+                outputs: (status == StepStatus::Completed).then(|| json!({"ok": true})),
+                error: (status == StepStatus::Failed).then(|| json!("boom")),
+                launched_at_ms: None,
+                settled_at_ms: None,
+            }
+        };
+        let summaries = vec![
+            mk("turns", "While", None, StepStatus::Running),
+            mk("turn", "Agent", Some("turns~0"), StepStatus::Completed),
+            mk("dispatch", "Split", Some("turns~0"), StepStatus::Completed),
+            mk(
+                "tool",
+                "Agent",
+                Some("turns~0.dispatch~0"),
+                StepStatus::Completed,
+            ),
+            mk(
+                "tool",
+                "Agent",
+                Some("turns~0.dispatch~1"),
+                StepStatus::Failed,
+            ),
+        ];
+        let conn_titles = HashMap::from([("conn_1".to_string(), "HTTP Conn".to_string())]);
+        let expanded = assemble_run_steps_over(
+            InstanceStatus::Suspended,
+            None,
+            None,
+            ordered,
+            summaries,
+            vec![],
+            &conn_titles,
+            None,
+            &[],
+            true,
+        );
+
+        // scopeId=turns~0 returns enriched steps in turns~0, sorted desc by default.
+        let q_scope = StepSummariesQuery {
+            scope_id: Some("turns~0".to_string()),
+            ..Default::default()
+        };
+        let by_scope =
+            filter_and_sort_run_steps(expanded.clone(), &q_scope, InstanceStatus::Suspended, true);
+        assert_eq!(
+            by_scope
+                .iter()
+                .map(|s| s["stepId"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            vec!["dispatch", "turn"]
+        );
+        assert_eq!(by_scope[1]["effect"], "ai-tools/chat-turn");
+        assert_eq!(
+            by_scope[1]["connection"],
+            json!({"id": "conn_1", "title": "HTTP Conn"})
+        );
+
+        // Explicit sortOrder=asc overrides legacy desc default.
+        let q_scope_asc = StepSummariesQuery {
+            scope_id: Some("turns~0".to_string()),
+            sort_order: Some("asc".to_string()),
+            ..Default::default()
+        };
+        let by_scope_asc = filter_and_sort_run_steps(
+            expanded.clone(),
+            &q_scope_asc,
+            InstanceStatus::Suspended,
+            true,
+        );
+        assert_eq!(
+            by_scope_asc
+                .iter()
+                .map(|s| s["stepId"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            vec!["turn", "dispatch"]
+        );
+
+        // parentScopeId=turns~0 returns nested dispatch children with resolved parentScopeId.
+        let q_parent = StepSummariesQuery {
+            parent_scope_id: Some("turns~0".to_string()),
+            sort_order: Some("asc".to_string()),
+            ..Default::default()
+        };
+        let by_parent =
+            filter_and_sort_run_steps(expanded.clone(), &q_parent, InstanceStatus::Suspended, true);
+        assert_eq!(by_parent.len(), 2);
+        assert_eq!(by_parent[0]["scopeId"], "turns~0.dispatch~0");
+        assert_eq!(by_parent[1]["scopeId"], "turns~0.dispatch~1");
+        assert_eq!(by_parent[1]["status"], "failed");
+        assert_eq!(by_parent[1]["effect"], "http/http-request");
+
+        // status=suspended matches unfinished turns step and excludes not_run `after`.
+        let q_suspended = StepSummariesQuery {
+            status: Some("suspended".to_string()),
+            ..Default::default()
+        };
+        let by_suspended = filter_and_sort_run_steps(
+            expanded.clone(),
+            &q_suspended,
+            InstanceStatus::Suspended,
+            true,
+        );
+        assert_eq!(by_suspended.len(), 1);
+        assert_eq!(by_suspended[0]["stepId"], "turns");
+        assert_eq!(by_suspended[0]["status"], "suspended");
+
+        // status=running yields empty when instance is Suspended (unfinished label is "suspended").
+        let q_running = StepSummariesQuery {
+            status: Some("running".to_string()),
+            ..Default::default()
+        };
+        let by_running = filter_and_sort_run_steps(
+            expanded.clone(),
+            &q_running,
+            InstanceStatus::Suspended,
+            true,
+        );
+        assert!(by_running.is_empty());
+
+        // status=not_run explicitly selects not_run steps (`after`).
+        let q_not_run = StepSummariesQuery {
+            status: Some("not_run".to_string()),
+            ..Default::default()
+        };
+        let by_not_run =
+            filter_and_sort_run_steps(expanded, &q_not_run, InstanceStatus::Suspended, true);
+        assert_eq!(by_not_run.len(), 1);
+        assert_eq!(by_not_run[0]["stepId"], "after");
+    }
+
+    #[test]
+    fn scoped_archived_attempts_and_decisions_stay_isolated_per_iteration() {
+        use crate::api::services::lisp_module_steps::{ordered_module_steps, steps_of_description};
+
+        let module_steps = steps_of_description(&json!({
+            "steps": [
+                {"stepId": "turns", "kind": "Loop", "name": "Turns", "path": [], "named": true},
+                {
+                    "stepId": "approve",
+                    "kind": "WaitForSignal",
+                    "name": "Approve tool",
+                    "path": [0],
+                    "parent": 0,
+                    "named": true,
+                },
+            ],
+            "sites": [],
+        }))
+        .unwrap();
+        let ordered = ordered_module_steps(&module_steps);
+        let now = Utc::now();
+        let summaries = vec![
+            crate::runtime_types::StepSummary {
+                step_id: "turns".to_string(),
+                step_name: Some("Turns".to_string()),
+                step_type: "While".to_string(),
+                scope_id: None,
+                parent_scope_id: None,
+                status: StepStatus::Running,
+                started_at: now,
+                completed_at: None,
+                duration_ms: None,
+                inputs: None,
+                outputs: None,
+                error: None,
+                launched_at_ms: None,
+                settled_at_ms: None,
+            },
+            crate::runtime_types::StepSummary {
+                step_id: "approve".to_string(),
+                step_name: Some("Approve tool".to_string()),
+                step_type: "WaitForSignal".to_string(),
+                scope_id: Some("turns~0".to_string()),
+                parent_scope_id: None,
+                status: StepStatus::Completed,
+                started_at: now + chrono::Duration::seconds(1),
+                completed_at: Some(now + chrono::Duration::seconds(2)),
+                duration_ms: Some(1000),
+                inputs: None,
+                outputs: Some(json!({"approved": true})),
+                error: None,
+                launched_at_ms: None,
+                settled_at_ms: None,
+            },
+            crate::runtime_types::StepSummary {
+                step_id: "approve".to_string(),
+                step_name: Some("Approve tool".to_string()),
+                step_type: "WaitForSignal".to_string(),
+                scope_id: Some("turns~1".to_string()),
+                parent_scope_id: None,
+                status: StepStatus::Running,
+                started_at: now + chrono::Duration::seconds(3),
+                completed_at: None,
+                duration_ms: None,
+                inputs: None,
+                outputs: None,
+                error: None,
+                launched_at_ms: None,
+                settled_at_ms: None,
+            },
+        ];
+        let archived_attempts = vec![runtara_core::persistence::StepAttemptRecord {
+            instance_id: "inst-1".to_string(),
+            step_id: "approve".to_string(),
+            scope_id: Some("turns~1".to_string()),
+            parent_scope_id: None,
+            step_name: Some("Approve tool".to_string()),
+            step_type: "WaitForSignal".to_string(),
+            attempt: 1,
+            status: "failed".to_string(),
+            started_at: now + chrono::Duration::seconds(2),
+            completed_at: Some(now + chrono::Duration::seconds(3)),
+            duration_ms: Some(500),
+            waited_ms_before: None,
+            manual: true,
+            error: Some("retry turn 1".to_string()),
+        }];
+
+        let mut steps = assemble_run_steps_over(
+            InstanceStatus::Suspended,
+            Some(now + chrono::Duration::seconds(3)),
+            Some(2),
+            ordered,
+            summaries,
+            archived_attempts,
+            &HashMap::new(),
+            None,
+            &[],
+            true,
+        );
+        let decisions = vec![
+            RunStepDecision {
+                request_id: "turns~0.approve_w".to_string(),
+                step_id: "approve".to_string(),
+                status: "answered".to_string(),
+                answered_by: Some("u1".to_string()),
+                answered_by_name: Some("Alice".to_string()),
+                note: Some("Turn 0 approved".to_string()),
+                accepted_at: Some(now + chrono::Duration::seconds(2)),
+                value: Some(json!({"ok": true})),
+            },
+            RunStepDecision {
+                request_id: "turns~1.approve_w".to_string(),
+                step_id: "approve".to_string(),
+                status: "open".to_string(),
+                answered_by: None,
+                answered_by_name: None,
+                note: None,
+                accepted_at: None,
+                value: None,
+            },
+        ];
+        attach_step_decisions(&mut steps, &decisions);
+
+        assert_eq!(steps.len(), 3);
+        // Turn 0 has only its 1 current attempt and its answered decision.
+        assert_eq!(steps[1]["scopeId"], "turns~0");
+        assert_eq!(steps[1]["attempts"].as_array().map(Vec::len), Some(1));
+        assert_eq!(steps[1]["decision"]["status"], "answered");
+        assert_eq!(steps[1]["decision"]["note"], "Turn 0 approved");
+
+        // Turn 1 has its archived attempt + current attempt, and its open decision.
+        assert_eq!(steps[2]["scopeId"], "turns~1");
+        assert_eq!(steps[2]["attempts"].as_array().map(Vec::len), Some(2));
+        assert_eq!(steps[2]["attempts"][0]["manual"], true);
+        assert_eq!(steps[2]["decision"]["status"], "open");
+        assert_eq!(steps[2]["decision"]["requestId"], "turns~1.approve_w");
+    }
+
+    #[test]
+    fn empty_ordered_emits_all_runtime_summaries_including_scoped_rows_enriched() {
+        let now = Utc::now();
+        let summaries = vec![
+            crate::runtime_types::StepSummary {
+                step_id: "turns".to_string(),
+                step_name: Some("Turns".to_string()),
+                step_type: "While".to_string(),
+                scope_id: None,
+                parent_scope_id: None,
+                status: StepStatus::Completed,
+                started_at: now,
+                completed_at: Some(now),
+                duration_ms: Some(10),
+                inputs: None,
+                outputs: None,
+                error: None,
+                launched_at_ms: None,
+                settled_at_ms: None,
+            },
+            crate::runtime_types::StepSummary {
+                step_id: "tool".to_string(),
+                step_name: Some("Tool".to_string()),
+                step_type: "Agent".to_string(),
+                scope_id: Some("turns~0.dispatch~1".to_string()),
+                parent_scope_id: None,
+                status: StepStatus::Completed,
+                started_at: now + chrono::Duration::seconds(1),
+                completed_at: Some(now + chrono::Duration::seconds(2)),
+                duration_ms: Some(1000),
+                inputs: Some(json!({"connectionId": "conn_1"})),
+                outputs: Some(json!({"ok": true})),
+                error: None,
+                launched_at_ms: Some(100),
+                settled_at_ms: Some(200),
+            },
+        ];
+        let conn_titles = HashMap::from([("conn_1".to_string(), "Conn One".to_string())]);
+        let steps = assemble_run_steps_over(
+            InstanceStatus::Completed,
+            None,
+            None,
+            vec![],
+            summaries,
+            vec![],
+            &conn_titles,
+            None,
+            &[],
+            true,
+        );
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[1]["stepId"], "tool");
+        assert_eq!(steps[1]["scopeId"], "turns~0.dispatch~1");
+        assert_eq!(steps[1]["parentScopeId"], "turns~0");
+        assert_eq!(steps[1]["iterationIndex"], 1);
+        assert_eq!(steps[1]["launchedAtMs"], 100);
+        assert_eq!(steps[1]["settledAtMs"], 200);
+        assert_eq!(
+            steps[1]["connection"],
+            json!({"id": "conn_1", "title": "Conn One"})
+        );
     }
 }

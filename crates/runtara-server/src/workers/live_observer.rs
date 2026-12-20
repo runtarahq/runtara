@@ -281,6 +281,18 @@ pub fn spawn_live_instance_consumer(
                         instance_id,
                         status,
                     } => {
+                        if status.is_terminal()
+                            && let Err(error) = rt_c
+                                .materialize_instance_ai_usage(&tenant_id, &instance_id)
+                                .await
+                        {
+                            tracing::warn!(
+                                tenant_id = %tenant_id,
+                                instance_id = %instance_id,
+                                %error,
+                                "live_observer: failed to materialize instance AI usage"
+                            );
+                        }
                         live_events::publish_run_lifecycle(
                             &pool_c,
                             Some(&rt_c),

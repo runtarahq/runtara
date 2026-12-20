@@ -14,6 +14,7 @@ use uuid::Uuid;
 use crate::api::dto::common::{ErrorResponse, Page};
 use crate::api::dto::people::MemberRole;
 use crate::api::dto::spaces::*;
+use crate::api::dto::workflows::PublishedWorkflowAgentDto;
 use crate::api::dto::workspace::{UpdateWorkspaceRequest, Workspace, WorkspaceMe};
 use crate::api::repositories::spaces::{
     DimensionRow, SpaceRepository, SpaceRowRecord, WorkflowRecord, WorkflowTriggerRecord,
@@ -1976,10 +1977,7 @@ impl SpaceService {
                 {
                     return false;
                 }
-                if attention_only && !summary.needs_attention {
-                    return false;
-                }
-                true
+                !attention_only || summary.needs_attention
             })
             .collect();
 
@@ -2081,10 +2079,7 @@ impl SpaceService {
                 {
                     return false;
                 }
-                if attention_only && !summary.needs_attention {
-                    return false;
-                }
-                true
+                !attention_only || summary.needs_attention
             })
             .collect();
 
@@ -2217,9 +2212,10 @@ impl SpaceService {
         let (today_start_utc, hour_buckets_utc) =
             compute_timezone_window(&ws.time_zone, Utc::now());
 
-        let (raw_conns, runtime_telemetry) = tokio::join!(
+        let (raw_conns, runtime_telemetry, workflow_agents) = tokio::join!(
             engine.space_connections(tenant_id),
-            engine.space_runtime_telemetry(tenant_id, today_start_utc, hour_buckets_utc)
+            engine.space_runtime_telemetry(tenant_id, today_start_utc, hour_buckets_utc),
+            engine.workflow_agents(tenant_id)
         );
 
         let raw_conns = raw_conns.unwrap_or_else(|e| {
@@ -2230,6 +2226,7 @@ impl SpaceService {
             tracing::warn!(tenant = %tenant_id, error = %e, "space_runtime_telemetry unavailable");
             Default::default()
         });
+        let published_by_wf = published_agents_by_workflow(&workflow_agents);
 
         let mut triggers_by_wf: HashMap<String, Vec<WorkflowTriggerRecord>> = HashMap::new();
         for t in raw_triggers {
@@ -2287,8 +2284,10 @@ impl SpaceService {
                     });
 
                 let tags = wf.tags.clone();
+                let published_agent = published_by_wf.get(&wf.workflow_id).cloned();
                 WorkflowContext {
                     record: wf,
+                    published_agent,
                     effective_space_id,
                     tags,
                     step_count: inspected.step_count,
@@ -2830,6 +2829,7 @@ fn collect_affected_rollups(
 
 struct WorkflowContext {
     record: WorkflowRecord,
+    published_agent: Option<PublishedWorkflowAgentDto>,
     effective_space_id: String,
     tags: Vec<String>,
     step_count: i64,
@@ -3087,6 +3087,26 @@ fn compute_attention_items(data: &TelemetryContext, scope: &Scope) -> Vec<Attent
     items
 }
 
+/// Map staged workflow-agents by target `workflow_id`.
+pub(crate) fn published_agents_by_workflow(
+    agents: &[runtara_dsl::agent_meta::AgentInfo],
+) -> HashMap<String, PublishedWorkflowAgentDto> {
+    let mut map = HashMap::new();
+    for agent in agents {
+        for cap in &agent.capabilities {
+            if let Some(target) = &cap.workflow_run {
+                map.entry(target.workflow_id.clone()).or_insert_with(|| {
+                    PublishedWorkflowAgentDto {
+                        slug: agent.id.clone(),
+                        version: target.version,
+                    }
+                });
+            }
+        }
+    }
+    map
+}
+
 fn build_workflow_summary(
     data: &TelemetryContext,
     wf: &WorkflowContext,
@@ -3137,6 +3157,8 @@ fn build_workflow_summary(
     WorkflowSummary {
         id: wf.record.workflow_id.clone(),
         name: wf.record.name.clone(),
+        slug: wf.record.slug.clone(),
+        published_agent: wf.published_agent.clone(),
         space_id: wf.effective_space_id.clone(),
         space_path: data.tree.path_below(&wf.effective_space_id, scope_space_id),
         tags: wf.tags.clone(),
@@ -4377,6 +4399,7 @@ mod tests {
             record: WorkflowRecord {
                 workflow_id: "wf_eu".to_string(),
                 name: "EU Orders".to_string(),
+                slug: Some("eu-orders".to_string()),
                 space_id: Some("s_sales".to_string()),
                 tags: vec![],
                 created_by: None,
@@ -4386,6 +4409,10 @@ mod tests {
                 lisp_source: None,
                 version: 1,
             },
+            published_agent: Some(PublishedWorkflowAgentDto {
+                slug: "eu-orders".to_string(),
+                version: 1,
+            }),
             effective_space_id: "s_sales".to_string(),
             tags: vec![],
             step_count: 1,
@@ -4407,6 +4434,14 @@ mod tests {
             member_names: HashMap::new(),
         };
         let wf_summary = build_workflow_summary(&data, &data.workflows[0], "top");
+        assert_eq!(wf_summary.slug.as_deref(), Some("eu-orders"));
+        assert_eq!(
+            wf_summary.published_agent,
+            Some(PublishedWorkflowAgentDto {
+                slug: "eu-orders".to_string(),
+                version: 1,
+            })
+        );
         let ov = WorkflowOverviewData {
             workflow: wf_summary,
             version: 1,
@@ -4437,6 +4472,7 @@ mod tests {
             record: WorkflowRecord {
                 workflow_id: id.to_string(),
                 name: name.to_string(),
+                slug: None,
                 space_id: Some(space.to_string()),
                 tags: vec![],
                 created_by: None,
@@ -4446,6 +4482,7 @@ mod tests {
                 lisp_source: None,
                 version: 1,
             },
+            published_agent: None,
             effective_space_id: space.to_string(),
             tags: vec![],
             step_count: 1,
@@ -4521,6 +4558,89 @@ mod tests {
             rows,
             [("wf_child", "sp_b", 2), ("wf_emea", "sp_a_emea", 1)],
             "every hand-off has its row, so the rows add up to the count"
+        );
+    }
+
+    #[test]
+    fn published_agents_by_workflow_maps_only_workflow_run_agents() {
+        use runtara_dsl::agent_meta::{
+            AgentInfo, CapabilityInfo, FieldTypeInfo, WorkflowRunTarget,
+        };
+
+        let make_field_type = || FieldTypeInfo {
+            type_name: "object".to_string(),
+            format: None,
+            display_name: None,
+            description: None,
+            fields: None,
+            items: None,
+            nullable: false,
+            type_ref: None,
+            definitions: None,
+        };
+        let builtin = AgentInfo {
+            id: "http".to_string(),
+            name: "HTTP".to_string(),
+            description: String::new(),
+            has_side_effects: true,
+            supports_connections: true,
+            integration_ids: vec![],
+            capabilities: vec![CapabilityInfo {
+                id: "http-request".to_string(),
+                name: "HTTP Request".to_string(),
+                display_name: None,
+                description: None,
+                summary: None,
+                input_type: "object".to_string(),
+                inputs: vec![],
+                output: make_field_type(),
+                has_side_effects: true,
+                is_idempotent: false,
+                rate_limited: false,
+                suspends: false,
+                known_errors: vec![],
+                tags: vec![],
+                workflow_run: None,
+            }],
+        };
+        let published = AgentInfo {
+            id: "order-triage".to_string(),
+            name: "Order Triage".to_string(),
+            description: String::new(),
+            has_side_effects: true,
+            supports_connections: false,
+            integration_ids: vec![],
+            capabilities: vec![CapabilityInfo {
+                id: "run".to_string(),
+                name: "Run".to_string(),
+                display_name: None,
+                description: None,
+                summary: None,
+                input_type: "object".to_string(),
+                inputs: vec![],
+                output: make_field_type(),
+                has_side_effects: true,
+                is_idempotent: false,
+                rate_limited: false,
+                suspends: true,
+                known_errors: vec![],
+                tags: vec!["workflow-agent".to_string()],
+                workflow_run: Some(WorkflowRunTarget {
+                    workflow_id: "wf_123".to_string(),
+                    version: 4,
+                    parks: true,
+                }),
+            }],
+        };
+
+        let map = published_agents_by_workflow(&[builtin, published]);
+        assert_eq!(map.len(), 1);
+        assert_eq!(
+            map.get("wf_123"),
+            Some(&PublishedWorkflowAgentDto {
+                slug: "order-triage".to_string(),
+                version: 4,
+            })
         );
     }
 }

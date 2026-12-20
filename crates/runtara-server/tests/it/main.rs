@@ -26,6 +26,8 @@ mod runtime_types;
 // Postgres (`TEST_RUNTARA_SERVER_DATABASE_URL`, and for the runtime schema
 // `TEST_RUNTARA_DATABASE_URL`).
 #[cfg(feature = "db-integration-tests")]
+mod ai_agent_harness;
+#[cfg(feature = "db-integration-tests")]
 mod api_keys;
 #[cfg(feature = "db-integration-tests")]
 mod audit_events;

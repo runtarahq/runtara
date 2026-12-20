@@ -483,6 +483,8 @@ pub fn permission_for(method: &Method, path: &str) -> Option<Permission> {
         ("GET", "/api/runtime/spaces/{spaceId}/overview") => WorkflowRead,
         ("GET", "/api/runtime/spaces/{spaceId}/rollup") => WorkflowRead,
         ("GET", "/api/runtime/spaces/{spaceId}/groups") => WorkflowRead,
+        ("GET", "/api/runtime/spaces/{spaceId}/ai-usage") => InvocationHistoryRead,
+        ("GET", "/api/runtime/templates") => WorkflowRead,
         // `PATCH /api/onboarding/setup` and `POST /api/onboarding/setup/finish` are intentionally
         // open to any authenticated tenant member (including `Viewer`) so users can advance and
         // finish onboarding; `OnboardingService` enforces `UserManagementAccess` when `company`
@@ -1822,6 +1824,14 @@ mod tests {
         );
         assert_eq!(
             permission_for(&Method::GET, "/api/runtime/spaces/{spaceId}/groups"),
+            Some(Permission::WorkflowRead)
+        );
+        assert_eq!(
+            permission_for(&Method::GET, "/api/runtime/spaces/{spaceId}/ai-usage"),
+            Some(Permission::InvocationHistoryRead)
+        );
+        assert_eq!(
+            permission_for(&Method::GET, "/api/runtime/templates"),
             Some(Permission::WorkflowRead)
         );
         assert_eq!(permission_for(&Method::GET, "/api/runtime/people"), None);

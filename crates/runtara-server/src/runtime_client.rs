@@ -1279,6 +1279,30 @@ impl RuntimeClient {
             .map_err(|e| RuntimeError::SdkError(e.to_string()))
     }
 
+    pub async fn materialize_instance_ai_usage(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+    ) -> Result<usize, RuntimeError> {
+        self.client
+            .materialize_instance_ai_usage(tenant_id, instance_id)
+            .await
+            .map_err(|e| RuntimeError::SdkError(e.to_string()))
+    }
+
+    pub async fn ai_usage_rollup(
+        &self,
+        tenant_id: &str,
+        workflow_ids: Option<&[String]>,
+        since_utc: chrono::DateTime<chrono::Utc>,
+        until_utc: chrono::DateTime<chrono::Utc>,
+    ) -> Result<runtara_environment::ai_usage::AiUsageRollup, RuntimeError> {
+        self.client
+            .ai_usage_rollup(tenant_id, workflow_ids, since_utc, until_utc)
+            .await
+            .map_err(|e| RuntimeError::SdkError(e.to_string()))
+    }
+
     pub async fn list_instances(
         &self,
         tenant_id: &str,

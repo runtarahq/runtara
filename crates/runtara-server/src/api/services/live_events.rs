@@ -14,7 +14,7 @@ use crate::api::dto::spaces::Space;
 use crate::api::dto::triggers::PendingStart;
 use crate::api::handlers::executions::dto_to_run_summary;
 use crate::api::handlers::step_summaries::{
-    ScopeAncestry, assemble_run_steps_over, build_scope_ancestry_from_events,
+    ScopeAncestry, assemble_run_steps_over, build_scope_ancestry_from_events, merge_log_steps,
 };
 use crate::api::repositories::spaces::SpaceRepository;
 use crate::api::services::spaces::{
@@ -728,6 +728,28 @@ async fn build_run_steps_with_runtime_client(
         }
         offset = offset.saturating_add(PAGE_SIZE);
     }
+    let mut log_events = Vec::new();
+    let mut log_offset = 0u32;
+    for _ in 0..20 {
+        let opts = crate::runtime_types::ListEventsOptions {
+            subtype: Some("workflow_log".to_string()),
+            limit: Some(PAGE_SIZE),
+            offset: Some(log_offset),
+            sort_order: Some(crate::runtime_types::EventSortOrder::Asc),
+            ..Default::default()
+        };
+        let Ok(page) = client.list_events(instance_id, Some(opts)).await else {
+            break;
+        };
+        let count = page.events.len();
+        let total = page.total_count as usize;
+        log_events.extend(page.events);
+        if count == 0 || count < PAGE_SIZE as usize || total <= log_offset as usize + count {
+            break;
+        }
+        log_offset = log_offset.saturating_add(PAGE_SIZE);
+    }
+    merge_log_steps(&mut runtime_summaries, &log_events);
     let archived_attempts = client
         .list_step_attempts(tenant_id, instance_id)
         .await
@@ -787,6 +809,7 @@ async fn build_run_steps_with_runtime_client(
         &conn_titles,
         ancestry.as_ref(),
         &upgrades,
+        false,
     ))
 }
 

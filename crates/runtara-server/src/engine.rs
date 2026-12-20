@@ -656,6 +656,16 @@ pub trait Engine: Send + Sync {
         hour_buckets_utc: Vec<chrono::DateTime<chrono::Utc>>,
     ) -> Result<runtara_environment::operations::SpaceRuntimeTelemetry, String>;
 
+    /// Aggregated AI token usage for `tenant_id` across `workflow_ids` (or all
+    /// workflows when `None`) in `[since_utc, until_utc]`.
+    async fn ai_usage_rollup(
+        &self,
+        tenant_id: &str,
+        workflow_ids: Option<Vec<String>>,
+        since_utc: chrono::DateTime<chrono::Utc>,
+        until_utc: chrono::DateTime<chrono::Utc>,
+    ) -> Result<runtara_environment::ai_usage::AiUsageRollup, String>;
+
     /// Moves what the engine keeps out of a space that is being removed:
     /// connections, object-model tables and triggers whose home is `space_id`
     /// go to `home_to`, and a tag of `space_id` becomes `tag_to`, or is
@@ -2230,6 +2240,22 @@ impl Engine for LocalEngine {
         };
         runtime
             .space_runtime_telemetry(tenant_id, window_start_utc, &hour_buckets_utc)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    async fn ai_usage_rollup(
+        &self,
+        tenant_id: &str,
+        workflow_ids: Option<Vec<String>>,
+        since_utc: chrono::DateTime<chrono::Utc>,
+        until_utc: chrono::DateTime<chrono::Utc>,
+    ) -> Result<runtara_environment::ai_usage::AiUsageRollup, String> {
+        let Some(runtime) = &self.runtime else {
+            return Ok(runtara_environment::ai_usage::AiUsageRollup::default());
+        };
+        runtime
+            .ai_usage_rollup(tenant_id, workflow_ids.as_deref(), since_utc, until_utc)
             .await
             .map_err(|e| e.to_string())
     }

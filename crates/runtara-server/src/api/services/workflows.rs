@@ -443,6 +443,7 @@ impl WorkflowService {
             notes: Vec::new(), // Empty notes for new workflow
             path,
             slug: Some(slug),
+            published_agent: None,
             space_id,
             tags,
         })
@@ -601,8 +602,9 @@ impl WorkflowService {
         Ok(filled)
     }
 
-    /// Update a workflow's slug (identity-level; always allowed — a parent
-    /// that composed `agent-<oldslug>` keeps that pin until it recompiles).
+    /// Update a workflow's slug (identity-level; refused while the workflow
+    /// is currently published as a callable agent so staged artifacts never
+    /// become orphaned or diverge from `WorkflowSummary.slug`).
     pub async fn update_workflow_slug(
         &self,
         tenant_id: &str,
@@ -619,6 +621,19 @@ impl WorkflowService {
             && current == slug
         {
             return Ok(current);
+        }
+        if let Some(engine) = &self.engine {
+            let agents = engine.workflow_agents(tenant_id).await;
+            if let Some(published) = agents.into_iter().find(|agent| {
+                agent.id != slug
+                    && agent.capabilities.iter().any(|cap| {
+                        cap.workflow_run
+                            .as_ref()
+                            .is_some_and(|target| target.workflow_id == workflow_id)
+                    })
+            }) {
+                return Err(ServiceError::WorkflowAgentPublished(published.id));
+            }
         }
         self.ensure_slug_available(tenant_id, slug).await?;
         let updated = self
@@ -1576,6 +1591,7 @@ pub enum ServiceError {
     },
     NotFound(String),
     Conflict(String),
+    WorkflowAgentPublished(String),
     DatabaseError(String),
     ExecutionError(String),
     /// Compilation timed out while waiting
@@ -1598,6 +1614,10 @@ impl std::fmt::Display for ServiceError {
             }
             ServiceError::NotFound(msg) => write!(f, "Not found: {}", msg),
             ServiceError::Conflict(msg) => write!(f, "Conflict: {}", msg),
+            ServiceError::WorkflowAgentPublished(slug) => write!(
+                f,
+                "Workflow is currently published as agent '{slug}'; unpublish it before changing its slug"
+            ),
             ServiceError::DatabaseError(msg) => write!(f, "Database error: {}", msg),
             ServiceError::ExecutionError(msg) => write!(f, "Execution error: {}", msg),
             ServiceError::CompilationTimeout(msg) => write!(f, "Compilation timeout: {}", msg),
@@ -1696,6 +1716,15 @@ mod tests {
     fn test_service_error_conflict_display() {
         let error = ServiceError::Conflict("Version already exists".to_string());
         assert_eq!(error.to_string(), "Conflict: Version already exists");
+    }
+
+    #[test]
+    fn test_service_error_workflow_agent_published_display() {
+        let error = ServiceError::WorkflowAgentPublished("orders-agent".to_string());
+        assert_eq!(
+            error.to_string(),
+            "Workflow is currently published as agent 'orders-agent'; unpublish it before changing its slug"
+        );
     }
 
     #[test]

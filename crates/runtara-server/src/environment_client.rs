@@ -285,6 +285,36 @@ impl EnvironmentClient {
             .await?)
     }
 
+    /// Materialize AI token usage for a terminal instance into `instance_ai_usage`.
+    pub async fn materialize_instance_ai_usage(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+    ) -> Result<usize> {
+        Ok(
+            handlers::handle_materialize_instance_ai_usage(&self.state, tenant_id, instance_id)
+                .await?,
+        )
+    }
+
+    /// Query aggregated AI token usage from `instance_ai_usage`.
+    pub async fn ai_usage_rollup(
+        &self,
+        tenant_id: &str,
+        workflow_ids: Option<&[String]>,
+        since_utc: chrono::DateTime<Utc>,
+        until_utc: chrono::DateTime<Utc>,
+    ) -> Result<runtara_environment::ai_usage::AiUsageRollup> {
+        Ok(handlers::handle_query_ai_usage_rollup(
+            &self.state,
+            tenant_id,
+            workflow_ids,
+            since_utc,
+            until_utc,
+        )
+        .await?)
+    }
+
     /// Resolve live workflow instances with open inputs before paging requests.
     pub async fn workflow_input_instances(
         &self,
