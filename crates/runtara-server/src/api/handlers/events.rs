@@ -1205,6 +1205,7 @@ mod tests {
             }
         }
 
+        crate::config::init_for_test();
         let db = crate::test_db::server_db().await;
         let pool = db.pool.clone();
         let tenant = crate::config::tenant_id().to_string();
@@ -1309,7 +1310,10 @@ mod tests {
                 .expect("valid uuid");
 
             let outbox_payload: Value = sqlx::query_scalar(
-                "SELECT payload_json FROM execution_outbox WHERE request_id = $1",
+                "SELECT request.trigger_event \
+                 FROM execution_requests AS request \
+                 INNER JOIN execution_outbox AS outbox ON outbox.request_id = request.request_id \
+                 WHERE request.request_id = $1",
             )
             .bind(request_id)
             .fetch_one(&pool)

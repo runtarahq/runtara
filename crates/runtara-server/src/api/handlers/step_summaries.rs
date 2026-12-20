@@ -3819,7 +3819,8 @@ mod tests {
             &[],
             true,
         );
-        let summary_rows: Vec<(i64, &str, Option<&str>, Option<&str>, Option<u64>)> = expanded
+        type ExpandedSummaryRow<'a> = (i64, &'a str, Option<&'a str>, Option<&'a str>, Option<u64>);
+        let summary_rows: Vec<ExpandedSummaryRow<'_>> = expanded
             .iter()
             .map(|s| {
                 (

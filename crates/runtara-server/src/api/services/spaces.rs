@@ -1977,10 +1977,7 @@ impl SpaceService {
                 {
                     return false;
                 }
-                if attention_only && !summary.needs_attention {
-                    return false;
-                }
-                true
+                !attention_only || summary.needs_attention
             })
             .collect();
 
@@ -2082,10 +2079,7 @@ impl SpaceService {
                 {
                     return false;
                 }
-                if attention_only && !summary.needs_attention {
-                    return false;
-                }
-                true
+                !attention_only || summary.needs_attention
             })
             .collect();
 
