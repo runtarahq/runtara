@@ -236,6 +236,15 @@ impl Note {
     }
 }
 
+/// Published workflow-agent registration metadata attached to workflows when
+/// currently staged as a callable agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PublishedWorkflowAgentDto {
+    pub slug: String,
+    pub version: u32,
+}
+
 #[derive(Serialize, Deserialize, ToSchema, Clone)]
 pub struct WorkflowDto {
     pub id: String,
@@ -304,6 +313,8 @@ pub struct WorkflowDto {
     /// on rename. `None` only for rows created before the slug backfill ran.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slug: Option<String>,
+    #[serde(default, rename = "publishedAgent")]
+    pub published_agent: Option<PublishedWorkflowAgentDto>,
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "spaceId")]
     pub space_id: Option<String>,
     #[serde(default)]
@@ -1456,5 +1467,39 @@ mod tests {
         let last = PageWorkflowDto::new(vec![], 100, 4, 20);
         assert!(last.last);
         assert!(!last.first);
+    }
+
+    #[test]
+    fn workflow_dto_serializes_and_defaults_published_agent() {
+        let mut wire = json!({
+            "id": "wf", "created": "c", "updated": "u",
+            "name": "Orders", "description": "",
+            "executionGraph": {},
+            "inputSchema": {}, "outputSchema": {},
+            "currentVersionNumber": 1, "lastVersionNumber": 1,
+            "slug": "orders-agent",
+            "publishedAgent": { "slug": "orders-agent", "version": 3 }
+        });
+        let dto: WorkflowDto = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(
+            dto.published_agent,
+            Some(PublishedWorkflowAgentDto {
+                slug: "orders-agent".to_string(),
+                version: 3
+            })
+        );
+        let out = serde_json::to_value(&dto).unwrap();
+        assert_eq!(
+            out["publishedAgent"],
+            json!({ "slug": "orders-agent", "version": 3 })
+        );
+
+        wire.as_object_mut().unwrap().remove("publishedAgent");
+        let legacy: WorkflowDto = serde_json::from_value(wire).unwrap();
+        assert_eq!(legacy.published_agent, None);
+        assert_eq!(
+            serde_json::to_value(&legacy).unwrap()["publishedAgent"],
+            Value::Null
+        );
     }
 }

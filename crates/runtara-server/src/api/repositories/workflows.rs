@@ -1052,6 +1052,7 @@ impl WorkflowRepository {
                     notes: Vec::new(), // Empty for list view (no execution graph loaded)
                     path: row.7.clone(),
                     slug: row.8.clone(),
+                    published_agent: None,
                     space_id: row.9.clone(),
                     tags: serde_json::from_value(row.10.clone()).unwrap_or_default(),
                 }
@@ -1177,6 +1178,7 @@ impl WorkflowRepository {
                 notes: Note::extract_from_execution_graph(&r.0),
                 path: r.6.clone(),
                 slug: r.7.clone(),
+                published_agent: None,
                 space_id: r.10.clone(),
                 tags: serde_json::from_value(r.11.clone()).unwrap_or_default(),
             }

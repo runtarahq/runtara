@@ -224,6 +224,9 @@ pub mod control_reads;
 /// Hand-offs: runs a space's workflows started in another space.
 pub mod handoff;
 
+/// Materialized per-instance, per-model AI token usage ledger and rollups.
+pub mod ai_usage;
+
 pub mod operations;
 /// Removing a workflow's records: a label's next generation.
 pub mod record_removal;

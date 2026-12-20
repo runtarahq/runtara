@@ -425,26 +425,7 @@ pub async fn capture_http_event(
 
         // Parse optional run permissions stored on the trigger; fail closed if
         // the trigger's stored permission set is invalid.
-        let permissions = match crate::api::services::triggers::trigger_permissions(
-            trigger.configuration.as_ref(),
-        ) {
-            Ok(permissions) => permissions,
-            Err(error) => {
-                tracing::error!(
-                    trigger_id = %trigger_id,
-                    error = %error,
-                    "Refusing trigger firing with invalid stored permissions"
-                );
-                return Err((
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({
-                        "success": false,
-                        "error": "INVALID_TRIGGER_PERMISSIONS",
-                        "message": error,
-                    })),
-                ));
-            }
-        };
+        let permissions = resolve_trigger_permissions(&trigger_id, trigger.configuration.as_ref())?;
 
         // A synchronous trigger runs its workflow and waits, and is answered
         // with what the workflow answers (`httpResponse`), for a platform that
@@ -536,6 +517,30 @@ pub async fn capture_http_event(
             }
         }
     }
+}
+
+/// Parse and validate optional `permissions` from a trigger's stored
+/// `configuration` JSON, failing closed with `500 INVALID_TRIGGER_PERMISSIONS`
+/// before any synchronous execution or async outbox write occurs.
+fn resolve_trigger_permissions(
+    trigger_id: &str,
+    configuration: Option<&Value>,
+) -> Result<Option<runtara_dsl::run_permissions::RunPermissions>, (StatusCode, Json<Value>)> {
+    crate::api::services::triggers::trigger_permissions(configuration).map_err(|error| {
+        tracing::error!(
+            trigger_id = %trigger_id,
+            error = %error,
+            "Refusing trigger firing with invalid stored permissions"
+        );
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({
+                "success": false,
+                "error": "INVALID_TRIGGER_PERMISSIONS",
+                "message": error,
+            })),
+        )
+    })
 }
 
 /// Providers use several spelling conventions for their immutable delivery
@@ -1121,5 +1126,252 @@ mod tests {
                 .as_str()
                 .is_some_and(|e| e.contains("public endpoints do not take a run label"))
         );
+    }
+
+    #[test]
+    fn resolve_trigger_permissions_validates_and_fails_closed() {
+        let valid = json!({
+            "app": "Shopify",
+            "permissions": {
+                "connections": "declared",
+                "publicHttp": "none",
+                "reads": "lineage"
+            }
+        });
+        let parsed = resolve_trigger_permissions("trig-valid", Some(&valid))
+            .expect("valid trigger permissions should succeed")
+            .expect("narrowed permissions should be Some");
+        assert!(!parsed.is_unrestricted());
+        assert_eq!(
+            resolve_trigger_permissions("trig-none", None).unwrap(),
+            None
+        );
+
+        let invalid = json!({
+            "permissions": {
+                "publicHttp": { "allowHosts": ["https://bad-host/path"] }
+            }
+        });
+        let (status, Json(body)) =
+            resolve_trigger_permissions("trig-bad", Some(&invalid)).unwrap_err();
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(body["success"], false);
+        assert_eq!(body["error"], "INVALID_TRIGGER_PERMISSIONS");
+    }
+
+    #[cfg(feature = "db-integration-tests")]
+    #[tokio::test]
+    async fn email_and_application_triggers_propagate_permissions_and_fail_closed_with_zero_outbox_writes()
+     {
+        use axum::{Router, extract::FromRef, routing::post};
+        use std::sync::Arc;
+        use tower::ServiceExt;
+
+        use crate::api::dto::triggers::{CreateInvocationTriggerRequest, TriggerType};
+
+        #[derive(Clone)]
+        struct TestState {
+            pool: PgPool,
+            check: Arc<dyn crate::api::services::webhook_verification::WebhookCheck>,
+            engine: Arc<dyn crate::engine::Engine>,
+        }
+
+        struct AllowCheck;
+        #[async_trait::async_trait]
+        impl crate::api::services::webhook_verification::WebhookCheck for AllowCheck {
+            async fn check(
+                &self,
+                _trigger: &crate::api::dto::triggers::InvocationTrigger,
+                _tenant_id: &str,
+                _received: crate::api::services::webhook_verification::Received<'_>,
+            ) -> Result<Vec<String>, String> {
+                Ok(Vec::new())
+            }
+        }
+
+        impl FromRef<TestState> for PgPool {
+            fn from_ref(s: &TestState) -> Self {
+                s.pool.clone()
+            }
+        }
+        impl FromRef<TestState> for Arc<dyn crate::api::services::webhook_verification::WebhookCheck> {
+            fn from_ref(s: &TestState) -> Self {
+                s.check.clone()
+            }
+        }
+        impl FromRef<TestState> for Arc<dyn crate::engine::Engine> {
+            fn from_ref(s: &TestState) -> Self {
+                s.engine.clone()
+            }
+        }
+
+        let db = crate::test_db::server_db().await;
+        let pool = db.pool.clone();
+        let tenant = crate::config::tenant_id().to_string();
+        let repo = TriggerRepository::new(pool.clone());
+        let engine: Arc<dyn crate::engine::Engine> =
+            Arc::new(crate::engine::LocalEngine::without_runtime(pool.clone()));
+        let app = Router::new()
+            .route(
+                "/api/runtime/events/http/{trigger_id}/{action}",
+                post(capture_http_event),
+            )
+            .with_state(TestState {
+                pool: pool.clone(),
+                check: Arc::new(AllowCheck),
+                engine,
+            });
+
+        let valid_email_perms = json!({
+            "sender": "billing@acme.com",
+            "permissions": {
+                "connections": "declared",
+                "publicHttp": "none",
+                "reads": "lineage"
+            }
+        });
+        let valid_app_perms = json!({
+            "app": "Shopify",
+            "connection_id": "conn-shopify-1",
+            "event": "orders/create",
+            "permissions": {
+                "start": { "allow": { "tags": ["orders"] } },
+                "connections": { "allow": { "ids": ["conn-shopify-1"] } },
+                "publicHttp": "none"
+            }
+        });
+
+        let (email_trig, app_trig) =
+            runtara_store_postgres::tenant_scope::scoped(tenant.clone(), async {
+                let email_trig = repo
+                    .create(
+                        &CreateInvocationTriggerRequest {
+                            workflow_id: format!("wf-email-{}", Uuid::new_v4()),
+                            trigger_type: TriggerType::Email,
+                            active: true,
+                            configuration: Some(valid_email_perms.clone()),
+                            remote_tenant_id: None,
+                            single_instance: false,
+                            name: Some("Email trigger".to_string()),
+                            app: None,
+                        },
+                        Some(&tenant),
+                        Some("user-1"),
+                    )
+                    .await
+                    .expect("create email trigger");
+
+                let app_trig = repo
+                    .create(
+                        &CreateInvocationTriggerRequest {
+                            workflow_id: format!("wf-app-{}", Uuid::new_v4()),
+                            trigger_type: TriggerType::Application,
+                            active: true,
+                            configuration: Some(valid_app_perms.clone()),
+                            remote_tenant_id: None,
+                            single_instance: false,
+                            name: Some("App trigger".to_string()),
+                            app: Some("Shopify".to_string()),
+                        },
+                        Some(&tenant),
+                        Some("user-1"),
+                    )
+                    .await
+                    .expect("create app trigger");
+
+                (email_trig, app_trig)
+            })
+            .await;
+
+        for (trig, expected_perms) in [
+            (&email_trig, &valid_email_perms["permissions"]),
+            (&app_trig, &valid_app_perms["permissions"]),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::post(format!("/api/runtime/events/http/{}/hook", trig.id))
+                        .header("content-type", "application/json")
+                        .body(axum::body::Body::from(r#"{"hello":"world"}"#))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            let request_id: Uuid = body["request_id"]
+                .as_str()
+                .expect("request_id present")
+                .parse()
+                .expect("valid uuid");
+
+            let outbox_payload: Value = sqlx::query_scalar(
+                "SELECT payload_json FROM execution_outbox WHERE request_id = $1",
+            )
+            .bind(request_id)
+            .fetch_one(&pool)
+            .await
+            .expect("outbox row exists");
+            let stored_event: TriggerEvent =
+                serde_json::from_value(outbox_payload).expect("valid TriggerEvent");
+            let expected_parsed: runtara_dsl::run_permissions::RunPermissions =
+                serde_json::from_value(expected_perms.clone()).unwrap();
+            assert_eq!(stored_event.permissions, Some(expected_parsed));
+        }
+
+        // Corrupt stored permissions directly in DB and assert fail-closed 500
+        // INVALID_TRIGGER_PERMISSIONS with zero new outbox rows.
+        for trig in [&email_trig, &app_trig] {
+            let before_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM execution_outbox")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+
+            runtara_store_postgres::tenant_scope::scoped(tenant.clone(), async {
+                sqlx::query(
+                    "UPDATE public.invocation_trigger SET configuration = $2 WHERE id = $1",
+                )
+                .bind(&trig.id)
+                .bind(json!({
+                    "permissions": {
+                        "publicHttp": { "allowHosts": ["https://bad-host/path"] }
+                    }
+                }))
+                .execute(&pool)
+                .await
+                .expect("corrupt stored trigger permissions");
+            })
+            .await;
+
+            let response = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::post(format!("/api/runtime/events/http/{}/hook", trig.id))
+                        .header("content-type", "application/json")
+                        .body(axum::body::Body::from(r#"{"hello":"world"}"#))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["success"], false);
+            assert_eq!(body["error"], "INVALID_TRIGGER_PERMISSIONS");
+
+            let after_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM execution_outbox")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(
+                after_count, before_count,
+                "invalid stored trigger permissions must write zero outbox rows"
+            );
+        }
     }
 }

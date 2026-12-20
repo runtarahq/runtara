@@ -329,6 +329,8 @@ impl DbCleanupWorker {
             - chrono::Duration::from_std(max_age)
                 .map_err(|e| crate::error::Error::Other(format!("Invalid duration: {}", e)))?;
 
+        self.materialize_expiring_ai_usage(cutoff).await;
+
         let mut total_deleted = 0u64;
         loop {
             let deleted = self
@@ -391,6 +393,8 @@ impl DbCleanupWorker {
 
             if !instance_ids.is_empty() {
                 let batch_size = instance_ids.len();
+
+                self.materialize_batch_ai_usage(&instance_ids).await;
 
                 // Clean up environment-specific tables first (no FK cascade)
                 if let Err(e) = self.cleanup_environment_tables(&instance_ids).await {
@@ -623,6 +627,107 @@ impl DbCleanupWorker {
         );
 
         Ok(())
+    }
+
+    /// Pre-sweep backstop: materialize AI token usage for any unrecorded
+    /// terminal instances whose `step_debug_end` events are older than
+    /// `cutoff` before `delete_paired_events_older_than` deletes them.
+    async fn materialize_expiring_ai_usage(&self, cutoff: chrono::DateTime<Utc>) {
+        let end_subtype = crate::step_vocabulary::workflow_steps().end_subtype();
+        let candidates: std::result::Result<Vec<(String, String)>, sqlx::Error> =
+            runtara_store_postgres::tenant_scope::system(
+                sqlx::query_as(
+                    "SELECT DISTINCT i.tenant_id, i.instance_id \
+                     FROM instance_events e \
+                     JOIN instances i ON i.instance_id = e.instance_id \
+                     WHERE e.subtype = $1 \
+                       AND e.created_at < $2 \
+                       AND i.status IN ('completed', 'failed', 'cancelled') \
+                       AND NOT EXISTS ( \
+                           SELECT 1 FROM instance_ai_usage u \
+                           WHERE u.instance_id = i.instance_id \
+                       )",
+                )
+                .bind(end_subtype)
+                .bind(cutoff)
+                .fetch_all(&self.pool),
+            )
+            .await;
+
+        match candidates {
+            Ok(rows) => {
+                for (tenant_id, instance_id) in rows {
+                    if let Err(err) = crate::ai_usage::materialize_instance_ai_usage(
+                        &self.pool,
+                        &tenant_id,
+                        &instance_id,
+                    )
+                    .await
+                    {
+                        warn!(
+                            tenant_id = %tenant_id,
+                            instance_id = %instance_id,
+                            error = %err,
+                            "Pre-sweep AI usage materialization failed"
+                        );
+                    }
+                }
+            }
+            Err(err) => {
+                warn!(
+                    error = %err,
+                    "Failed to query unrecorded terminal instances before debug-event sweep"
+                );
+            }
+        }
+    }
+
+    /// Pre-deletion backstop for terminal instances being swept when debug-event
+    /// sweeping is disabled (`RUNTARA_EVENT_DEBUG_RETENTION_HOURS=0`).
+    async fn materialize_batch_ai_usage(&self, instance_ids: &[String]) {
+        let candidates: std::result::Result<Vec<(String, String)>, sqlx::Error> =
+            runtara_store_postgres::tenant_scope::system(
+                sqlx::query_as(
+                    "SELECT i.tenant_id, i.instance_id \
+                     FROM instances i \
+                     WHERE i.instance_id = ANY($1) \
+                       AND i.status IN ('completed', 'failed', 'cancelled') \
+                       AND NOT EXISTS ( \
+                           SELECT 1 FROM instance_ai_usage u \
+                           WHERE u.instance_id = i.instance_id \
+                       )",
+                )
+                .bind(instance_ids)
+                .fetch_all(&self.pool),
+            )
+            .await;
+
+        match candidates {
+            Ok(rows) => {
+                for (tenant_id, instance_id) in rows {
+                    if let Err(err) = crate::ai_usage::materialize_instance_ai_usage(
+                        &self.pool,
+                        &tenant_id,
+                        &instance_id,
+                    )
+                    .await
+                    {
+                        warn!(
+                            tenant_id = %tenant_id,
+                            instance_id = %instance_id,
+                            error = %err,
+                            "Pre-deletion AI usage materialization failed"
+                        );
+                    }
+                }
+            }
+            Err(err) => {
+                warn!(
+                    error = %err,
+                    "Failed to query unrecorded instances before instance cleanup"
+                );
+            }
+        }
     }
 }
 

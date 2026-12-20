@@ -4,6 +4,7 @@
 
 pub mod agent_catalog;
 pub mod agent_testing;
+pub mod ai_usage;
 pub mod compilation;
 pub mod connections_host;
 pub mod input_validation;

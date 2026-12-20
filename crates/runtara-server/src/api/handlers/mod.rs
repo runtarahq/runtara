@@ -3,6 +3,7 @@
 // NOTE: Connection, OAuth, and rate limit handlers are now in runtara-connections crate.
 
 pub mod agent_testing;
+pub mod ai_usage;
 pub mod api_keys;
 pub mod blobs;
 pub mod common;

@@ -1,8 +1,82 @@
-//! Curated Runtara Lisp starter templates for onboarding suggestions (SYN-986).
+//! Curated Runtara Lisp starter templates for onboarding suggestions (SYN-986)
+//! and canonical starter workflows (`GET /api/runtime/templates`).
 //!
 //! When a user starts a workflow from one of the suggested starters on `/new`
 //! (`sug_approvals`, `sug_documents`, `sug_reconciliation`, `sug_support`, `sug_orders`),
 //! we scaffold a valid, runnable Runtara Lisp workflow instead of an empty canvas.
+
+use crate::api::dto::onboarding::StarterTemplateDto;
+
+const AI_AGENT_TEMPLATE_SOURCE: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../docs/examples/ai-agent.rt"
+));
+
+const DOCUMENT_EXTRACTION_EVAL_TEMPLATE_SOURCE: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../docs/examples/document-extraction-eval.rt"
+));
+
+const APPROVAL_TOOL_TEMPLATE_SOURCE: &str = r#"(ns starter.approval-tool
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "Approval-gated agent tool"
+   :description "Pause for human approval via wf/wait-for-signal before continuing."
+   :inputs {:request {:type :string :required true}
+            :amount {:type :number :required false}
+            :assignee {:type :string :required false}}})
+
+(defn run [data]
+  (let [approval ^{:id "approval-wait" :name "Wait for approval"}
+        (wf/wait-for-signal
+          {:timeout-ms 86400000
+           :message "Approve this request?"
+           :response-schema {:decision {:type :string
+                                        :required true
+                                        :enum ["approve" "reject"]}
+                             :comment {:type :string
+                                       :required false}}
+           :action {:key "approval_gate"
+                    :context {:request (:request data)
+                              :amount (:amount data)}}})]
+    (if (= (:decision approval) "approve")
+      (do
+        ^{:id "log-approved" :name "Log approval" :context {:request (:request data)}}
+        (wf/log :info "Request approved")
+        {:status "approved" :decision approval})
+      (do
+        ^{:id "log-rejected" :name "Log rejection" :context {:request (:request data)}}
+        (wf/log :warning "Request rejected")
+        {:status "rejected" :decision approval}))))
+"#;
+
+/// Return the canonical starter templates served by `GET /api/runtime/templates`.
+pub fn list_canonical_templates() -> Vec<StarterTemplateDto> {
+    vec![
+        StarterTemplateDto {
+            id: "ai-agent".to_string(),
+            name: "AI agent with tools".to_string(),
+            description: "Ask a model in turns; call the MCP tools and the workflows it asks for, until it answers.".to_string(),
+            category: "ai-agent".to_string(),
+            lisp_source: AI_AGENT_TEMPLATE_SOURCE.to_string(),
+        },
+        StarterTemplateDto {
+            id: "document-extraction-eval".to_string(),
+            name: "Document extraction eval".to_string(),
+            description: "Run a document extraction over labelled documents and score each field.".to_string(),
+            category: "eval".to_string(),
+            lisp_source: DOCUMENT_EXTRACTION_EVAL_TEMPLATE_SOURCE.to_string(),
+        },
+        StarterTemplateDto {
+            id: "approval-tool".to_string(),
+            name: "Approval-gated agent tool".to_string(),
+            description: "Pause for human approval via wf/wait-for-signal before continuing.".to_string(),
+            category: "approvals".to_string(),
+            lisp_source: APPROVAL_TOOL_TEMPLATE_SOURCE.to_string(),
+        },
+    ]
+}
 
 fn escape_lisp_string(raw: &str) -> String {
     raw.replace('\\', "\\\\").replace('"', "\\\"")
@@ -194,5 +268,56 @@ mod tests {
             );
         }
         assert!(starter_lisp_for("unknown_starter", "Foo").is_none());
+    }
+
+    #[test]
+    fn every_canonical_template_matches_examples_and_validates_cleanly() {
+        let templates = list_canonical_templates();
+        assert_eq!(templates.len(), 3);
+
+        let ai_agent = templates
+            .iter()
+            .find(|t| t.id == "ai-agent")
+            .expect("ai-agent template present");
+        assert_eq!(
+            ai_agent.lisp_source,
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../docs/examples/ai-agent.rt"
+            ))
+        );
+
+        let eval = templates
+            .iter()
+            .find(|t| t.id == "document-extraction-eval")
+            .expect("document-extraction-eval template present");
+        assert_eq!(
+            eval.lisp_source,
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../docs/examples/document-extraction-eval.rt"
+            ))
+        );
+
+        let approval = templates
+            .iter()
+            .find(|t| t.id == "approval-tool")
+            .expect("approval-tool template present");
+        assert!(approval.lisp_source.contains("wf/wait-for-signal"));
+
+        for template in &templates {
+            let wf = runtara_dsl::lisp_steps::parse_workflow(&template.lisp_source)
+                .unwrap_or_else(|e| panic!("{} failed to parse: {e}", template.id));
+            let diags = runtara_workflows::lisp_check::check_lisp_workflow_against(&wf, None);
+            let errors: Vec<_> = diags
+                .iter()
+                .filter(|d| d.severity == DiagnosticSeverity::Error)
+                .collect();
+            assert!(
+                errors.is_empty(),
+                "{} has validation errors: {errors:?}",
+                template.id
+            );
+        }
     }
 }

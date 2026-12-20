@@ -1676,6 +1676,22 @@ impl Engine for RemoteEngine {
         .await
     }
 
+    async fn ai_usage_rollup(
+        &self,
+        tenant_id: &str,
+        workflow_ids: Option<Vec<String>>,
+        since_utc: chrono::DateTime<chrono::Utc>,
+        until_utc: chrono::DateTime<chrono::Utc>,
+    ) -> Result<runtara_environment::ai_usage::AiUsageRollup, String> {
+        self.ask(wire::AiUsageRollup {
+            tenant_id: tenant_id.to_owned(),
+            workflow_ids,
+            since_utc,
+            until_utc,
+        })
+        .await
+    }
+
     async fn vacate_space(
         &self,
         tenant_id: &str,
@@ -3040,6 +3056,10 @@ mod tests {
                     "/api/runtime/workflows/{workflowId}/instances/{instanceId}/steps",
                 )],
             ),
+            (
+                "AiUsageRollup",
+                vec![get("/api/runtime/spaces/{spaceId}/ai-usage")],
+            ),
         ];
         for (name, routes) in asked_by {
             let needs = wire::NEEDS
@@ -3124,6 +3144,18 @@ mod tests {
                 asked_by("ann@acme", remote.get_instance_info("acme", "run-1")).await
             ),
             format!("{:?}", local.get_instance_info("acme", "run-1").await),
+        );
+        let since = chrono::Utc::now() - chrono::Duration::days(7);
+        let until = chrono::Utc::now();
+        assert_eq!(
+            asked_by(
+                "ann@acme",
+                remote.ai_usage_rollup("acme", Some(vec!["wf-1".to_owned()]), since, until)
+            )
+            .await,
+            local
+                .ai_usage_rollup("acme", Some(vec!["wf-1".to_owned()]), since, until)
+                .await,
         );
         // What the engine says of itself is learnt, and until then assumed.
         assert!(remote.available() && remote.tests_agents());

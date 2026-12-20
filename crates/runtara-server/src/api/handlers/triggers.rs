@@ -1290,6 +1290,8 @@ pub async fn create_workflow_from_trigger(
         _ => crate::api::dto::spaces::WorkflowSummary {
             id: workflow_dto.id.clone(),
             name: workflow_dto.name.clone(),
+            slug: workflow_dto.slug.clone(),
+            published_agent: workflow_dto.published_agent.clone(),
             space_id: resolved_space.unwrap_or_default(),
             space_path: String::new(),
             tags: resolved_tags,

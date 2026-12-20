@@ -747,6 +747,17 @@ operations! {
         .space_runtime_telemetry(&op.tenant_id, op.window_start_utc, op.hour_buckets_utc)
         .await;
 
+    AiUsageRollup {
+        tenant_id: String,
+        workflow_ids: Option<Vec<String>>,
+        since_utc: chrono::DateTime<chrono::Utc>,
+        until_utc: chrono::DateTime<chrono::Utc>,
+    } -> Result<runtara_environment::ai_usage::AiUsageRollup, String>,
+    needs [InvocationHistoryRead],
+    |engine, op| for Some(&op.tenant_id) => engine
+        .ai_usage_rollup(&op.tenant_id, op.workflow_ids, op.since_utc, op.until_utc)
+        .await;
+
     // Removing a space: what the engine keeps placed in it moves out first.
     VacateSpace {
         tenant_id: String,

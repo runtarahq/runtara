@@ -174,6 +174,8 @@ use runtime_client::RuntimeClient;
         api::handlers::spaces::get_space_overview,
         api::handlers::spaces::get_space_rollup,
         api::handlers::spaces::get_space_groups,
+        api::handlers::ai_usage::get_space_ai_usage,
+        api::metadata::get_llm_models_handler,
         api::handlers::people::get_people,
         api::handlers::people::create_invitations,
         api::handlers::people::delete_invitation,
@@ -193,6 +195,7 @@ use runtime_client::RuntimeClient;
         api::handlers::onboarding::get_getting_started,
         api::handlers::onboarding::dismiss_getting_started,
         api::handlers::onboarding::get_suggestions,
+        api::handlers::onboarding::list_templates_handler,
         api::handlers::live::get_live_stream,
         api::handlers::live::put_client_topics,
     ),
@@ -219,6 +222,7 @@ use runtime_client::RuntimeClient;
             crate::authz::ApiKeyScope,
             // Workflow DTOs (refactored)
             api::dto::workflows::WorkflowDto,
+            api::dto::workflows::PublishedWorkflowAgentDto,
             api::dto::workflows::WorkflowVersionInfoDto,
             api::dto::workflows::WorkflowInstanceDto,
             api::dto::workflows::LegacyWorkflowInstanceDto,
@@ -248,6 +252,7 @@ use runtime_client::RuntimeClient;
             api::dto::workflows::RetryInstanceRequest,
             api::handlers::step_summaries::RunStepConnection,
             api::handlers::step_summaries::RunStepAttempt,
+            api::handlers::step_summaries::RunStepDecision,
             api::handlers::run_query::RunQueryRequest,
             api::handlers::run_query::RunQueryResultDto,
             api::handlers::run_query::RemoveRecordsRequest,
@@ -418,6 +423,15 @@ use runtime_client::RuntimeClient;
             api::dto::spaces::WorkflowStepSummary,
             api::dto::spaces::WorkflowOverviewData,
             api::dto::spaces::SpaceOverview,
+            api::dto::ai_usage::TokenUsageTotalsDto,
+            api::dto::ai_usage::ModelUsageBreakdownDto,
+            api::dto::ai_usage::WorkflowUsageBreakdownDto,
+            api::dto::ai_usage::AiUsageRollupResponse,
+            api::metadata::LlmModelInfo,
+            api::metadata::LlmModelsCatalogResponse,
+            api::metadata::LlmModelsErrorResponse,
+            api::dto::onboarding::StarterTemplateDto,
+            api::dto::onboarding::StarterTemplatesResponse,
             api::dto::people::MemberRole,
             api::dto::people::Member,
             api::dto::people::People,
@@ -470,7 +484,8 @@ use runtime_client::RuntimeClient;
         (name = "spaces-controller", description = "Spaces, dimensions, cuts, rollups, and table auto-grouping API endpoints"),
         (name = "people-controller", description = "Workspace members, roles and invitations API endpoints"),
         (name = "onboarding-controller", description = "Workspace onboarding and AI tool setup API endpoints"),
-        (name = "live-controller", description = "Live SSE stream and client topic subscriptions API endpoints")
+        (name = "live-controller", description = "Live SSE stream and client topic subscriptions API endpoints"),
+        (name = "metadata", description = "Static runtime metadata endpoints")
     ),
     info(
         title = "Runtara API",
@@ -1175,6 +1190,10 @@ fn api_app(parts: ApiParts) -> Router {
             "/api/runtime/metadata/llm-models",
             get(api::metadata::get_llm_models_handler),
         )
+        .route(
+            "/api/runtime/templates",
+            get(api::handlers::onboarding::list_templates_handler),
+        )
         // Workspace, spaces, dimensions & people
         .route(
             "/api/runtime/workspace",
@@ -1243,6 +1262,10 @@ fn api_app(parts: ApiParts) -> Router {
         .route(
             "/api/runtime/spaces/{spaceId}/groups",
             get(api::handlers::spaces::get_space_groups),
+        )
+        .route(
+            "/api/runtime/spaces/{spaceId}/ai-usage",
+            get(api::handlers::ai_usage::get_space_ai_usage),
         )
         .route(
             "/api/runtime/people",
@@ -5022,6 +5045,11 @@ mod openapi_doc_tests {
             "SpaceOverview",
             "GroupsResponse",
             "GroupRow",
+            "AiUsageRollupResponse",
+            "LlmModelsCatalogResponse",
+            "StarterTemplatesResponse",
+            "PublishedWorkflowAgentDto",
+            "RunStepDecision",
             "People",
             "PlainErrorResponse",
             "SetupState",
@@ -5047,6 +5075,9 @@ mod openapi_doc_tests {
             "/api/runtime/spaces/{spaceId}/overview",
             "/api/runtime/spaces/{spaceId}/rollup",
             "/api/runtime/spaces/{spaceId}/groups",
+            "/api/runtime/spaces/{spaceId}/ai-usage",
+            "/api/runtime/metadata/llm-models",
+            "/api/runtime/templates",
             "/api/runtime/people",
             "/api/onboarding/setup",
             "/api/onboarding/setup/finish",

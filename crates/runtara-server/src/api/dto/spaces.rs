@@ -6,6 +6,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
+use crate::api::dto::workflows::PublishedWorkflowAgentDto;
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Tone {
@@ -325,6 +327,10 @@ pub struct LastRunSummary {
 pub struct WorkflowSummary {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub slug: Option<String>,
+    #[serde(default)]
+    pub published_agent: Option<PublishedWorkflowAgentDto>,
     pub space_id: String,
     pub space_path: String,
     pub tags: Vec<String>,
@@ -467,5 +473,45 @@ mod tests {
         assert_eq!(fv["runId"], "run_1");
         assert_eq!(fv["workflowId"], "wf_1");
         assert_eq!(fv["spacePath"], "Operations");
+    }
+
+    #[test]
+    fn workflow_summary_deserializes_legacy_valkey_json_and_serializes_published_agent() {
+        let now = Utc::now();
+        let legacy_json = serde_json::json!({
+            "id": "wf_1",
+            "name": "Order Sync",
+            "spaceId": "sp_top",
+            "spacePath": "",
+            "tags": [],
+            "shares": [],
+            "owner": null,
+            "start": null,
+            "stepCount": 2,
+            "needsConnection": null,
+            "samplesReceived": 0,
+            "lastRun": null,
+            "latestFailedRunId": null,
+            "status": { "tone": "ok", "text": "Healthy" },
+            "needsAttention": false,
+            "runsToday": 0,
+            "updated": now,
+        });
+        let legacy: WorkflowSummary = serde_json::from_value(legacy_json).unwrap();
+        assert_eq!(legacy.slug, None);
+        assert_eq!(legacy.published_agent, None);
+
+        let mut published = legacy;
+        published.slug = Some("order-sync".to_string());
+        published.published_agent = Some(PublishedWorkflowAgentDto {
+            slug: "order-sync".to_string(),
+            version: 2,
+        });
+        let serialized = serde_json::to_value(&published).unwrap();
+        assert_eq!(serialized["slug"], "order-sync");
+        assert_eq!(
+            serialized["publishedAgent"],
+            serde_json::json!({ "slug": "order-sync", "version": 2 })
+        );
     }
 }
