@@ -496,8 +496,9 @@ impl RemoteEngine {
         })
     }
 
-    /// Runs a workflow and waits, for anyone: what intake asks, having
-    /// received a call to the synchronous trigger.
+    /// Runs a workflow and waits, for anyone: what intake asks when a
+    /// trigger-based HTTP webhook (`events/http/{trigger_id}/{action}`) has
+    /// `configuration.synchronous = true`.
     pub async fn run_sync_for_anyone(
         &self,
         request: SyncRequest<'_>,
@@ -2373,7 +2374,7 @@ mod tests {
         );
         // What the API would say of a request, said by whoever sent it, is
         // not heard: no caller, no tenant, no source.
-        let mut planted = http::Request::post("/api/runtime/events/http-sync/w")
+        let mut planted = http::Request::post("/api/runtime/events/http/t-1/run")
             .header(wire::PRESENTED, "e30=")
             .header(wire::REQUESTED_TENANT, "victim")
             .header(wire::EVENT_SOURCE, "mcp")
@@ -2384,14 +2385,16 @@ mod tests {
             ask(planted).await,
             (
                 StatusCode::OK,
-                "Events /api/runtime/events/http-sync/w caller=false said=0".to_owned()
+                "Events /api/runtime/events/http/t-1/run caller=false said=0".to_owned()
             )
         );
-        // Nothing else of the API is here, a part with a caller least of all.
+        // Nothing else of the API is here, a part with a caller least of all
+        // (including authenticated synchronous workflow execution).
         for path in [
             "/api/runtime/connections",
             "/api/runtime/workflows",
             "/api/runtime/events",
+            "/api/runtime/events/http-sync/w",
             "/api/oauth",
             "/engine/v1/served/events/api/runtime/events/http/t-1/run",
             "/engine/v1/ask/RunSyncForAnyone",
@@ -2996,6 +2999,10 @@ mod tests {
             ),
             ("EvalLispRepl", vec![post("/api/runtime/repl/eval")]),
             ("DryRun", vec![post("/api/runtime/workflows/dry-run")]),
+            (
+                "RunSync",
+                vec![post("/api/runtime/events/http-sync/{workflow_id}")],
+            ),
             (
                 "SpaceConnections",
                 [

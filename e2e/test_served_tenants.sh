@@ -1113,7 +1113,10 @@ echo "  the API's Valkey user subscribes to *:live:events, is refused * and othe
 
 # d. A definition changed in the server database, which the API's role may
 # write, does not run: nobody who may run it asked for it as it now is.
-sync_answer() { curl -sS --max-time 120 -X POST -H 'Content-Type: application/json' -d '{}' "${API}/${TENANT}/events/http-sync/${WF_ID}"; }
+RESP=$(api_post /triggers "{\"workflow_id\": \"${WF_ID}\", \"trigger_type\": \"HTTP\", \"active\": true, \"configuration\": {\"synchronous\": true}}")
+SYNC_TRIGGER=$(echo "${RESP}" | jq -r '.data.id // .id // empty' 2>/dev/null || true)
+[ -n "${SYNC_TRIGGER}" ] || { print_error "synchronous trigger create failed: ${RESP}"; exit 1; }
+sync_answer() { curl -sS --max-time 120 -X POST -H 'Content-Type: application/json' -d '{}' "${API}/${TENANT}/events/http/${SYNC_TRIGGER}/run"; }
 RESP=$(sync_answer)
 echo "${RESP}" | jq -e '.outputs.answer == 42' >/dev/null || { print_error "the workflow did not run before it was changed: ${RESP}"; exit 1; }
 WF_VERSION=$(server_sql "SELECT COALESCE(current_version, latest_version) FROM workflows WHERE workflow_id = '${WF_ID}'")
@@ -1557,9 +1560,13 @@ c_runs() {
 }
 for _ in {1..60}; do [ "$(c_runs)" -ge 1 ] && break; sleep 1; done
 [ "$(c_runs)" -ge 1 ] || { print_error "the added tenant's webhook run did not complete"; tail -30 "${TEST_LOG}"; exit 1; }
-RESP=$(curl -sS --max-time 120 -X POST -H 'Content-Type: application/json' -d '{}' "${API}/${THIRD_TENANT}/events/http-sync/${C_WF}")
+# Direct http-sync requires authentication for the target tenant (not a public webhook).
+CODE=$(http_status -X POST -H 'Content-Type: application/json' -d '{}' "${API}/${THIRD_TENANT}/events/http-sync/${C_WF}")
+[ "${CODE}" = "403" ] || [ "${CODE}" = "401" ] \
+    || { print_error "unauthenticated http-sync for added tenant answered ${CODE}"; exit 1; }
+RESP=$(curl -sS --max-time 120 -X POST -H "Authorization: Bearer ${THIRD_KEY}" -H 'Content-Type: application/json' -d '{}' "${API}/${THIRD_TENANT}/events/http-sync/${C_WF}")
 echo "${RESP}" | jq -e '.success == true and .outputs.answer == 7' >/dev/null \
-    || { print_error "the added tenant's sync webhook did not run its workflow: ${RESP}"; exit 1; }
+    || { print_error "the added tenant's authenticated http-sync did not run its workflow: ${RESP}"; exit 1; }
 echo "  added while running: its key works, its workflow compiled, its webhook and sync endpoint ran it ✓"
 # The primary tenant cannot be removed.
 if tenants_command remove "${TENANT}" >/dev/null; then

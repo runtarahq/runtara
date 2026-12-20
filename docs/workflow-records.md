@@ -95,9 +95,9 @@ step runs.
 
 | Starter | Label |
 | --- | --- |
-| The execute API, MCP (`execute_workflow`, `execute_workflow_wait`, `execute_workflow_sync`) | `runLabel`, from a caller who authenticated |
+| The execute API (`/workflows/…/execute`, `/events/http-sync/…`), MCP (`execute_workflow`, `execute_workflow_wait`, `execute_workflow_sync`) | `runLabel`, from a caller who authenticated |
 | A workflow's step (`control:start`) | `runLabel`, mapped from the workflow's data |
-| A webhook (`/events/http/…`, `/events/http-sync/…`), cron, other triggers | none: a public endpoint refuses `runLabel` with 400 |
+| A webhook (`/events/http/…`), cron, other triggers | none: a public endpoint refuses `runLabel` with 400 |
 
 A webhook takes no label because anyone may send to it, and a label names a record: a
 sender who chose one could use up a key (`once`), hold it (`refuse`), queue behind it, or

@@ -133,14 +133,23 @@ def main():
     longest_page = query(plain, longest)
     assert longest_page["totalElements"] == 1 and longest_page["content"][0]["id"] == longest_id, longest_page
     assert api(f"/workflows/{plain}/instances/{longest_id}")["instance"]["runLabel"] == longest
-    # Public endpoints take no run label: anyone may send to them, and a
-    # label names a record. The run does not start.
-    sync_path = f"/events/http-sync/{plain}?" + urllib.parse.urlencode({"runLabel": label})
-    refused = request(sync_path, {"rawInput": "a sender's label"}, expected=400)
-    assert "run label" in refused.get("error", ""), refused
+    # Authenticated http-sync accepts valid run labels and rejects invalid ones.
+    sync_label = "sync-" + uuid.uuid4().hex
+    sync_path = f"/events/http-sync/{plain}?" + urllib.parse.urlencode({"runLabel": sync_label})
+    sync_res = request(sync_path, {"rawInput": "caller label"}, expected=200)
+    assert sync_res.get("success") is True, sync_res
+    assert query(plain, sync_label)["totalElements"] == 1
     request(f"/events/http-sync/{plain}?runLabel=", {}, expected=400)
+    # Public webhook endpoints take no run label: anyone may send to them, and a
+    # label names a record. The run does not start.
+    trigger = api("/triggers", {"workflow_id": plain, "trigger_type": "HTTP", "active": True}, expected=201)
+    trigger_id = trigger["id"]
+    webhook_path = f"/events/http/{trigger_id}/run?" + urllib.parse.urlencode({"runLabel": label})
+    refused = request(webhook_path, {"rawInput": "a sender's label"}, expected=400)
+    assert "run label" in refused.get("error", ""), refused
+    request(f"/events/http/{trigger_id}/run?runLabel=", {}, expected=400)
     assert query(plain, label)["totalElements"] == 0
-    print("PASS: exact start labels, waiting/resume/completion/cancellation, duplicate labels, idempotency conflicts, pagination/date bounds, invalid labels, 1024-byte labels, unlabeled/synchronous starts")
+    print("PASS: exact start labels, waiting/resume/completion/cancellation, duplicate labels, idempotency conflicts, pagination/date bounds, invalid labels, 1024-byte labels, authenticated sync and public webhook refusal")
 
 
 if __name__ == "__main__":

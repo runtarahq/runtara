@@ -61,12 +61,19 @@ pub async fn scope_requested_tenant(
     }
 }
 
-/// Whether `path`, which named no tenant, is an event route in a process
-/// that serves several. A tenant-less event route resolves its tenant from
-/// what it names, and runs unscoped meanwhile: where tenants share a process,
-/// only the tenant's own form is served (M7.16), as the edge always sends.
+/// Whether `path`, which named no tenant, is an unauthenticated webhook event
+/// route in a process that serves several. A tenant-less webhook route resolves
+/// its tenant from the trigger it names, and runs unscoped meanwhile: where
+/// tenants share a process, only the tenant's own form is served (M7.16), as
+/// the edge always sends. Authenticated routes such as
+/// `/api/runtime/events/http-sync/{workflow_id}` resolve their tenant via
+/// `authenticate` instead.
 pub(crate) fn is_an_event_of_no_tenant_among_several(path: &str) -> bool {
-    path.starts_with("/api/runtime/events/") && crate::config::serves_several_tenants()
+    is_an_event_of_no_tenant_among_several_when(path, crate::config::serves_several_tenants())
+}
+
+fn is_an_event_of_no_tenant_among_several_when(path: &str, serves_several: bool) -> bool {
+    path.starts_with("/api/runtime/events/http/") && serves_several
 }
 
 /// Runs `work`, which finds whose something a request names is (a trigger,
@@ -241,5 +248,21 @@ mod tests {
         assert_eq!(split("/api/oauth/acme/callback"), None);
         assert_eq!(split("/health"), None);
         assert_eq!(split("/api/runtime/me/tenants"), None);
+    }
+
+    #[test]
+    fn only_unauthenticated_http_webhooks_require_tenant_path_among_several() {
+        assert!(is_an_event_of_no_tenant_among_several_when(
+            "/api/runtime/events/http/trig-1/run",
+            true
+        ));
+        assert!(!is_an_event_of_no_tenant_among_several_when(
+            "/api/runtime/events/http/trig-1/run",
+            false
+        ));
+        assert!(!is_an_event_of_no_tenant_among_several_when(
+            "/api/runtime/events/http-sync/wf-1",
+            true
+        ));
     }
 }
