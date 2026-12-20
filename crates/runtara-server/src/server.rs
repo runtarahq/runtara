@@ -69,7 +69,7 @@ use runtime_client::RuntimeClient;
         api::handlers::workflows::compile_workflow_handler,
         api::handlers::workflows::compilation_progress_handler,
         api::handlers::workflows::execute_workflow_handler,
-        api::handlers::workflows_sync::capture_http_event_sync,
+        api::handlers::workflows_sync::run_workflow_sync_for_caller,
         api::handlers::workflows::get_execution_metrics_handler,
         api::handlers::workflows::get_instance_handler,
         api::handlers::workflows::list_instances_handler,
@@ -998,6 +998,14 @@ fn api_app(parts: ApiParts) -> Router {
             post(api::handlers::workflows::execute_workflow_handler),
         )
         .route(
+            "/api/runtime/events/http-sync/{workflow_id}",
+            post(api::handlers::workflows_sync::run_workflow_sync_for_caller)
+                .get(api::handlers::workflows_sync::run_workflow_sync_for_caller)
+                .put(api::handlers::workflows_sync::run_workflow_sync_for_caller)
+                .delete(api::handlers::workflows_sync::run_workflow_sync_for_caller)
+                .patch(api::handlers::workflows_sync::run_workflow_sync_for_caller),
+        )
+        .route(
             "/api/runtime/workflows/{id}/instances",
             get(api::handlers::workflows::list_instances_handler),
         )
@@ -1517,8 +1525,12 @@ fn api_app(parts: ApiParts) -> Router {
             )
         }),
     };
+    // Only trigger-based HTTP webhooks (`/api/runtime/events/http/{trigger_id}/{action}`)
+    // are unauthenticated public ingest routes. Synchronous workflow execution
+    // (`/api/runtime/events/http-sync/{workflow_id}`) is mounted on `tenant_routes`
+    // above, requiring caller authentication and `workflow:execute`.
     let event_routes = Router::new().nest(
-        "/api/runtime/events",
+        "/api/runtime/events/http",
         for_anyone(crate::engine::Served::Events),
     );
 
@@ -1531,52 +1543,18 @@ fn api_app(parts: ApiParts) -> Router {
     // tools (list_connections, list_integrations, get_integration) 404 because
     // their `/api/runtime/connections*` targets exist only on the public app.
     //
-    // `event_routes` is merged here too so the `execute_workflow_sync` MCP tool
-    // (which POSTs to `/api/runtime/events/http-sync/{workflow_id}`) resolves
-    // in-process instead of hitting the router fallback and returning a bare 404
-    // in every deployment. `event_routes` is moved into `public_app` below, so
-    // clone it here.
-    // `event_routes` is the one group that carries no authorization layer on the public app —
-    // webhook ingest is authenticated by the unguessable id in the URL, not by a caller. In
-    // process, though, `execute_workflow_sync` reaches it as a real identity, so the internal
-    // copy gets the same gate every other MCP-reachable route has. Without it that single tool
-    // would run a workflow for a caller whose role or credential scope forbids executing one.
-    // For such a caller the synchronous run is an operation the API asks of
-    // the engine like any other (`Engine::run_sync`), as that caller: the
-    // engine verifies who it is and holds it to what it may run. Only what
-    // anyone may send goes to the engine as it arrived.
-    let sync = api::handlers::workflows_sync::run_workflow_sync_for_caller;
-    let internal_event_routes = Router::new()
-        .route(
-            "/api/runtime/events/http-sync/{workflow_id}",
-            post(sync).get(sync).put(sync).delete(sync).patch(sync),
-        )
-        .with_state(AppState {
-            pool: pool.clone(),
-            valkey_conn: valkey_conn.clone(),
-            engine: engine_api.clone(),
-            agent_catalog: agent_catalog.clone(),
-            events: product_event_sink.clone(),
-            live_bus: live_bus.clone(),
-            shutdown,
-            auth_kind: auth_state.provider.kind(),
-        })
-        .route_layer(from_fn(crate::middleware::authorization::authorize()))
-        .route_layer(from_fn_with_state(
-            auth_state.clone(),
-            crate::middleware::auth::authenticate,
-        ))
-        .layer(DefaultBodyLimit::max(
-            api::handlers::events::webhook_max_body_bytes(),
-        ));
-
+    // `/api/runtime/events/http-sync/{workflow_id}` (called by MCP's
+    // `execute_workflow_sync` tool and by external authenticated callers) is on
+    // `tenant_routes`, so both `internal_router` and `public_app` enforce
+    // `authenticate` + `authorize()` (`WorkflowExecute`) and dispatch through
+    // `Engine::run_sync`.
+    let _ = shutdown;
     let internal_router = Router::new()
         .merge(tenant_routes.clone())
         .merge(onboarding_routes.clone())
         .merge(connections_tenant_routes.clone())
         .merge(trigger_routes.clone())
-        .merge(public_routes.clone())
-        .merge(internal_event_routes);
+        .merge(public_routes.clone());
 
     // Build MCP (Model Context Protocol) router with JWT authentication.
     // Uses .layer() (not .route_layer()) because the MCP transport is a
@@ -2332,8 +2310,8 @@ impl axum::extract::FromRef<IntakeState>
     }
 }
 
-/// A trigger's HTTP events and the synchronous trigger: what anyone may
-/// send. The same routes whether the engine serves them or intake does.
+/// A trigger's HTTP events: what anyone may send. The same route whether
+/// the engine serves it or intake does.
 fn event_routes<S>() -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
@@ -2341,17 +2319,11 @@ where
     Arc<dyn crate::engine::Engine>: axum::extract::FromRef<S>,
     Arc<dyn api::services::webhook_verification::WebhookCheck>: axum::extract::FromRef<S>,
 {
-    let sync = api::handlers::workflows_sync::capture_http_event_sync;
     let event = api::handlers::events::capture_http_event;
-    Router::new()
-        .route(
-            "/api/runtime/events/http-sync/{workflow_id}",
-            post(sync).get(sync).put(sync).delete(sync).patch(sync),
-        )
-        .route(
-            "/api/runtime/events/http/{trigger_id}/{action}",
-            post(event).get(event).put(event).delete(event).patch(event),
-        )
+    Router::new().route(
+        "/api/runtime/events/http/{trigger_id}/{action}",
+        post(event).get(event).put(event).delete(event).patch(event),
+    )
 }
 
 /// Starts the intake role alone: it receives what anyone may send, checks
@@ -4385,18 +4357,10 @@ async fn start_as_platform(
         ),
     );
 
-    // Event capture routes (webhook endpoints — no JWT auth required).
-    // These are called by external services (Shopify, etc.) and use the
-    // configured TENANT_ID directly (single-tenant runtime).
+    // Event capture routes (trigger webhook endpoints — no JWT auth required).
+    // These are called by external services (Shopify, Slack, etc.) and verified
+    // by the trigger's own configuration/signature check.
     let events_served = Router::new()
-        .route(
-            "/api/runtime/events/http-sync/{workflow_id}",
-            post(api::handlers::workflows_sync::capture_http_event_sync)
-                .get(api::handlers::workflows_sync::capture_http_event_sync)
-                .put(api::handlers::workflows_sync::capture_http_event_sync)
-                .delete(api::handlers::workflows_sync::capture_http_event_sync)
-                .patch(api::handlers::workflows_sync::capture_http_event_sync),
-        )
         .route(
             "/api/runtime/events/http/{trigger_id}/{action}",
             post(api::handlers::events::capture_http_event)
@@ -5324,6 +5288,194 @@ mod openapi_doc_tests {
         let err_json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(err_json["error"], "API_KEY_SCOPE_DENIED");
         assert_eq!(err_json["code"], "API_KEY_SCOPE_DENIED");
+    }
+
+    /// Regression test for HF-1: `/api/runtime/events/http-sync/{workflow_id}` is
+    /// mounted on the authenticated, `workflow:execute`-gated `tenant_routes` of
+    /// `api_app` — never on the unauthenticated `event_routes` webhook router.
+    #[tokio::test]
+    async fn http_sync_on_public_api_app_requires_auth_and_workflow_execute() {
+        use axum::body::Body;
+        use axum::http::{Method, Request, StatusCode};
+        use tower::ServiceExt;
+
+        struct RejectAllProvider;
+
+        #[async_trait::async_trait]
+        impl auth::AuthProvider for RejectAllProvider {
+            async fn authenticate(
+                &self,
+                _headers: &axum::http::HeaderMap,
+                _requested_tenant: Option<&str>,
+            ) -> Result<auth::AuthContext, auth::AuthError> {
+                Err(auth::AuthError::MissingToken)
+            }
+
+            fn kind(&self) -> auth::AuthProviderKind {
+                auth::AuthProviderKind::Oidc
+            }
+        }
+
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://unused/unused")
+            .expect("lazy pool");
+        let provider: Arc<dyn auth::AuthProvider> = Arc::new(RejectAllProvider);
+        let auth_providers =
+            auth::AuthProviders::for_test(provider.clone(), auth::AuthProviderKind::Oidc);
+        let auth_state = auth::AuthState {
+            door: auth::presented::Door::Api,
+            provider: provider.clone(),
+            pool: pool.clone(),
+            valkey: None,
+        };
+        let mcp_auth_state = auth::AuthState {
+            door: auth::presented::Door::Mcp,
+            provider,
+            pool: pool.clone(),
+            valkey: None,
+        };
+        let (event_tx, _event_rx) = tokio::sync::mpsc::channel(1);
+        let app = api_app(ApiParts {
+            pool,
+            engine: crate::engine::without_runtime(),
+            intake: None,
+            engine_is_elsewhere: true,
+            agent_catalog: Arc::new(runtara_dsl::agent_meta::AgentCatalog::new()),
+            events: product_events::ProductEventSink::new(event_tx),
+            valkey_conn: None,
+            auth_state,
+            mcp_auth_state,
+            auth_providers,
+            oidc_cache: Arc::new(api::handlers::oidc_discovery::OidcDiscoveryCache::new(
+                "https://issuer.example".to_string(),
+            )),
+            mcp_session_store: None,
+            tenant_id: "acme".to_string(),
+            live_bus: crate::valkey::live_bus::LiveEventBus::new(None),
+            shutdown: crate::shutdown::ShutdownSignal::new(),
+        });
+
+        // 1. Unauthenticated requests to http-sync are rejected 401 (never fall
+        //    through to `event_routes` / 503 NO_INTAKE) across all methods.
+        for method in [
+            Method::POST,
+            Method::GET,
+            Method::PUT,
+            Method::DELETE,
+            Method::PATCH,
+        ] {
+            let res = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method.clone())
+                        .uri("/api/runtime/events/http-sync/wf-1")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                res.status(),
+                StatusCode::UNAUTHORIZED,
+                "unauthenticated {method} http-sync must be 401"
+            );
+        }
+
+        // 2. Public trigger webhooks STILL route to `event_routes` (here 503 NO_INTAKE,
+        //    not 401), confirming `/api/runtime/events/http/*` remains unauthenticated.
+        let webhook_res = app
+            .clone()
+            .oneshot(
+                Request::post("/api/runtime/events/http/trig-1/run")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(webhook_res.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        // 3. Authenticated Viewer is denied 403 PERMISSION_DENIED on POST and GET.
+        for method in [Method::POST, Method::GET] {
+            let mut ctx = auth::AuthContext::new(
+                "acme".to_string(),
+                "viewer-1".to_string(),
+                auth::AuthMethod::Jwt,
+            );
+            ctx.role = Some(crate::authz::Role::Viewer);
+            let mut req = Request::builder()
+                .method(method.clone())
+                .uri("/api/runtime/events/http-sync/wf-1")
+                .body(Body::empty())
+                .unwrap();
+            req.extensions_mut().insert(ctx);
+            let res = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(
+                res.status(),
+                StatusCode::FORBIDDEN,
+                "viewer {method} http-sync must be 403"
+            );
+            let bytes = axum::body::to_bytes(res.into_body(), 16 * 1024)
+                .await
+                .unwrap();
+            let err_json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(err_json["code"], "PERMISSION_DENIED");
+        }
+
+        // 4. Owner with ReadOnly API key is denied 403 API_KEY_SCOPE_DENIED on POST and GET.
+        for method in [Method::POST, Method::GET] {
+            let mut ctx = auth::AuthContext::new(
+                "acme".to_string(),
+                "owner-1".to_string(),
+                auth::AuthMethod::ApiKey,
+            );
+            ctx.role = Some(crate::authz::Role::Owner);
+            ctx.api_key_scope = crate::authz::ApiKeyScope::ReadOnly;
+            let mut req = Request::builder()
+                .method(method.clone())
+                .uri("/api/runtime/events/http-sync/wf-1")
+                .body(Body::empty())
+                .unwrap();
+            req.extensions_mut().insert(ctx);
+            let res = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(
+                res.status(),
+                StatusCode::FORBIDDEN,
+                "read-only key {method} http-sync must be 403"
+            );
+            let bytes = axum::body::to_bytes(res.into_body(), 16 * 1024)
+                .await
+                .unwrap();
+            let err_json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(err_json["code"], "API_KEY_SCOPE_DENIED");
+        }
+
+        // 5. Member with Full scope passes auth + authz and reaches Engine::run_sync
+        //    (without_runtime() answers 503 NotConnected, distinct from 401/403/NO_INTAKE).
+        let mut member = auth::AuthContext::new(
+            "acme".to_string(),
+            "member-1".to_string(),
+            auth::AuthMethod::Jwt,
+        );
+        member.role = Some(crate::authz::Role::Member);
+        let mut req = Request::post("/api/runtime/events/http-sync/wf-1")
+            .body(Body::empty())
+            .unwrap();
+        req.extensions_mut().insert(member);
+        let res = app.oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let bytes = axum::body::to_bytes(res.into_body(), 16 * 1024)
+            .await
+            .unwrap();
+        let body_json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_ne!(body_json["error"], "NO_INTAKE");
+        assert!(
+            body_json["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("Runtime client not configured"),
+            "unexpected body: {body_json}"
+        );
     }
 }
 

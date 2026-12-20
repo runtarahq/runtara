@@ -504,13 +504,13 @@ pub fn permission_for(method: &Method, path: &str) -> Option<Permission> {
         // stream, and `caller_has_permission` enforces per-topic `ApiKeyScope` and `Role`.
         ("GET", "/api/live/stream") => WorkflowRead,
         ("PUT", "/api/live/clients/{clientId}/topics") => WorkflowRead,
-        // ── Event ingest ─────────────────────────────────────────────────
-        // Both routes run a workflow, so they map to `workflow:execute`. On the public app they
-        // are mounted with no auth layer at all — webhook ingest is authenticated by the
-        // unguessable trigger/workflow id in the URL, not by a caller identity — so this mapping
-        // has no effect there. It exists for the *internal* copy of these routes, the one MCP
-        // tools call in-process (`execute_workflow_sync` targets `events/http-sync`), where the
-        // caller is a real identity with a role and a credential scope that must apply.
+        // ── Event ingest & synchronous workflow execution ────────────────
+        // `events/http-sync/{workflow_id}` runs a workflow synchronously on behalf of an
+        // authenticated caller (both on `public_app` and on MCP's `internal_router`), so it
+        // maps to `workflow:execute` for every HTTP method it accepts.
+        // `events/http/{trigger_id}/{action}` is unauthenticated public webhook ingest on
+        // `Served::Events` (authenticated by trigger configuration/signature, not a caller);
+        // mapping it here keeps any authenticated/in-process caller gated on `workflow:execute`.
         (_, "/api/runtime/events/http-sync/{workflow_id}") => WorkflowExecute,
         (_, "/api/runtime/events/http/{trigger_id}/{action}") => WorkflowExecute,
         // API-key routes (legacy rt_* keys) are intentionally NOT role-gated here. An API key is
@@ -1149,10 +1149,9 @@ mod tests {
 
     #[test]
     fn permission_for_gates_event_ingest_as_execution() {
-        // These routes run a workflow. On the public app they are mounted without an auth layer
-        // (webhook ingest), so this mapping only bites on the internal copy MCP calls — which is
-        // exactly where `execute_workflow_sync` would otherwise slip a scoped or read-only
-        // caller past the gate. Every method the routes accept must map, not just POST.
+        // `events/http-sync/{workflow_id}` runs a workflow synchronously for authenticated callers
+        // (public API and MCP), and `events/http/{trigger_id}/{action}` runs a triggered workflow.
+        // Every method these routes accept must map to `workflow:execute`, not just POST.
         for method in [
             Method::POST,
             Method::GET,
@@ -1756,6 +1755,14 @@ mod tests {
             (Method::PATCH, "/api/runtime/workflows/{id}/placement"),
             (Method::PUT, "/api/runtime/workflows/folders/rename"),
             (Method::POST, "/api/runtime/workflows/{id}/execute"),
+            (Method::POST, "/api/runtime/events/http-sync/{workflow_id}"),
+            (Method::GET, "/api/runtime/events/http-sync/{workflow_id}"),
+            (Method::PUT, "/api/runtime/events/http-sync/{workflow_id}"),
+            (
+                Method::DELETE,
+                "/api/runtime/events/http-sync/{workflow_id}",
+            ),
+            (Method::PATCH, "/api/runtime/events/http-sync/{workflow_id}"),
             (Method::POST, "/api/runtime/workflows/{id}/clone"),
             (
                 Method::POST,

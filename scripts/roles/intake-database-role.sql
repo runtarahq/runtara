@@ -39,9 +39,6 @@ GRANT SELECT ON tenants TO :"intake_role";
 -- The trigger a webhook names, with what checks it.
 GRANT SELECT ON invocation_trigger TO :"intake_role";
 
--- Whose a workflow is, for the synchronous trigger, which names one.
-GRANT SELECT (tenant_id, workflow_id) ON workflows TO :"intake_role";
-
 -- A queued run: the request, its place in the outbox, and its admission.
 GRANT SELECT, INSERT ON execution_requests TO :"intake_role";
 GRANT SELECT, INSERT ON execution_outbox TO :"intake_role";
@@ -51,8 +48,7 @@ GRANT SELECT, INSERT, UPDATE ON execution_admission_tenants TO :"intake_role";
 
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO :"intake_role";
 
--- Nothing is granted on: workflow_definitions, workflow_compilations,
--- connection_data_entity, connection_defaults, oauth_state,
--- platform_oauth_app, seal_wrapped_key, api_keys, audit_events, or
--- anything in the runtime
--- database.
+-- Nothing is granted on: workflows, workflow_definitions,
+-- workflow_compilations, connection_data_entity, connection_defaults,
+-- oauth_state, platform_oauth_app, seal_wrapped_key, api_keys, audit_events,
+-- or anything in the runtime database.

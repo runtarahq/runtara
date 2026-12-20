@@ -433,8 +433,11 @@ RESP=$(api_post "/workflows/${WF}/versions/${VERSION}/compile" '{}' 900)
 RESP=$(api_post /triggers "{\"workflow_id\": \"${WF}\", \"trigger_type\": \"HTTP\", \"active\": true}")
 TRIGGER=$(echo "${RESP}" | jq -r '.data.id // .id // empty' 2>/dev/null || true)
 [ -n "${TRIGGER}" ] || { print_error "trigger create failed: ${RESP}"; exit 1; }
+RESP=$(api_post /triggers "{\"workflow_id\": \"${WF}\", \"trigger_type\": \"HTTP\", \"active\": true, \"configuration\": {\"synchronous\": true}}")
+PLAIN_SYNC_TRIGGER=$(echo "${RESP}" | jq -r '.data.id // .id // empty' 2>/dev/null || true)
+[ -n "${PLAIN_SYNC_TRIGGER}" ] || { print_error "synchronous trigger create failed: ${RESP}"; exit 1; }
 WEBHOOK="${API}/events/http/${TRIGGER}/run"
-SYNC="${API}/events/http-sync/${WF}"
+SYNC="${API}/events/http/${PLAIN_SYNC_TRIGGER}/run"
 
 #-------------------------------------------------------------------------
 print_step "2. A webhook is received by intake, queued, and run by the engine..."
@@ -454,8 +457,8 @@ print_step "3. The synchronous trigger: intake asks the engine to run and wait..
 RESP=$(curl -sS --max-time 120 -X POST -H 'Content-Type: application/json' -d '{}' "${SYNC}")
 echo "${RESP}" | jq -e '.success == true and .outputs.answer == 42' >/dev/null \
     || { print_error "the synchronous trigger did not run the workflow: $(echo "${RESP}" | head -c 400)"; exit 1; }
-[ "$(http_status -X POST -H 'Content-Type: application/json' -d '{}' "${API}/events/http-sync/00000000-0000-0000-0000-000000000000")" = "404" ] \
-    || { print_error "a workflow that is not there was not 404"; exit 1; }
+[ "$(http_status -X POST -H 'Content-Type: application/json' -d '{}' "${API}/events/http/00000000-0000-0000-0000-000000000000/run")" = "404" ] \
+    || { print_error "a trigger that is not there was not 404"; exit 1; }
 print_success "the synchronous trigger ran the workflow through intake and answered with its output"
 
 #-------------------------------------------------------------------------
@@ -565,7 +568,7 @@ as_intake_role() {  # as_intake_role SQL [database]: its output, or the error
 SCOPED="SELECT set_config('runtara.tenant_id', '${TENANT}', false);"
 [ "$(as_intake_role "${SCOPED} SELECT count(*) > 0 FROM invocation_trigger" | tail -1)" = "t" ] \
     || { print_error "intake's role cannot read triggers"; exit 1; }
-for table in connection_data_entity workflow_definitions workflow_compilations api_keys seal_wrapped_key; do
+for table in workflows connection_data_entity workflow_definitions workflow_compilations api_keys seal_wrapped_key; do
     OUT=$(as_intake_role "${SCOPED} SELECT count(*) FROM ${table}")
     echo "${OUT}" | grep -q "permission denied" || { print_error "intake's role read ${table}: ${OUT}"; exit 1; }
 done
@@ -675,6 +678,10 @@ CODE=$(http_status -X POST -H 'Content-Type: application/json' -d '{"n": 3}' "${
 RESP=$(api_post "/workflows/${WF}/execute" '{"inputs": {"data": {}}}')
 [ -n "$(echo "${RESP}" | jq -r '.data.instanceId // empty')" ] \
     || { print_error "with intake away a caller could not run a workflow: ${RESP}"; exit 1; }
+# Authenticated http-sync is served by the API -> engine directly (not intake).
+RESP=$(api_post "/events/http-sync/${WF}" '{}' 120)
+echo "${RESP}" | jq -e '.success == true and .outputs.answer == 42' >/dev/null \
+    || { print_error "with intake away authenticated http-sync did not run: $(echo "${RESP}" | head -c 400)"; exit 1; }
 start_intake
 RESP=$(curl -sS --max-time 60 -X POST -H 'Content-Type: application/json' -d '{"n": 4}' "${WEBHOOK}")
 [ "$(echo "${RESP}" | jq -r '.status // empty')" = "queued" ] \
@@ -704,9 +711,13 @@ RESP=$(curl -sS --max-time 60 -X POST -H 'Content-Type: application/json' -d '{"
 wait_for_a_run "${BEFORE}" || { print_error "the webhook sent to intake itself did not run"; exit 1; }
 # The tenant's own form of the path, as an edge sends it.
 RESP=$(curl -sS --max-time 120 -X POST -H 'Content-Type: application/json' -d '{}' \
-    "${ANYONE}/api/runtime/${TENANT}/events/http-sync/${WF}")
+    "${ANYONE}/api/runtime/${TENANT}/events/http/${PLAIN_SYNC_TRIGGER}/run")
 echo "${RESP}" | jq -e '.success == true and .outputs.answer == 42' >/dev/null \
     || { print_error "the synchronous trigger sent to intake itself did not run: $(echo "${RESP}" | head -c 400)"; exit 1; }
+# Direct workflow http-sync is authenticated-only and never served by intake.
+[ "$(http_status -X POST -H 'Content-Type: application/json' -d '{}' \
+    "${ANYONE}/api/runtime/${TENANT}/events/http-sync/${WF}")" = "404" ] \
+    || { print_error "intake's own listener answered /events/http-sync"; exit 1; }
 # A signed webhook is checked there as it is anywhere: a bad signature is refused.
 CODE=$(http_status -X POST -H 'Content-Type: application/json' \
     -d '{"signature":{"timestamp":"1","token":"t","signature":"00"}}' \

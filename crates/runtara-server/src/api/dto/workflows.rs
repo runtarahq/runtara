@@ -862,8 +862,8 @@ pub struct RunLabelQuery {
 }
 
 impl RunLabelQuery {
-    /// The answer a public endpoint (a webhook, the synchronous trigger)
-    /// gives a run label: what anyone may send does not name a record.
+    /// The answer a public webhook endpoint (`/events/http/…`) gives a run
+    /// label: what anyone may send does not name a record.
     pub fn refused_publicly() -> (axum::http::StatusCode, axum::Json<serde_json::Value>) {
         (
             axum::http::StatusCode::BAD_REQUEST,

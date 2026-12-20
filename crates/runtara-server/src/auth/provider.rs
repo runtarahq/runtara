@@ -254,6 +254,16 @@ impl AuthProviders {
             jwks_cache: None,
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(provider: Arc<dyn AuthProvider>, kind: AuthProviderKind) -> Self {
+        Self {
+            api: provider.clone(),
+            mcp: provider,
+            kind,
+            jwks_cache: None,
+        }
+    }
 }
 
 #[cfg(test)]

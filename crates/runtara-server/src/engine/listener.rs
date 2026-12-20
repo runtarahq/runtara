@@ -118,7 +118,7 @@ pub fn router_for_anyone(engine: Arc<dyn Engine>, parts: &'static [Served]) -> a
                 .extensions()
                 .get::<crate::middleware::tenant_path::RequestedTenant>()
                 .is_some();
-            let part = if path.starts_with("/api/runtime/events/") {
+            let part = if path.starts_with("/api/runtime/events/http/") {
                 if !named
                     && crate::middleware::tenant_path::is_an_event_of_no_tenant_among_several(path)
                 {

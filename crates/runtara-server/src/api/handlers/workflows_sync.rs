@@ -1,10 +1,8 @@
 //! Synchronous Workflow Execution HTTP Handler
 //!
-//! Provides a low-latency synchronous execution endpoint that:
-//! - Bypasses database queuing and worker polling
-//! - Returns results immediately in HTTP response
-//! - Runs the workflow in-process on the embedded wasmtime engine
-//! - Still supports side effects (HTTP, random, timestamps)
+//! Provides an authenticated, `workflow:execute`-gated synchronous execution
+//! endpoint that runs a workflow through the durable execution engine and
+//! returns its result in the HTTP response.
 
 use crate::engine::Engine;
 use axum::{
@@ -24,157 +22,56 @@ use crate::workers::execution_engine::{SyncExecution, SyncRequest};
 // HTTP Handlers
 // ============================================================================
 
-/// Execute a workflow synchronously with minimal latency
+/// Execute a workflow synchronously and return its result in the HTTP response.
 ///
-/// This endpoint provides immediate execution results without creating
-/// database records or checkpoints. Ideal for low-latency use cases.
-///
-/// Accepts ANY HTTP method (GET, POST, PUT, DELETE, PATCH, etc.)
-/// Request data (method, URI, headers, body) is forwarded to the workflow as inputs.
-/// Always executes the latest version of the workflow.
-///
-/// # Performance
-/// - First execution: ~50-100ms overhead + execution time
-/// - Cached executions: ~5-10ms overhead + execution time
-/// - Hard timeout: 30 seconds
-///
-/// # Limitations
-/// - No execution history in database
-/// - No checkpoint/replay support
-/// - Not suitable for long-running workflows
+/// Requires authentication and `workflow:execute` authorization (enforced by
+/// the tenant router and independently on the engine wire). Accepts GET, POST,
+/// PUT, DELETE, and PATCH; non-sensitive request metadata (method, URI,
+/// headers, body) is forwarded to the workflow as inputs. Always executes the
+/// current version of the workflow in the authenticated caller's tenant.
 #[utoipa::path(
     post,
     path = "/api/runtime/events/http-sync/{workflow_id}",
     params(
         ("workflow_id" = String, Path, description = "Workflow identifier"),
+        crate::api::dto::workflows::RunLabelQuery,
     ),
     request_body(content = String, description = "Optional raw HTTP request body (accepts any content type or no body)", content_type = "application/octet-stream"),
     responses(
         (status = 200, description = "Execution completed (may be success or failure)", body = Value),
-        (status = 400, description = "A run label was given: public endpoints do not take one", body = Value),
+        (status = 400, description = "Invalid run label or workflow input validation error", body = Value),
+        (status = 401, description = "Authentication required", body = Value),
+        (status = 403, description = "Insufficient permissions (requires workflow:execute)", body = Value),
         (status = 404, description = "Workflow not found or not compiled", body = Value),
         (status = 500, description = "Internal server error", body = Value)
     ),
-    tag = "Event Capture"
+    tag = "workflow-controller"
 )]
 // Headers and URI are the caller's (credentials, signed query strings): never span fields.
-#[instrument(skip(engine, pool, body, headers, uri), fields(workflow_id = %workflow_id))]
-#[allow(clippy::too_many_arguments)]
-pub async fn capture_http_event_sync(
-    Path(workflow_id): Path<String>,
-    Query(metadata): Query<crate::api::dto::workflows::RunLabelQuery>,
-    method: Method,
-    uri: Uri,
-    headers: HeaderMap,
-    State(engine): State<Arc<dyn Engine>>,
-    State(pool): State<sqlx::PgPool>,
-    body: Bytes,
-) -> Response {
-    // Anyone may send here: a run label names a record, so whoever sends
-    // one could take or overwrite another's. Labels come from callers who
-    // authenticate (the execute API, MCP) or from a workflow's own step.
-    if metadata.run_label.is_some() {
-        return crate::api::dto::workflows::RunLabelQuery::refused_publicly().into_response();
-    }
-    run_sync_for(workflow_id, None, method, uri, headers, engine, pool, body).await
-}
-
-/// The synchronous run for an authenticated caller (MCP's
-/// `execute_workflow_sync`, on the internal routes): the same run as the
-/// public endpoint, with the run label the caller may give.
-#[instrument(skip(engine, pool, body, headers, uri), fields(workflow_id = %workflow_id))]
+#[instrument(skip(engine, body, headers, uri), fields(tenant_id = %tenant_id, workflow_id = %workflow_id))]
 #[allow(clippy::too_many_arguments)]
 pub async fn run_workflow_sync_for_caller(
+    crate::middleware::tenant_auth::OrgId(tenant_id): crate::middleware::tenant_auth::OrgId,
     Path(workflow_id): Path<String>,
     Query(metadata): Query<crate::api::dto::workflows::RunLabelQuery>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     State(engine): State<Arc<dyn Engine>>,
-    State(pool): State<sqlx::PgPool>,
     body: Bytes,
 ) -> Response {
-    run_sync_for(
-        workflow_id,
-        metadata.run_label,
-        method,
-        uri,
-        headers,
-        engine,
-        pool,
-        body,
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn run_sync_for(
-    workflow_id: String,
-    run_label: Option<String>,
-    method: Method,
-    uri: Uri,
-    headers: HeaderMap,
-    engine: Arc<dyn Engine>,
-    pool: sqlx::PgPool,
-    body: Bytes,
-) -> Response {
-    // An unauthenticated webhook: the workflow's tenant, among those this
-    // process serves. A workflow id two served tenants share names neither.
-    let found: Result<Vec<String>, sqlx::Error> = crate::middleware::tenant_path::finding_the_tenant(
-        sqlx::query_scalar(
-            "SELECT tenant_id FROM workflows WHERE workflow_id = $1 AND tenant_id = ANY($2) LIMIT 2",
-        )
-        .bind(&workflow_id)
-        .bind(crate::config::served_tenants().to_vec())
-        .fetch_all(&pool),
-    )
-    .await;
-    let tenants = match found {
-        Ok(tenants) => tenants,
-        Err(error) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({
-                    "success": false,
-                    "error": "internal_error",
-                    "code": "internal_error",
-                    "message": format!("Failed to look up workflow: {error}")
-                })),
-            )
-                .into_response();
-        }
-    };
-    let [tenant_id] = tenants.as_slice() else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({
-                "success": false,
-                "error": "not_found",
-                "code": "not_found",
-                "message": "Workflow not found"
-            })),
-        )
-            .into_response();
-    };
-    let tenant_id = tenant_id.clone();
-
-    // Build inputs from HTTP request data
     let inputs = build_inputs_from_http_request(&method, &uri, &headers, &body);
 
-    // Execute synchronously via the shared engine
-    // The run is the workflow's tenant's.
-    match runtara_store_postgres::tenant_scope::scoped(
-        tenant_id.clone(),
-        engine.run_sync(SyncRequest {
-            run_label,
+    match engine
+        .run_sync(SyncRequest {
+            run_label: metadata.run_label,
             tenant_id: &tenant_id,
             workflow_id: &workflow_id,
             version: None,
             inputs,
             permissions: None,
-        }),
-    )
-    .await
+        })
+        .await
     {
         Ok(result) => answer(result),
         Err(e) => {
@@ -296,19 +193,34 @@ fn own_answer(own: &Value) -> Response {
 // Helper Functions
 // ============================================================================
 
+/// Headers that must never be forwarded into workflow inputs (and persisted in
+/// execution history): caller credentials and internal Runtara wire headers.
+fn is_scrubbed_request_header(name: &HeaderName, value: &HeaderValue) -> bool {
+    if value.is_sensitive() || name.as_str().starts_with("x-runtara-") {
+        return true;
+    }
+    crate::middleware::sensitive_headers::sensitive_header_names()
+        .iter()
+        .any(|sensitive| sensitive == name)
+}
+
 /// Build workflow inputs from HTTP request data
 ///
 /// Converts the raw HTTP request into a JSON object that can be passed
-/// to the workflow execution engine.
+/// to the workflow execution engine, scrubbing credential-bearing and internal
+/// headers first.
 fn build_inputs_from_http_request(
     method: &Method,
     uri: &Uri,
     headers: &HeaderMap,
     body: &Bytes,
 ) -> Value {
-    // Convert headers to a map
+    // Convert non-sensitive headers to a map
     let mut headers_map = serde_json::Map::new();
     for (key, value) in headers.iter() {
+        if is_scrubbed_request_header(key, value) {
+            continue;
+        }
         if let Ok(value_str) = value.to_str() {
             headers_map.insert(key.as_str().to_string(), json!(value_str));
         }
@@ -435,5 +347,55 @@ mod tests {
         .await;
         let names: Vec<_> = headers.keys().map(|name| name.as_str()).collect();
         assert_eq!(names, ["x-ok", "content-type"]);
+    }
+
+    #[test]
+    fn build_inputs_scrubs_credential_and_internal_headers() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer rt_secret_token"),
+        );
+        headers.insert(
+            axum::http::header::PROXY_AUTHORIZATION,
+            HeaderValue::from_static("Basic c2VjcmV0"),
+        );
+        headers.insert(
+            axum::http::header::COOKIE,
+            HeaderValue::from_static("session=abc"),
+        );
+        headers.insert(
+            HeaderName::from_static("x-api-key"),
+            HeaderValue::from_static("rt_key"),
+        );
+        headers.insert(
+            HeaderName::from_static("x-goog-api-key"),
+            HeaderValue::from_static("g-key"),
+        );
+        headers.insert(
+            HeaderName::from_static("x-runtara-presented"),
+            HeaderValue::from_static("e30="),
+        );
+        let mut custom_sensitive = HeaderValue::from_static("top-secret");
+        custom_sensitive.set_sensitive(true);
+        headers.insert(HeaderName::from_static("x-custom-secret"), custom_sensitive);
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        headers.insert(
+            HeaderName::from_static("x-request-id"),
+            HeaderValue::from_static("req-123"),
+        );
+
+        let inputs = build_inputs_from_http_request(
+            &Method::POST,
+            &"/api/runtime/events/http-sync/wf-1?runLabel=lbl"
+                .parse()
+                .unwrap(),
+            &headers,
+            &Bytes::from_static(br#"{"hello":"world"}"#),
+        );
+        let forwarded = inputs["data"]["headers"].as_object().unwrap();
+        assert_eq!(forwarded.len(), 2, "unexpected headers: {forwarded:?}");
+        assert_eq!(forwarded["content-type"], "application/json");
+        assert_eq!(forwarded["x-request-id"], "req-123");
     }
 }

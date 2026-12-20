@@ -3079,11 +3079,7 @@ mod boundary {
 
     /// Handlers of the parts of the API the engine serves ([`super::Served`]):
     /// they live beside the API's handlers and run on the engine's side.
-    const SERVED_BY_THE_ENGINE: &[&str] = &[
-        "api/handlers/events.rs",
-        "api/handlers/workflows_sync.rs",
-        "api/handlers/triggers.rs",
-    ];
+    const SERVED_BY_THE_ENGINE: &[&str] = &["api/handlers/events.rs", "api/handlers/triggers.rs"];
 
     fn sources(dir: &Path, found: &mut Vec<PathBuf>) {
         for entry in std::fs::read_dir(dir).expect("a source directory") {

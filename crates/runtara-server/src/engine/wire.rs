@@ -310,10 +310,10 @@ operations! {
     |engine, op| for None =>
         engine.finish_oauth_redirect(op.path_and_query, op.cookie).await;
 
-    // Run a workflow and wait, for anyone: what the synchronous trigger does
-    // for whoever calls it with a workflow's id. Intake asks it, having
-    // received such a call. No version is named: the engine runs what it
-    // approved.
+    // Run a workflow and wait, for anyone: what intake asks when an HTTP
+    // webhook trigger (`events/http/{trigger_id}/{action}`) has
+    // `configuration.synchronous = true`. No version is named: the engine
+    // runs what it approved.
     RunSyncForAnyone {
         run_label: Option<String>,
         tenant_id: String,

@@ -558,10 +558,14 @@ ANSWER_VERSION=$(curl -sS "${API}/workflows/${ANSWER}/versions" \
 RESP=$(api_post "/workflows/${ANSWER}/versions/${ANSWER_VERSION}/compile" '{}' 900)
 [ "$(echo "${RESP}" | jq -r '.success // false')" = "true" ] || { print_error "compile failed: ${RESP}"; exit 1; }
 api_post "/workflows/${ANSWER}/versions/${ANSWER_VERSION}/set-current" '{}' >/dev/null
+# Authenticated synchronous execution goes API -> engine directly (no intake needed).
+RESP=$(api_post "/events/http-sync/${ANSWER}" '{}' 120)
+echo "${RESP}" | jq -e '.success == true and .outputs.answer == 42' >/dev/null \
+    || { print_error "authenticated http-sync did not run without intake: ${RESP}"; exit 1; }
 # What anyone may send (a webhook, a provider's redirect) is not received by
 # an engine of its own: intake receives it. This deployment has none, so the
 # API has nowhere to hand it, and says so (e2e/test_intake.sh has one).
-for anyones in "${API}/events/http-sync/${ANSWER}" "${API}/events/http/no-such-trigger/run"; do
+for anyones in "${API}/events/http/no-such-trigger/run"; do
     RESP=$(curl -sS --max-time 30 -w '\n%{http_code}' -X POST -H 'Content-Type: application/json' -d '{}' "${anyones}")
     [ "${RESP##*$'\n'}" = "503" ] && echo "${RESP}" | grep -q "NO_INTAKE" \
         || { print_error "a webhook was not refused for want of intake: ${RESP}"; exit 1; }
