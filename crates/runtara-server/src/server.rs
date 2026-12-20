@@ -797,7 +797,7 @@ async fn my_tenants_handler(
 /// or CSV import larger than ~1.5 MB was rejected with 413 before the handler
 /// ran (SYN-457), even though the product intends to accept ~50 MB files.
 /// 96 MB leaves headroom above the base64-encoded size of a 50 MB file.
-const TENANT_REQUEST_BODY_LIMIT_BYTES: usize = 96 * 1024 * 1024;
+pub(crate) const TENANT_REQUEST_BODY_LIMIT_BYTES: usize = 96 * 1024 * 1024;
 
 /// What the API's routes are built from. None of it is the engine's but the
 /// interface to it.
@@ -5298,6 +5298,8 @@ mod openapi_doc_tests {
         use axum::body::Body;
         use axum::http::{Method, Request, StatusCode};
         use tower::ServiceExt;
+
+        crate::config::init_for_test();
 
         struct RejectAllProvider;
 

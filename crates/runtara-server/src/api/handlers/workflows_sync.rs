@@ -7,7 +7,7 @@
 use crate::engine::Engine;
 use axum::{
     body::Bytes,
-    extract::{Path, Query, State},
+    extract::{Path, Query, Request, State},
     http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header::CONTENT_TYPE},
     response::{IntoResponse, Json, Response},
 };
@@ -47,20 +47,38 @@ use crate::workers::execution_engine::{SyncExecution, SyncRequest};
     ),
     tag = "workflow-controller"
 )]
-// Headers and URI are the caller's (credentials, signed query strings): never span fields.
-#[instrument(skip(engine, body, headers, uri), fields(tenant_id = %tenant_id, workflow_id = %workflow_id))]
-#[allow(clippy::too_many_arguments)]
+// Request carries the caller's headers, URI, and body: never a span field.
+#[instrument(skip(engine, request), fields(tenant_id = %tenant_id, workflow_id = %workflow_id))]
 pub async fn run_workflow_sync_for_caller(
     crate::middleware::tenant_auth::OrgId(tenant_id): crate::middleware::tenant_auth::OrgId,
     Path(workflow_id): Path<String>,
     Query(metadata): Query<crate::api::dto::workflows::RunLabelQuery>,
-    method: Method,
-    uri: Uri,
-    headers: HeaderMap,
     State(engine): State<Arc<dyn Engine>>,
-    body: Bytes,
+    request: Request,
 ) -> Response {
-    let inputs = build_inputs_from_http_request(&method, &uri, &headers, &body);
+    let (parts, body) = request.into_parts();
+    let body =
+        match axum::body::to_bytes(body, crate::server::TENANT_REQUEST_BODY_LIMIT_BYTES).await {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                let status = if error.into_inner().is::<http_body_util::LengthLimitError>() {
+                    StatusCode::PAYLOAD_TOO_LARGE
+                } else {
+                    StatusCode::BAD_REQUEST
+                };
+                return (
+                    status,
+                    Json(json!({
+                        "success": false,
+                        "error": "invalid_body",
+                        "code": "invalid_body",
+                        "message": "Failed to read request body within size limit",
+                    })),
+                )
+                    .into_response();
+            }
+        };
+    let inputs = build_inputs_from_http_request(&parts.method, &parts.uri, &parts.headers, &body);
 
     match engine
         .run_sync(SyncRequest {
