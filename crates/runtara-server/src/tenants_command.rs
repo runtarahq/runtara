@@ -183,7 +183,7 @@ pub async fn run(pool: PgPool, command: TenantsCommand) -> Result<(), String> {
         }
         TenantsCommand::Remove(tenant) => {
             let primary = primary_tenant()?;
-            if crate::tenants::remove(&pool, &tenant, &primary).await? {
+            if crate::tenants::remove(&pool, &tenant, primary.as_deref()).await? {
                 eprintln!(
                     "removed tenant '{tenant}', keeping its data; a running server stops \
                      serving it within seconds"
@@ -204,14 +204,25 @@ pub async fn run(pool: PgPool, command: TenantsCommand) -> Result<(), String> {
 }
 
 /// The server's primary tenant, `TENANT_ID`, as the server reads it.
-fn primary_tenant() -> Result<String, String> {
+/// Returns `Ok(None)` when `RUNTARA_MULTI_TENANT=true` and `TENANT_ID` is
+/// unset.
+fn primary_tenant() -> Result<Option<String>, String> {
     match std::env::var("TENANT_ID") {
-        Ok(primary) if !primary.is_empty() => Ok(primary),
-        _ => Err(
-            "TENANT_ID is not set: it names the server's primary tenant, which cannot be \
-             removed; set it as the server has it"
-                .to_owned(),
-        ),
+        Ok(primary) if !primary.trim().is_empty() => Ok(Some(primary)),
+        _ => {
+            let multi_tenant = std::env::var("RUNTARA_MULTI_TENANT").ok().is_some_and(|v| {
+                matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes")
+            });
+            if multi_tenant {
+                Ok(None)
+            } else {
+                Err(
+                    "TENANT_ID is not set: it names the server's primary tenant, which cannot be \
+                     removed; set it as the server has it (or set RUNTARA_MULTI_TENANT=true)"
+                        .to_owned(),
+                )
+            }
+        }
     }
 }
 

@@ -25,23 +25,22 @@ use sqlx::PgPool;
 use tokio::sync::watch;
 
 pub use runtara_admin::tenants::{
-    Changes, add, check, list, list_with_limits, rows, set, valid_id,
+    Changes, add, check, list, list_with_limits, remove, rows, set, valid_id,
 };
 
 use crate::limits::LimitsCache;
 use crate::shutdown::ShutdownSignal;
 
-/// Removes `id`, keeping its data; false when it was not there. The primary
-/// tenant (`TENANT_ID`, `primary`) is refused: the server answers for it
-/// wherever a request names no tenant.
-pub async fn remove(pool: &PgPool, id: &str, primary: &str) -> Result<bool, String> {
-    runtara_admin::tenants::remove(pool, id, Some(primary)).await
-}
-
-/// The tenants to serve as the server starts, `primary` first. An empty table
-/// gets `primary`'s row; a table without it is an error, as the server's
-/// single-tenant surfaces answer for the primary.
-pub async fn served(pool: &PgPool, primary: &str) -> Result<Vec<String>, String> {
+/// The tenants to serve as the server starts.
+///
+/// With `Some(primary)`: an empty table gets `primary`'s row; a non-empty
+/// table without `primary` is an error, and `primary` is placed first.
+/// With `None` (primary-less multi-tenant mode): returns the existing rows as
+/// they are — an empty table is valid and triggers no writes.
+pub async fn served(pool: &PgPool, primary: Option<&str>) -> Result<Vec<String>, String> {
+    let Some(primary) = primary else {
+        return list(pool).await;
+    };
     check(primary).map_err(|error| format!("TENANT_ID: {error}"))?;
     let mut tenants = list(pool).await?;
     if tenants.is_empty() {
@@ -60,39 +59,43 @@ pub async fn served(pool: &PgPool, primary: &str) -> Result<Vec<String>, String>
     Ok(tenants)
 }
 
-/// `table`'s tenants as served: `primary` first, then the rest in order.
-/// The primary is kept where the table no longer holds it.
-fn ordered(primary: &str, table: Vec<String>) -> Arc<[String]> {
-    let mut served = Vec::with_capacity(table.len() + 1);
-    served.push(primary.to_owned());
-    served.extend(table.into_iter().filter(|tenant| tenant != primary));
-    served.into()
+/// `table`'s tenants as served: `primary` first when set (kept even if the
+/// table no longer holds it), else `table` as-is (which may be empty).
+fn ordered(primary: Option<&str>, table: Vec<String>) -> Arc<[String]> {
+    match primary {
+        Some(primary) => {
+            let mut served = Vec::with_capacity(table.len() + 1);
+            served.push(primary.to_owned());
+            served.extend(table.into_iter().filter(|tenant| tenant != primary));
+            served.into()
+        }
+        None => table.into(),
+    }
 }
 
-/// The tenants this server serves now, the primary first, as the table
-/// holds them ([`LiveTenants::follow`]).
+/// The tenants this server serves now, the optional primary first, as the
+/// table holds them ([`LiveTenants::follow`]).
 pub struct LiveTenants {
-    primary: String,
+    primary: Option<String>,
     served: watch::Sender<Arc<[String]>>,
 }
 
 impl LiveTenants {
-    /// Serving `tenants` ([`served`]'s answer), with `primary` first.
-    pub fn new(primary: impl Into<String>, tenants: Vec<String>) -> Arc<Self> {
-        let primary = primary.into();
-        let served = ordered(&primary, tenants);
+    /// Serving `tenants` ([`served`]'s answer), with optional `primary` first.
+    pub fn new(primary: Option<String>, tenants: Vec<String>) -> Arc<Self> {
+        let served = ordered(primary.as_deref(), tenants);
         Arc::new(Self {
             primary,
             served: watch::Sender::new(served),
         })
     }
 
-    /// The primary tenant (`TENANT_ID`).
-    pub fn primary(&self) -> &str {
-        &self.primary
+    /// The primary tenant (`TENANT_ID`), if configured.
+    pub fn primary(&self) -> Option<&str> {
+        self.primary.as_deref()
     }
 
-    /// The tenants served now, the primary first.
+    /// The tenants served now, the primary first when set.
     pub fn current(&self) -> Arc<[String]> {
         self.served.borrow().clone()
     }
@@ -107,10 +110,10 @@ impl LiveTenants {
         self.served.subscribe()
     }
 
-    /// Serves the tenants of `table`, the primary first; whether that
+    /// Serves the tenants of `table`, the primary first when set; whether that
     /// changed what is served.
     pub fn take(&self, table: Vec<String>) -> bool {
-        let next = ordered(&self.primary, table);
+        let next = ordered(self.primary.as_deref(), table);
         self.served.send_if_modified(|served| {
             if *served == next {
                 return false;
@@ -131,9 +134,11 @@ impl LiveTenants {
     /// limits into `limits`.
     pub async fn reload(&self, pool: &PgPool, limits: &LimitsCache) -> Result<(), String> {
         let rows = list_with_limits(pool).await?;
-        if !rows.iter().any(|(tenant, _)| *tenant == self.primary) {
+        if let Some(primary) = &self.primary
+            && !rows.iter().any(|(tenant, _)| tenant == primary)
+        {
             tracing::warn!(
-                tenant_id = %self.primary,
+                tenant_id = %primary,
                 "the primary tenant (TENANT_ID) has no row in `tenants`; it is served all the same"
             );
         }
@@ -201,8 +206,8 @@ pub fn live() -> Option<&'static Arc<LiveTenants>> {
 
 /// Reads the tenants to serve ([`served`]: the boot checks) and makes them
 /// the process's. At boot; [`follow`] then keeps them.
-pub async fn install(pool: &PgPool, primary: &str) -> Result<Arc<LiveTenants>, String> {
-    let live = LiveTenants::new(primary, served(pool, primary).await?);
+pub async fn install(pool: &PgPool, primary: Option<&str>) -> Result<Arc<LiveTenants>, String> {
+    let live = LiveTenants::new(primary.map(str::to_owned), served(pool, primary).await?);
     let installed = LIVE.get_or_init(|| live.clone());
     if !Arc::ptr_eq(installed, &live) {
         installed.take(live.current().to_vec());
@@ -360,17 +365,31 @@ mod tests {
     #[test]
     fn the_primary_is_served_first_and_kept_without_its_row() {
         assert_eq!(
-            &*ordered("p", names(&["a", "p", "b"])),
+            &*ordered(Some("p"), names(&["a", "p", "b"])),
             names(&["p", "a", "b"])
         );
-        assert_eq!(&*ordered("p", names(&["a"])), names(&["p", "a"]));
-        let live = LiveTenants::new("p", names(&["a", "p"]));
+        assert_eq!(&*ordered(Some("p"), names(&["a"])), names(&["p", "a"]));
+        let live = LiveTenants::new(Some("p".to_owned()), names(&["a", "p"]));
         assert_eq!(&*live.current(), names(&["p", "a"]));
         assert!(!live.take(names(&["p", "a"])), "nothing changed");
         assert!(live.take(names(&["p", "a", "b"])));
         assert!(live.serves("b"));
         assert!(live.take(Vec::new()));
         assert_eq!(&*live.current(), names(&["p"]));
+    }
+
+    #[test]
+    fn primary_less_live_tenants_can_start_and_return_empty() {
+        assert!(ordered(None, Vec::new()).is_empty());
+        assert_eq!(&*ordered(None, names(&["a", "b"])), names(&["a", "b"]));
+        let live = LiveTenants::new(None, Vec::new());
+        assert_eq!(live.primary(), None);
+        assert!(live.current().is_empty());
+        assert!(live.take(names(&["a"])));
+        assert!(live.serves("a"));
+        assert!(live.take(Vec::new()));
+        assert!(live.current().is_empty());
+        assert!(!live.serves("a"));
     }
 
     #[test]
@@ -425,7 +444,7 @@ mod tests {
     #[tokio::test]
     async fn supervised_work_follows_the_set_and_stops_on_shutdown() {
         use std::sync::Mutex;
-        let live = LiveTenants::new("p", Vec::new());
+        let live = LiveTenants::new(Some("p".to_owned()), Vec::new());
         let started: Arc<Mutex<Vec<(String, ShutdownSignal)>>> = Arc::default();
         let shutdown = ShutdownSignal::new();
         let record = started.clone();

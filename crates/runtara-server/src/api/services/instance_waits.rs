@@ -68,32 +68,77 @@ pub enum Registration {
     Replayed,
 }
 
+/// How [`InstanceWaits`] and [`super::control::NativeControl`] enforce that a
+/// call's tenant is served by this process.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TenantEnforcement {
+    /// Production: tenant must be non-empty and served by this process
+    /// (`primary`, if configured, or `config::is_served_tenant`).
+    Served { primary: Option<String> },
+    /// Unit tests only: accept any non-empty tenant without checking global
+    /// served-tenant state.
+    Unchecked,
+}
+
+impl TenantEnforcement {
+    pub fn from_option(tenant: Option<String>) -> Self {
+        match tenant {
+            Some(primary) => Self::Served {
+                primary: Some(primary),
+            },
+            None => Self::Unchecked,
+        }
+    }
+
+    pub fn allows(&self, tenant: &str) -> bool {
+        if tenant.is_empty() {
+            return false;
+        }
+        match self {
+            Self::Unchecked => true,
+            Self::Served { primary } => {
+                primary.as_deref() == Some(tenant) || crate::config::is_served_tenant(tenant)
+            }
+        }
+    }
+}
+
 /// The durable instance wait service. Construct once, install the runtime
 /// (and the engine) once they exist, and hand it to the workflow runner.
 pub struct InstanceWaits {
     runtime: tokio::sync::watch::Sender<Option<Arc<RuntimeClient>>>,
     /// Holds the admission records of children not launched yet.
     engine: tokio::sync::watch::Sender<Option<Arc<ExecutionEngine>>>,
-    /// The only tenant this process serves; `None` accepts any non-empty
-    /// tenant (tests).
-    tenant: Option<String>,
+    enforcement: TenantEnforcement,
     install_wait: Duration,
     /// Overrides the native lineage resolution (tests).
     relations: Option<Arc<dyn RelationResolver>>,
 }
 
 impl InstanceWaits {
-    /// A service for `tenant` that waits [`INSTALL_WAIT`] for its runtime.
+    /// A service for `tenant` (`None` = unchecked for tests) that waits
+    /// [`INSTALL_WAIT`] for its runtime.
     pub fn new(tenant: Option<String>) -> Self {
         Self::with_install_wait(tenant, INSTALL_WAIT)
     }
 
+    /// A production service enforcing that every call's tenant is served by
+    /// this process, with optional primary tenant `primary`.
+    pub fn for_served(primary: Option<String>) -> Self {
+        Self::with_enforcement(TenantEnforcement::Served { primary }, INSTALL_WAIT)
+    }
+
     /// [`Self::new`] with a custom install wait.
     pub fn with_install_wait(tenant: Option<String>, install_wait: Duration) -> Self {
+        Self::with_enforcement(TenantEnforcement::from_option(tenant), install_wait)
+    }
+
+    /// Explicit [`TenantEnforcement`] and custom install wait.
+    pub fn with_enforcement(enforcement: TenantEnforcement, install_wait: Duration) -> Self {
         Self {
             runtime: tokio::sync::watch::channel(None).0,
             engine: tokio::sync::watch::channel(None).0,
-            tenant,
+            enforcement,
             install_wait,
             relations: None,
         }
@@ -157,8 +202,7 @@ impl InstanceWaits {
         authority: &'a InstanceWaitAuthority,
     ) -> Result<&'a str, InstanceWaitError> {
         let tenant = authority.tenant.as_str();
-        let served = |own: &str| own == tenant || crate::config::is_served_tenant(tenant);
-        if tenant.is_empty() || self.tenant.as_deref().is_some_and(|own| !served(own)) {
+        if !self.enforcement.allows(tenant) {
             return Err(InstanceWaitError::new(
                 InstanceWaitErrorCode::Denied,
                 "the call's tenant is not served here",
@@ -789,5 +833,20 @@ mod tests {
             waits.poll(&caller("tenant"), " ").await.unwrap_err().code,
             InstanceWaitErrorCode::Invalid
         );
+    }
+
+    #[tokio::test]
+    async fn primary_less_served_enforcement_denies_unserved_and_empty_tenants() {
+        let waits = InstanceWaits::with_enforcement(
+            TenantEnforcement::Served { primary: None },
+            Duration::ZERO,
+        );
+        for tenant in ["", "unserved-tenant-xyz"] {
+            assert_eq!(
+                waits.poll(&caller(tenant), "w").await.unwrap_err().code,
+                InstanceWaitErrorCode::Denied,
+                "primary-less production enforcement must never fall open for {tenant:?}"
+            );
+        }
     }
 }

@@ -21,7 +21,7 @@ pub struct SmoMcpServer {
     pub(crate) pool: PgPool,
     /// What tools ask of the engine beyond the API's own routes.
     pub(crate) engine: Arc<dyn crate::engine::Engine>,
-    pub(crate) tenant_id: String,
+    pub(crate) tenant_id: Option<String>,
     /// Internal router for in-process API calls (no network hop).
     /// MCP tools call this via Router::oneshot() with AuthContext pre-injected.
     pub(crate) internal_router: axum::Router,
@@ -128,7 +128,9 @@ impl SmoMcpServer {
     /// tenant the server was built for when no caller is bound (non-HTTP
     /// transports, tests).
     pub(crate) fn tenant(&self) -> String {
-        tools::internal_api::caller_tenant().unwrap_or_else(|| self.tenant_id.clone())
+        tools::internal_api::caller_tenant()
+            .or_else(|| self.tenant_id.clone())
+            .unwrap_or_default()
     }
 }
 
@@ -137,14 +139,14 @@ impl SmoMcpServer {
     pub fn new(
         pool: PgPool,
         engine: Arc<dyn crate::engine::Engine>,
-        tenant_id: String,
+        tenant_id: impl Into<Option<String>>,
         internal_router: axum::Router,
     ) -> Self {
         Self {
             tool_router: Self::tool_router(),
             pool,
             engine,
-            tenant_id,
+            tenant_id: tenant_id.into(),
             internal_router,
             mcp_auth_state: None,
             live_bus: None,
@@ -869,7 +871,7 @@ impl ServerHandler for SmoMcpServer {
             // No HTTP-derived identity (non-HTTP transport / tests): dispatch without
             // binding; in-process calls fall back to their role-less synthetic context.
             // Where tenants share a process, no call goes unscoped (M7.16).
-            None if crate::config::serves_several_tenants() => Err(
+            None if crate::config::requires_explicit_tenant() => Err(
                 rmcp::ErrorData::invalid_request("a tool call names no tenant", None),
             ),
             None => call.await,
@@ -977,12 +979,13 @@ pub struct McpCallers {
 pub fn create_mcp_router(
     pool: PgPool,
     engine: Arc<dyn crate::engine::Engine>,
-    tenant_id: String,
+    tenant_id: impl Into<Option<String>>,
     internal_router: axum::Router,
     mcp_allowed_hosts: Vec<String>,
     session_store: Option<Arc<dyn SessionStore>>,
     callers: McpCallers,
 ) -> Router {
+    let tenant_id = tenant_id.into();
     let mut config = if mcp_allowed_hosts.is_empty() {
         StreamableHttpServerConfig::default()
     } else {
@@ -1068,7 +1071,7 @@ mod tests {
             create_mcp_router(
                 pool,
                 crate::engine::without_runtime(),
-                "primary".into(),
+                Some("primary".to_owned()),
                 internal_router,
                 Vec::new(),
                 None,

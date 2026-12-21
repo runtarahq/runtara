@@ -818,7 +818,7 @@ struct ApiParts {
     auth_providers: auth::AuthProviders,
     oidc_cache: Arc<api::handlers::oidc_discovery::OidcDiscoveryCache>,
     mcp_session_store: Option<Arc<dyn SessionStore>>,
-    tenant_id: String,
+    tenant_id: Option<String>,
     live_bus: Arc<crate::valkey::live_bus::LiveEventBus>,
     shutdown: crate::shutdown::ShutdownSignal,
 }
@@ -1633,10 +1633,10 @@ fn api_app(parts: ApiParts) -> Router {
             crate::middleware::auth::authenticate,
         ));
 
-    // `/me/tenants` — where the caller may act. Authenticated without the membership
-    // check of the tenant the request resolves to: it checks every served tenant itself.
-    let my_tenants_routes = Router::new()
-        // Accepting an invitation: the caller is not a member of the tenant yet.
+    // Accepting an invitation: the caller is not a member of the tenant yet,
+    // so membership is skipped, but the request must still resolve to a served
+    // tenant (via `{tenant}` in the path or primary `TENANT_ID`).
+    let invitation_accept_routes = Router::new()
         .route(
             "/api/runtime/invitations/accept",
             post({
@@ -1647,6 +1647,15 @@ fn api_app(parts: ApiParts) -> Router {
                 }
             }),
         )
+        .route_layer(from_fn_with_state(
+            auth_state.clone(),
+            crate::middleware::auth::authenticate_for_tenant_join,
+        ));
+
+    // `/me/tenants` — where the caller may act across all served tenants.
+    // Authenticated without a tenant or membership check: it checks every served
+    // tenant itself.
+    let my_tenants_routes = Router::new()
         .route(
             "/api/runtime/me/tenants",
             get({
@@ -1672,6 +1681,7 @@ fn api_app(parts: ApiParts) -> Router {
         .merge(trigger_routes)
         .merge(oauth_callback_routes)
         .merge(me_routes)
+        .merge(invitation_accept_routes)
         .merge(my_tenants_routes)
         .merge(public_routes)
         .merge(event_routes)
@@ -1817,7 +1827,7 @@ pub(crate) async fn notify_ai_tool_connected(
 /// What every role's start-up establishes first: configuration, telemetry,
 /// who authenticates callers, and the shared Valkey connection.
 struct Common {
-    tenant_id: String,
+    tenant_id: Option<String>,
     execution_timeout_policy: runtara_environment::execution_timeout::ExecutionTimeoutPolicy,
     root_span: tracing::Span,
     auth_providers: auth::AuthProviders,
@@ -1834,7 +1844,7 @@ async fn common_start(pool: &PgPool) -> Result<Common, Box<dyn std::error::Error
     let server_config = config::Config::from_env()?;
     // The tenants to serve, from the server database (`runtara-server
     // tenants`): read now, and followed as they change once the limits are.
-    crate::tenants::install(pool, &server_config.tenant_id).await?;
+    crate::tenants::install(pool, server_config.tenant_id.as_deref()).await?;
 
     // Initialize OpenTelemetry with Datadog integration
     // Must be called BEFORE any tracing macros are used
@@ -1846,7 +1856,13 @@ async fn common_start(pool: &PgPool) -> Result<Common, Box<dyn std::error::Error
     // time. The boot-time `validate_agent_metadata_or_panic()` checked
     // self-consistency of the compile-time aggregator in `runtara-connections`,
     // which is now vestigial; the check is removed.
-    println!("✓ Configured for tenant: {}", server_config.tenant_id);
+    match &server_config.tenant_id {
+        Some(primary) => println!("✓ Configured for tenant: {primary}"),
+        None => println!(
+            "✓ Configured for multi-tenant mode (no primary tenant; serving {} tenant(s))",
+            config::served_tenants().len()
+        ),
+    }
     println!("✓ Direct workflow compiler: direct-only");
     println!(
         "Max concurrent executions: {} (CPU cores: {})",
@@ -1865,7 +1881,7 @@ async fn common_start(pool: &PgPool) -> Result<Common, Box<dyn std::error::Error
     // Create a root span with global context that will be included in all logs
     let root_span = tracing::info_span!(
         "runtime",
-        tenant_id = %tenant_id,
+        tenant_id = tenant_id.as_deref().unwrap_or("multi-tenant"),
         version = %version,
         commit = %commit,
         service = "runtara-server"
@@ -3146,22 +3162,22 @@ async fn start_as_platform(
 
     // Triggers from before every trigger named its tenant ran as the primary
     // tenant; they become its own, so row-level security covers them too.
-    // Only where the process serves that tenant alone: in a shared store
-    // whose tenant an untenanted trigger was is unknown.
-    let claimed = if config::served_tenants().len() == 1 {
-        api::repositories::triggers::TriggerRepository::new(pool.clone())
-            .claim_untenanted(&tenant_id)
+    // Only where a primary tenant is configured and served alone: in a shared
+    // store whose tenant an untenanted trigger was is unknown.
+    if let Some(primary) = tenant_id.as_deref()
+        && config::served_tenants().len() == 1
+    {
+        match api::repositories::triggers::TriggerRepository::new(pool.clone())
+            .claim_untenanted(primary)
             .await
-    } else {
-        Ok(0)
-    };
-    match claimed {
-        Ok(0) => {}
-        Ok(claimed) => {
-            tracing::info!(claimed, tenant_id = %tenant_id, "Gave untenanted triggers to the primary tenant")
-        }
-        Err(e) => {
-            tracing::error!(error = %e, "Failed to give untenanted triggers to the primary tenant")
+        {
+            Ok(0) => {}
+            Ok(claimed) => {
+                tracing::info!(claimed, tenant_id = %primary, "Gave untenanted triggers to the primary tenant")
+            }
+            Err(e) => {
+                tracing::error!(error = %e, "Failed to give untenanted triggers to the primary tenant")
+            }
         }
     }
 
@@ -3447,7 +3463,7 @@ async fn start_as_platform(
     // control agent's test invocations, on every tier (decision D5). It binds
     // to the runtime once it exists.
     let native_control = Arc::new(
-        api::services::control::NativeControl::new(Some(tenant_id.clone()))
+        api::services::control::NativeControl::for_served(tenant_id.clone())
             .with_audit(pool.clone()),
     );
 
@@ -5345,7 +5361,7 @@ mod openapi_doc_tests {
                 "https://issuer.example".to_string(),
             )),
             mcp_session_store: None,
-            tenant_id: "acme".to_string(),
+            tenant_id: Some("acme".to_string()),
             live_bus: crate::valkey::live_bus::LiveEventBus::new(None),
             shutdown: crate::shutdown::ShutdownSignal::new(),
         });

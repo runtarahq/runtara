@@ -51,7 +51,7 @@ use runtara_environment::control_reads::ControlInstance;
 use runtara_environment::instance_repository::ListInstancesOptions;
 use serde_json::{Value, json};
 
-use super::instance_waits::InstanceWaits;
+use super::instance_waits::{InstanceWaits, TenantEnforcement};
 use crate::runtime_client::RuntimeClient;
 use crate::workers::execution_engine::{
     self, CommandEffect, ExecutionEngine, ExecutionError, PauseOutcome, ResumeOutcome,
@@ -224,9 +224,7 @@ pub fn fingerprint(mutation: Mutation, arguments: &Value) -> String {
 /// executor, and [`install`](Self::install) the runtime once it exists.
 pub struct NativeControl {
     runtime: tokio::sync::watch::Sender<Option<Arc<RuntimeClient>>>,
-    /// The only tenant this process serves; `None` accepts any non-empty
-    /// tenant (tests).
-    tenant: Option<String>,
+    enforcement: TenantEnforcement,
     install_wait: Duration,
     /// The execution engine `start` admits children through, and whose
     /// admission records hold children not launched yet.
@@ -241,20 +239,32 @@ pub struct NativeControl {
 }
 
 impl NativeControl {
-    /// A service for `tenant` that waits [`INSTALL_WAIT`] for its runtime.
+    /// A service for `tenant` (`None` = unchecked for tests) that waits
+    /// [`INSTALL_WAIT`] for its runtime.
     pub fn new(tenant: Option<String>) -> Self {
         Self::with_install_wait(tenant, INSTALL_WAIT)
     }
 
+    /// A production service enforcing that every call's tenant is served by
+    /// this process, with optional primary tenant `primary`.
+    pub fn for_served(primary: Option<String>) -> Self {
+        Self::with_enforcement(TenantEnforcement::Served { primary }, INSTALL_WAIT)
+    }
+
     /// [`Self::new`] with a custom install wait.
     pub fn with_install_wait(tenant: Option<String>, install_wait: Duration) -> Self {
+        Self::with_enforcement(TenantEnforcement::from_option(tenant), install_wait)
+    }
+
+    /// Explicit [`TenantEnforcement`] and custom install wait.
+    pub fn with_enforcement(enforcement: TenantEnforcement, install_wait: Duration) -> Self {
         Self {
             runtime: tokio::sync::watch::channel(None).0,
-            waits: Arc::new(InstanceWaits::with_install_wait(
-                tenant.clone(),
+            waits: Arc::new(InstanceWaits::with_enforcement(
+                enforcement.clone(),
                 install_wait,
             )),
-            tenant,
+            enforcement,
             install_wait,
             engine: tokio::sync::watch::channel(None).0,
             relations: None,
@@ -271,7 +281,7 @@ impl NativeControl {
     /// Resolve relations with `relations` instead of the parent links, for
     /// the waits too.
     pub fn with_relations(mut self, relations: Arc<dyn RelationResolver>) -> Self {
-        let waits = InstanceWaits::with_install_wait(self.tenant.clone(), self.install_wait)
+        let waits = InstanceWaits::with_enforcement(self.enforcement.clone(), self.install_wait)
             .with_relations(relations.clone());
         if let Some(runtime) = self.runtime.borrow().clone() {
             waits.install(runtime);
@@ -390,8 +400,7 @@ impl NativeControl {
     /// The tenant of the call, which this process must serve.
     fn tenant<'a>(&self, authority: &'a ControlAuthority) -> Result<&'a str, ControlError> {
         let tenant = authority.tenant.as_str();
-        let served = |own: &str| own == tenant || crate::config::is_served_tenant(tenant);
-        if tenant.is_empty() || self.tenant.as_deref().is_some_and(|own| !served(own)) {
+        if !self.enforcement.allows(tenant) {
             return Err(ControlError::new(
                 ControlErrorCode::Denied,
                 "the call's tenant is not served here",

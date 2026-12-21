@@ -11,15 +11,19 @@ use crate::auth::{
 };
 
 /// Validates incoming JWTs against a JWKS, issuer, and optional audience. The caller acts
-/// for the tenant the request names (else the primary), if this process serves it.
+/// for the tenant the request names (else the primary, if configured), if this process serves it.
 pub struct OidcProvider {
     jwt_config: JwtConfig,
     jwks_cache: Arc<JwksCache>,
-    tenant_id: String,
+    tenant_id: Option<String>,
 }
 
 impl OidcProvider {
-    pub fn new(jwt_config: JwtConfig, jwks_cache: Arc<JwksCache>, tenant_id: String) -> Self {
+    pub fn new(
+        jwt_config: JwtConfig,
+        jwks_cache: Arc<JwksCache>,
+        tenant_id: Option<String>,
+    ) -> Self {
         Self {
             jwt_config,
             jwks_cache,
@@ -61,14 +65,20 @@ impl AuthProvider for OidcProvider {
                 AuthError::InvalidToken
             })?;
 
-        // The tenant is the one the request names, else the primary: whether the
-        // caller may act there is its members' to say, not the token's.
-        let org_id = requested_tenant.map_or_else(|| self.tenant_id.clone(), str::to_owned);
-
-        // A token for a tenant this process does not serve is refused.
-        if org_id != self.tenant_id && !crate::config::is_served_tenant(&org_id) {
-            return Err(AuthError::TenantMismatch(org_id));
-        }
+        // The tenant is the one the request names, else the primary when
+        // configured: whether the caller may act there is its members' to say,
+        // not the token's.
+        let org_id = match requested_tenant {
+            Some(tenant) => {
+                if self.tenant_id.as_deref() != Some(tenant)
+                    && !crate::config::is_served_tenant(tenant)
+                {
+                    return Err(AuthError::TenantMismatch(tenant.to_owned()));
+                }
+                tenant.to_owned()
+            }
+            None => self.tenant_id.clone().unwrap_or_default(),
+        };
 
         Ok(AuthContext {
             org_id,

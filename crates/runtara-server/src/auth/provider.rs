@@ -49,6 +49,9 @@ pub enum AuthError {
 
     #[error("Tenant '{0}' is not authorized for this runtime")]
     TenantMismatch(String),
+
+    #[error("This server has no primary tenant; name a tenant in the request path")]
+    TenantRequired,
 }
 
 impl AuthError {
@@ -73,6 +76,11 @@ impl AuthError {
                 StatusCode::FORBIDDEN,
                 "Tenant mismatch",
                 format!("The provided tenant '{id}' is not authorized for this runtime"),
+            ),
+            AuthError::TenantRequired => (
+                StatusCode::BAD_REQUEST,
+                "Tenant required",
+                "This server has no primary tenant; name a tenant in the request path".to_string(),
             ),
         };
         (status, Json(json!({ "error": error, "message": message }))).into_response()
@@ -134,12 +142,28 @@ impl AuthProviders {
     /// Read `AUTH_PROVIDER` and build the matching providers. Panics on unknown values or
     /// missing required env vars (OIDC mode); this mirrors the fail-fast behavior the
     /// server uses for other required configuration.
-    pub async fn from_env(tenant_id: String) -> Self {
+    pub async fn from_env(tenant_id: Option<String>) -> Self {
         let provider_name = std::env::var("AUTH_PROVIDER").unwrap_or_else(|_| "oidc".to_string());
         match provider_name.as_str() {
             "oidc" => Self::oidc_from_env(tenant_id).await,
-            "local" => Self::local(tenant_id),
-            "trust_proxy" | "trust-proxy" => Self::trust_proxy_from_env(tenant_id),
+            "local" => {
+                let tenant_id = tenant_id.unwrap_or_else(|| {
+                    panic!(
+                        "AUTH_PROVIDER=local requires TENANT_ID and cannot run in primary-less \
+                         multi-tenant mode (RUNTARA_MULTI_TENANT=true)"
+                    )
+                });
+                Self::local(tenant_id)
+            }
+            "trust_proxy" | "trust-proxy" => {
+                let tenant_id = tenant_id.unwrap_or_else(|| {
+                    panic!(
+                        "AUTH_PROVIDER=trust_proxy requires TENANT_ID and cannot run in \
+                         primary-less multi-tenant mode (RUNTARA_MULTI_TENANT=true)"
+                    )
+                });
+                Self::trust_proxy_from_env(tenant_id)
+            }
             other => panic!(
                 "Unknown AUTH_PROVIDER value: '{other}'. \
                  Must be one of: oidc, local, trust_proxy"
@@ -147,11 +171,14 @@ impl AuthProviders {
         }
     }
 
-    async fn oidc_from_env(tenant_id: String) -> Self {
+    async fn oidc_from_env(tenant_id: Option<String>) -> Self {
         Self::oidc_from_lookup(tenant_id, |k| std::env::var(k).ok()).await
     }
 
-    async fn oidc_from_lookup(tenant_id: String, get: impl Fn(&str) -> Option<String>) -> Self {
+    async fn oidc_from_lookup(
+        tenant_id: Option<String>,
+        get: impl Fn(&str) -> Option<String>,
+    ) -> Self {
         use crate::auth::providers::OidcProvider;
 
         let jwks_uri = get("OAUTH2_JWKS_URI").expect("OAUTH2_JWKS_URI must be set");
@@ -276,7 +303,7 @@ mod tests {
         // OAUTH2_MCP_AUDIENCE must fail fast at startup. The panic fires
         // before the JWKS fetch, so dummy URIs never see the network.
         let err = match tokio::spawn(AuthProviders::oidc_from_lookup(
-            "org_test".to_string(),
+            Some("org_test".to_string()),
             |k| match k {
                 "OAUTH2_JWKS_URI" => Some("http://127.0.0.1:1/jwks.json".to_string()),
                 "OAUTH2_ISSUER" => Some("http://127.0.0.1:1/".to_string()),
@@ -312,7 +339,7 @@ mod tests {
     async fn oidc_from_env_survives_an_unreachable_jwks_endpoint() {
         // Port 1 refuses immediately — an endpoint that is reachably broken, as in a boot race.
         let providers = match tokio::spawn(AuthProviders::oidc_from_lookup(
-            "org_test".to_string(),
+            Some("org_test".to_string()),
             |k| match k {
                 "OAUTH2_JWKS_URI" => Some("http://127.0.0.1:1/jwks.json".to_string()),
                 "OAUTH2_ISSUER" => Some("http://127.0.0.1:1/".to_string()),

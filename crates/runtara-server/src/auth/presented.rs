@@ -36,9 +36,15 @@ pub struct Presented {
     /// The tenant the request's path named.
     pub requested_tenant: Option<String>,
     /// Whether the caller is held to be a member of the tenant. Not so only
-    /// where a route answers about the caller across tenants.
+    /// where a route answers about the caller across tenants or accepts an
+    /// invitation before membership exists.
     #[serde(default = "yes")]
     pub as_a_member: bool,
+    /// Whether the request must resolve to a tenant even when membership is
+    /// not enforced (e.g. `POST /api/runtime/invitations/accept`). Always
+    /// implied when `as_a_member` is true.
+    #[serde(default)]
+    pub require_tenant: bool,
 }
 
 fn yes() -> bool {
@@ -77,7 +83,15 @@ impl Presented {
             headers: kept,
             requested_tenant,
             as_a_member,
+            require_tenant: as_a_member,
         }
+    }
+
+    /// Marks whether this request requires a resolved tenant (even when
+    /// membership is not checked).
+    pub fn with_require_tenant(mut self, require_tenant: bool) -> Self {
+        self.require_tenant = require_tenant || self.as_a_member;
+        self
     }
 
     /// The headers it was taken from.

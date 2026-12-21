@@ -147,12 +147,6 @@ pub struct ProductEvent {
 }
 
 impl ProductEvent {
-    /// An event for the process's primary tenant. Work that belongs to a
-    /// tenant (a run, a trigger, a compile) uses [`ProductEvent::for_tenant`].
-    pub fn new(event_type: EventType) -> Self {
-        Self::for_tenant(event_type, crate::config::tenant_id())
-    }
-
     /// An event for `tenant`'s work.
     pub fn for_tenant(event_type: EventType, tenant: &str) -> Self {
         Self {
@@ -538,10 +532,13 @@ impl runtara_connections::events::ConnectionEventSink for ConnectionEventBridge 
         use runtara_connections::events::ConnectionLifecycleEvent as Lifecycle;
 
         // An event with no established tenant (an unauthenticated callback that
-        // failed before its state matched) belongs to the process's primary.
-        let tenant_id = match tenant_id {
-            Some(tenant) => tenant,
-            None => crate::config::tenant_id(),
+        // failed before its state matched) belongs to the process's primary, if
+        // configured; in primary-less multi-tenant mode it is dropped.
+        let Some(tenant_id) = tenant_id.or(crate::config::try_tenant_id()) else {
+            tracing::debug!(
+                "dropping connection lifecycle event with no tenant in primary-less multi-tenant mode"
+            );
+            return;
         };
 
         let product_event = match event {

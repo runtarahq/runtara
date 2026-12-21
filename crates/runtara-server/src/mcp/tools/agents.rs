@@ -307,7 +307,7 @@ mod tests {
                 SmoMcpServer::new(
                     pool.clone(),
                     crate::engine::without_runtime(),
-                    tenant.into(),
+                    Some(tenant.to_owned()),
                     crate::api::handlers::operators::agent_lookup_routes(),
                 )
             };
