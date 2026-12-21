@@ -69,7 +69,7 @@ pub async fn scope_requested_tenant(
 /// `/api/runtime/events/http-sync/{workflow_id}` resolve their tenant via
 /// `authenticate` instead.
 pub(crate) fn is_an_event_of_no_tenant_among_several(path: &str) -> bool {
-    is_an_event_of_no_tenant_among_several_when(path, crate::config::serves_several_tenants())
+    is_an_event_of_no_tenant_among_several_when(path, crate::config::requires_explicit_tenant())
 }
 
 fn is_an_event_of_no_tenant_among_several_when(path: &str, serves_several: bool) -> bool {

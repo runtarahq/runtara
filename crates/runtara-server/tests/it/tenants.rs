@@ -20,10 +20,16 @@ async fn an_empty_table_is_given_the_primary_tenant_on_the_first_start() {
     let db = fresh_db().await;
     let pool = db.pool.clone();
     assert!(tenants::list(&pool).await.unwrap().is_empty());
-    assert_eq!(tenants::served(&pool, "first").await.unwrap(), ["first"]);
+    assert_eq!(
+        tenants::served(&pool, Some("first")).await.unwrap(),
+        ["first"]
+    );
     assert_eq!(tenants::list(&pool).await.unwrap(), ["first"]);
     // The next start finds it.
-    assert_eq!(tenants::served(&pool, "first").await.unwrap(), ["first"]);
+    assert_eq!(
+        tenants::served(&pool, Some("first")).await.unwrap(),
+        ["first"]
+    );
 }
 
 #[tokio::test]
@@ -34,7 +40,7 @@ async fn the_primary_comes_first_then_the_others_as_they_were_added() {
         assert!(tenants::add(&pool, tenant).await.unwrap(), "{tenant}");
     }
     assert_eq!(
-        tenants::served(&pool, "primary").await.unwrap(),
+        tenants::served(&pool, Some("primary")).await.unwrap(),
         ["primary", "b", "a", "c"]
     );
 }
@@ -45,8 +51,8 @@ async fn adding_twice_or_removing_what_is_not_there_changes_nothing() {
     let pool = db.pool.clone();
     assert!(tenants::add(&pool, "t1").await.unwrap());
     assert!(!tenants::add(&pool, "t1").await.unwrap());
-    assert!(!tenants::remove(&pool, "t2", "primary").await.unwrap());
-    assert!(tenants::remove(&pool, "t1", "primary").await.unwrap());
+    assert!(!tenants::remove(&pool, "t2", Some("primary")).await.unwrap());
+    assert!(tenants::remove(&pool, "t1", Some("primary")).await.unwrap());
     assert!(tenants::list(&pool).await.unwrap().is_empty());
 }
 
@@ -55,7 +61,7 @@ async fn a_primary_the_table_does_not_hold_stops_the_start() {
     let db = fresh_db().await;
     let pool = db.pool.clone();
     tenants::add(&pool, "other").await.unwrap();
-    let error = tenants::served(&pool, "primary").await.unwrap_err();
+    let error = tenants::served(&pool, Some("primary")).await.unwrap_err();
     assert!(error.contains("tenants add primary"), "{error}");
     // Nothing was added for it.
     assert_eq!(tenants::list(&pool).await.unwrap(), ["other"]);
@@ -67,7 +73,7 @@ async fn a_name_that_cannot_be_a_tenant_is_refused_by_the_code_and_the_table() {
     let pool = db.pool.clone();
     for bad in ["a:b", "", "a b"] {
         assert!(tenants::add(&pool, bad).await.is_err(), "{bad:?}");
-        assert!(tenants::served(&pool, bad).await.is_err(), "{bad:?}");
+        assert!(tenants::served(&pool, Some(bad)).await.is_err(), "{bad:?}");
     }
     let direct = sqlx::query("INSERT INTO tenants (id) VALUES ('a:b')")
         .execute(&pool)
@@ -182,7 +188,7 @@ async fn a_change_reaches_a_running_cache_within_seconds() {
     let cache = Arc::new(LimitsCache::new(defaults));
     let served = vec!["watched".to_string()];
     cache.load(&pool, &served).await.unwrap();
-    let live = tenants::LiveTenants::new("primary", served);
+    let live = tenants::LiveTenants::new(Some("primary".to_owned()), served);
     assert_eq!(
         cache.get("watched").max_workflows,
         None,
@@ -220,7 +226,9 @@ async fn a_change_reaches_a_running_cache_within_seconds() {
     assert!(until(&cache, |limits| limits.max_api_keys == Some(3)).await);
 
     // Removed, it has the defaults alone.
-    tenants::remove(&pool, "watched", "primary").await.unwrap();
+    tenants::remove(&pool, "watched", Some("primary"))
+        .await
+        .unwrap();
     assert!(until(&cache, |limits| limits.max_workflows.is_none()).await);
     following.abort();
 }
@@ -254,8 +262,10 @@ async fn a_running_server_serves_a_tenant_added_and_stops_serving_one_removed() 
     let db = fresh_db().await;
     let pool = db.pool.clone();
     tenants::add(&pool, "primary").await.unwrap();
-    let live =
-        tenants::LiveTenants::new("primary", tenants::served(&pool, "primary").await.unwrap());
+    let live = tenants::LiveTenants::new(
+        Some("primary".to_owned()),
+        tenants::served(&pool, Some("primary")).await.unwrap(),
+    );
     assert_eq!(&*live.current(), ["primary"]);
     let cache = Arc::new(LimitsCache::new(TenantLimits::default()));
     let mut told = live.subscribe();
@@ -286,7 +296,11 @@ async fn a_running_server_serves_a_tenant_added_and_stops_serving_one_removed() 
     tenants::add(&pool, "later").await.unwrap();
     assert!(until_served(&live, |served| served == ["primary", "joined", "later"]).await);
 
-    assert!(tenants::remove(&pool, "joined", "primary").await.unwrap());
+    assert!(
+        tenants::remove(&pool, "joined", Some("primary"))
+            .await
+            .unwrap()
+    );
     assert!(
         until_served(&live, |served| served == ["primary", "later"]).await,
         "the tenant removed was still served: {:?}",
@@ -312,14 +326,16 @@ async fn the_primary_tenant_cannot_be_removed() {
     let pool = db.pool.clone();
     tenants::add(&pool, "primary").await.unwrap();
     tenants::add(&pool, "other").await.unwrap();
-    let error = tenants::remove(&pool, "primary", "primary")
+    let error = tenants::remove(&pool, "primary", Some("primary"))
         .await
         .unwrap_err();
     assert!(error.contains("primary tenant"), "{error}");
     assert_eq!(tenants::list(&pool).await.unwrap(), ["primary", "other"]);
 
-    let live =
-        tenants::LiveTenants::new("primary", tenants::served(&pool, "primary").await.unwrap());
+    let live = tenants::LiveTenants::new(
+        Some("primary".to_owned()),
+        tenants::served(&pool, Some("primary")).await.unwrap(),
+    );
     sqlx::query("DELETE FROM tenants WHERE id = 'primary'")
         .execute(&pool)
         .await
@@ -327,4 +343,50 @@ async fn the_primary_tenant_cannot_be_removed() {
     let cache = LimitsCache::new(TenantLimits::default());
     live.reload(&pool, &cache).await.unwrap();
     assert_eq!(&*live.current(), ["primary", "other"]);
+}
+
+/// Primary-less multi-tenant mode (`TENANT_ID` unset, `RUNTARA_MULTI_TENANT=true`):
+/// an empty table boots with 0 served tenants and zero writes, follows live
+/// `tenants::add` + limits via `NOTIFY`, and allows removing every tenant
+/// (including the first) back down to 0 without a restart.
+#[tokio::test]
+async fn primary_less_mode_boots_empty_follows_add_and_removes_back_to_empty() {
+    use runtara_server::limits::{Limit, LimitsCache, TenantLimits};
+    use runtara_server::tenants::Changes;
+    use std::sync::Arc;
+
+    let db = fresh_db().await;
+    let pool = db.pool.clone();
+
+    // Boots cleanly on an empty table without inserting any row.
+    let initial = tenants::served(&pool, None).await.unwrap();
+    assert!(initial.is_empty());
+    assert!(tenants::list(&pool).await.unwrap().is_empty());
+
+    let live = tenants::LiveTenants::new(None, initial);
+    assert_eq!(live.primary(), None);
+    assert!(live.current().is_empty());
+    assert!(!live.serves("first"));
+
+    let cache = Arc::new(LimitsCache::new(TenantLimits::default()));
+    let following = live.follow(pool.clone(), cache.clone());
+
+    // Add first tenant and set a limit: picked up live via NOTIFY.
+    assert!(tenants::add(&pool, "first").await.unwrap());
+    let set = Changes {
+        limits: vec![(Limit::MaxWorkflows, Some(9))],
+        ..Default::default()
+    };
+    assert!(tenants::set(&pool, "first", &set).await.unwrap());
+    assert!(until_served(&live, |served| served == ["first"]).await);
+    assert!(live.serves("first"));
+    assert!(eventually(|| cache.get("first").max_workflows == Some(9)).await);
+
+    // Removing the only / first tenant succeeds and returns served set to empty.
+    assert!(tenants::remove(&pool, "first", None).await.unwrap());
+    assert!(until_served(&live, |served| served.is_empty()).await);
+    assert!(!live.serves("first"));
+    assert_eq!(cache.get("first").max_workflows, None);
+
+    following.abort();
 }

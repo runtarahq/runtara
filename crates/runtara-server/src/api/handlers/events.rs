@@ -103,15 +103,27 @@ pub async fn capture_http_event(
         trigger_repo.get_by_id(&trigger_id, None),
     )
     .await;
-    let trigger = match found {
-        Ok(Some(t))
-            if crate::config::is_served_tenant(
-                t.tenant_id.as_deref().unwrap_or(crate::config::tenant_id()),
-            ) =>
-        {
-            t
+    let (trigger, tenant_id) = match found {
+        Ok(Some(t)) => {
+            let tid = t
+                .tenant_id
+                .clone()
+                .or_else(|| crate::config::try_tenant_id().map(str::to_owned));
+            match tid {
+                Some(tid) if crate::config::is_served_tenant(&tid) => (t, tid),
+                _ => {
+                    tracing::debug!("Trigger '{}' not found", trigger_id);
+                    let error_response = json!({
+                        "success": false,
+                        "error": "not_found",
+                        "code": "not_found",
+                        "message": "Trigger not found",
+                    });
+                    return Err((StatusCode::NOT_FOUND, Json(error_response)));
+                }
+            }
         }
-        Ok(_) => {
+        Ok(None) => {
             tracing::debug!("Trigger '{}' not found", trigger_id);
             let error_response = json!({
                 "success": false,
@@ -132,10 +144,6 @@ pub async fn capture_http_event(
             return Err((StatusCode::INTERNAL_SERVER_ERROR, Json(error_response)));
         }
     };
-    let tenant_id = trigger
-        .tenant_id
-        .clone()
-        .unwrap_or_else(|| crate::config::tenant_id().to_string());
 
     if !trigger.active {
         let error_response = json!({
@@ -1208,7 +1216,9 @@ mod tests {
         crate::config::init_for_test();
         let db = crate::test_db::server_db().await;
         let pool = db.pool.clone();
-        let tenant = crate::config::tenant_id().to_string();
+        let tenant = crate::config::try_tenant_id()
+            .expect("init_for_test configures a primary tenant")
+            .to_string();
         let repo = TriggerRepository::new(pool.clone());
         let engine: Arc<dyn crate::engine::Engine> =
             Arc::new(crate::engine::LocalEngine::without_runtime(pool.clone()));

@@ -111,7 +111,7 @@ async fn build_provider_full(
             require_audience_present,
         },
         jwks_cache,
-        tenant_id.to_string(),
+        Some(tenant_id.to_string()),
     )
 }
 

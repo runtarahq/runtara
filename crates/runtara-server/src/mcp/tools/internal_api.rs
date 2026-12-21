@@ -270,7 +270,7 @@ fn build_request(
     method: Method,
     path: &str,
     body: Option<serde_json::Value>,
-    tenant_id: &str,
+    tenant_id: Option<&str>,
 ) -> Request<Body> {
     let body = match body {
         Some(b) => Body::from(serde_json::to_vec(&b).unwrap_or_default()),
@@ -294,7 +294,7 @@ fn build_request(
         .try_with(|caller| caller.clone())
         .unwrap_or_else(|_| {
             AuthContext::new(
-                tenant_id.to_string(),
+                tenant_id.unwrap_or_default().to_string(),
                 "mcp-internal".to_string(),
                 AuthMethod::Jwt,
             )
@@ -310,7 +310,7 @@ pub async fn api_get(
     server: &SmoMcpServer,
     path: &str,
 ) -> Result<serde_json::Value, rmcp::ErrorData> {
-    let request = build_request(Method::GET, path, None, &server.tenant_id);
+    let request = build_request(Method::GET, path, None, server.tenant_id.as_deref());
 
     let response = server
         .internal_router
@@ -345,7 +345,7 @@ pub async fn api_post(
     path: &str,
     body: Option<serde_json::Value>,
 ) -> Result<serde_json::Value, rmcp::ErrorData> {
-    let request = build_request(Method::POST, path, body, &server.tenant_id);
+    let request = build_request(Method::POST, path, body, server.tenant_id.as_deref());
 
     let response = server
         .internal_router
@@ -382,7 +382,7 @@ pub async fn api_request_raw(
     path: &str,
     body: Option<serde_json::Value>,
 ) -> Result<(axum::http::StatusCode, serde_json::Value), rmcp::ErrorData> {
-    let request = build_request(method, path, body, &server.tenant_id);
+    let request = build_request(method, path, body, server.tenant_id.as_deref());
     let response = server
         .internal_router
         .clone()
@@ -409,7 +409,7 @@ pub async fn api_put(
     path: &str,
     body: Option<serde_json::Value>,
 ) -> Result<serde_json::Value, rmcp::ErrorData> {
-    let request = build_request(Method::PUT, path, body, &server.tenant_id);
+    let request = build_request(Method::PUT, path, body, server.tenant_id.as_deref());
 
     let response = server
         .internal_router
@@ -444,7 +444,7 @@ pub async fn api_patch(
     path: &str,
     body: Option<serde_json::Value>,
 ) -> Result<serde_json::Value, rmcp::ErrorData> {
-    let request = build_request(Method::PATCH, path, body, &server.tenant_id);
+    let request = build_request(Method::PATCH, path, body, server.tenant_id.as_deref());
 
     let response = server
         .internal_router
@@ -478,7 +478,7 @@ pub async fn api_delete(
     server: &SmoMcpServer,
     path: &str,
 ) -> Result<serde_json::Value, rmcp::ErrorData> {
-    let request = build_request(Method::DELETE, path, None, &server.tenant_id);
+    let request = build_request(Method::DELETE, path, None, server.tenant_id.as_deref());
 
     let response = server
         .internal_router
@@ -517,7 +517,7 @@ pub async fn api_delete_with_body(
     path: &str,
     body: Option<serde_json::Value>,
 ) -> Result<serde_json::Value, rmcp::ErrorData> {
-    let request = build_request(Method::DELETE, path, body, &server.tenant_id);
+    let request = build_request(Method::DELETE, path, body, server.tenant_id.as_deref());
 
     let response = server
         .internal_router
@@ -590,7 +590,7 @@ mod tests {
                 Method::POST,
                 "/api/runtime/workflows/create",
                 None,
-                "org_real",
+                Some("org_real"),
             );
             let ctx = req
                 .extensions()
@@ -607,7 +607,12 @@ mod tests {
     async fn build_request_falls_back_to_synthetic_context_without_caller() {
         // No caller bound (non-HTTP transport / tests): the synthetic role-less
         // context is used, preserving the prior trusted-internal behavior.
-        let req = build_request(Method::GET, "/api/runtime/workflows", None, "org_fallback");
+        let req = build_request(
+            Method::GET,
+            "/api/runtime/workflows",
+            None,
+            Some("org_fallback"),
+        );
         let ctx = req
             .extensions()
             .get::<AuthContext>()

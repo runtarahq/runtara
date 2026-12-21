@@ -44,21 +44,25 @@ fn session_scope(request: &axum::extract::Request) -> Option<String> {
 #[derive(Clone)]
 pub struct ValkeyMcpSessionStore {
     manager: ConnectionManager,
-    tenant_id: String,
+    tenant_id: Option<String>,
     ttl_seconds: u64,
 }
 
 impl ValkeyMcpSessionStore {
-    pub fn new(manager: ConnectionManager, tenant_id: String, ttl_seconds: u64) -> Self {
+    pub fn new(
+        manager: ConnectionManager,
+        tenant_id: impl Into<Option<String>>,
+        ttl_seconds: u64,
+    ) -> Self {
         Self {
             manager,
-            tenant_id,
+            tenant_id: tenant_id.into(),
             ttl_seconds,
         }
     }
 
     fn key(&self, session_id: &str) -> String {
-        request_session_key(&self.tenant_id, session_id)
+        request_session_key(self.tenant_id.as_deref().unwrap_or("platform"), session_id)
     }
 }
 

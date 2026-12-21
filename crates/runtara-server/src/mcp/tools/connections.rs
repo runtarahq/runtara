@@ -293,7 +293,7 @@ mod tests {
         let server = SmoMcpServer::new(
             pool,
             crate::engine::without_runtime(),
-            "tenant-1".into(),
+            Some("tenant-1".to_owned()),
             internal_router,
         );
 

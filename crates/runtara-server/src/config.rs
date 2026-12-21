@@ -23,8 +23,13 @@ const RUNTARA_MAX_EXECUTION_TIMEOUT_SECS_ENV: &str = "RUNTARA_MAX_EXECUTION_TIME
 /// All env-var parsing happens eagerly, so typos and invalid values fail fast.
 #[derive(Debug, Clone)]
 pub struct Config {
-    /// Tenant ID for all API operations (required).
-    pub tenant_id: String,
+    /// Primary tenant ID for single-tenant or primary-pinned operation.
+    /// `None` when running in primary-less multi-tenant mode
+    /// (`RUNTARA_MULTI_TENANT=true` with `TENANT_ID` unset).
+    pub tenant_id: Option<String>,
+    /// Whether primary-less multi-tenant mode is enabled
+    /// (`RUNTARA_MULTI_TENANT=true`).
+    pub multi_tenant: bool,
     /// Maximum number of concurrent workflow executions.
     pub max_concurrent_executions: usize,
     /// One bounded policy shared by workflow validation, the runtime client,
@@ -131,15 +136,24 @@ impl Config {
     /// Load configuration using an explicit lookup function (allows tests to
     /// build a `Config` without mutating process-wide environment variables).
     pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
-        let tenant_id = get("TENANT_ID").ok_or(ConfigError::Missing("TENANT_ID"))?;
-        // Valkey keys are `{tenant}:…`; a tenant naming a separator could
-        // spell another tenant's key. Every tenant's id is checked the same
-        // way when it is added ([`crate::tenants::valid_id`]).
-        if !crate::tenants::valid_id(&tenant_id) {
-            return Err(ConfigError::InvalidValue(
-                "TENANT_ID",
-                format!("'{tenant_id}' is not 1 to 128 letters, digits, '-' or '_'"),
-            ));
+        let multi_tenant = parse_bool_from(
+            "RUNTARA_MULTI_TENANT",
+            get("RUNTARA_MULTI_TENANT").as_deref(),
+            false,
+        )?;
+        let tenant_id = get("TENANT_ID").filter(|v| !v.trim().is_empty());
+        if let Some(ref tenant_id) = tenant_id {
+            // Valkey keys are `{tenant}:…`; a tenant naming a separator could
+            // spell another tenant's key. Every tenant's id is checked the same
+            // way when it is added ([`crate::tenants::valid_id`]).
+            if !crate::tenants::valid_id(tenant_id) {
+                return Err(ConfigError::InvalidValue(
+                    "TENANT_ID",
+                    format!("'{tenant_id}' is not 1 to 128 letters, digits, '-' or '_'"),
+                ));
+            }
+        } else if !multi_tenant {
+            return Err(ConfigError::Missing("TENANT_ID"));
         }
         let max_concurrent_executions: usize = parse_usize_from(
             "MAX_CONCURRENT_EXECUTIONS",
@@ -353,6 +367,7 @@ impl Config {
 
         Ok(Self {
             tenant_id,
+            multi_tenant,
             max_concurrent_executions,
             execution_timeout_policy,
             checkpoint_ttl_hours,
@@ -701,18 +716,16 @@ pub fn execution_timeout_policy() -> ExecutionTimeoutPolicy {
         .unwrap_or_default()
 }
 
-/// Get the tenant ID.
-pub fn tenant_id() -> &'static str {
-    &get().tenant_id
-}
-
-/// Every tenant this process serves now, the primary ([`tenant_id`]) first:
-/// the server database's tenants as they are, which change while it runs
-/// ([`crate::tenants::LiveTenants`]). The primary alone until they are read.
+/// Every tenant this process serves now, the primary ([`try_tenant_id`]) first
+/// when one is configured: the server database's tenants as they are, which
+/// change while it runs ([`crate::tenants::LiveTenants`]).
 pub fn served_tenants() -> std::sync::Arc<[String]> {
     match crate::tenants::live() {
         Some(live) => live.current(),
-        None => std::sync::Arc::from([get().tenant_id.clone()]),
+        None => match try_get().and_then(|c| c.tenant_id.clone()) {
+            Some(primary) => std::sync::Arc::from([primary]),
+            None => std::sync::Arc::from([]),
+        },
     }
 }
 
@@ -721,8 +734,13 @@ pub fn served_tenants() -> std::sync::Arc<[String]> {
 pub fn is_served_tenant(tenant: &str) -> bool {
     match crate::tenants::live() {
         Some(live) => live.serves(tenant),
-        None => try_get().is_some_and(|config| config.tenant_id == tenant),
+        None => try_get().is_some_and(|config| config.tenant_id.as_deref() == Some(tenant)),
     }
+}
+
+/// Whether this process has a configured primary tenant (`TENANT_ID`).
+pub fn has_primary_tenant() -> bool {
+    try_tenant_id().is_some()
 }
 
 /// Whether this process serves more than one tenant now.
@@ -733,12 +751,17 @@ pub fn serves_several_tenants() -> bool {
     }
 }
 
-/// Get the tenant ID, or `None` when the global config hasn't been
-/// initialised yet. Use this from code paths that may run before
-/// [`init`] — for example, structured-log call sites that want to
-/// degrade gracefully rather than panic in unit tests.
+/// Whether requests must name a tenant explicitly rather than falling back to
+/// a primary tenant: true when there is no primary tenant (`RUNTARA_MULTI_TENANT`
+/// without `TENANT_ID`) or when more than one tenant is served.
+pub fn requires_explicit_tenant() -> bool {
+    !has_primary_tenant() || serves_several_tenants()
+}
+
+/// Get the configured primary tenant ID, or `None` when running in
+/// primary-less multi-tenant mode or before [`init`].
 pub fn try_tenant_id() -> Option<&'static str> {
-    CONFIG.get().map(|c| c.tenant_id.as_str())
+    CONFIG.get().and_then(|c| c.tenant_id.as_deref())
 }
 
 /// The most runs in flight at once (`MAX_CONCURRENT_EXECUTIONS`), for the
@@ -1090,5 +1113,37 @@ mod tests {
     fn mcp_session_store_rejects_invalid_values() {
         assert!(mcp_session_store_from_raw(Some("redis")).is_err());
         assert!(mcp_session_store_from_raw(Some("")).is_err());
+    }
+
+    #[test]
+    fn multi_tenant_mode_allows_absent_tenant_id_while_default_requires_it() {
+        // Without TENANT_ID and without RUNTARA_MULTI_TENANT: Missing("TENANT_ID").
+        let missing = Config::from_lookup(|k| match k {
+            "VALKEY_HOST" => Some("127.0.0.1".to_string()),
+            _ => None,
+        });
+        assert!(matches!(missing, Err(ConfigError::Missing("TENANT_ID"))));
+
+        // With RUNTARA_MULTI_TENANT=true and no TENANT_ID: succeeds with None primary.
+        let mt = Config::from_lookup(|k| match k {
+            "VALKEY_HOST" => Some("127.0.0.1".to_string()),
+            "RUNTARA_MULTI_TENANT" => Some("true".to_string()),
+            _ => None,
+        })
+        .expect("multi-tenant config without TENANT_ID");
+        assert_eq!(mt.tenant_id, None);
+        assert!(mt.multi_tenant);
+
+        // With RUNTARA_MULTI_TENANT=true and invalid TENANT_ID: still rejected.
+        let bad = Config::from_lookup(|k| match k {
+            "VALKEY_HOST" => Some("127.0.0.1".to_string()),
+            "RUNTARA_MULTI_TENANT" => Some("true".to_string()),
+            "TENANT_ID" => Some("bad:tenant".to_string()),
+            _ => None,
+        });
+        assert!(matches!(
+            bad,
+            Err(ConfigError::InvalidValue("TENANT_ID", _))
+        ));
     }
 }

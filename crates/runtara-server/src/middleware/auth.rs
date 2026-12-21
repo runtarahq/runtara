@@ -32,7 +32,7 @@ pub async fn authenticate(
     request: Request,
     next: Next,
 ) -> Response {
-    authenticate_with(auth_state, request, next, true, false).await
+    authenticate_with(auth_state, request, next, true, true, false).await
 }
 
 /// Authentication for the MCP transport, which marks the request with how it
@@ -59,11 +59,11 @@ pub async fn authenticate_mcp(
     if mcp_names_tenant_per_call(
         names_its_tenant,
         auth_state.provider.kind(),
-        crate::config::serves_several_tenants(),
+        crate::config::requires_explicit_tenant(),
     ) {
         authenticate_mcp_per_call(auth_state, request, next).await
     } else {
-        authenticate_with(auth_state, request, next, true, true).await
+        authenticate_with(auth_state, request, next, true, true, true).await
     }
 }
 
@@ -145,13 +145,26 @@ pub async fn authenticate_identity(
     request: Request,
     next: Next,
 ) -> Response {
-    authenticate_with(auth_state, request, next, false, false).await
+    authenticate_with(auth_state, request, next, false, false, false).await
+}
+
+/// Authenticate a caller acting on a specific tenant before they are a member
+/// of it (currently `POST /api/runtime/invitations/accept`): requires a
+/// resolved served tenant and checks tenant status, but skips the membership
+/// check.
+pub async fn authenticate_for_tenant_join(
+    State(auth_state): State<AuthState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    authenticate_with(auth_state, request, next, true, false, false).await
 }
 
 async fn authenticate_with(
     auth_state: AuthState,
     mut request: Request,
     next: Next,
+    require_tenant: bool,
     enforce_membership_here: bool,
     mcp: bool,
 ) -> Response {
@@ -180,7 +193,8 @@ async fn authenticate_with(
         &auth_state.provider.also_reads(),
         requested_tenant,
         enforce_membership_here,
-    );
+    )
+    .with_require_tenant(require_tenant);
     let auth_context = match verify(&auth_state, &presented).await {
         Ok(ctx) => ctx,
         Err(response) => return response,
@@ -297,10 +311,14 @@ async fn verify_inner(
         .await
         .map_err(|e| e.into_http_response())?;
 
+    if (enforce_membership_here || presented.require_tenant) && auth_context.org_id.is_empty() {
+        return Err(crate::auth::provider::AuthError::TenantRequired.into_http_response());
+    }
+
     // A request that names its tenant is served only while that tenant is
     // ready, a caller who is not a member yet (accepting an invitation)
     // included: a tenant that is not served gains nobody.
-    if enforce_membership_here || presented.requested_tenant.is_some() {
+    if enforce_membership_here || presented.require_tenant || presented.requested_tenant.is_some() {
         enforce_tenant_status(auth_state, &auth_context.org_id).await?;
     }
     if enforce_membership_here {
@@ -913,6 +931,7 @@ mod tests {
                 AuthError::EmptyToken => AuthError::EmptyToken,
                 AuthError::InvalidToken => AuthError::InvalidToken,
                 AuthError::TenantMismatch(t) => AuthError::TenantMismatch(t.clone()),
+                AuthError::TenantRequired => AuthError::TenantRequired,
             })
         }
 
@@ -1264,5 +1283,62 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn primary_less_tenant_join_requires_tenant_while_identity_does_not() {
+        struct PrimaryLessOidcProvider;
+
+        #[async_trait::async_trait]
+        impl AuthProvider for PrimaryLessOidcProvider {
+            async fn authenticate(
+                &self,
+                _headers: &axum::http::HeaderMap,
+                requested_tenant: Option<&str>,
+            ) -> Result<AuthContext, AuthError> {
+                Ok(AuthContext::new(
+                    requested_tenant.unwrap_or_default().to_owned(),
+                    "auth0|alice".to_owned(),
+                    AuthMethod::Jwt,
+                ))
+            }
+
+            fn kind(&self) -> AuthProviderKind {
+                AuthProviderKind::Oidc
+            }
+        }
+
+        let st = state_for_door(
+            crate::auth::presented::Door::Api,
+            Arc::new(PrimaryLessOidcProvider),
+        );
+
+        // `authenticate_identity` (`/me/tenants`) succeeds without a tenant.
+        let identity_req = Presented::of(
+            crate::auth::presented::Door::Api,
+            &axum::http::HeaderMap::new(),
+            &[],
+            None,
+            false,
+        );
+        let ctx = verify(&st, &identity_req)
+            .await
+            .expect("identity-only route must succeed without a tenant");
+        assert_eq!(ctx.user_id, "auth0|alice");
+        assert!(ctx.org_id.is_empty());
+
+        // `authenticate_for_tenant_join` (`/invitations/accept`) rejects missing tenant with 400.
+        let join_req = Presented::of(
+            crate::auth::presented::Door::Api,
+            &axum::http::HeaderMap::new(),
+            &[],
+            None,
+            false,
+        )
+        .with_require_tenant(true);
+        let err = verify(&st, &join_req)
+            .await
+            .expect_err("tenant-join route without a tenant must return 400");
+        assert_eq!(err.status(), StatusCode::BAD_REQUEST);
     }
 }

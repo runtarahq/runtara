@@ -74,7 +74,7 @@ fn mcp_server(
                 },
             ),
         );
-    runtara_server::mcp::server::SmoMcpServer::new(pool, tools, tenant.into(), router)
+    runtara_server::mcp::server::SmoMcpServer::new(pool, tools, Some(tenant.to_owned()), router)
 }
 
 fn mcp_json(result: rmcp::model::CallToolResult) -> Value {

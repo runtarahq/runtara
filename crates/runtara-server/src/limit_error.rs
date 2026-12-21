@@ -139,7 +139,13 @@ impl Refusal {
     /// For an MCP tool: JSON-RPC's own `code` is `INVALID_REQUEST`, and the
     /// body above, with its stable `code`, travels in `data`.
     pub fn to_rmcp_error(&self) -> rmcp::ErrorData {
-        self.audit_log(crate::config::try_tenant_id().unwrap_or("<unset>"));
+        let tenant = runtara_store_postgres::tenant_scope::current();
+        self.audit_log(
+            tenant
+                .as_deref()
+                .or(crate::config::try_tenant_id())
+                .unwrap_or("<unset>"),
+        );
         rmcp::ErrorData::new(
             rmcp::model::ErrorCode::INVALID_REQUEST,
             self.message(),
@@ -165,7 +171,13 @@ impl Refusal {
 
 impl IntoResponse for Refusal {
     fn into_response(self) -> Response {
-        self.audit_log(crate::config::try_tenant_id().unwrap_or("<unset>"));
+        let tenant = runtara_store_postgres::tenant_scope::current();
+        self.audit_log(
+            tenant
+                .as_deref()
+                .or(crate::config::try_tenant_id())
+                .unwrap_or("<unset>"),
+        );
         let mut response = (self.status(), Json(self.json_body())).into_response();
         // A 429 without `Retry-After` invites the client to hammer a server
         // that is at its limit.
