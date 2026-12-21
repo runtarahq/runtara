@@ -33,6 +33,7 @@ impl PgFixture {
                 connection_subtype VARCHAR(255),
                 connection_parameters JSONB,
                 credential_format TEXT NOT NULL DEFAULT 'cipher',
+                status VARCHAR(50) NOT NULL DEFAULT 'UNKNOWN',
                 rate_limit_config JSONB
             )
             "#])

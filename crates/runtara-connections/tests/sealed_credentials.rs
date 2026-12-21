@@ -930,7 +930,7 @@ async fn a_connection_stored_before_seal_only_fails_to_open() {
     assert!(
         fixture
             .repository()
-            .flag_reconnection_status("old", TENANT, &json!({}))
+            .mark_refused("old", TENANT, &json!({}))
             .await
             .is_err()
     );

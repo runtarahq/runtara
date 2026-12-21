@@ -589,6 +589,9 @@ async fn execute_request(
     // credential. Its secrets are markers, not values: seal attaches them
     // (a token, a signature, a client certificate) and sends the request.
     let mut sealed_connection: Option<(String, Value)> = None;
+    // The connection's parameters and status as read, for what the
+    // provider's answer says of its credentials.
+    let mut judged: Option<(Value, runtara_connections::types::ConnectionStatus)> = None;
 
     // ── Connection credential injection ──────────────────────────────────
     // A connection not saved yet records nothing: there is none to record against.
@@ -730,6 +733,7 @@ async fn execute_request(
             && !runtara_connections::sealed::request_fields(integration_id, &presenting).is_empty()
         {
             sealed_connection = Some((integration_id.to_string(), presenting));
+            judged = Some((params.clone(), conn.status.clone()));
         }
 
         // ── Pre-flight rate limit check ────────────────────────────────────
@@ -835,6 +839,14 @@ async fn execute_request(
                 status,
                 retry_after(&headers),
             );
+            note_answer_async(
+                facade,
+                tenant_id,
+                connection_id,
+                integration_id,
+                judged.as_ref(),
+                status,
+            );
             return Ok(Answered::Streamed(outbound_http::StreamedResponse {
                 status,
                 headers,
@@ -865,6 +877,14 @@ async fn execute_request(
                 .iter()
                 .find(|(name, _)| name.eq_ignore_ascii_case("retry-after"))
                 .map(|(_, value)| value.as_str()),
+        );
+        note_answer_async(
+            facade,
+            tenant_id,
+            connection_id,
+            integration_id,
+            judged.as_ref(),
+            upstream.status,
         );
         return Ok(Answered::Whole(Response {
             status: upstream.status,
@@ -1166,6 +1186,44 @@ fn ensure_ai_provider_connection_compatible(
             "integration_id": integration_id
         }),
     ))
+}
+
+/// What the provider's answer says of the connection's credentials, written
+/// off the request path ([`ConnectionsFacade::note_answer`]): nothing unless
+/// it changes the connection's status.
+fn note_answer_async(
+    facade: &ConnectionsFacade,
+    tenant_id: &str,
+    connection_id: &str,
+    integration_id: &str,
+    judged: Option<&(Value, runtara_connections::types::ConnectionStatus)>,
+    status: u16,
+) {
+    let Some((params, held)) = judged else {
+        return;
+    };
+    // Most answers change nothing: those cost no task and no write.
+    if runtara_connections::answers::status_after(integration_id, status, held).is_none() {
+        return;
+    }
+    let facade = facade.clone();
+    let tenant_id = tenant_id.to_string();
+    let connection_id = connection_id.to_string();
+    let integration_id = integration_id.to_string();
+    let params = params.clone();
+    let held = held.clone();
+    runtara_store_postgres::tenant_scope::spawn(async move {
+        facade
+            .note_answer(
+                &connection_id,
+                &tenant_id,
+                &integration_id,
+                &params,
+                &held,
+                status,
+            )
+            .await;
+    });
 }
 
 fn record_credential_request_async(

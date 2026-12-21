@@ -363,6 +363,7 @@ mod material_tests {
                 "signing_secret": sealed,
             })),
             rate_limit_config: None,
+            status: runtara_connections::types::ConnectionStatus::Active,
             sealed: true,
         };
         let kept = Material::of(&connection);

@@ -696,20 +696,22 @@ impl ConnectionsFacade {
         if !client_credentials_permanent && !is_reauth_error(&error.message, codes) {
             return;
         }
-        let flipped = if client_credentials_permanent {
-            self.repo()
-                .flag_reconnection_status(connection_id, tenant_id, params)
-                .await
-        } else {
-            self.repo()
-                .update_status(
-                    connection_id,
-                    tenant_id,
-                    ConnectionStatus::RequiresReconnection.as_str(),
-                )
-                .await
-        };
-        match flipped {
+        if client_credentials_permanent {
+            // A refused client secret is fixed by entering another one, not
+            // by signing in again.
+            self.note_credentials_refused(connection_id, tenant_id, params, &error.message)
+                .await;
+            return;
+        }
+        match self
+            .repo()
+            .update_status(
+                connection_id,
+                tenant_id,
+                ConnectionStatus::RequiresReconnection.as_str(),
+            )
+            .await
+        {
             Ok(0) => {}
             // The message holds the token endpoint's status and OAuth error fields
             // (`invalid_scope`, `invalid_client`, …), never its body or a credential;
@@ -720,18 +722,7 @@ impl ConnectionsFacade {
                     reason = %error.message,
                     "oauth grant is dead (reauth error) — connection flipped to REQUIRES_RECONNECTION"
                 );
-                let _ = self
-                    .state
-                    .host_hooks
-                    .on_connection_changed(
-                        tenant_id,
-                        connection_id,
-                        crate::config::ConnectionChangeKind::Upserted {
-                            prev_space_id: None,
-                            prev_tags: Vec::new(),
-                        },
-                    )
-                    .await;
+                self.status_changed(tenant_id, connection_id).await;
             }
             Err(e) => tracing::error!(
                 connection_id,
@@ -741,15 +732,12 @@ impl ConnectionsFacade {
         }
     }
 
-    /// Undo [`Self::maybe_flip_needs_reauth`] for a client-credentials
-    /// connection once the token endpoint accepts its credentials again: they
-    /// were corrected, or the provider stopped refusing them. With no user
-    /// grant behind the connection there is nothing to reconnect, so a mint is
-    /// the whole proof. Only while the connection still holds `params`, the
-    /// parameters that minted (see
-    /// [`ConnectionRepository::restore_active_status`]). An
-    /// authorization-code connection is never restored here: its status is
-    /// its reconnect flow's. Best-effort, as the flip is.
+    /// Once the token endpoint accepts a client-credentials connection's
+    /// credentials, it is `ACTIVE`: they were entered anew, corrected, or the
+    /// provider stopped refusing them. With no user grant behind the
+    /// connection there is nothing to reconnect, so a mint is the whole
+    /// proof. An authorization-code connection is never moved here: its
+    /// status is its reconnect flow's. Best-effort, as the flip is.
     async fn maybe_restore_active(
         &self,
         connection_id: &str,
@@ -762,36 +750,149 @@ impl ConnectionsFacade {
         )) {
             return;
         }
+        self.mark_active(
+            connection_id,
+            tenant_id,
+            params,
+            &[
+                ConnectionStatus::Unknown,
+                ConnectionStatus::InvalidCredentials,
+                ConnectionStatus::RequiresReconnection,
+            ],
+        )
+        .await;
+    }
+
+    /// What the provider's answer, HTTP `status`, to a request made with the
+    /// connection's credentials (`params`, read with `held`, its status
+    /// then) says of them: it becomes `ACTIVE` or `INVALID_CREDENTIALS` where
+    /// that changes its status (see [`crate::answers`]). An answer that says
+    /// nothing, or agrees with `held`, writes nothing, so a request to a
+    /// working connection costs no write. Best-effort.
+    pub async fn note_answer(
+        &self,
+        connection_id: &str,
+        tenant_id: &str,
+        integration_id: &str,
+        params: &Value,
+        held: &ConnectionStatus,
+        status: u16,
+    ) {
+        match crate::answers::status_after(integration_id, status, held) {
+            Some(ConnectionStatus::Active) => {
+                self.note_credentials_accepted(connection_id, tenant_id, params)
+                    .await
+            }
+            Some(_) => {
+                self.note_credentials_refused(
+                    connection_id,
+                    tenant_id,
+                    params,
+                    &format!("the provider answered {status}"),
+                )
+                .await
+            }
+            None => {}
+        }
+    }
+
+    /// A request with the credentials in `params` was accepted by the
+    /// provider: the connection is `ACTIVE`, unless it was edited since or
+    /// waits on something a request does not settle (a reconnect, a
+    /// confirmation). Best-effort: a failed write is logged.
+    pub async fn note_credentials_accepted(
+        &self,
+        connection_id: &str,
+        tenant_id: &str,
+        params: &Value,
+    ) {
+        self.mark_active(
+            connection_id,
+            tenant_id,
+            params,
+            &[
+                ConnectionStatus::Unknown,
+                ConnectionStatus::InvalidCredentials,
+            ],
+        )
+        .await;
+    }
+
+    /// The provider refused the credentials in `params`: the connection is
+    /// `INVALID_CREDENTIALS`, unless it was edited since. `reason` is logged;
+    /// it must hold no credential or response body. Best-effort: a failed
+    /// write is logged.
+    pub async fn note_credentials_refused(
+        &self,
+        connection_id: &str,
+        tenant_id: &str,
+        params: &Value,
+        reason: &str,
+    ) {
         match self
             .repo()
-            .restore_active_status(connection_id, tenant_id, params)
+            .mark_refused(connection_id, tenant_id, params)
+            .await
+        {
+            Ok(0) => {}
+            Ok(_) => {
+                tracing::warn!(
+                    connection_id,
+                    reason,
+                    "provider refused the connection's credentials — connection flipped to INVALID_CREDENTIALS"
+                );
+                self.status_changed(tenant_id, connection_id).await;
+            }
+            Err(e) => tracing::error!(
+                connection_id,
+                error = %e,
+                "failed to flip connection to INVALID_CREDENTIALS"
+            ),
+        }
+    }
+
+    async fn mark_active(
+        &self,
+        connection_id: &str,
+        tenant_id: &str,
+        params: &Value,
+        from: &[ConnectionStatus],
+    ) {
+        match self
+            .repo()
+            .mark_accepted(connection_id, tenant_id, params, from)
             .await
         {
             Ok(0) => {}
             Ok(_) => {
                 tracing::info!(
                     connection_id,
-                    "client-credentials token minted — connection restored to ACTIVE"
+                    "provider accepted the connection's credentials — connection is ACTIVE"
                 );
-                let _ = self
-                    .state
-                    .host_hooks
-                    .on_connection_changed(
-                        tenant_id,
-                        connection_id,
-                        crate::config::ConnectionChangeKind::Upserted {
-                            prev_space_id: None,
-                            prev_tags: Vec::new(),
-                        },
-                    )
-                    .await;
+                self.status_changed(tenant_id, connection_id).await;
             }
             Err(e) => tracing::error!(
                 connection_id,
                 error = %e,
-                "failed to restore connection to ACTIVE after a token mint"
+                "failed to mark connection ACTIVE after its credentials were accepted"
             ),
         }
+    }
+
+    /// Tell the host a connection's status changed, so open views refresh.
+    async fn status_changed(&self, tenant_id: &str, connection_id: &str) {
+        let _ = self
+            .state
+            .host_hooks
+            .on_connection_changed(
+                tenant_id,
+                connection_id,
+                crate::config::ConnectionChangeKind::Upserted {
+                    prev_space_id: None,
+                    prev_tags: Vec::new(),
+                },
+            )
+            .await;
     }
 
     /// Store a connection's refreshed tokens (`merged`), unless another
@@ -1183,6 +1284,7 @@ mod signature_tests {
             connection_subtype: None,
             connection_parameters: Some(parameters),
             rate_limit_config: None,
+            status: crate::types::ConnectionStatus::Active,
             sealed,
         }
     }
@@ -1345,11 +1447,12 @@ pub async fn set_default_connection(
             .await
             .map_err(|error| ConnectionsError::Validation(error.to_string()))?
             .unwrap_or(connection_parameters);
+        // Untried, as any credentials entered anew.
         repo.update_parameters_and_status(
             &connection_id,
             tenant_id,
             &sealed_parameters,
-            ConnectionStatus::Active.as_str(),
+            ConnectionStatus::Unknown.as_str(),
         )
         .await
         .map_err(ConnectionsError::Database)?;
@@ -1386,7 +1489,7 @@ pub async fn set_default_connection(
         &request,
         tenant_id,
         &connection_id,
-        &ConnectionStatus::Active,
+        &ConnectionStatus::Unknown,
         &[default_for.to_string()],
     )
     .await

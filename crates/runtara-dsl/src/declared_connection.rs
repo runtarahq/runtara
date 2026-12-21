@@ -124,6 +124,13 @@ pub struct DeclaredConnectionType {
     pub rate_limit: Option<DeclaredRateLimit>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate_limit_opt_out: Option<String>,
+    /// The HTTP statuses with which the vendor's API refuses the
+    /// connection's credentials: an answer with one of them marks the
+    /// connection `INVALID_CREDENTIALS`, until an accepted request or new
+    /// credentials. Absent: `401`. Empty: no answer says so (a vendor whose
+    /// 401 is about something else than the key).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credentials_refused_on: Option<Vec<u16>>,
     /// The hooks the type's component exports.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hooks: Option<DeclaredHooks>,
@@ -1621,6 +1628,19 @@ impl DeclaredConnectionType {
                 );
             }
         }
+        if let Some(statuses) = &self.credentials_refused_on {
+            if statuses
+                .iter()
+                .any(|status| !(400..500).contains(status) || *status == 429)
+            {
+                return fail(
+                    "credentialsRefusedOn names client errors (4xx) other than 429".into(),
+                );
+            }
+            if (1..statuses.len()).any(|i| statuses[..i].contains(&statuses[i])) {
+                return fail("credentialsRefusedOn names a status twice".into());
+            }
+        }
         if let Some(hooks) = &self.hooks {
             if hooks.api != HOOK_API_VERSION {
                 return fail(format!(
@@ -1828,6 +1848,29 @@ mod tests {
             "use the part before .desk.example"
         );
         assert!(declared.base_url(&json!({})).is_err());
+    }
+
+    #[test]
+    fn credentials_refused_on_names_client_errors_once() {
+        let mut declared = zendesk();
+        for fine in [vec![], vec![401], vec![401, 403]] {
+            declared.credentials_refused_on = Some(fine.clone());
+            declared
+                .validate()
+                .unwrap_or_else(|e| panic!("{fine:?}: {e}"));
+        }
+        for wrong in [vec![500], vec![429], vec![302], vec![401, 401]] {
+            declared.credentials_refused_on = Some(wrong.clone());
+            assert!(declared.validate().is_err(), "{wrong:?}");
+        }
+        // Read from the declaration's own spelling.
+        let read: DeclaredConnectionType = serde_json::from_value({
+            let mut value = serde_json::to_value(zendesk()).unwrap();
+            value["credentialsRefusedOn"] = json!([401, 403]);
+            value
+        })
+        .unwrap();
+        assert_eq!(read.credentials_refused_on, Some(vec![401, 403]));
     }
 
     #[test]

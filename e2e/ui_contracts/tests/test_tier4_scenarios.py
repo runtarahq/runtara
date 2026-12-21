@@ -336,7 +336,8 @@ def test_t4_04_new_workflow_from_sample_and_app_trigger_connection(ctx: TestCont
         timeout_s=10.0,
         min_cursor=c0,
     )["conn"]
-    assert ev_payload(conn_ev)["connection"]["status"] == "ACTIVE"
+    # Entered, not yet tried: a new connection is UNKNOWN until a request uses it.
+    assert ev_payload(conn_ev)["connection"]["status"] == "UNKNOWN"
 
     ov = ctx.client.get(ctx.client.runtime_path(f"/workflows/{wf_id}/overview")).assert_envelope_ok(200)
     assert ov["workflow"]["needsConnection"] is None
