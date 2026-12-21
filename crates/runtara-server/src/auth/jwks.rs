@@ -1,4 +1,4 @@
-use jsonwebtoken::DecodingKey;
+use jsonwebtoken::{Algorithm, DecodingKey};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -6,6 +6,16 @@ use tokio::sync::{Mutex, RwLock};
 // tokio's Instant, not std's, so the startup budget and the miss cooldown both respect a
 // paused clock — otherwise testing them means waiting out the real production intervals.
 use tokio::time::Instant;
+
+/// A cached asymmetric verification key paired with the single JWA algorithm
+/// pinned by its JWK (`kty`, `crv`, `alg`). Enforcing the key's own algorithm
+/// prevents algorithm-confusion attacks and lets a single JWKS serve RSA and EC
+/// keys (e.g. RS256 and ES256) side by side.
+#[derive(Clone)]
+pub struct CachedKey {
+    pub key: DecodingKey,
+    pub algorithm: Algorithm,
+}
 
 /// Timing knobs for fetching and refreshing the JWKS.
 ///
@@ -43,7 +53,7 @@ impl Default for RetryPolicy {
 /// JWKS cache that stores decoding keys indexed by `kid`.
 /// Supports background refresh and on-demand refresh on cache miss.
 pub struct JwksCache {
-    keys: RwLock<HashMap<String, DecodingKey>>,
+    keys: RwLock<HashMap<String, CachedKey>>,
     jwks_uri: String,
     client: reqwest::Client,
     policy: RetryPolicy,
@@ -54,15 +64,95 @@ pub struct JwksCache {
     last_attempt: RwLock<Option<Instant>>,
 }
 
-/// A single JWK key from the JWKS endpoint
+/// A single JWK key from the JWKS endpoint.
 #[derive(serde::Deserialize)]
 struct JwkKey {
     kid: Option<String>,
     kty: String,
+    alg: Option<String>,
     #[serde(rename = "use")]
     key_use: Option<String>,
+    // RSA components
     n: Option<String>,
     e: Option<String>,
+    // EC components
+    crv: Option<String>,
+    x: Option<String>,
+    y: Option<String>,
+}
+
+/// Resolve a single JWK into a `(kid, CachedKey)` pair, rejecting non-signature
+/// keys, symmetric algorithms, and mismatched `(kty, crv, alg)` combinations.
+fn parse_jwk(key: &JwkKey) -> Option<(String, CachedKey)> {
+    if let Some(ref u) = key.key_use
+        && u != "sig"
+    {
+        return None;
+    }
+
+    let kid = key.kid.as_ref()?;
+
+    match key.kty.as_str() {
+        "RSA" => {
+            let algorithm = match key.alg.as_deref() {
+                None | Some("RS256") => Algorithm::RS256,
+                Some("RS384") => Algorithm::RS384,
+                Some("RS512") => Algorithm::RS512,
+                Some(other) => {
+                    tracing::warn!(kid = %kid, alg = %other, "Skipping RSA JWK with unsupported algorithm");
+                    return None;
+                }
+            };
+            let (Some(n), Some(e)) = (key.n.as_deref(), key.e.as_deref()) else {
+                return None;
+            };
+            match DecodingKey::from_rsa_components(n, e) {
+                Ok(decoding_key) => Some((
+                    kid.clone(),
+                    CachedKey {
+                        key: decoding_key,
+                        algorithm,
+                    },
+                )),
+                Err(err) => {
+                    tracing::warn!(kid = %kid, error = %err, "Skipping invalid RSA key from JWKS");
+                    None
+                }
+            }
+        }
+        "EC" => {
+            let algorithm = match (key.crv.as_deref(), key.alg.as_deref()) {
+                (Some("P-256"), None | Some("ES256")) => Algorithm::ES256,
+                (Some("P-384"), None | Some("ES384")) => Algorithm::ES384,
+                (crv, alg) => {
+                    tracing::warn!(
+                        kid = %kid,
+                        crv = ?crv,
+                        alg = ?alg,
+                        "Skipping EC JWK with unsupported curve or mismatched algorithm"
+                    );
+                    return None;
+                }
+            };
+            let (Some(x), Some(y)) = (key.x.as_deref(), key.y.as_deref()) else {
+                return None;
+            };
+            match DecodingKey::from_ec_components(x, y) {
+                Ok(decoding_key) => Some((
+                    kid.clone(),
+                    CachedKey {
+                        key: decoding_key,
+                        algorithm,
+                    },
+                )),
+                Err(err) => {
+                    tracing::warn!(kid = %kid, error = %err, "Skipping invalid EC key from JWKS");
+                    None
+                }
+            }
+        }
+        _ => None,
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -149,28 +239,8 @@ impl JwksCache {
         let mut new_keys = HashMap::new();
 
         for key in jwks.keys {
-            if key.kty != "RSA" {
-                continue;
-            }
-            if let Some(ref u) = key.key_use
-                && u != "sig"
-            {
-                continue;
-            }
-
-            let Some(ref kid) = key.kid else {
-                continue;
-            };
-            let Some(ref n) = key.n else { continue };
-            let Some(ref e) = key.e else { continue };
-
-            match DecodingKey::from_rsa_components(n, e) {
-                Ok(decoding_key) => {
-                    new_keys.insert(kid.clone(), decoding_key);
-                }
-                Err(err) => {
-                    tracing::warn!(kid = %kid, error = %err, "Skipping invalid RSA key from JWKS");
-                }
+            if let Some((kid, cached)) = parse_jwk(&key) {
+                new_keys.insert(kid, cached);
             }
         }
 
@@ -204,7 +274,7 @@ impl JwksCache {
     /// its own upstream fetch — aimed at the endpoint that is, by definition, already
     /// failing. Concurrent misses wait on one shared fetch and all see its result; once an
     /// attempt has just been made, further misses return immediately rather than queueing.
-    pub async fn get_key(&self, kid: &str) -> Option<DecodingKey> {
+    pub async fn get_key(&self, kid: &str) -> Option<CachedKey> {
         // First check the cache
         {
             let keys = self.keys.read().await;
@@ -278,5 +348,91 @@ impl JwksCache {
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::Engine;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use p256::elliptic_curve::sec1::ToEncodedPoint;
+    use rsa::traits::PublicKeyParts;
+
+    fn sample_rsa_jwk(alg: Option<&str>, key_use: Option<&str>) -> JwkKey {
+        let mut rng = rand::thread_rng();
+        let key = rsa::RsaPrivateKey::new(&mut rng, 2048).expect("rsa keygen");
+        let public = key.to_public_key();
+        JwkKey {
+            kid: Some("rsa-1".into()),
+            kty: "RSA".into(),
+            alg: alg.map(str::to_string),
+            key_use: key_use.map(str::to_string),
+            n: Some(URL_SAFE_NO_PAD.encode(public.n().to_bytes_be())),
+            e: Some(URL_SAFE_NO_PAD.encode(public.e().to_bytes_be())),
+            crv: None,
+            x: None,
+            y: None,
+        }
+    }
+
+    fn sample_ec_jwk(crv: Option<&str>, alg: Option<&str>, key_use: Option<&str>) -> JwkKey {
+        let secret = p256::SecretKey::random(&mut rand::thread_rng());
+        let point = secret.public_key().to_encoded_point(false);
+        JwkKey {
+            kid: Some("ec-1".into()),
+            kty: "EC".into(),
+            alg: alg.map(str::to_string),
+            key_use: key_use.map(str::to_string),
+            n: None,
+            e: None,
+            crv: crv.map(str::to_string),
+            x: Some(URL_SAFE_NO_PAD.encode(point.x().expect("x"))),
+            y: Some(URL_SAFE_NO_PAD.encode(point.y().expect("y"))),
+        }
+    }
+
+    #[test]
+    fn parse_jwk_accepts_rsa_with_default_and_explicit_algorithms() {
+        let (kid, cached) = parse_jwk(&sample_rsa_jwk(None, Some("sig"))).expect("default RS256");
+        assert_eq!(kid, "rsa-1");
+        assert_eq!(cached.algorithm, Algorithm::RS256);
+
+        let (_, rs384) = parse_jwk(&sample_rsa_jwk(Some("RS384"), None)).expect("RS384");
+        assert_eq!(rs384.algorithm, Algorithm::RS384);
+
+        let (_, rs512) = parse_jwk(&sample_rsa_jwk(Some("RS512"), Some("sig"))).expect("RS512");
+        assert_eq!(rs512.algorithm, Algorithm::RS512);
+    }
+
+    #[test]
+    fn parse_jwk_accepts_ec_p256_es256() {
+        let (kid, cached) =
+            parse_jwk(&sample_ec_jwk(Some("P-256"), Some("ES256"), Some("sig"))).expect("ES256");
+        assert_eq!(kid, "ec-1");
+        assert_eq!(cached.algorithm, Algorithm::ES256);
+
+        // Omitted `alg` on P-256 also maps to ES256.
+        let (_, inferred) =
+            parse_jwk(&sample_ec_jwk(Some("P-256"), None, None)).expect("inferred ES256");
+        assert_eq!(inferred.algorithm, Algorithm::ES256);
+    }
+
+    #[test]
+    fn parse_jwk_rejects_mismatched_or_symmetric_algorithms() {
+        assert!(parse_jwk(&sample_rsa_jwk(Some("HS256"), Some("sig"))).is_none());
+        assert!(parse_jwk(&sample_rsa_jwk(Some("ES256"), Some("sig"))).is_none());
+        assert!(parse_jwk(&sample_rsa_jwk(Some("RS256"), Some("enc"))).is_none());
+        assert!(parse_jwk(&sample_ec_jwk(Some("P-256"), Some("ES384"), Some("sig"))).is_none());
+        assert!(parse_jwk(&sample_ec_jwk(Some("P-256"), Some("RS256"), Some("sig"))).is_none());
+        assert!(parse_jwk(&sample_ec_jwk(Some("P-256"), Some("HS256"), Some("sig"))).is_none());
+        assert!(
+            parse_jwk(&sample_ec_jwk(
+                Some("secp256k1"),
+                Some("ES256"),
+                Some("sig")
+            ))
+            .is_none()
+        );
     }
 }

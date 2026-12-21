@@ -417,6 +417,9 @@ AUTH_PROVIDER=oidc
 $([ -n "$jwks_uri" ] && echo "OAUTH2_JWKS_URI=${jwks_uri}" || echo "# OAUTH2_JWKS_URI=")
 $([ -n "$issuer" ] && echo "OAUTH2_ISSUER=${issuer}" || echo "# OAUTH2_ISSUER=")
 $([ -n "$audience" ] && echo "OAUTH2_AUDIENCE=${audience}" || echo "# OAUTH2_AUDIENCE=")
+# Optional: read proxy-signed JWTs from a custom header (e.g. GCP IAP / Cloudflare Access).
+# OAUTH2_TOKEN_HEADER=x-goog-iap-jwt-assertion
+# OAUTH2_TRUST_JWT_EMAIL=true
 AUTHEOF
 )
             ;;

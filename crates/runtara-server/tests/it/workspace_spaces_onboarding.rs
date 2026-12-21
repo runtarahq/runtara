@@ -15,7 +15,7 @@ use runtara_server::api::services::people::PeopleService;
 use runtara_server::api::services::spaces::{
     Placed, SpaceError, SpaceRemoved, SpaceService, SpaceUpdated,
 };
-use runtara_server::auth::{AuthContext, AuthMethod, AuthProviderKind};
+use runtara_server::auth::{AuthCapabilities, AuthContext, AuthMethod, AuthProviderKind};
 use runtara_server::authz::Role;
 use runtara_server::engine::Engine;
 use runtara_server::runtime_client::RuntimeClient;
@@ -193,7 +193,11 @@ async fn spaces_organisation_people_and_grouping_flow() {
     // Signing in seats nobody: the owner is a member because they were seated.
     let people = scoped(
         tenant.clone(),
-        people_svc.get_people(&tenant, &auth, AuthProviderKind::Oidc),
+        people_svc.get_people(
+            &tenant,
+            &auth,
+            AuthCapabilities::for_kind(AuthProviderKind::Oidc),
+        ),
     )
     .await
     .unwrap();
@@ -208,7 +212,11 @@ async fn spaces_organisation_people_and_grouping_flow() {
     .unwrap();
     let people = scoped(
         tenant.clone(),
-        people_svc.get_people(&tenant, &auth, AuthProviderKind::Oidc),
+        people_svc.get_people(
+            &tenant,
+            &auth,
+            AuthCapabilities::for_kind(AuthProviderKind::Oidc),
+        ),
     )
     .await
     .unwrap();

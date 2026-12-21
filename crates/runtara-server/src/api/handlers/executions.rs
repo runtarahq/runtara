@@ -1079,6 +1079,7 @@ mod tests {
                         api_key_scope: crate::authz::ApiKeyScope::Full,
                         jti: None,
                         email: None,
+                        email_verified: None,
                         name: None,
                         issuer: None,
                     });

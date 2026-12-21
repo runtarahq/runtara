@@ -15,7 +15,7 @@ use sqlx::PgPool;
 use crate::api::dto::people::*;
 use crate::api::repositories::spaces::SpaceRepository;
 use crate::api::services::people::PeopleService;
-use crate::auth::{AuthContext, AuthProviderKind};
+use crate::auth::{AuthCapabilities, AuthContext, AuthProviderKind};
 use crate::engine::Engine;
 use crate::middleware::tenant_auth::OrgId;
 
@@ -33,22 +33,30 @@ pub async fn get_people(
     OrgId(tenant_id): OrgId,
     Extension(auth): Extension<AuthContext>,
     State(pool): State<PgPool>,
-    State(auth_kind): State<AuthProviderKind>,
+    State(auth_caps): State<AuthCapabilities>,
 ) -> Response {
     let service = PeopleService::new(SpaceRepository::new(pool));
-    match service.get_people(&tenant_id, &auth, auth_kind).await {
+    match service.get_people(&tenant_id, &auth, auth_caps).await {
         Ok(people) => (StatusCode::OK, Json(people)).into_response(),
         Err(err) => err.into_http_response().into_response(),
     }
 }
 
-fn invitations_unavailable_in_local_auth() -> Response {
-    (
-        StatusCode::CONFLICT,
-        Json(PlainErrorResponse::with_code(
+fn invitations_unavailable(auth_caps: AuthCapabilities) -> Response {
+    let (code, message) = if auth_caps.kind == AuthProviderKind::Local {
+        (
             "invitations_unavailable_in_local_auth",
             "Team invitations require OIDC sign-in and are unavailable in local auth mode.",
-        )),
+        )
+    } else {
+        (
+            "invitations_unavailable",
+            "Team invitations are unavailable in this auth configuration. Enable OAUTH2_TRUST_JWT_EMAIL=true or seat members with `runtara-server members add`.",
+        )
+    };
+    (
+        StatusCode::CONFLICT,
+        Json(PlainErrorResponse::with_code(code, message)),
     )
         .into_response()
 }
@@ -75,11 +83,11 @@ fn members_error(error: crate::members::MembersError) -> Response {
 pub async fn create_invitations(
     Extension(auth): Extension<AuthContext>,
     State(engine): State<Arc<dyn Engine>>,
-    State(auth_kind): State<AuthProviderKind>,
+    State(auth_caps): State<AuthCapabilities>,
     Json(request): Json<InviteRequest>,
 ) -> Response {
-    if auth_kind == AuthProviderKind::Local {
-        return invitations_unavailable_in_local_auth();
+    if !auth_caps.invitations_supported {
+        return invitations_unavailable(auth_caps);
     }
     match engine.invite_people(auth, request).await {
         Ok(made) => (StatusCode::CREATED, Json(made)).into_response(),
@@ -126,11 +134,11 @@ pub async fn delete_invitation(
 pub async fn renew_invitation(
     Extension(auth): Extension<AuthContext>,
     State(engine): State<Arc<dyn Engine>>,
-    State(auth_kind): State<AuthProviderKind>,
+    State(auth_caps): State<AuthCapabilities>,
     Path(id): Path<String>,
 ) -> Response {
-    if auth_kind == AuthProviderKind::Local {
-        return invitations_unavailable_in_local_auth();
+    if !auth_caps.invitations_supported {
+        return invitations_unavailable(auth_caps);
     }
     match engine.renew_invitation(auth, &id).await {
         Ok(invitation) => (StatusCode::OK, Json(invitation)).into_response(),
@@ -250,7 +258,7 @@ mod tests {
         let create_resp = create_invitations(
             Extension(auth.clone()),
             State(engine.clone()),
-            State(AuthProviderKind::Local),
+            State(AuthCapabilities::for_kind(AuthProviderKind::Local)),
             Json(InviteRequest {
                 emails: vec!["ops@example.com".into()],
                 role: "member".into(),
@@ -266,12 +274,35 @@ mod tests {
         assert_eq!(body["code"], "invitations_unavailable_in_local_auth");
 
         let renew_resp = renew_invitation(
-            Extension(auth),
-            State(engine),
-            State(AuthProviderKind::Local),
+            Extension(auth.clone()),
+            State(engine.clone()),
+            State(AuthCapabilities::for_kind(AuthProviderKind::Local)),
             Path("inv_1".into()),
         )
         .await;
         assert_eq!(renew_resp.status(), StatusCode::CONFLICT);
+
+        // OIDC with custom token header and OAUTH2_TRUST_JWT_EMAIL off disables invitations
+        // with a non-local code.
+        let disabled_oidc = AuthCapabilities {
+            kind: AuthProviderKind::Oidc,
+            invitations_supported: false,
+            vouch_policy: crate::auth::EmailVouchPolicy::Disabled,
+        };
+        let resp = create_invitations(
+            Extension(auth),
+            State(engine),
+            State(disabled_oidc),
+            Json(InviteRequest {
+                emails: vec!["ops@example.com".into()],
+                role: "member".into(),
+                space_id: None,
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        let bytes = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["code"], "invitations_unavailable");
     }
 }

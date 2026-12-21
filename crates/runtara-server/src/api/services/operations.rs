@@ -1048,6 +1048,7 @@ mod tests {
             api_key_scope: ApiKeyScope::Full,
             jti: None,
             email: None,
+            email_verified: None,
             name: None,
             issuer: None,
         };
@@ -1205,6 +1206,7 @@ mod tests {
             api_key_scope: ApiKeyScope::Full,
             jti: None,
             email: None,
+            email_verified: None,
             name: None,
             issuer: None,
         };

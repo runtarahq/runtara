@@ -489,3 +489,262 @@ async fn authorization_server_discovery_proxy_works_behind_tenant_stripper() {
         );
     }
 }
+
+// ── Mode 1: Proxy-signed ES256 JWT in custom header (GCP IAP posture) ───
+
+struct EcTestIdp {
+    server: MockServer,
+    encoding_key: EncodingKey,
+    kid: String,
+    issuer: String,
+    jwk_json: serde_json::Value,
+}
+
+impl EcTestIdp {
+    async fn start() -> Self {
+        use p256::elliptic_curve::sec1::ToEncodedPoint;
+        use p256::pkcs8::EncodePrivateKey;
+
+        let server = MockServer::start().await;
+        let kid = "iap-ec-kid".to_string();
+
+        let secret = p256::SecretKey::random(&mut rand::thread_rng());
+        let pkcs8_pem = secret
+            .to_pkcs8_pem(p256::pkcs8::LineEnding::LF)
+            .expect("pkcs8 pem");
+        let encoding_key = EncodingKey::from_ec_pem(pkcs8_pem.as_bytes()).expect("ec encoding key");
+
+        let point = secret.public_key().to_encoded_point(false);
+        let x = URL_SAFE_NO_PAD.encode(point.x().expect("x"));
+        let y = URL_SAFE_NO_PAD.encode(point.y().expect("y"));
+
+        let jwk_json = json!({
+            "kty": "EC",
+            "crv": "P-256",
+            "use": "sig",
+            "alg": "ES256",
+            "kid": kid,
+            "x": x,
+            "y": y,
+        });
+
+        Mock::given(method("GET"))
+            .and(path("/jwks.json"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "keys": [&jwk_json] })))
+            .mount(&server)
+            .await;
+
+        let issuer = "https://cloud.google.com/iap".to_string();
+        Self {
+            server,
+            encoding_key,
+            kid,
+            issuer,
+            jwk_json,
+        }
+    }
+
+    fn jwks_uri(&self) -> String {
+        format!("{}/jwks.json", self.server.uri())
+    }
+
+    fn sign(&self, claims: &serde_json::Value) -> String {
+        let mut header = Header::new(Algorithm::ES256);
+        header.kid = Some(self.kid.clone());
+        encode(&header, claims, &self.encoding_key).expect("sign es256 jwt")
+    }
+}
+
+const IAP_HEADER: &str = "x-goog-iap-jwt-assertion";
+const IAP_AUDIENCE: &str = "/projects/123456789/global/backendServices/987654321";
+
+async fn build_iap_provider(idp: &EcTestIdp, tenant_id: &str) -> OidcProvider {
+    let jwks_cache = JwksCache::new(idp.jwks_uri()).await;
+    OidcProvider::new(
+        JwtConfig {
+            jwks_uri: idp.jwks_uri(),
+            issuer: idp.issuer.clone(),
+            audience: Some(IAP_AUDIENCE.to_string()),
+            require_audience_present: true,
+        },
+        jwks_cache,
+        Some(tenant_id.to_string()),
+    )
+    .with_token_header(axum::http::HeaderName::from_static(IAP_HEADER))
+    .with_trust_jwt_email(true)
+}
+
+#[tokio::test]
+async fn accepts_es256_jwt_in_custom_proxy_header_and_survives_presented_round_trip() {
+    use runtara_server::auth::presented::{Door, Presented};
+
+    let idp = EcTestIdp::start().await;
+    let provider = build_iap_provider(&idp, "org_123").await;
+
+    let token = idp.sign(&json!({
+        "sub": "accounts.google.com:101234567890",
+        "email": "alice@acme.test",
+        "iss": idp.issuer,
+        "aud": IAP_AUDIENCE,
+        "exp": chrono::Utc::now().timestamp() + 3600,
+    }));
+
+    let mut headers = HeaderMap::new();
+    headers.insert(IAP_HEADER, token.parse().unwrap());
+
+    // Simulate what `authenticate_with` and split-role `api -> engine` do:
+    // filter headers through `Presented::of(..., &provider.also_reads(), ...)`,
+    // JSON-serialize/deserialize across the wire, and authenticate from `Presented`.
+    let presented = Presented::of(
+        Door::Api,
+        &headers,
+        &provider.also_reads(),
+        Some("org_123".into()),
+        true,
+    );
+    let wire_bytes = serde_json::to_vec(&presented).unwrap();
+    let round_tripped: Presented = serde_json::from_slice(&wire_bytes).unwrap();
+
+    let ctx = provider
+        .authenticate(&round_tripped.headers(), Some("org_123"))
+        .await
+        .expect("ES256 IAP JWT must authenticate after Presented round-trip");
+    assert_eq!(ctx.org_id, "org_123");
+    assert_eq!(ctx.user_id, "accounts.google.com:101234567890");
+    assert_eq!(ctx.email.as_deref(), Some("alice@acme.test"));
+    assert_eq!(ctx.email_verified, None);
+    assert_eq!(ctx.issuer.as_deref(), Some("https://cloud.google.com/iap"));
+}
+
+#[tokio::test]
+async fn custom_token_header_ignores_authorization_bearer_and_rejects_duplicates() {
+    let idp = EcTestIdp::start().await;
+    let provider = build_iap_provider(&idp, "org_123").await;
+
+    let token = idp.sign(&json!({
+        "sub": "accounts.google.com:42",
+        "iss": idp.issuer,
+        "aud": IAP_AUDIENCE,
+        "exp": chrono::Utc::now().timestamp() + 3600,
+    }));
+
+    // Strict single source: placing a valid JWT in `Authorization` must be rejected.
+    match provider.authenticate(&bearer(&token), None).await {
+        Err(AuthError::MissingToken) => {}
+        other => panic!("expected MissingToken when only Authorization is sent, got {other:?}"),
+    }
+
+    // Duplicate header values (proxy-append smuggling) must be rejected.
+    let mut dup = HeaderMap::new();
+    dup.append(IAP_HEADER, "forged.jwt.value".parse().unwrap());
+    dup.append(IAP_HEADER, token.parse().unwrap());
+    match provider.authenticate(&dup, None).await {
+        Err(AuthError::InvalidToken) => {}
+        other => panic!("expected InvalidToken for duplicate custom header, got {other:?}"),
+    }
+
+    // Missing `aud` claim is rejected because `require_audience_present` is true.
+    let no_aud = idp.sign(&json!({
+        "sub": "accounts.google.com:42",
+        "iss": idp.issuer,
+        "exp": chrono::Utc::now().timestamp() + 3600,
+    }));
+    let mut headers = HeaderMap::new();
+    headers.insert(IAP_HEADER, no_aud.parse().unwrap());
+    match provider.authenticate(&headers, None).await {
+        Err(AuthError::InvalidToken) => {}
+        other => panic!("expected InvalidToken when aud is omitted, got {other:?}"),
+    }
+
+    // Missing or empty `sub` claim (e.g. a proxy service token) is rejected at auth time.
+    for bad_claims in [
+        json!({
+            "iss": idp.issuer,
+            "aud": IAP_AUDIENCE,
+            "exp": chrono::Utc::now().timestamp() + 3600,
+        }),
+        json!({
+            "sub": "   ",
+            "iss": idp.issuer,
+            "aud": IAP_AUDIENCE,
+            "exp": chrono::Utc::now().timestamp() + 3600,
+        }),
+    ] {
+        let bad = idp.sign(&bad_claims);
+        let mut h = HeaderMap::new();
+        h.insert(IAP_HEADER, bad.parse().unwrap());
+        match provider.authenticate(&h, None).await {
+            Err(AuthError::InvalidToken) => {}
+            other => panic!("expected InvalidToken for missing/empty sub, got {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn mixed_rsa_and_ec_jwks_verifies_both_and_enforces_key_algorithm() {
+    let rsa_idp = TestIdp::start().await;
+    let ec_idp = EcTestIdp::start().await;
+
+    // Fetch RSA JWK from `rsa_idp` and combine it with EC JWK in one JWKS endpoint.
+    let rsa_jwks: serde_json::Value = reqwest::get(rsa_idp.jwks_uri())
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let combined_server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/jwks.json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "keys": [rsa_jwks["keys"][0], ec_idp.jwk_json]
+        })))
+        .mount(&combined_server)
+        .await;
+
+    let jwks_uri = format!("{}/jwks.json", combined_server.uri());
+    let jwks_cache = JwksCache::new(jwks_uri.clone()).await;
+    let issuer = "https://mixed.example.test/".to_string();
+    let provider = OidcProvider::new(
+        JwtConfig {
+            jwks_uri,
+            issuer: issuer.clone(),
+            audience: None,
+            require_audience_present: false,
+        },
+        jwks_cache,
+        Some("org_123".to_string()),
+    );
+
+    let claims = json!({
+        "sub": "user-mixed",
+        "iss": issuer,
+        "exp": chrono::Utc::now().timestamp() + 3600,
+    });
+
+    let rsa_tok = rsa_idp.sign(&claims);
+    let ec_tok = ec_idp.sign(&claims);
+
+    assert_eq!(
+        provider
+            .authenticate(&bearer(&rsa_tok), None)
+            .await
+            .unwrap()
+            .user_id,
+        "user-mixed"
+    );
+    assert_eq!(
+        provider
+            .authenticate(&bearer(&ec_tok), None)
+            .await
+            .unwrap()
+            .user_id,
+        "user-mixed"
+    );
+
+    // Cross-algorithm mismatch: RSA token claiming the EC key's `kid` must fail.
+    let mismatched = rsa_idp.sign_with_kid(&claims, &ec_idp.kid);
+    match provider.authenticate(&bearer(&mismatched), None).await {
+        Err(AuthError::InvalidToken) => {}
+        other => panic!("expected InvalidToken for RSA token against EC kid, got {other:?}"),
+    }
+}
