@@ -23,7 +23,20 @@ pub fn sensitive_header_names() -> Vec<HeaderName> {
 
 /// The layer that marks [`sensitive_header_names`] on requests and responses.
 pub fn layer() -> SetSensitiveHeadersLayer {
-    SetSensitiveHeadersLayer::new(sensitive_header_names())
+    layer_with(std::iter::empty())
+}
+
+/// The layer that marks [`sensitive_header_names`] plus any additional
+/// deployment-configured credential headers (such as `OAUTH2_TOKEN_HEADER`)
+/// on requests and responses.
+pub fn layer_with(extra: impl IntoIterator<Item = HeaderName>) -> SetSensitiveHeadersLayer {
+    let mut names = sensitive_header_names();
+    for name in extra {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    SetSensitiveHeadersLayer::new(names)
 }
 
 #[cfg(test)]
@@ -73,5 +86,37 @@ mod tests {
             printed.contains("visible"),
             "a plain header value was hidden"
         );
+    }
+
+    #[tokio::test]
+    async fn extra_configured_token_header_never_appears_in_debug_output() {
+        let seen = Arc::new(Mutex::new(String::new()));
+        let sink = seen.clone();
+        let app = Router::new()
+            .route(
+                "/",
+                get(move |headers: HeaderMap| {
+                    let sink = sink.clone();
+                    async move {
+                        *sink.lock().unwrap() = format!("{headers:?}");
+                    }
+                }),
+            )
+            .layer(layer_with([HeaderName::from_static(
+                "x-goog-iap-jwt-assertion",
+            )]));
+        let request = Request::get("/")
+            .header("x-goog-iap-jwt-assertion", TOKEN)
+            .header("x-request-id", "visible")
+            .body(Body::empty())
+            .unwrap();
+        app.oneshot(request).await.unwrap();
+        let printed = seen.lock().unwrap().clone();
+        assert!(
+            !printed.contains(TOKEN),
+            "custom OAUTH2_TOKEN_HEADER value was printed"
+        );
+        assert!(printed.contains("x-goog-iap-jwt-assertion"));
+        assert!(printed.contains("visible"));
     }
 }

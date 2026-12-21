@@ -6039,6 +6039,7 @@ dependencies = [
  "opentelemetry-proto",
  "opentelemetry-semantic-conventions",
  "opentelemetry_sdk",
+ "p256 0.13.2",
  "rand 0.8.6",
  "rcgen",
  "redis",

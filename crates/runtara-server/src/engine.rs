@@ -1020,6 +1020,8 @@ pub struct LocalEngine {
     /// what anyone may send (intake): it has no runtime, and asks that
     /// engine to run a workflow and wait.
     runs_elsewhere: Option<Arc<remote::RemoteEngine>>,
+    /// How this engine vouches for a caller's email during `accept_invitation`.
+    vouch_policy: crate::auth::EmailVouchPolicy,
 }
 
 impl LocalEngine {
@@ -1040,7 +1042,14 @@ impl LocalEngine {
             live_bus: None,
             served: std::sync::RwLock::default(),
             runs_elsewhere: None,
+            vouch_policy: crate::auth::EmailVouchPolicy::OidcUserinfo,
         }
+    }
+
+    /// Set how this engine vouches for a caller's email when accepting an invitation.
+    pub fn with_vouch_policy(mut self, policy: crate::auth::EmailVouchPolicy) -> Self {
+        self.vouch_policy = policy;
+        self
     }
 
     /// With the tenant object-model store manager.
@@ -2102,7 +2111,7 @@ impl Engine for LocalEngine {
         auth: crate::auth::AuthContext,
         token: &str,
     ) -> Result<crate::api::dto::people::AcceptedInvitation, crate::members::MembersError> {
-        let vouched = crate::members::vouched().await?;
+        let vouched = crate::members::vouched_for(&auth, self.vouch_policy).await?;
         let tenant = auth.org_id.clone();
         runtara_store_postgres::tenant_scope::scoped(
             tenant.clone(),

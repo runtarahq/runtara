@@ -880,6 +880,59 @@ pub async fn email_invitations_with_smtp(
     runtara_admin::members::email_invitations_with(pool, tenant, Some(&smtp), None, &targets).await
 }
 
+/// What the caller's identity provider vouches for when accepting an invitation.
+/// Read by the engine itself: who accepts an invitation is never the API's word.
+///
+/// - [`EmailVouchPolicy::OidcUserinfo`]: asks the issuer's `userinfo` endpoint
+///   with the `Authorization` bearer token the caller presented.
+/// - [`EmailVouchPolicy::JwtClaim`]: trusts the verified JWT's `email` claim
+///   (`OAUTH2_TRUST_JWT_EMAIL=true`), refusing non-JWT callers and tokens that
+///   explicitly carry `email_verified: false`.
+/// - [`EmailVouchPolicy::Disabled`]: refuses invitation acceptance.
+pub async fn vouched_for(
+    caller: &AuthContext,
+    policy: crate::auth::EmailVouchPolicy,
+) -> Result<Vouched, MembersError> {
+    let unavailable = |why: String| {
+        tracing::warn!(%why, "the identity provider could not vouch for the caller");
+        MembersError::forbidden(
+            "email_not_verified",
+            "Your identity provider did not confirm your email.",
+        )
+    };
+    match policy {
+        crate::auth::EmailVouchPolicy::Disabled => Err(unavailable(
+            "invitation email vouching is disabled in this auth configuration".into(),
+        )),
+        crate::auth::EmailVouchPolicy::JwtClaim {
+            require_verified_claim,
+        } => {
+            if caller.auth_method != crate::auth::AuthMethod::Jwt {
+                return Err(unavailable(
+                    "OAUTH2_TRUST_JWT_EMAIL requires a JWT-authenticated caller".into(),
+                ));
+            }
+            if require_verified_claim {
+                if caller.email_verified != Some(true) {
+                    return Err(unavailable(
+                        "JWT email_verified claim must be true when using Authorization OIDC"
+                            .into(),
+                    ));
+                }
+            } else if caller.email_verified == Some(false) {
+                return Err(unavailable(
+                    "JWT email_verified claim is explicitly false".into(),
+                ));
+            }
+            Ok(Vouched {
+                email: caller.email.clone(),
+                name: caller.name.clone(),
+            })
+        }
+        crate::auth::EmailVouchPolicy::OidcUserinfo => vouched().await,
+    }
+}
+
 /// What the caller's identity provider vouches for, asked of its `userinfo` endpoint with the
 /// bearer token the caller presented. Read by the engine itself: who accepts an invitation is
 /// never the API's word.
@@ -990,5 +1043,65 @@ mod tests {
             "{link}"
         );
         assert_eq!(token_hash("abc").len(), 64);
+    }
+
+    #[tokio::test]
+    async fn vouched_for_jwt_claim_honors_method_and_email_verified() {
+        use crate::auth::{AuthMethod, EmailVouchPolicy};
+
+        let mut jwt_caller = AuthContext::new("acme".into(), "sub-1".into(), AuthMethod::Jwt);
+        jwt_caller.email = Some("alice@acme.test".into());
+        jwt_caller.name = Some("Alice".into());
+
+        let proxy_jwt = EmailVouchPolicy::JwtClaim {
+            require_verified_claim: false,
+        };
+        let standard_jwt = EmailVouchPolicy::JwtClaim {
+            require_verified_claim: true,
+        };
+
+        // GCP IAP / Cloudflare Access omit `email_verified` (`None`): accepted under
+        // custom proxy header (`require_verified_claim: false`), refused under standard
+        // Authorization OIDC (`require_verified_claim: true`).
+        let v = vouched_for(&jwt_caller, proxy_jwt)
+            .await
+            .expect("missing email_verified is allowed for proxy-signed JWT header");
+        assert_eq!(v.email.as_deref(), Some("alice@acme.test"));
+        assert_eq!(v.name.as_deref(), Some("Alice"));
+        assert!(matches!(
+            vouched_for(&jwt_caller, standard_jwt).await,
+            Err(MembersError::Forbidden { ref code, .. }) if code == "email_not_verified"
+        ));
+
+        // Explicit `email_verified: true` is accepted by both.
+        jwt_caller.email_verified = Some(true);
+        assert!(vouched_for(&jwt_caller, proxy_jwt).await.is_ok());
+        assert!(vouched_for(&jwt_caller, standard_jwt).await.is_ok());
+
+        // Explicit `email_verified: false` is refused by both.
+        jwt_caller.email_verified = Some(false);
+        assert!(matches!(
+            vouched_for(&jwt_caller, proxy_jwt).await,
+            Err(MembersError::Forbidden { ref code, .. }) if code == "email_not_verified"
+        ));
+        assert!(matches!(
+            vouched_for(&jwt_caller, standard_jwt).await,
+            Err(MembersError::Forbidden { ref code, .. }) if code == "email_not_verified"
+        ));
+
+        // API keys are never accepted under JwtClaim.
+        let mut api_key = AuthContext::new("acme".into(), "sub-1".into(), AuthMethod::ApiKey);
+        api_key.email = Some("alice@acme.test".into());
+        assert!(matches!(
+            vouched_for(&api_key, proxy_jwt).await,
+            Err(MembersError::Forbidden { ref code, .. }) if code == "email_not_verified"
+        ));
+
+        // Disabled always refuses.
+        jwt_caller.email_verified = Some(true);
+        assert!(matches!(
+            vouched_for(&jwt_caller, EmailVouchPolicy::Disabled).await,
+            Err(MembersError::Forbidden { ref code, .. }) if code == "email_not_verified"
+        ));
     }
 }

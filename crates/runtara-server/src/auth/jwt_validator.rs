@@ -1,6 +1,7 @@
-use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
+use jsonwebtoken::{Validation, decode, decode_header};
 
 use super::JwtConfig;
+use super::jwks::CachedKey;
 
 /// The custom-claim namespace runtara also reads `jti`, `email` and `name` from, for an issuer
 /// (such as Auth0) that keeps standard names out of access tokens.
@@ -20,11 +21,34 @@ pub struct Claims {
     pub jti: Option<String>,
     #[serde(alias = "https://runtara.io/email")]
     pub email: Option<String>,
+    #[serde(
+        default,
+        alias = "https://runtara.io/email_verified",
+        deserialize_with = "deserialize_optional_bool"
+    )]
+    pub email_verified: Option<bool>,
     #[serde(alias = "https://runtara.io/name")]
     pub name: Option<String>,
     pub iss: Option<String>,
     pub exp: Option<u64>,
     pub aud: Option<Audience>,
+}
+
+/// Accept `email_verified` as either a JSON boolean (`true`/`false`) or a
+/// boolean string (`"true"`/`"false"`), matching `members::vouched`. Any other
+/// shape yields `None` so exotic IdP claims never break normal authentication.
+fn deserialize_optional_bool<'de, D>(deserializer: D) -> Result<Option<bool>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::Deserialize;
+    let value: Option<serde_json::Value> = Option::deserialize(deserializer)?;
+    Ok(match value {
+        Some(serde_json::Value::Bool(b)) => Some(b),
+        Some(serde_json::Value::String(s)) if s.eq_ignore_ascii_case("true") => Some(true),
+        Some(serde_json::Value::String(s)) if s.eq_ignore_ascii_case("false") => Some(false),
+        _ => None,
+    })
 }
 
 /// The `aud` claim can be a single string or an array of strings
@@ -62,23 +86,22 @@ pub fn extract_kid(token: &str) -> Result<String, JwtError> {
         .ok_or_else(|| JwtError::InvalidHeader("Missing kid in token header".into()))
 }
 
-/// Validate and decode a JWT token using the provided decoding key and config.
-/// Returns the validated claims.
+/// Validate and decode a JWT token using the provided cached key (pinning its
+/// JWK algorithm) and config. Returns the validated claims.
 pub fn validate_token(
     token: &str,
-    key: &DecodingKey,
+    cached_key: &CachedKey,
     config: &JwtConfig,
 ) -> Result<Claims, JwtError> {
-    let mut validation = Validation::new(Algorithm::RS256);
+    let mut validation = Validation::new(cached_key.algorithm);
     validation.set_issuer(&[&config.issuer]);
 
     if let Some(ref audience) = config.audience {
         validation.set_audience(&[audience]);
         // By default jsonwebtoken only compares `aud` when the claim is present, so a
-        // token omitting `aud` entirely still passes. Under the strict MCP posture we
-        // additionally require the claim to be PRESENT, closing that fail-open. Only the
-        // MCP provider sets this when RUNTARA_MCP_REQUIRE_AUDIENCE is on; the API path
-        // never does, so its behavior is byte-identical to before. See SYN-522.
+        // token omitting `aud` entirely still passes. Under strict audience enforcement
+        // (MCP strict posture or custom proxy JWT headers like GCP IAP), we additionally
+        // require the claim to be PRESENT, closing that fail-open.
         if config.require_audience_present {
             validation.required_spec_claims.insert("aud".to_string());
         }
@@ -86,10 +109,25 @@ pub fn validate_token(
         validation.validate_aud = false;
     }
 
-    // exp is validated by default by jsonwebtoken
+    // Require `sub` (in addition to `exp`, which jsonwebtoken requires by default) so
+    // tokens from shared issuers without a user subject (e.g. proxy service tokens) fail
+    // closed immediately at authentication time.
+    validation.required_spec_claims.insert("sub".to_string());
 
-    let token_data = decode::<Claims>(token, key, &validation)
+    let token_data = decode::<Claims>(token, &cached_key.key, &validation)
         .map_err(|e| JwtError::ValidationFailed(e.to_string()))?;
+
+    if token_data
+        .claims
+        .sub
+        .as_deref()
+        .map(str::trim)
+        .is_none_or(str::is_empty)
+    {
+        return Err(JwtError::ValidationFailed(
+            "Token has an empty sub claim".into(),
+        ));
+    }
 
     Ok(token_data.claims)
 }
@@ -142,5 +180,30 @@ mod tests {
         let claims = parse(json!({ "sub": "auth0|abc" }));
         assert!(claims.jti.is_none());
         assert!(claims.email.is_none());
+        assert!(claims.email_verified.is_none());
+    }
+
+    #[test]
+    fn deserializes_email_verified_as_bool_string_or_namespaced() {
+        assert_eq!(
+            parse(json!({ "sub": "u", "email_verified": true })).email_verified,
+            Some(true)
+        );
+        assert_eq!(
+            parse(json!({ "sub": "u", "email_verified": false })).email_verified,
+            Some(false)
+        );
+        assert_eq!(
+            parse(json!({ "sub": "u", "email_verified": "true" })).email_verified,
+            Some(true)
+        );
+        assert_eq!(
+            parse(json!({ "sub": "u", "email_verified": "false" })).email_verified,
+            Some(false)
+        );
+        assert_eq!(
+            parse(json!({ "sub": "u", "https://runtara.io/email_verified": false })).email_verified,
+            Some(false)
+        );
     }
 }

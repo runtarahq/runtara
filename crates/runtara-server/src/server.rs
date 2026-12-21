@@ -508,12 +508,12 @@ struct AppState {
     events: product_events::ProductEventSink,
     live_bus: Arc<crate::valkey::live_bus::LiveEventBus>,
     shutdown: crate::shutdown::ShutdownSignal,
-    auth_kind: crate::auth::AuthProviderKind,
+    auth_caps: crate::auth::AuthCapabilities,
 }
 
-impl axum::extract::FromRef<AppState> for crate::auth::AuthProviderKind {
+impl axum::extract::FromRef<AppState> for crate::auth::AuthCapabilities {
     fn from_ref(state: &AppState) -> Self {
-        state.auth_kind
+        state.auth_caps
     }
 }
 
@@ -720,7 +720,7 @@ async fn permissions_handler() -> Json<serde_json::Value> {
 /// could. `scope` is echoed alongside so a client can tell a narrowed key from a demoted user.
 /// See `docs/users.md`.
 async fn me_handler(
-    auth_kind: crate::auth::AuthProviderKind,
+    auth_caps: crate::auth::AuthCapabilities,
     axum::Extension(auth): axum::Extension<crate::auth::AuthContext>,
 ) -> Json<serde_json::Value> {
     let permissions = match auth.role {
@@ -763,8 +763,8 @@ async fn me_handler(
         "role": auth.role.map(|r| r.as_str()),
         "scope": auth.api_key_scope.as_str(),
         "permissions": permissions,
-        "auth_provider": auth_kind.as_str(),
-        "invitations_supported": auth_kind == crate::auth::AuthProviderKind::Oidc,
+        "auth_provider": auth_caps.kind.as_str(),
+        "invitations_supported": auth_caps.invitations_supported,
     }))
 }
 
@@ -1309,7 +1309,7 @@ fn api_app(parts: ApiParts) -> Router {
             events: product_event_sink.clone(),
             live_bus: live_bus.clone(),
             shutdown: shutdown.clone(),
-            auth_kind: auth_state.provider.kind(),
+            auth_caps: auth_state.provider.capabilities(),
         })
         // Emit 12-digit zero-padded Live-Cursor on non-SSE 2xx GET responses inside
         // tenant scope (inside authenticate so tenant_scope::current() is active).
@@ -1375,7 +1375,7 @@ fn api_app(parts: ApiParts) -> Router {
             events: product_event_sink.clone(),
             live_bus: live_bus.clone(),
             shutdown: shutdown.clone(),
-            auth_kind: auth_state.provider.kind(),
+            auth_caps: auth_state.provider.capabilities(),
         })
         .route_layer(from_fn_with_state(
             live_bus.clone(),
@@ -1404,7 +1404,7 @@ fn api_app(parts: ApiParts) -> Router {
             events: product_event_sink.clone(),
             live_bus: live_bus.clone(),
             shutdown: shutdown.clone(),
-            auth_kind: auth_state.provider.kind(),
+            auth_caps: auth_state.provider.capabilities(),
         })
         .route_layer(from_fn(crate::middleware::authorization::authorize()))
         .route_layer(from_fn_with_state(
@@ -1428,7 +1428,7 @@ fn api_app(parts: ApiParts) -> Router {
             events: product_event_sink.clone(),
             live_bus: live_bus.clone(),
             shutdown: shutdown.clone(),
-            auth_kind: auth_state.provider.kind(),
+            auth_caps: auth_state.provider.capabilities(),
         });
 
     let live_routes = Router::new()
@@ -1448,7 +1448,7 @@ fn api_app(parts: ApiParts) -> Router {
             events: product_event_sink.clone(),
             live_bus: live_bus.clone(),
             shutdown: shutdown.clone(),
-            auth_kind: auth_state.provider.kind(),
+            auth_caps: auth_state.provider.capabilities(),
         })
         .route_layer(from_fn_with_state(
             live_bus.clone(),
@@ -1620,12 +1620,12 @@ fn api_app(parts: ApiParts) -> Router {
     // `/me` — authenticated identity/role view for the SPA. Only the auth middleware
     // (which attaches AuthContext incl. the Valkey role); no per-resource authorization
     // gate, since every authenticated caller may read their own identity.
-    let me_auth_kind = auth_state.provider.kind();
+    let me_auth_caps = auth_state.provider.capabilities();
     let me_routes = Router::new()
         .route(
             "/api/runtime/me",
             get(move |auth: axum::Extension<crate::auth::AuthContext>| {
-                me_handler(me_auth_kind, auth)
+                me_handler(me_auth_caps, auth)
             }),
         )
         .route_layer(from_fn_with_state(
@@ -1708,9 +1708,11 @@ fn api_app(parts: ApiParts) -> Router {
         .layer(cors)
         .layer(TraceLayer::new_for_http())
         .layer(from_fn(middleware::http_metrics::http_metrics_middleware))
-        // Outermost: credential headers are marked sensitive before any
-        // layer or handler can log them.
-        .layer(middleware::sensitive_headers::layer())
+        // Outermost: credential headers (including any custom OAUTH2_TOKEN_HEADER)
+        // are marked sensitive before any layer or handler can log them.
+        .layer(middleware::sensitive_headers::layer_with(
+            auth_providers.sensitive_headers(),
+        ))
 }
 
 const STUDIO_UI_CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https:; frame-src 'self' https:; frame-ancestors 'none'; base-uri 'self'; object-src 'none'";
@@ -4171,7 +4173,8 @@ async fn start_as_platform(
         .with_agents(agents_service.clone())
         .with_connections(connections_facade.clone())
         .with_blobs(blob_service.clone())
-        .with_live_bus(live_bus.clone()),
+        .with_live_bus(live_bus.clone())
+        .with_vouch_policy(auth_providers.capabilities().vouch_policy),
     );
     let engine_api: Arc<dyn crate::engine::Engine> = local_engine.clone();
     connection_host_hooks.set_engine(engine_api.clone());
@@ -5086,7 +5089,7 @@ mod openapi_doc_tests {
             events: product_events::ProductEventSink::new(event_tx),
             live_bus: live_bus.clone(),
             shutdown: crate::shutdown::ShutdownSignal::new(),
-            auth_kind: crate::auth::AuthProviderKind::Oidc,
+            auth_caps: crate::auth::AuthCapabilities::for_kind(crate::auth::AuthProviderKind::Oidc),
         };
 
         let inject_auth = |role: crate::authz::Role| {

@@ -240,6 +240,7 @@ wiremock = "0.6"
 tempfile = "3"
 tokio = { version = "1", features = ["full", "test-util"] }
 rsa = { version = "0.9", features = ["sha2"] }
+p256 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
 testcontainers = "0.27"
 # A test runs an agent on a runner (`tests/outbound_http.rs`).
 runtara-test-runner = { path = "../runtara-test-runner" }

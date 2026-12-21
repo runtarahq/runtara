@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 use crate::api::dto::people::*;
 use crate::api::repositories::spaces::SpaceRepository;
 use crate::api::services::spaces::SpaceService;
-use crate::auth::{AuthContext, AuthProviderKind};
+use crate::auth::{AuthCapabilities, AuthContext, AuthProviderKind};
 
 #[derive(Debug, Clone)]
 pub enum PeopleError {
@@ -50,7 +50,7 @@ impl PeopleService {
         &self,
         tenant_id: &str,
         auth: &AuthContext,
-        auth_kind: AuthProviderKind,
+        auth_caps: AuthCapabilities,
     ) -> Result<People, PeopleError> {
         let workspace = self
             .space_service
@@ -73,7 +73,7 @@ impl PeopleService {
             })
             .collect();
 
-        if auth_kind == AuthProviderKind::Local && members.is_empty() {
+        if auth_caps.kind == AuthProviderKind::Local && members.is_empty() {
             members.push(local_operator_member(auth, workspace.created_at));
         }
 
@@ -81,8 +81,8 @@ impl PeopleService {
         Ok(People {
             members,
             invitations,
-            auth_mode: auth_kind.as_str().to_string(),
-            invitations_supported: auth_kind == AuthProviderKind::Oidc,
+            auth_mode: auth_caps.kind.as_str().to_string(),
+            invitations_supported: auth_caps.invitations_supported,
         })
     }
 }

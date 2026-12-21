@@ -12,7 +12,9 @@ use sqlx::PgPool;
 
 use crate::authz::{ApiKeyScope, Role};
 
-pub use provider::{AuthError, AuthProvider, AuthProviderKind, AuthProviders};
+pub use provider::{
+    AuthCapabilities, AuthError, AuthProvider, AuthProviderKind, AuthProviders, EmailVouchPolicy,
+};
 
 /// JWT configuration consumed by `OidcProvider`. Parsed in the provider factory; other
 /// modes ignore these fields entirely.
@@ -50,6 +52,11 @@ pub struct AuthContext {
     pub jti: Option<String>,
     /// Identity claims passed through from the JWT, for logging and the `/me` response.
     pub email: Option<String>,
+    /// Whether the identity provider marked `email` as verified in the JWT (`None` when the
+    /// issuer omits the claim, e.g. GCP IAP / Cloudflare Access). Used by `OAUTH2_TRUST_JWT_EMAIL`
+    /// to refuse explicitly unverified emails (`Some(false)`).
+    #[serde(default)]
+    pub email_verified: Option<bool>,
     pub name: Option<String>,
     /// The JWT's issuer. With the subject it is the caller's identity; one deployment
     /// trusts one issuer, so membership is keyed by the subject alone.
@@ -70,6 +77,7 @@ impl AuthContext {
             api_key_scope: ApiKeyScope::Full,
             jti: None,
             email: None,
+            email_verified: None,
             name: None,
             issuer: None,
         }

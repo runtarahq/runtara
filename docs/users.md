@@ -18,7 +18,27 @@ With `oidc`, the token is checked against the following settings:
 
 - `OAUTH2_ISSUER`
 - `OAUTH2_JWKS_URI`
-- `OAUTH2_AUDIENCE`, when it is set
+- `OAUTH2_AUDIENCE`, when it is set (required when `OAUTH2_TOKEN_HEADER` is set;
+  `/mcp` inherits `OAUTH2_AUDIENCE` when `OAUTH2_TOKEN_HEADER` is set and
+  `OAUTH2_MCP_AUDIENCE` is unset)
+- `OAUTH2_TOKEN_HEADER`, optional: read raw proxy-signed JWTs exclusively from
+  this header instead of `Authorization` (for example `x-goog-iap-jwt-assertion`
+  for GCP IAP or `cf-access-jwt-assertion` for Cloudflare Access). Runtara API
+  keys (`Authorization: Bearer rt_*`) continue to work via the API-key path.
+  In split-role deployments (`RUNTARA_ROLE=api` and `engine`), set the same
+  header on both processes.
+- `OAUTH2_TRUST_JWT_EMAIL`, optional (`true`/`1`): trust the verified JWT's
+  `email` claim when accepting invitations instead of calling the issuer's OIDC
+  `userinfo` endpoint. With a custom `OAUTH2_TOKEN_HEADER` (such as GCP IAP or
+  Cloudflare Access, whose JWTs omit `email_verified`), an absent
+  `email_verified` claim is accepted while explicit `email_verified: false` is
+  refused; with standard `Authorization` OIDC, `email_verified: true` is still
+  required. Without this flag, invitations are disabled when a custom
+  `OAUTH2_TOKEN_HEADER` is configured and members are seated with
+  `runtara-server members add`.
+
+The JWKS cache accepts RSA (`RS256`, `RS384`, `RS512`) and EC (`ES256` / P-256,
+`ES384` / P-384) signature keys and enforces each JWK's own algorithm.
 
 The token needs only `iss`, `sub` and `exp`, plus `aud` when an audience is
 configured. A token never carries a tenant or a role. `email`, `name` and

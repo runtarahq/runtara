@@ -87,6 +87,53 @@ impl AuthError {
     }
 }
 
+/// How the engine verifies a caller's email when accepting a workspace invitation
+/// (`POST /api/runtime/invitations/accept`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EmailVouchPolicy {
+    /// Standard OIDC: ask the issuer's `userinfo` endpoint using the
+    /// `Authorization` bearer token presented by the caller.
+    #[default]
+    OidcUserinfo,
+    /// Trust the verified JWT's `email` claim (`OAUTH2_TRUST_JWT_EMAIL=true`),
+    /// requiring `auth_method == AuthMethod::Jwt`.
+    ///
+    /// When `require_verified_claim` is `true` (standard `Authorization` OIDC),
+    /// the JWT must carry `email_verified: true`, matching `userinfo` strength.
+    /// When `false` (custom proxy `OAUTH2_TOKEN_HEADER` such as GCP IAP or
+    /// Cloudflare Access, whose JWTs omit `email_verified`), an absent claim is
+    /// accepted while explicit `email_verified: false` is still refused.
+    JwtClaim { require_verified_claim: bool },
+    /// Invitations cannot be vouched in this auth configuration (e.g. `local`,
+    /// `trust_proxy`, or `oidc` with a custom `OAUTH2_TOKEN_HEADER` and
+    /// `OAUTH2_TRUST_JWT_EMAIL` disabled).
+    Disabled,
+}
+
+/// Auth provider properties exposed to API handlers (`/me`, `/people`, invitations).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AuthCapabilities {
+    pub kind: AuthProviderKind,
+    pub invitations_supported: bool,
+    pub vouch_policy: EmailVouchPolicy,
+}
+
+impl AuthCapabilities {
+    /// Default capabilities for `kind` (standard OIDC supports invitations via `userinfo`;
+    /// `local` and `trust_proxy` do not).
+    pub fn for_kind(kind: AuthProviderKind) -> Self {
+        let vouch_policy = match kind {
+            AuthProviderKind::Oidc => EmailVouchPolicy::OidcUserinfo,
+            AuthProviderKind::Local | AuthProviderKind::TrustProxy => EmailVouchPolicy::Disabled,
+        };
+        Self {
+            kind,
+            invitations_supported: vouch_policy != EmailVouchPolicy::Disabled,
+            vouch_policy,
+        }
+    }
+}
+
 /// A pluggable auth backend. Implementations inspect the incoming request headers and
 /// either return a validated `AuthContext` or an error; the surrounding middleware is
 /// responsible for the in-process bypass and the API-key fast path.
@@ -106,6 +153,21 @@ pub trait AuthProvider: Send + Sync {
     /// what an engine in another process is handed to verify a caller itself.
     fn also_reads(&self) -> Vec<axum::http::HeaderName> {
         Vec::new()
+    }
+
+    /// How the engine vouches for a caller's email during invitation acceptance.
+    fn vouch_policy(&self) -> EmailVouchPolicy {
+        AuthCapabilities::for_kind(self.kind()).vouch_policy
+    }
+
+    /// Capabilities exposed to API handlers (`/me`, `/people`, invitation routes).
+    fn capabilities(&self) -> AuthCapabilities {
+        let vouch_policy = self.vouch_policy();
+        AuthCapabilities {
+            kind: self.kind(),
+            invitations_supported: vouch_policy != EmailVouchPolicy::Disabled,
+            vouch_policy,
+        }
     }
 }
 
@@ -135,6 +197,26 @@ impl AuthProviders {
             Some(cache) => cache.is_ready().await,
             None => true,
         }
+    }
+
+    /// Capabilities derived from the API auth provider.
+    pub fn capabilities(&self) -> AuthCapabilities {
+        self.api.capabilities()
+    }
+
+    /// Extra credential-bearing headers (beyond `Authorization`) that must be marked
+    /// sensitive before `TraceLayer` or debug formatting sees a request.
+    pub fn sensitive_headers(&self) -> Vec<axum::http::HeaderName> {
+        if self.kind != AuthProviderKind::Oidc {
+            return Vec::new();
+        }
+        let mut headers = self.api.also_reads();
+        for h in self.mcp.also_reads() {
+            if !headers.contains(&h) {
+                headers.push(h);
+            }
+        }
+        headers
     }
 }
 
@@ -183,8 +265,31 @@ impl AuthProviders {
 
         let jwks_uri = get("OAUTH2_JWKS_URI").expect("OAUTH2_JWKS_URI must be set");
         let issuer = get("OAUTH2_ISSUER").expect("OAUTH2_ISSUER must be set");
-        let api_audience = get("OAUTH2_AUDIENCE");
-        let mcp_audience = get("OAUTH2_MCP_AUDIENCE");
+        let api_audience = get("OAUTH2_AUDIENCE")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let mcp_audience = get("OAUTH2_MCP_AUDIENCE")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        // Optional custom header for proxy-signed JWTs (e.g. X-Goog-IAP-JWT-Assertion,
+        // Cf-Access-Jwt-Assertion). Unset or "authorization" keeps the default
+        // `Authorization: Bearer <jwt>` path.
+        let token_header: Option<axum::http::HeaderName> = get("OAUTH2_TOKEN_HEADER")
+            .map(|raw| raw.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .and_then(|name| {
+                let parsed = axum::http::HeaderName::from_bytes(name.as_bytes())
+                    .unwrap_or_else(|e| panic!("Invalid OAUTH2_TOKEN_HEADER '{name}': {e}"));
+                (parsed != axum::http::header::AUTHORIZATION).then_some(parsed)
+            });
+        // Opt-in: trust the verified JWT's `email` claim for invitation acceptance
+        // (for proxies like GCP IAP or Cloudflare Access that have no OIDC userinfo endpoint).
+        let trust_jwt_email = get("OAUTH2_TRUST_JWT_EMAIL")
+            .map(|v| {
+                let trimmed = v.trim();
+                trimmed.eq_ignore_ascii_case("true") || trimmed == "1"
+            })
+            .unwrap_or(false);
         // Opt-in strict MCP audience enforcement (SYN-523). Default OFF so existing
         // deployments keep today's lax behavior: audience validation is simply skipped
         // when OAUTH2_MCP_AUDIENCE is unset. When the flag is set, an unset audience is
@@ -192,7 +297,25 @@ impl AuthProviders {
         let require_mcp_audience = get("RUNTARA_MCP_REQUIRE_AUDIENCE")
             .map(|v| v == "true" || v == "1")
             .unwrap_or(false);
-        if mcp_audience.is_none() {
+        if api_audience.is_none() {
+            if let Some(ref header) = token_header {
+                panic!(
+                    "OAUTH2_TOKEN_HEADER is set to '{header}' but OAUTH2_AUDIENCE is not set. \
+                     Proxy-signed JWT issuers (such as GCP IAP and Cloudflare Access) share a \
+                     global issuer/JWKS across backends, so OAUTH2_AUDIENCE must be pinned."
+                );
+            }
+            tracing::warn!(
+                "OAUTH2_AUDIENCE unset — API JWT audience validation disabled; \
+                 any valid token from this issuer is accepted on the API"
+            );
+        }
+        // When `OAUTH2_TOKEN_HEADER` is set (e.g. GCP IAP / Cloudflare Access), `/mcp`
+        // shares the same global issuer and sits on the same listener, so leaving MCP
+        // audience validation open would let a token from another backend hit `/mcp`.
+        // Unless `OAUTH2_MCP_AUDIENCE` is explicitly set (or `RUNTARA_MCP_REQUIRE_AUDIENCE`
+        // demands an explicit MCP audience), pin `/mcp` to `OAUTH2_AUDIENCE`.
+        let effective_mcp_audience = if mcp_audience.is_none() {
             if require_mcp_audience {
                 panic!(
                     "RUNTARA_MCP_REQUIRE_AUDIENCE is enabled but OAUTH2_MCP_AUDIENCE is not set. \
@@ -200,15 +323,30 @@ impl AuthProviders {
                      clients request), or unset RUNTARA_MCP_REQUIRE_AUDIENCE to keep lax mode."
                 );
             }
-            tracing::warn!(
-                "OAUTH2_MCP_AUDIENCE unset — MCP JWT audience validation disabled; \
-                 any valid token from this issuer is accepted on /mcp"
-            );
-        }
-        if api_audience.is_none() {
-            tracing::warn!(
-                "OAUTH2_AUDIENCE unset — API JWT audience validation disabled; \
-                 any valid token from this issuer is accepted on the API"
+            if let Some(ref header) = token_header {
+                tracing::info!(
+                    header = %header,
+                    "OAUTH2_MCP_AUDIENCE unset with OAUTH2_TOKEN_HEADER — pinning /mcp JWT audience to OAUTH2_AUDIENCE"
+                );
+                api_audience.clone()
+            } else {
+                tracing::warn!(
+                    "OAUTH2_MCP_AUDIENCE unset — MCP JWT audience validation disabled; \
+                     any valid token from this issuer is accepted on /mcp"
+                );
+                None
+            }
+        } else {
+            mcp_audience
+        };
+        if let Some(ref header) = token_header
+            && !trust_jwt_email
+        {
+            tracing::info!(
+                header = %header,
+                "OAUTH2_TOKEN_HEADER is set without OAUTH2_TRUST_JWT_EMAIL=true; \
+                 workspace invitations are disabled (seat members with `runtara-server members add` \
+                 or enable OAUTH2_TRUST_JWT_EMAIL=true if your proxy verifies emails)"
             );
         }
 
@@ -216,32 +354,43 @@ impl AuthProviders {
         // fetch, so that a failed one can still be recovered.
         let jwks_cache = crate::auth::jwks::JwksCache::new(jwks_uri.clone()).await;
 
-        let api = Arc::new(OidcProvider::new(
+        let mut api_provider = OidcProvider::new(
             crate::auth::JwtConfig {
                 jwks_uri: jwks_uri.clone(),
                 issuer: issuer.clone(),
                 audience: api_audience,
-                // The API path never requires `aud` to be present; SYN-522 strict mode
-                // is MCP-only. Keep this byte-identical to pre-SYN-522 behavior.
-                require_audience_present: false,
+                // Standard OIDC API path preserves pre-SYN-522 behavior; custom proxy JWT
+                // headers (e.g. GCP IAP / Cloudflare Access) always require `aud` to be present.
+                require_audience_present: token_header.is_some(),
             },
             jwks_cache.clone(),
             tenant_id.clone(),
-        )) as Arc<dyn AuthProvider>;
+        )
+        .with_trust_jwt_email(trust_jwt_email);
+        if let Some(ref header) = token_header {
+            api_provider = api_provider.with_token_header(header.clone());
+        }
+        let api = Arc::new(api_provider) as Arc<dyn AuthProvider>;
 
-        let mcp = Arc::new(OidcProvider::new(
+        let mut mcp_provider = OidcProvider::new(
             crate::auth::JwtConfig {
                 jwks_uri,
                 issuer,
-                audience: mcp_audience,
+                audience: effective_mcp_audience,
                 // Strict MCP posture (SYN-522): when RUNTARA_MCP_REQUIRE_AUDIENCE is on
                 // (which already forced OAUTH2_MCP_AUDIENCE to be Some above), reject a
-                // token that omits `aud`. Default off keeps today's lax pass-through.
-                require_audience_present: require_mcp_audience,
+                // token that omits `aud`. Also always require `aud` when a custom proxy
+                // token header is configured (pinned to OAUTH2_MCP_AUDIENCE or OAUTH2_AUDIENCE).
+                require_audience_present: require_mcp_audience || token_header.is_some(),
             },
             jwks_cache.clone(),
             tenant_id,
-        )) as Arc<dyn AuthProvider>;
+        )
+        .with_trust_jwt_email(trust_jwt_email);
+        if let Some(header) = token_header {
+            mcp_provider = mcp_provider.with_token_header(header);
+        }
+        let mcp = Arc::new(mcp_provider) as Arc<dyn AuthProvider>;
 
         Self {
             api,
@@ -376,5 +525,126 @@ mod tests {
                 providers.kind
             );
         }
+    }
+
+    #[tokio::test]
+    async fn oidc_from_lookup_panics_when_custom_token_header_lacks_audience() {
+        let err = match tokio::spawn(AuthProviders::oidc_from_lookup(
+            Some("org_test".to_string()),
+            |k| match k {
+                "OAUTH2_JWKS_URI" => Some("http://127.0.0.1:1/jwks.json".to_string()),
+                "OAUTH2_ISSUER" => Some("https://cloud.google.com/iap".to_string()),
+                "OAUTH2_TOKEN_HEADER" => Some("x-goog-iap-jwt-assertion".to_string()),
+                _ => None,
+            },
+        ))
+        .await
+        {
+            Err(join_err) => join_err,
+            Ok(_) => panic!("custom token header without OAUTH2_AUDIENCE must panic"),
+        };
+        assert!(err.is_panic());
+        let payload = err.into_panic();
+        let msg = payload
+            .downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| payload.downcast_ref::<String>().cloned())
+            .expect("panic payload");
+        assert!(msg.contains("OAUTH2_AUDIENCE"), "got: {msg}");
+    }
+
+    #[tokio::test]
+    async fn oidc_from_lookup_panics_on_invalid_token_header_name() {
+        let err = match tokio::spawn(AuthProviders::oidc_from_lookup(
+            Some("org_test".to_string()),
+            |k| match k {
+                "OAUTH2_JWKS_URI" => Some("http://127.0.0.1:1/jwks.json".to_string()),
+                "OAUTH2_ISSUER" => Some("https://cloud.google.com/iap".to_string()),
+                "OAUTH2_AUDIENCE" => Some("/projects/123/global/backendServices/456".to_string()),
+                "OAUTH2_TOKEN_HEADER" => Some("bad header name".to_string()),
+                _ => None,
+            },
+        ))
+        .await
+        {
+            Err(join_err) => join_err,
+            Ok(_) => panic!("invalid header name must panic"),
+        };
+        assert!(err.is_panic());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn oidc_custom_token_header_sets_also_reads_sensitive_headers_and_vouch_policy() {
+        let without_trust =
+            AuthProviders::oidc_from_lookup(Some("org_test".to_string()), |k| match k {
+                "OAUTH2_JWKS_URI" => Some("http://127.0.0.1:1/jwks.json".to_string()),
+                "OAUTH2_ISSUER" => Some("https://cloud.google.com/iap".to_string()),
+                "OAUTH2_AUDIENCE" => Some("/projects/123/global/backendServices/456".to_string()),
+                "OAUTH2_TOKEN_HEADER" => Some("X-Goog-IAP-JWT-Assertion".to_string()),
+                _ => None,
+            })
+            .await;
+        let expected = vec![axum::http::HeaderName::from_static(
+            "x-goog-iap-jwt-assertion",
+        )];
+        assert_eq!(without_trust.api.also_reads(), expected);
+        assert_eq!(without_trust.mcp.also_reads(), expected);
+        assert_eq!(without_trust.sensitive_headers(), expected);
+        assert_eq!(
+            without_trust.capabilities().vouch_policy,
+            EmailVouchPolicy::Disabled
+        );
+        assert!(!without_trust.capabilities().invitations_supported);
+
+        let with_trust =
+            AuthProviders::oidc_from_lookup(Some("org_test".to_string()), |k| match k {
+                "OAUTH2_JWKS_URI" => Some("http://127.0.0.1:1/jwks.json".to_string()),
+                "OAUTH2_ISSUER" => Some("https://cloud.google.com/iap".to_string()),
+                "OAUTH2_AUDIENCE" => Some("/projects/123/global/backendServices/456".to_string()),
+                "OAUTH2_TOKEN_HEADER" => Some("x-goog-iap-jwt-assertion".to_string()),
+                "OAUTH2_TRUST_JWT_EMAIL" => Some("true".to_string()),
+                _ => None,
+            })
+            .await;
+        assert_eq!(
+            with_trust.capabilities().vouch_policy,
+            EmailVouchPolicy::JwtClaim {
+                require_verified_claim: false
+            }
+        );
+        assert!(with_trust.capabilities().invitations_supported);
+
+        // Standard Authorization OIDC with OAUTH2_TRUST_JWT_EMAIL=true must still
+        // require `email_verified: true` (matching userinfo strength).
+        let standard_trust =
+            AuthProviders::oidc_from_lookup(Some("org_test".to_string()), |k| match k {
+                "OAUTH2_JWKS_URI" => Some("http://127.0.0.1:1/jwks.json".to_string()),
+                "OAUTH2_ISSUER" => Some("http://127.0.0.1:1/".to_string()),
+                "OAUTH2_TRUST_JWT_EMAIL" => Some("true".to_string()),
+                _ => None,
+            })
+            .await;
+        assert_eq!(
+            standard_trust.capabilities().vouch_policy,
+            EmailVouchPolicy::JwtClaim {
+                require_verified_claim: true
+            }
+        );
+
+        // Explicit "Authorization" normalizes to default behavior.
+        let default_hdr =
+            AuthProviders::oidc_from_lookup(Some("org_test".to_string()), |k| match k {
+                "OAUTH2_JWKS_URI" => Some("http://127.0.0.1:1/jwks.json".to_string()),
+                "OAUTH2_ISSUER" => Some("http://127.0.0.1:1/".to_string()),
+                "OAUTH2_TOKEN_HEADER" => Some("Authorization".to_string()),
+                _ => None,
+            })
+            .await;
+        assert!(default_hdr.api.also_reads().is_empty());
+        assert!(default_hdr.sensitive_headers().is_empty());
+        assert_eq!(
+            default_hdr.capabilities().vouch_policy,
+            EmailVouchPolicy::OidcUserinfo
+        );
     }
 }
