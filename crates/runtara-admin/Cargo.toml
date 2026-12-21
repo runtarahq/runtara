@@ -22,7 +22,7 @@ path = "tests/rls_admin.rs"
 required-features = ["db-integration-tests"]
 
 [dependencies]
-sqlx = { version = "0.8", features = ["runtime-tokio", "tls-native-tls", "postgres", "uuid", "chrono", "json"] }
+sqlx = { version = "0.8", features = ["runtime-tokio", "postgres", "uuid", "chrono", "json"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 chrono = { workspace = true }
@@ -40,7 +40,7 @@ runtara-connections = { path = "../runtara-connections" }
 runtara-dsl = { path = "../runtara-dsl" }
 
 [dev-dependencies]
-sqlx = { version = "0.8", features = ["runtime-tokio", "tls-native-tls", "postgres", "migrate"] }
+sqlx = { version = "0.8", features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres", "migrate"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 tempfile = "3"
 testcontainers = "0.27"

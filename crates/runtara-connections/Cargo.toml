@@ -19,8 +19,8 @@ utoipa = ["dep:utoipa"]
 test-util = []
 
 [dependencies]
-# Database
-sqlx = { version = "0.8", features = ["runtime-tokio", "tls-native-tls", "postgres", "uuid", "chrono", "json"] }
+# Database (TLS backend is chosen by the binary crate)
+sqlx = { version = "0.8", features = ["runtime-tokio", "postgres", "uuid", "chrono", "json"] }
 
 # HTTP
 axum = "0.8"
@@ -88,6 +88,7 @@ utoipa = { version = "5", optional = true }
 [dev-dependencies]
 # Integration tests under tests/ build the library without cfg(test).
 runtara-connections = { path = ".", features = ["test-util"] }
+sqlx = { version = "0.8", features = ["tls-rustls-ring-webpki"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 wiremock = "0.6"
 testcontainers = "0.27"

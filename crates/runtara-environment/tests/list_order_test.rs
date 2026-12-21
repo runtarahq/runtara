@@ -110,7 +110,7 @@ async fn runs_list_newest_started_first_across_workflows() {
     assert_eq!(listed, expected);
 
     pool.close().await;
-    sqlx::query(&format!("DROP DATABASE {name}"))
+    sqlx::query(&format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"))
         .execute(&admin)
         .await
         .unwrap();

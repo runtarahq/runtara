@@ -47,7 +47,7 @@ async fn fresh() -> (PgPool, String) {
 async fn drop_database(pool: PgPool, name: &str) {
     pool.close().await;
     let admin = PgPool::connect(&url()).await.unwrap();
-    sqlx::query(&format!("DROP DATABASE {name}"))
+    sqlx::query(&format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"))
         .execute(&admin)
         .await
         .unwrap();
