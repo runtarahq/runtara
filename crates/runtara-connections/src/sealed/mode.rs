@@ -157,6 +157,34 @@ impl SealMode {
     }
 }
 
+/// A client for seal over mutual TLS with PEM credentials already in memory
+/// (for example a short-lived admin session whose key is never written to disk).
+pub fn mtls_client(
+    addresses: &[String],
+    ca_pem: &str,
+    cert_pem: &str,
+    key_pem: &str,
+    server_name: &str,
+) -> Result<Arc<dyn SealClient>, String> {
+    if addresses.is_empty() {
+        return Err("at least one seal address is required".to_owned());
+    }
+    if let Some(address) = addresses.iter().find(|address| address.contains("://")) {
+        return Err(format!(
+            "seal address is host:port, with no scheme: `{address}`"
+        ));
+    }
+    let tls = ClientTls {
+        ca_pem: ca_pem.to_owned(),
+        cert_pem: cert_pem.to_owned(),
+        key_pem: key_pem.to_owned(),
+        server_name: server_name.to_owned(),
+    };
+    seal_client::mtls(addresses, &tls)
+        .map(|client| Arc::new(client) as Arc<dyn SealClient>)
+        .map_err(|error| format!("seal mTLS client: {error}"))
+}
+
 /// How often the certificate files are looked at for a change.
 const CERTIFICATES_CHECKED_EVERY: Duration = Duration::from_secs(5);
 

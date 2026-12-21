@@ -195,7 +195,7 @@ pub async fn run(pool: PgPool, args: AppsArgs) -> Result<(), String> {
                 .filter(|dir| !dir.is_empty())
                 .map(std::path::PathBuf::from);
             if let Some(dir) = &components {
-                crate::server::register_connection_types_from_dir(dir)?;
+                runtara_admin::oauth_apps::register_connection_types_from_dir(dir)?;
             }
             // Checked before the secret is asked for.
             oauth_apps::check_app(&app).map_err(|error| {

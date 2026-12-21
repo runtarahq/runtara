@@ -20,6 +20,8 @@ members = [
     "crates/runtara-agent-kit",
     # Connection management
     "crates/runtara-connections",
+    # Lightweight tenant, member, OAuth-app and seal administration library
+    "crates/runtara-admin",
     # HTTP API server
     "crates/runtara-server",
     # Object model storage
