@@ -120,7 +120,7 @@ async fn an_open_decision_is_titled_and_carries_its_run_label() {
     assert_eq!(again.run_label.as_deref(), Some("Order 1042"));
 
     pool.close().await;
-    sqlx::query(&format!("DROP DATABASE {name}"))
+    sqlx::query(&format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"))
         .execute(&admin)
         .await
         .unwrap();
@@ -213,7 +213,7 @@ async fn a_runs_end_is_read_back_as_the_decisions_it_closed() {
     );
 
     pool.close().await;
-    sqlx::query(&format!("DROP DATABASE {name}"))
+    sqlx::query(&format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"))
         .execute(&admin)
         .await
         .unwrap();
@@ -338,7 +338,7 @@ async fn the_handoff_count_is_the_handoff_list() {
     }
 
     pool.close().await;
-    sqlx::query(&format!("DROP DATABASE {name}"))
+    sqlx::query(&format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"))
         .execute(&admin)
         .await
         .unwrap();
