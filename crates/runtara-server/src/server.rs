@@ -730,7 +730,7 @@ async fn me_handler(
             // user-management surface behind the gateway.
             let self_hosted = auth.auth_method == crate::auth::AuthMethod::Unauthenticated;
             let mut m = serde_json::Map::new();
-            for (perm, access) in role.grants() {
+            for (perm, access) in crate::authz::grants(role) {
                 if self_hosted && *perm == crate::authz::Permission::UserManagementAccess {
                     continue;
                 }
@@ -2333,13 +2333,6 @@ where
 /// Registers the connection types of the release in `dir` (a components
 /// directory): those its agents declare, and those it declares whole. For a
 /// command that needs them and starts no server (`oauth-apps put`).
-pub(crate) fn register_connection_types_from_dir(dir: &std::path::Path) -> Result<usize, String> {
-    let described = runtara_component_host::agent_metadata::metadata_from_dir(dir)
-        .map_err(|error| format!("the descriptions in {}: {error:#}", dir.display()))?;
-    runtara_connections::derived::register(described.declared_connection_types)?;
-    register_declared_types(described.connection_types)
-}
-
 /// Registers the connection types a release declares whole
 /// ([`runtara_connections::declared`]).
 fn register_declared_types(

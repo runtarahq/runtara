@@ -16,7 +16,6 @@ use std::ffi::OsString;
 
 use sqlx::PgPool;
 
-use crate::api::dto::people::InviteRequest;
 use crate::authz::Role;
 
 const USAGE: &str = "usage:\n  \
@@ -99,65 +98,49 @@ fn parse(adding: bool, options: &[String]) -> Result<MembersCommand, String> {
 
 /// Run `command` as the platform, printing what was done.
 pub async fn run(pool: PgPool, command: MembersCommand) -> Result<(), String> {
-    let tenant = match &command {
-        MembersCommand::Invite { tenant, .. } | MembersCommand::Add { tenant, .. } => {
-            tenant.clone()
-        }
-    };
-    runtara_store_postgres::tenant_scope::scoped(tenant.clone(), async move {
-        match command {
-            MembersCommand::Invite {
-                tenant,
-                email,
-                role,
-            } => {
-                let (answer, made) = crate::members::invite(
-                    &pool,
-                    &tenant,
-                    None,
-                    InviteRequest {
-                        emails: vec![email],
-                        role: role.as_str().into(),
-                        space_id: None,
-                    },
-                )
-                .await
-                .map_err(|error| format!("{error:?}"))?;
-                if let Some(skipped) = answer.skipped.first() {
-                    return Err(format!(
-                        "{} was not invited: {:?}",
-                        skipped.email, skipped.reason
-                    ));
-                }
-                let emailed = crate::members::email_invitations(&pool, &tenant, &made).await;
-                for ((invitation, _), emailed) in answer.invitations.iter().zip(&made).zip(emailed)
-                {
-                    println!(
-                        "Invited {} to {tenant} as {}{}.\nAccept link (shown once): {}",
-                        invitation.email,
-                        invitation.role.as_str(),
-                        if emailed { ", by email" } else { "" },
-                        invitation.link.as_deref().unwrap_or_default()
-                    );
-                }
-                Ok(())
-            }
-            MembersCommand::Add {
-                tenant,
-                subject,
-                email,
-                name,
-                role,
-            } => {
-                crate::members::seat(&pool, &tenant, &subject, &email, name.as_deref(), role)
+    match command {
+        MembersCommand::Invite {
+            tenant,
+            email,
+            role,
+        } => {
+            let invite =
+                runtara_admin::members::platform_invite(&pool, &tenant, &email, role, None, None)
                     .await
                     .map_err(|error| format!("{error:?}"))?;
-                println!("{subject} is a member of {tenant} as {}.", role.as_str());
-                Ok(())
-            }
+            let target = runtara_admin::members::EmailTarget::from(&invite);
+            let emailed = runtara_admin::members::email_invitations_from_env(
+                &pool,
+                &tenant,
+                &[(target, invite.token.clone())],
+            )
+            .await
+            .into_iter()
+            .next()
+            .unwrap_or(false);
+            println!(
+                "Invited {} to {tenant} as {}{}.\nAccept link (shown once): {}",
+                invite.email,
+                invite.role.as_str(),
+                if emailed { ", by email" } else { "" },
+                invite.link
+            );
+            Ok(())
         }
-    })
-    .await
+        MembersCommand::Add {
+            tenant,
+            subject,
+            email,
+            name,
+            role,
+        } => {
+            runtara_admin::members::seat(&pool, &tenant, &subject, &email, name.as_deref(), role)
+                .await
+                .map_err(|error| format!("{error:?}"))?;
+            println!("{subject} is a member of {tenant} as {}.", role.as_str());
+            Ok(())
+        }
+    }
 }
 
 #[cfg(test)]

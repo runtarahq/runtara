@@ -5269,6 +5269,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "runtara-admin"
+version = "0.0.0"
+dependencies = [
+ "chrono",
+ "hex",
+ "lettre",
+ "rand 0.9.4",
+ "runtara-connections",
+ "runtara-dsl",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx",
+ "tempfile",
+ "testcontainers",
+ "testcontainers-modules",
+ "tokio",
+ "tracing",
+ "url",
+ "urlencoding",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
 name = "runtara-agent-ai-tools"
 version = "0.0.0"
 dependencies = [
@@ -6021,6 +6046,7 @@ dependencies = [
  "reqwest 0.12.28",
  "rmcp",
  "rsa 0.9.10",
+ "runtara-admin",
  "runtara-agent-suspension",
  "runtara-ai",
  "runtara-artifact-store",

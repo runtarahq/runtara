@@ -105,7 +105,6 @@ pub async fn tenants_of(pool: &PgPool, user_id: &str) -> Result<Vec<MyTenant>, s
 // and accepting never lowers a role. Every change takes the tenant's lock.
 
 use chrono::{Duration, Utc};
-use sha2::Digest;
 
 use crate::api::dto::people::{
     AcceptedInvitation, Invitation, InviteRequest, InviteResponse, MemberRole, SkippedInvite,
@@ -131,83 +130,43 @@ type InvitationRow = (
 const NO_SUCH_INVITATION: &str =
     "This invitation link is no longer valid \u{2014} it may have been withdrawn.";
 
-/// How long an invitation may be accepted.
-pub const INVITATION_DAYS: i64 = 7;
+pub use runtara_admin::members::{
+    INVITATION_DAYS, MembersError, accept_link, accept_link_for, normalize_email, seat, token_hash,
+};
 
-/// Why a change to who belongs was refused.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum MembersError {
-    NotFound(String),
-    Invalid { code: String, message: String },
-    Forbidden { code: String, message: String },
-    Conflict { code: String, message: String },
-    Internal(String),
-}
-
-impl MembersError {
-    fn invalid(code: &str, message: impl Into<String>) -> Self {
-        Self::Invalid {
-            code: code.into(),
-            message: message.into(),
+/// The status and plain `{ error, code, message }` body a [`MembersError`] is
+/// answered with.
+pub fn into_http(
+    error: MembersError,
+) -> (
+    axum::http::StatusCode,
+    crate::api::dto::people::PlainErrorResponse,
+) {
+    use crate::api::dto::people::PlainErrorResponse as Body;
+    use axum::http::StatusCode;
+    match error {
+        MembersError::NotFound(message) => {
+            (StatusCode::NOT_FOUND, Body::with_code("not_found", message))
         }
-    }
-    fn forbidden(code: &str, message: impl Into<String>) -> Self {
-        Self::Forbidden {
-            code: code.into(),
-            message: message.into(),
+        MembersError::Invalid { code, message } => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Body::with_code(code, message),
+        ),
+        MembersError::Forbidden { code, message } => {
+            (StatusCode::FORBIDDEN, Body::with_code(code, message))
         }
-    }
-    fn conflict(code: &str, message: impl Into<String>) -> Self {
-        Self::Conflict {
-            code: code.into(),
-            message: message.into(),
+        MembersError::Conflict { code, message } => {
+            (StatusCode::CONFLICT, Body::with_code(code, message))
         }
-    }
-
-    /// The status and plain `{ error, code, message }` body it is answered with.
-    pub fn into_http(
-        self,
-    ) -> (
-        axum::http::StatusCode,
-        crate::api::dto::people::PlainErrorResponse,
-    ) {
-        use crate::api::dto::people::PlainErrorResponse as Body;
-        use axum::http::StatusCode;
-        match self {
-            Self::NotFound(message) => {
-                (StatusCode::NOT_FOUND, Body::with_code("not_found", message))
-            }
-            Self::Invalid { code, message } => (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Body::with_code(code, message),
-            ),
-            Self::Forbidden { code, message } => {
-                (StatusCode::FORBIDDEN, Body::with_code(code, message))
-            }
-            Self::Conflict { code, message } => {
-                (StatusCode::CONFLICT, Body::with_code(code, message))
-            }
-            Self::Internal(message) => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Body::with_code("internal_error", message),
-            ),
-        }
-    }
-}
-
-impl From<sqlx::Error> for MembersError {
-    fn from(error: sqlx::Error) -> Self {
-        Self::Internal(error.to_string())
+        MembersError::Internal(message) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Body::with_code("internal_error", message),
+        ),
     }
 }
 
 fn rank(role: Role) -> u8 {
-    match role {
-        Role::Viewer => 0,
-        Role::Member => 1,
-        Role::Admin => 2,
-        Role::Owner => 3,
-    }
+    role.rank()
 }
 
 fn member_role(role: Role) -> MemberRole {
@@ -218,46 +177,7 @@ fn parse_role(raw: &str) -> Result<Role, MembersError> {
     Role::from_wire(raw.trim()).ok_or_else(|| MembersError::invalid("invalid_role", "Pick a role."))
 }
 
-/// An email as invitations keep it: trimmed and lowercased, or `None` if it is not one.
-pub fn normalize_email(raw: &str) -> Option<String> {
-    let email = raw.trim().to_lowercase();
-    let (local, domain) = email.split_once('@')?;
-    (!local.is_empty()
-        && domain.contains('.')
-        && !domain.starts_with('.')
-        && !domain.ends_with('.')
-        && email.len() <= 254
-        && !email.chars().any(char::is_whitespace)
-        && !domain.contains('@'))
-    .then_some(email)
-}
-
-/// The SHA-256 of an invitation token, which is all that is kept of it.
-pub fn token_hash(token: &str) -> String {
-    hex::encode(sha2::Sha256::digest(token.as_bytes()))
-}
-
-/// The link an invitation is accepted by.
-pub fn accept_link(tenant: &str, token: &str) -> String {
-    let base = std::env::var("RUNTARA_UI_PUBLIC_URL").unwrap_or_default();
-    format!(
-        "{}/invitations/accept?tenant={}&token={}",
-        base.trim_end_matches('/'),
-        urlencoding::encode(tenant),
-        token
-    )
-}
-
-async fn lock(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    tenant: &str,
-) -> Result<(), sqlx::Error> {
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('members:' || $1, 0))")
-        .bind(tenant)
-        .execute(&mut **tx)
-        .await?;
-    Ok(())
-}
+use runtara_admin::members::lock;
 
 async fn role_in(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
@@ -913,54 +833,9 @@ pub async fn accept(
     })
 }
 
-/// Seat `user_id` in `tenant` directly, as `role`: the platform's own act (`runtara-server
-/// members add`), for a subject already known, such as a paid signup's payer.
-pub async fn seat(
-    pool: &PgPool,
-    tenant: &str,
-    user_id: &str,
-    email: &str,
-    name: Option<&str>,
-    role: Role,
-) -> Result<(), MembersError> {
-    let mut tx = pool.begin().await?;
-    lock(&mut tx, tenant).await?;
-    sqlx::query(
-        "INSERT INTO workspace_members (org_id, user_id, email, name, role) \
-         VALUES ($1, $2, $3, $4, $5) \
-         ON CONFLICT (org_id, user_id) DO UPDATE SET \
-             email = EXCLUDED.email, name = COALESCE(EXCLUDED.name, workspace_members.name), \
-             role = EXCLUDED.role, removed_at = NULL, updated_at = now()",
-    )
-    .bind(tenant)
-    .bind(user_id)
-    .bind(email.trim().to_lowercase())
-    .bind(name)
-    .bind(role.as_str())
-    .execute(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    crate::audit::emit(
-        pool,
-        tenant,
-        None,
-        crate::audit::AuditEvent::new("member.add")
-            .resource("member", user_id)
-            .payload(serde_json::json!({ "role": role.as_str() })),
-    )
-    .await;
-    Ok(())
-}
-
-/// How long sending one invitation through the SMTP relay may take, connect included. Whoever
-/// invites waits for the emails (the console's request, the `invite` command), so a relay that
-/// cannot be reached, or never answers, must not hold them.
-const SMTP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-
 /// Send each new invitation's link to its email, where an SMTP relay is configured
-/// (`RUNTARA_SMTP_URL`, `RUNTARA_MAIL_FROM`). A failure is logged and the invitation stands: its
-/// link was answered to whoever invited. Once the relay itself fails (it cannot be reached, times
-/// out or refuses for now), the rest are not tried. Answers whether each was sent, in order.
+/// (`RUNTARA_SMTP_URL`, `RUNTARA_MAIL_FROM`). Delegates to
+/// [`runtara_admin::members::email_invitations_from_env`].
 pub async fn email_invitations(
     pool: &PgPool,
     tenant: &str,
@@ -984,76 +859,25 @@ pub async fn email_invitations_with_smtp(
     url: &str,
     from: &str,
 ) -> Vec<bool> {
-    use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
-    let transport = match AsyncSmtpTransport::<Tokio1Executor>::from_url(url) {
-        Ok(builder) => builder.timeout(Some(SMTP_TIMEOUT)).build(),
-        Err(_) => {
-            tracing::error!(
-                "RUNTARA_SMTP_URL is not a valid SMTP URL; invitations are not emailed"
-            );
-            return vec![false; made.len()];
-        }
+    let targets: Vec<(runtara_admin::members::EmailTarget, String)> = made
+        .iter()
+        .map(|(invitation, token)| {
+            (
+                runtara_admin::members::EmailTarget {
+                    id: invitation.id.clone(),
+                    email: invitation.email.clone(),
+                    role: Role::from_wire(invitation.role.as_str()).unwrap_or(Role::Member),
+                    expires_at: invitation.expires_at,
+                },
+                token.clone(),
+            )
+        })
+        .collect();
+    let smtp = runtara_admin::members::SmtpConfig {
+        url: url.to_owned(),
+        from: from.to_owned(),
     };
-    let Ok(from) = from.parse::<lettre::message::Mailbox>() else {
-        tracing::error!("RUNTARA_MAIL_FROM is not an address; invitations are not emailed");
-        return vec![false; made.len()];
-    };
-    let tenant_name: Option<String> =
-        sqlx::query_scalar("SELECT name FROM workspaces WHERE org_id = $1")
-            .bind(tenant)
-            .fetch_optional(pool)
-            .await
-            .ok()
-            .flatten();
-    let tenant_name = tenant_name.unwrap_or_else(|| tenant.to_owned());
-    let mut sent = Vec::with_capacity(made.len());
-    let mut relay_failed = false;
-    for (invitation, token) in made {
-        if relay_failed {
-            sent.push(false);
-            continue;
-        }
-        let message = invitation.email.parse().ok().and_then(|to| {
-            Message::builder()
-                .from(from.clone())
-                .to(to)
-                .subject(format!("You're invited to {tenant_name} on Runtara"))
-                .body(format!(
-                    "You are invited to join {tenant_name} on Runtara as {role}.\n\n\
-                     Accept the invitation, signed in as {email}:\n{link}\n\n\
-                     The link works until {expires}. If you did not expect this, ignore it.\n",
-                    role = invitation.role.as_str(),
-                    email = invitation.email,
-                    link = accept_link(tenant, token),
-                    expires = invitation.expires_at.format("%Y-%m-%d %H:%M UTC"),
-                ))
-                .ok()
-        });
-        let ok = match message {
-            // lettre's own timeout bounds the connect alone; a relay that takes the connection
-            // and never answers is bounded here.
-            Some(message) => {
-                match tokio::time::timeout(SMTP_TIMEOUT, transport.send(message)).await {
-                    Ok(Ok(_)) => true,
-                    Ok(Err(error)) => {
-                        tracing::warn!(tenant_id = %tenant, invitation = %invitation.id, %error, "an invitation was not emailed");
-                        // A permanent refusal may be this recipient's alone; anything else is the
-                        // relay's, and the next invitation would only wait for it again.
-                        relay_failed = !error.is_permanent();
-                        false
-                    }
-                    Err(_) => {
-                        tracing::warn!(tenant_id = %tenant, invitation = %invitation.id, "an invitation was not emailed: the SMTP relay did not answer in time");
-                        relay_failed = true;
-                        false
-                    }
-                }
-            }
-            None => false,
-        };
-        sent.push(ok);
-    }
-    sent
+    runtara_admin::members::email_invitations_with(pool, tenant, Some(&smtp), None, &targets).await
 }
 
 /// What the caller's identity provider vouches for, asked of its `userinfo` endpoint with the

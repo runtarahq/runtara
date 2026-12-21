@@ -19,55 +19,21 @@ use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 
+pub use runtara_admin::role::Role;
 pub use scope::{ApiKeyScope, PermissionSet};
 
-/// Built-in tenant roles, most- to least-privileged.
+/// The permissions `role` grants, each with its [`Access`] scope. A permission
+/// not in the returned list is denied.
 ///
-/// runtara never reads the role from the token: it reads it from the tenant's members on
-/// every authenticated request. The wire form is the lowercase variant name (`owner`,
-/// `admin`, `member`, `viewer`), as `workspace_members.role` keeps it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Role {
-    Owner,
-    Admin,
-    Member,
-    Viewer,
-}
-
-impl Role {
-    /// All roles, most- to least-privileged.
-    pub const ALL: [Role; 4] = [Role::Owner, Role::Admin, Role::Member, Role::Viewer];
-
-    /// The permissions this role grants, each with its [`Access`] scope. A permission not in
-    /// the returned list is denied.
-    ///
-    /// Each role has its own list. Owner and Admin currently grant the same set (this
-    /// vocabulary is resource-only), but they are kept separate so the two can diverge by
-    /// editing [`ADMIN_ACCESS`] alone.
-    pub const fn grants(self) -> &'static [(Permission, Access)] {
-        match self {
-            Role::Owner => OWNER_ACCESS,
-            Role::Admin => ADMIN_ACCESS,
-            Role::Member => MEMBER_ACCESS,
-            Role::Viewer => VIEWER_ACCESS,
-        }
-    }
-
-    /// The lowercase wire identifier (`owner`/`admin`/`member`/`viewer`), matching the serde
-    /// form and `workspace_members.role`.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Role::Owner => "owner",
-            Role::Admin => "admin",
-            Role::Member => "member",
-            Role::Viewer => "viewer",
-        }
-    }
-
-    /// Parse the lowercase wire identifier back into a [`Role`]; `None` for anything else.
-    pub fn from_wire(s: &str) -> Option<Role> {
-        Self::ALL.into_iter().find(|r| r.as_str() == s)
+/// Each role has its own list. Owner and Admin currently grant the same set
+/// (this vocabulary is resource-only), but they are kept separate so the two
+/// can diverge by editing [`ADMIN_ACCESS`] alone.
+pub const fn grants(role: Role) -> &'static [(Permission, Access)] {
+    match role {
+        Role::Owner => OWNER_ACCESS,
+        Role::Admin => ADMIN_ACCESS,
+        Role::Member => MEMBER_ACCESS,
+        Role::Viewer => VIEWER_ACCESS,
     }
 }
 
@@ -358,13 +324,13 @@ const VIEWER_ACCESS: &[(Permission, Access)] = &[
 /// a permission its issuer does not hold. `Own`-access permissions are included — the key
 /// inherits the same per-row ownership narrowing at the role gate.
 pub fn permissions_for_role(role: Role) -> PermissionSet {
-    PermissionSet::from_permissions(role.grants().iter().map(|(permission, _)| *permission))
+    PermissionSet::from_permissions(grants(role).iter().map(|(permission, _)| *permission))
 }
 
 /// The [`Access`] `role` has for `permission`, per the static map. A permission a role does
 /// not grant is [`Access::Deny`].
 pub fn access_for(role: Role, permission: Permission) -> Access {
-    role.grants()
+    grants(role)
         .iter()
         .find(|(p, _)| *p == permission)
         .map(|(_, access)| *access)

@@ -1,0 +1,47 @@
+[package]
+name = "runtara-admin"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Lightweight tenant, member, platform OAuth-app, and seal administration for runtara"
+publish = false
+keywords = ["durable", "workflow", "admin", "tenants"]
+categories = ["asynchronous", "database"]
+
+[features]
+default = ["smtp"]
+smtp = ["dep:lettre"]
+db-integration-tests = []
+test-util = ["runtara-connections/test-util"]
+
+[[test]]
+name = "rls_admin"
+path = "tests/rls_admin.rs"
+required-features = ["db-integration-tests"]
+
+[dependencies]
+sqlx = { version = "0.8", features = ["runtime-tokio", "tls-native-tls", "postgres", "uuid", "chrono", "json"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+sha2 = { workspace = true }
+hex = "0.4"
+rand = "0.9"
+uuid = { version = "1", features = ["v4"] }
+url = "2"
+urlencoding = "2"
+tracing = "0.1"
+tokio = { version = "1", features = ["time"] }
+zeroize = "1.8"
+lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "builder", "hostname", "pool", "tokio1-rustls-tls"], optional = true }
+runtara-connections = { path = "../runtara-connections" }
+runtara-dsl = { path = "../runtara-dsl" }
+
+[dev-dependencies]
+sqlx = { version = "0.8", features = ["runtime-tokio", "tls-native-tls", "postgres", "migrate"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tempfile = "3"
+testcontainers = "0.27"
+testcontainers-modules = { version = "0.15", features = ["postgres"] }

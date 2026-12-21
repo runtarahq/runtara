@@ -82,10 +82,7 @@ pub async fn run(pool: PgPool, args: DestroyArgs) -> Result<(), String> {
     let sealed =
         runtara_connections::sealed::ready_from_env(pool, crate::seal_allowances()).await?;
     println!("Destroying the seal keys of tenant '{}'...", args.tenant_id);
-    sealed
-        .destroy_tenant_keys(&args.tenant_id)
-        .await
-        .map_err(|error| format!("the keys were not destroyed: {error}"))?;
+    runtara_admin::seal::destroy_tenant_keys(&sealed, &args.tenant_id).await?;
     println!(
         "Destroyed. Secrets sealed for '{}' can no longer be opened.",
         args.tenant_id

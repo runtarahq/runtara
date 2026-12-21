@@ -54,7 +54,7 @@ fn invitations_unavailable_in_local_auth() -> Response {
 }
 
 fn members_error(error: crate::members::MembersError) -> Response {
-    let (status, body) = error.into_http();
+    let (status, body) = crate::members::into_http(error);
     (status, Json(body)).into_response()
 }
 
