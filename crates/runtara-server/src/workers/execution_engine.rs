@@ -705,6 +705,12 @@ impl ExecutionEngine {
         Some((engine, bus))
     }
 
+    fn is_concurrency_count_stale(&self, tenant_id: &str) -> bool {
+        self.concurrency_counts
+            .get(tenant_id)
+            .is_none_or(|e| e.0.elapsed() >= CONCURRENCY_COUNT_TTL)
+    }
+
     /// Count the tenant's currently in-flight executions (Running + Pending)
     /// as reported by the runtime — the source of truth. Two cheap
     /// `total_count` lookups (limit 1) rather than fetching rows.
@@ -732,6 +738,59 @@ impl ExecutionEngine {
             .map(|(_, count)| count)
             .unwrap_or(0)
             .saturating_add(reserved.load(Ordering::SeqCst))
+    }
+
+    /// Synchronously refresh one tenant's cached concurrency count using `fetch`,
+    /// coalescing with any in-flight background refresh via `refresh_lock_for`.
+    async fn refresh_concurrency_count_with<F, Fut>(&self, tenant_id: &str, fetch: F) -> bool
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Result<u64, String>>,
+    {
+        let refresh = self.refresh_lock_for(tenant_id);
+        let _refreshing = refresh.lock().await;
+        if !self.is_concurrency_count_stale(tenant_id) {
+            return true;
+        }
+        let reserved = self.reservations_for(tenant_id);
+        let subsumed = reserved.load(Ordering::SeqCst);
+        match fetch().await {
+            Ok(count) => {
+                let retained = retained_reservations(subsumed, reserved.load(Ordering::SeqCst));
+                reserved.store(retained, Ordering::SeqCst);
+                self.concurrency_counts
+                    .insert(tenant_id.to_string(), (Instant::now(), count));
+                true
+            }
+            Err(e) => {
+                tracing::warn!(
+                    tenant_id = %tenant_id,
+                    error = %e,
+                    "concurrency gate: inline refresh on stale denial failed, keeping the previous figure"
+                );
+                false
+            }
+        }
+    }
+
+    /// Synchronously refresh one tenant's cached concurrency count from the
+    /// runtime client.
+    ///
+    /// Only invoked on the denial path when the cached entry is already stale,
+    /// so an idle tenant whose earlier burst has drained does not receive a
+    /// false `429 maxConcurrentExecutions` just to trigger a background refresh.
+    async fn refresh_concurrency_count_now(&self, tenant_id: &str, ceiling: u64) -> bool {
+        let Some(client) = self.runtime_client.clone() else {
+            return false;
+        };
+        let statuses = vec!["running".to_string(), "pending".to_string()];
+        self.refresh_concurrency_count_with(tenant_id, || async move {
+            client
+                .count_instances_by_status(tenant_id, &statuses, ceiling.saturating_add(1))
+                .await
+                .map_err(|e| e.to_string())
+        })
+        .await
     }
 
     /// Refresh one tenant's count in the background, at most one at a time.
@@ -856,15 +915,41 @@ impl ExecutionEngine {
         &self,
         tenant_id: &str,
     ) -> Result<(), crate::limit_error::Refusal> {
+        let cap = self.effective_concurrency_cap(tenant_id);
+        self.concurrent_execution_decision_with(tenant_id, || {
+            self.refresh_concurrency_count_now(tenant_id, cap)
+        })
+        .await
+    }
+
+    async fn concurrent_execution_decision_with<F, Fut>(
+        &self,
+        tenant_id: &str,
+        refresh_now: F,
+    ) -> Result<(), crate::limit_error::Refusal>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = bool>,
+    {
         let limits = crate::limits::for_tenant(tenant_id);
         let cap = self.effective_concurrency_cap(tenant_id);
+        let was_stale = self.is_concurrency_count_stale(tenant_id);
         let active = self.active_execution_count(tenant_id, cap);
-        crate::limits::concurrent_executions_decision(
+        let decision = crate::limits::concurrent_executions_decision(
             &limits,
             active,
             crate::config::max_concurrent_executions(),
-        )
-        .inspect_err(|denial| denial.audit_log(tenant_id))
+        );
+        if decision.is_err() && was_stale && refresh_now().await {
+            let fresh_active = self.active_execution_count(tenant_id, cap);
+            return crate::limits::concurrent_executions_decision(
+                &limits,
+                fresh_active,
+                crate::config::max_concurrent_executions(),
+            )
+            .inspect_err(|denial| denial.audit_log(tenant_id));
+        }
+        decision.inspect_err(|denial| denial.audit_log(tenant_id))
     }
 
     /// The only source-admission path. It first returns an existing
@@ -4342,6 +4427,84 @@ mod tests {
         // against runaway intake, not a quota, but it still has to track
         // reality.
         assert!(CONCURRENCY_COUNT_TTL <= Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn stale_cache_at_cap_refreshes_inline_instead_of_false_429() {
+        crate::config::init_for_test();
+
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://unused/unused")
+            .expect("lazy pool");
+        let (tx, _rx) = tokio::sync::mpsc::channel(1);
+        let engine = ExecutionEngine::new(
+            pool.clone(),
+            Arc::new(WorkflowRepository::new(pool)),
+            None,
+            None,
+            ProductEventSink::new(tx),
+        );
+        let tenant = format!("tenant-{}", uuid::Uuid::new_v4());
+        let cap = engine.effective_concurrency_cap(&tenant);
+
+        // 1. Fresh cache at cap refuses in memory without invoking refresh.
+        let calls = Arc::new(AtomicU64::new(0));
+        engine
+            .concurrency_counts
+            .insert(tenant.clone(), (Instant::now(), cap));
+        let c = Arc::clone(&calls);
+        assert!(
+            engine
+                .concurrent_execution_decision_with(&tenant, || {
+                    c.fetch_add(1, Ordering::SeqCst);
+                    async { true }
+                })
+                .await
+                .is_err(),
+            "fresh cache at cap should refuse without querying"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        // 2. Stale cache at cap (after a burst drained to 0 active) refreshes
+        //    inline and admits instead of returning a false 429.
+        engine.concurrency_counts.insert(
+            tenant.clone(),
+            (
+                Instant::now() - CONCURRENCY_COUNT_TTL - Duration::from_secs(1),
+                cap,
+            ),
+        );
+        engine.reservations_for(&tenant).store(4, Ordering::SeqCst);
+        let c = Arc::clone(&calls);
+        engine
+            .concurrent_execution_decision_with(&tenant, || {
+                c.fetch_add(1, Ordering::SeqCst);
+                engine.refresh_concurrency_count_with(&tenant, || async { Ok(0) })
+            })
+            .await
+            .expect("stale cache at cap must refresh inline when runtime is idle");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(engine.active_execution_count(&tenant, cap), 0);
+
+        // 3. Stale cache at cap when runtime is genuinely still at cap stays
+        //    denied and leaves the cache fresh for subsequent denials.
+        engine.concurrency_counts.insert(
+            tenant.clone(),
+            (
+                Instant::now() - CONCURRENCY_COUNT_TTL - Duration::from_secs(1),
+                cap,
+            ),
+        );
+        assert!(
+            engine
+                .concurrent_execution_decision_with(&tenant, || {
+                    engine.refresh_concurrency_count_with(&tenant, || async move { Ok(cap) })
+                })
+                .await
+                .is_err(),
+            "stale cache at cap must still deny when runtime count is still at cap"
+        );
+        assert!(!engine.is_concurrency_count_stale(&tenant));
     }
     use super::*;
     use serde_json::json;
