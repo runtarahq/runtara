@@ -617,7 +617,17 @@ pub struct ExecutionEngine {
     live_bus: std::sync::Arc<std::sync::OnceLock<Arc<crate::valkey::live_bus::LiveEventBus>>>,
     /// Weak handle to `Engine` for projecting workflow/rollup refreshes without reference cycles.
     live_engine: std::sync::Arc<std::sync::OnceLock<std::sync::Weak<dyn crate::engine::Engine>>>,
+    /// Last timestamp when `invocation_trigger.last_run` was stamped for each
+    /// trigger ID, used to debounce non-critical `last_run` updates off the
+    /// hot execution-launch path (SYN-992).
+    trigger_last_run_stamped: Arc<DashMap<String, Instant>>,
 }
+
+/// Minimum interval between `UPDATE invocation_trigger SET last_run = NOW()`
+/// writes for the same trigger ID.
+const TRIGGER_LAST_RUN_DEBOUNCE: Duration = Duration::from_secs(5);
+/// Soft bound before pruning stale entries from `trigger_last_run_stamped`.
+const TRIGGER_LAST_RUN_MAX_ENTRIES: usize = 4096;
 
 /// How long an in-flight execution count stays usable for the concurrency gate.
 ///
@@ -685,6 +695,7 @@ impl ExecutionEngine {
             concurrency_admission: Arc::new(DashMap::new()),
             live_bus: Arc::new(std::sync::OnceLock::new()),
             live_engine: Arc::new(std::sync::OnceLock::new()),
+            trigger_last_run_stamped: Arc::new(DashMap::new()),
         }
     }
 
@@ -1806,32 +1817,78 @@ impl ExecutionEngine {
     // Trigger + single_instance helpers
     // =========================================================================
 
+    fn should_stamp_trigger_last_run_at(
+        stamped: &DashMap<String, Instant>,
+        trigger_id: &str,
+        now: Instant,
+        debounce: Duration,
+    ) -> bool {
+        if stamped.len() > TRIGGER_LAST_RUN_MAX_ENTRIES {
+            stamped.retain(|_, last| now.saturating_duration_since(*last) < debounce);
+        }
+        match stamped.entry(trigger_id.to_string()) {
+            dashmap::mapref::entry::Entry::Vacant(slot) => {
+                slot.insert(now);
+                true
+            }
+            dashmap::mapref::entry::Entry::Occupied(mut slot) => {
+                if now.saturating_duration_since(*slot.get()) >= debounce {
+                    *slot.get_mut() = now;
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+    }
+
     /// Check if a trigger has `single_instance` mode enabled.
     ///
     /// Returns `Some(true)` if enabled, `Some(false)` if disabled, or `None`
     /// if the trigger doesn't exist.
+    ///
+    /// Uses a read-only `SELECT` on the launch hot path and debounces
+    /// `invocation_trigger.last_run` updates asynchronously so high-RPS bursts
+    /// on the same trigger do not serialize on a row lock + WAL sync per run.
     pub async fn get_trigger_single_instance(
         &self,
         trigger_id: &str,
     ) -> Result<Option<bool>, ExecutionError> {
-        // Stamping `last_run` here rather than at webhook intake keeps it one
-        // statement instead of two, and makes it mean what it says: the row is
-        // touched when the run is actually being started, not when the event
-        // was queued.
-        let result = sqlx::query!(
-            r#"
-            UPDATE invocation_trigger
-            SET last_run = NOW()
-            WHERE id = $1
-            RETURNING single_instance
-            "#,
-            trigger_id
+        let single_instance = sqlx::query_scalar::<_, bool>(
+            "SELECT single_instance FROM invocation_trigger WHERE id = $1",
         )
+        .bind(trigger_id)
         .fetch_optional(&self.pool)
         .await
         .map_err(|e| ExecutionError::DatabaseError(format!("Failed to get trigger: {}", e)))?;
 
-        Ok(result.map(|r| r.single_instance))
+        if single_instance.is_some()
+            && Self::should_stamp_trigger_last_run_at(
+                &self.trigger_last_run_stamped,
+                trigger_id,
+                Instant::now(),
+                TRIGGER_LAST_RUN_DEBOUNCE,
+            )
+        {
+            let pool = self.pool.clone();
+            let trigger_id = trigger_id.to_string();
+            runtara_store_postgres::tenant_scope::spawn(async move {
+                if let Err(err) =
+                    sqlx::query("UPDATE invocation_trigger SET last_run = NOW() WHERE id = $1")
+                        .bind(&trigger_id)
+                        .execute(&pool)
+                        .await
+                {
+                    warn!(
+                        trigger_id = %trigger_id,
+                        error = %err,
+                        "Failed to stamp debounced invocation_trigger.last_run"
+                    );
+                }
+            });
+        }
+
+        Ok(single_instance)
     }
 
     // =========================================================================
@@ -5006,5 +5063,48 @@ mod tests {
             ExecutionEngine::failed_step_from_summaries(&ordered, &with_fail);
         assert_eq!(failed_num, Some(3));
         assert_eq!(executed, [1, 2, 3].into_iter().collect());
+    }
+
+    #[test]
+    fn trigger_last_run_debounce_stamps_first_then_throttles_per_trigger() {
+        let stamped: DashMap<String, Instant> = DashMap::new();
+        let t0 = Instant::now();
+        let debounce = Duration::from_secs(5);
+
+        // First launch for a trigger always stamps immediately.
+        assert!(ExecutionEngine::should_stamp_trigger_last_run_at(
+            &stamped, "trig-a", t0, debounce
+        ));
+        // Rapid repeats within the debounce window are suppressed.
+        assert!(!ExecutionEngine::should_stamp_trigger_last_run_at(
+            &stamped,
+            "trig-a",
+            t0 + Duration::from_millis(10),
+            debounce
+        ));
+        assert!(!ExecutionEngine::should_stamp_trigger_last_run_at(
+            &stamped,
+            "trig-a",
+            t0 + Duration::from_millis(4_999),
+            debounce
+        ));
+        // Another trigger is debounced independently.
+        assert!(ExecutionEngine::should_stamp_trigger_last_run_at(
+            &stamped,
+            "trig-b",
+            t0 + Duration::from_millis(10),
+            debounce
+        ));
+        // Once the debounce window elapses, trig-a stamps again and starts a new window.
+        let t1 = t0 + Duration::from_secs(5);
+        assert!(ExecutionEngine::should_stamp_trigger_last_run_at(
+            &stamped, "trig-a", t1, debounce
+        ));
+        assert!(!ExecutionEngine::should_stamp_trigger_last_run_at(
+            &stamped,
+            "trig-a",
+            t1 + Duration::from_secs(1),
+            debounce
+        ));
     }
 }
