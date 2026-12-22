@@ -745,6 +745,16 @@ pub async fn handle_start_instance(
     let shared_child_steps =
         match inspect_current_workflow_image(&image, state.artifacts.as_ref()).await {
             Ok(shared) => shared,
+            Err(crate::error::Error::Io(error)) => {
+                error!(
+                    image_id = %request.image_id,
+                    error = %error,
+                    "Failed to read workflow image from artifact store"
+                );
+                return Ok(StartInstanceResponse::rejected(StartRejection::Internal(
+                    format!("failed to read workflow artifact: {error}"),
+                )));
+            }
             Err(error) => {
                 warn!(
                     image_id = %request.image_id,
