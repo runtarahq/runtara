@@ -142,6 +142,21 @@ pub trait Engine: Send + Sync {
         idempotency_key: String,
     ) -> Result<EnqueuedExecution, ExecutionError>;
 
+    /// Like [`Self::enqueue_trigger_event`], with `fresh_idempotency = true`
+    /// when the caller did not supply a delivery/idempotency key and the
+    /// server generated a fresh random UUID.
+    async fn enqueue_trigger_event_with_freshness(
+        &self,
+        tenant_id: &str,
+        event: TriggerEvent,
+        idempotency_key: String,
+        fresh_idempotency: bool,
+    ) -> Result<EnqueuedExecution, ExecutionError> {
+        let _ = fresh_idempotency;
+        self.enqueue_trigger_event(tenant_id, event, idempotency_key)
+            .await
+    }
+
     /// Accepts a new run with the inputs of an earlier one.
     async fn replay(
         &self,
@@ -1205,6 +1220,23 @@ impl Engine for LocalEngine {
     ) -> Result<EnqueuedExecution, ExecutionError> {
         self.executions
             .enqueue_trigger_event(tenant_id, event, idempotency_key)
+            .await
+    }
+
+    async fn enqueue_trigger_event_with_freshness(
+        &self,
+        tenant_id: &str,
+        event: TriggerEvent,
+        idempotency_key: String,
+        fresh_idempotency: bool,
+    ) -> Result<EnqueuedExecution, ExecutionError> {
+        self.executions
+            .enqueue_trigger_event_with_freshness(
+                tenant_id,
+                event,
+                idempotency_key,
+                fresh_idempotency,
+            )
             .await
     }
 

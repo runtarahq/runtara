@@ -795,10 +795,22 @@ impl Engine for RemoteEngine {
         event: TriggerEvent,
         idempotency_key: String,
     ) -> Result<EnqueuedExecution, ExecutionError> {
+        self.enqueue_trigger_event_with_freshness(tenant_id, event, idempotency_key, false)
+            .await
+    }
+
+    async fn enqueue_trigger_event_with_freshness(
+        &self,
+        tenant_id: &str,
+        event: TriggerEvent,
+        idempotency_key: String,
+        fresh_idempotency: bool,
+    ) -> Result<EnqueuedExecution, ExecutionError> {
         self.ask(wire::EnqueueTriggerEvent {
             tenant_id: tenant_id.to_owned(),
             event,
             idempotency_key,
+            fresh_idempotency,
         })
         .await
     }

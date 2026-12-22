@@ -1,7 +1,21 @@
 /// Triggers repository - handles all database operations for invocation triggers
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+use dashmap::DashMap;
 use sqlx::PgPool;
 
 use crate::api::dto::triggers::*;
+
+/// TTL for the in-process webhook trigger lookup cache (SYN-993).
+const TRIGGER_CACHE_TTL: Duration = Duration::from_secs(5);
+/// Soft upper bound on cached triggers before expired entries are pruned.
+const TRIGGER_CACHE_MAX_ENTRIES: usize = 4096;
+
+fn trigger_cache() -> &'static DashMap<String, (Instant, InvocationTrigger)> {
+    static CACHE: OnceLock<DashMap<String, (Instant, InvocationTrigger)>> = OnceLock::new();
+    CACHE.get_or_init(DashMap::new)
+}
 
 const TRIGGER_SELECT: &str = "id, tenant_id, workflow_id, trigger_type, active, configuration, \
     created_at, last_run, updated_at, remote_tenant_id, single_instance, \
@@ -19,15 +33,85 @@ impl TriggerRepository {
         Self { pool }
     }
 
+    /// Remove a single trigger from the in-process webhook lookup cache.
+    pub fn invalidate_cached(id: &str) {
+        trigger_cache().remove(id);
+    }
+
+    /// Clear the entire in-process webhook lookup cache.
+    pub fn clear_cached() {
+        trigger_cache().clear();
+    }
+
+    fn get_cached_entry(
+        cache: &DashMap<String, (Instant, InvocationTrigger)>,
+        id: &str,
+        now: Instant,
+        ttl: Duration,
+    ) -> Option<InvocationTrigger> {
+        if let Some(entry) = cache.get(id) {
+            if now.saturating_duration_since(entry.0) < ttl {
+                return Some(entry.1.clone());
+            }
+            drop(entry);
+            cache.remove(id);
+        }
+        None
+    }
+
+    fn put_cached_entry(
+        cache: &DashMap<String, (Instant, InvocationTrigger)>,
+        trigger: &InvocationTrigger,
+        now: Instant,
+        ttl: Duration,
+    ) {
+        // Only cache active triggers attached to a workflow: pending triggers
+        // (`workflow_id = None`) are recording samples and inactive triggers
+        // should re-check promptly when re-enabled.
+        if !trigger.active || trigger.workflow_id.is_none() {
+            cache.remove(&trigger.id);
+            return;
+        }
+        if cache.len() > TRIGGER_CACHE_MAX_ENTRIES {
+            cache.retain(|_, (inserted_at, _)| now.saturating_duration_since(*inserted_at) < ttl);
+        }
+        cache.insert(trigger.id.clone(), (now, trigger.clone()));
+    }
+
+    /// Look up an invocation trigger by ID with a short-TTL in-process cache
+    /// for high-RPS webhook intake.
+    pub async fn get_by_id_cached(
+        &self,
+        id: &str,
+    ) -> Result<Option<InvocationTrigger>, sqlx::Error> {
+        let cache = trigger_cache();
+        let now = Instant::now();
+        if let Some(hit) = Self::get_cached_entry(cache, id, now, TRIGGER_CACHE_TTL) {
+            return Ok(Some(hit));
+        }
+
+        let trigger = self.get_by_id(id, None).await?;
+        if let Some(ref t) = trigger {
+            Self::put_cached_entry(cache, t, Instant::now(), TRIGGER_CACHE_TTL);
+        }
+        Ok(trigger)
+    }
+
     /// Gives every trigger that names no tenant to `tenant_id` (the primary
     /// tenant, which they ran as), returning how many. Runs on the system
     /// path: row-level security hides such rows from every tenant.
     pub async fn claim_untenanted(&self, tenant_id: &str) -> Result<u64, sqlx::Error> {
-        sqlx::query("UPDATE public.invocation_trigger SET tenant_id = $1 WHERE tenant_id IS NULL")
-            .bind(tenant_id)
-            .execute(&self.pool)
-            .await
-            .map(|done| done.rows_affected())
+        let affected = sqlx::query(
+            "UPDATE public.invocation_trigger SET tenant_id = $1 WHERE tenant_id IS NULL",
+        )
+        .bind(tenant_id)
+        .execute(&self.pool)
+        .await
+        .map(|done| done.rows_affected())?;
+        if affected > 0 {
+            Self::clear_cached();
+        }
+        Ok(affected)
     }
 
     /// Create a new invocation trigger
@@ -119,13 +203,15 @@ impl TriggerRepository {
             RETURNING {TRIGGER_SELECT}
             "#,
         );
-        sqlx::query_as::<_, InvocationTrigger>(&query)
+        let res = sqlx::query_as::<_, InvocationTrigger>(&query)
             .bind(id)
             .bind(tenant_id)
             .bind(payload)
             .bind(received_via)
             .fetch_optional(&self.pool)
-            .await
+            .await?;
+        Self::invalidate_cached(id);
+        Ok(res)
     }
 
     pub async fn attach_workflow(
@@ -152,13 +238,15 @@ impl TriggerRepository {
             RETURNING {TRIGGER_SELECT}
             "#,
         );
-        sqlx::query_as::<_, InvocationTrigger>(&query)
+        let res = sqlx::query_as::<_, InvocationTrigger>(&query)
             .bind(id)
             .bind(tenant_id)
             .bind(workflow_id)
             .bind(patch)
             .fetch_optional(&self.pool)
-            .await
+            .await?;
+        Self::invalidate_cached(id);
+        Ok(res)
     }
 
     /// The `created_by` (owner) of a trigger, for `Own`-scoped authorization. `None` when the
@@ -282,7 +370,7 @@ impl TriggerRepository {
             RETURNING {TRIGGER_SELECT}
             "#,
         );
-        sqlx::query_as::<_, InvocationTrigger>(&query)
+        let res = sqlx::query_as::<_, InvocationTrigger>(&query)
             .bind(id)
             .bind(&request.workflow_id)
             .bind(&request.trigger_type)
@@ -293,7 +381,9 @@ impl TriggerRepository {
             .bind(tenant_id)
             .bind(&request.name)
             .fetch_optional(&self.pool)
-            .await
+            .await?;
+        Self::invalidate_cached(id);
+        Ok(res)
     }
 
     /// Gives a request start a new id, and with it a new address: the old
@@ -314,11 +404,13 @@ impl TriggerRepository {
             RETURNING {TRIGGER_SELECT}
             "#,
         );
-        sqlx::query_as::<_, InvocationTrigger>(&query)
+        let res = sqlx::query_as::<_, InvocationTrigger>(&query)
             .bind(id)
             .bind(tenant_id)
             .fetch_optional(&self.pool)
-            .await
+            .await?;
+        Self::invalidate_cached(id);
+        Ok(res)
     }
 
     /// Delete an invocation trigger by ID with optional tenant filtering
@@ -346,7 +438,11 @@ impl TriggerRepository {
             .await?
         };
 
-        Ok(result.rows_affected() > 0)
+        let deleted = result.rows_affected() > 0;
+        if deleted {
+            Self::invalidate_cached(id);
+        }
+        Ok(deleted)
     }
 
     /// What checking `id`'s webhook needs, as the engine last wrote it from
@@ -403,7 +499,11 @@ impl TriggerRepository {
         .bind(material)
         .execute(&self.pool)
         .await?;
-        Ok(result.rows_affected() > 0)
+        let updated = result.rows_affected() > 0;
+        if updated {
+            Self::invalidate_cached(id);
+        }
+        Ok(updated)
     }
 
     /// Deactivate every active trigger of `tenant_id` whose workflow is
@@ -417,7 +517,7 @@ impl TriggerRepository {
         &self,
         tenant_id: &str,
     ) -> Result<Vec<InvocationTrigger>, sqlx::Error> {
-        sqlx::query_as::<_, InvocationTrigger>(
+        let deactivated = sqlx::query_as::<_, InvocationTrigger>(
             r#"
             UPDATE public.invocation_trigger t
             SET active = false, updated_at = NOW()
@@ -439,6 +539,90 @@ impl TriggerRepository {
         )
         .bind(tenant_id)
         .fetch_all(&self.pool)
-        .await
+        .await?;
+        for trigger in &deactivated {
+            Self::invalidate_cached(&trigger.id);
+        }
+        Ok(deactivated)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Utc;
+
+    fn sample_trigger(id: &str, active: bool, workflow_id: Option<&str>) -> InvocationTrigger {
+        let now = Utc::now();
+        InvocationTrigger {
+            id: id.to_string(),
+            tenant_id: Some("tenant-1".to_string()),
+            workflow_id: workflow_id.map(str::to_owned),
+            trigger_type: TriggerType::Http,
+            active,
+            configuration: None,
+            created_at: now,
+            last_run: None,
+            updated_at: now,
+            remote_tenant_id: None,
+            single_instance: false,
+            space_id: None,
+            tags: Vec::new(),
+            name: Some("Webhook".to_string()),
+            app: None,
+            start_source: None,
+            sample_status: None,
+            sample_payload: None,
+            received_via: None,
+            suggestion_id: None,
+            address: None,
+        }
+    }
+
+    #[test]
+    fn trigger_cache_hits_expires_and_skips_inactive_or_pending() {
+        let cache: DashMap<String, (Instant, InvocationTrigger)> = DashMap::new();
+        let t0 = Instant::now();
+        let ttl = Duration::from_secs(5);
+
+        // Active attached trigger is cached and returned within TTL.
+        let active = sample_trigger("trig-active", true, Some("wf-1"));
+        TriggerRepository::put_cached_entry(&cache, &active, t0, ttl);
+        assert_eq!(
+            TriggerRepository::get_cached_entry(
+                &cache,
+                "trig-active",
+                t0 + Duration::from_secs(4),
+                ttl,
+            )
+            .map(|t| t.id),
+            Some("trig-active".to_string())
+        );
+
+        // Expired entry is evicted on read.
+        assert!(
+            TriggerRepository::get_cached_entry(
+                &cache,
+                "trig-active",
+                t0 + Duration::from_secs(5),
+                ttl,
+            )
+            .is_none()
+        );
+        assert!(cache.get("trig-active").is_none());
+
+        // Inactive or pending (workflow_id = None) triggers are not cached.
+        let inactive = sample_trigger("trig-inactive", false, Some("wf-1"));
+        TriggerRepository::put_cached_entry(&cache, &inactive, t0, ttl);
+        assert!(cache.get("trig-inactive").is_none());
+
+        let pending = sample_trigger("trig-pending", true, None);
+        TriggerRepository::put_cached_entry(&cache, &pending, t0, ttl);
+        assert!(cache.get("trig-pending").is_none());
+
+        // Explicit invalidation removes a live entry immediately.
+        TriggerRepository::put_cached_entry(&cache, &active, t0, ttl);
+        cache.remove("trig-active");
+        assert!(TriggerRepository::get_cached_entry(&cache, "trig-active", t0, ttl).is_none());
     }
 }

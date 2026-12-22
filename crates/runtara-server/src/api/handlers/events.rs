@@ -100,7 +100,7 @@ pub async fn capture_http_event(
     //    or buffering any request body / multipart parts (docs/blobref.md §4.2(3)).
     let trigger_repo = TriggerRepository::new(pool.clone());
     let found = crate::middleware::tenant_path::finding_the_tenant(
-        trigger_repo.get_by_id(&trigger_id, None),
+        trigger_repo.get_by_id_cached(&trigger_id),
     )
     .await;
     let (trigger, tenant_id) = match found {
@@ -416,6 +416,7 @@ pub async fn capture_http_event(
         // durable request, but cannot safely collapse two identical-looking
         // business events into one execution.
         let supplied_identity = webhook_delivery_identity(&headers);
+        let fresh_idempotency = supplied_identity.is_none();
         let idempotency_key = supplied_identity.as_ref().map_or_else(
             || source_idempotency_key("http-event", &Uuid::new_v4().to_string()),
             |identity| {
@@ -495,7 +496,12 @@ pub async fn capture_http_event(
 
         match runtara_store_postgres::tenant_scope::scoped(
             tenant_id.clone(),
-            engine.enqueue_trigger_event(&tenant_id, event, idempotency_key),
+            engine.enqueue_trigger_event_with_freshness(
+                &tenant_id,
+                event,
+                idempotency_key,
+                fresh_idempotency,
+            ),
         )
         .await
         {
@@ -1359,6 +1365,9 @@ mod tests {
                 .expect("corrupt stored trigger permissions");
             })
             .await;
+            // Direct SQL bypassed TriggerRepository::update, so evict the test
+            // trigger from the in-process webhook cache before firing again.
+            TriggerRepository::invalidate_cached(&trig.id);
 
             let response = app
                 .clone()

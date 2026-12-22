@@ -127,13 +127,13 @@ pub(crate) const ASKED_BY_INTAKE: &[&str] = &[
 
 macro_rules! operations {
     ($(
-        $name:ident { $($field:ident : $ty:ty),* $(,)? } -> $answer:ty,
+        $name:ident { $($(#[$field_meta:meta])* $field:ident : $ty:ty),* $(,)? } -> $answer:ty,
         needs [$($needs:ident),*],
         |$engine:ident, $op:ident| for $tenant:expr $(, as $caller:ident)? => $call:expr;
     )*) => {
         $(
             #[derive(Serialize, Deserialize)]
-            pub(crate) struct $name { $(pub $field: $ty,)* }
+            pub(crate) struct $name { $($(#[$field_meta])* pub $field: $ty,)* }
 
             impl Operation for $name {
                 const NAME: &'static str = stringify!($name);
@@ -331,11 +331,23 @@ operations! {
         permissions: op.permissions,
     }).await;
 
-    EnqueueTriggerEvent { tenant_id: String, event: TriggerEvent, idempotency_key: String }
-        -> Result<EnqueuedExecution, ExecutionError>,
+    EnqueueTriggerEvent {
+        tenant_id: String,
+        event: TriggerEvent,
+        idempotency_key: String,
+        #[serde(default)]
+        fresh_idempotency: bool,
+    } -> Result<EnqueuedExecution, ExecutionError>,
     needs [WorkflowExecute],
     |engine, op| for Some(&op.tenant_id) =>
-        engine.enqueue_trigger_event(&op.tenant_id, op.event, op.idempotency_key).await;
+        engine
+            .enqueue_trigger_event_with_freshness(
+                &op.tenant_id,
+                op.event,
+                op.idempotency_key,
+                op.fresh_idempotency,
+            )
+            .await;
 
     Replay { tenant_id: String, original_instance_id: String }
         -> Result<QueuedExecution, ExecutionError>,
@@ -1081,4 +1093,34 @@ operations! {
     |engine, op| for Some(&op.tenant_id) => engine
         .put_tenant_blob_config(&op.tenant_id, op.config)
         .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enqueue_trigger_event_defaults_fresh_idempotency_to_false() {
+        let event = TriggerEvent::http_event(
+            Uuid::new_v4().to_string(),
+            "tenant-1".to_string(),
+            "wf-1".to_string(),
+            None,
+            serde_json::json!({}),
+            "trig-1".to_string(),
+            "run".to_string(),
+            "POST".to_string(),
+            vec![],
+            false,
+            None,
+        );
+        let legacy_json = serde_json::json!({
+            "tenant_id": "tenant-1",
+            "event": event,
+            "idempotency_key": "http-event:abc",
+        });
+        let parsed: EnqueueTriggerEvent =
+            serde_json::from_value(legacy_json).expect("legacy wire payload must deserialize");
+        assert!(!parsed.fresh_idempotency);
+    }
 }
