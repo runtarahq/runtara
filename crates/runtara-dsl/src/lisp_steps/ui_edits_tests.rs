@@ -49,6 +49,7 @@ fn check(wf: &LispWorkflow) -> Vec<Diagnostic> {
             effects: None,
             runtime_variables: &[],
             forms: Some(&read_by_runtara),
+            ..ValidationOptions::default()
         },
     );
     if let Err(refusal) = read_settings(wf) {

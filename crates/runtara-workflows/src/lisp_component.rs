@@ -396,7 +396,7 @@ mod tests {
                         .declare(EffectDeclaration {
                             imports,
                             name: effect,
-                            signature: EffectSignature { inputs: Vec::new() },
+                            signature: EffectSignature::default(),
                             positional: Vec::new(),
                             kind: Some("Agent".to_string()),
                             clock: false,
