@@ -2279,6 +2279,10 @@ impl WorkflowRepository {
         .fetch_all(&mut *tx)
         .await?;
 
+        for trigger in &deactivated_triggers {
+            crate::api::repositories::triggers::TriggerRepository::invalidate_cached(&trigger.id);
+        }
+
         tx.commit().await?;
 
         Ok(DeletedWorkflow {

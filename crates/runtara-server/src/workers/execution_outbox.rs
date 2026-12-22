@@ -757,8 +757,40 @@ impl ExecutionOutbox {
         idempotency_key: &str,
         admission_limit: u64,
     ) -> Result<EnqueuedExecution, ExecutionOutboxError> {
-        self.enqueue_inner(tenant_id, event, idempotency_key, admission_limit, None)
-            .await
+        self.enqueue_inner(
+            tenant_id,
+            event,
+            idempotency_key,
+            admission_limit,
+            None,
+            false,
+        )
+        .await
+    }
+
+    /// Like [`Self::enqueue`], for a server-generated fresh random UUID
+    /// idempotency key (no caller-provided `Idempotency-Key` / delivery ID).
+    ///
+    /// Skips the per-key `pg_advisory_xact_lock` and pre-insert idempotency
+    /// lookup (the `UNIQUE (tenant_id, idempotency_key)` constraint still
+    /// enforces uniqueness) and, when Valkey admission is active, rejects at
+    /// cap without opening a Postgres transaction.
+    pub async fn enqueue_fresh(
+        &self,
+        tenant_id: &str,
+        event: &TriggerEvent,
+        idempotency_key: &str,
+        admission_limit: u64,
+    ) -> Result<EnqueuedExecution, ExecutionOutboxError> {
+        self.enqueue_inner(
+            tenant_id,
+            event,
+            idempotency_key,
+            admission_limit,
+            None,
+            true,
+        )
+        .await
     }
 
     /// [`Self::enqueue`] for a child admitted by `control:start`. On top of
@@ -783,6 +815,7 @@ impl ExecutionOutbox {
             idempotency_key,
             admission_limit,
             Some(child),
+            false,
         )
         .await
     }
@@ -794,6 +827,7 @@ impl ExecutionOutbox {
         idempotency_key: &str,
         admission_limit: u64,
         child: Option<ChildAdmission<'_>>,
+        fresh_idempotency: bool,
     ) -> Result<EnqueuedExecution, ExecutionOutboxError> {
         runtara_dsl::run_label::normalize_run_label(event.run_label.as_deref())
             .map_err(ExecutionOutboxError::InvalidRunLabel)?;
@@ -804,38 +838,109 @@ impl ExecutionOutbox {
             return Err(ExecutionOutboxError::InvalidIdempotencyKey);
         }
 
-        let payload = serde_json::to_value(event)?;
-        let mut tx = self.pool.begin().await?;
-
-        // A lookup alone is not enough: two identical source deliveries can
-        // both observe no row before either inserts. The transaction-scoped
-        // advisory lock makes that idempotency race deterministic while still
-        // allowing unrelated tenants/requests to enqueue concurrently.
-        let lock_key = format!("{tenant_id}\u{1f}{idempotency_key}");
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-            .bind(lock_key)
-            .execute(&mut *tx)
-            .await?;
-
-        if let Some(existing) =
-            find_by_idempotency_in_tx(&mut tx, tenant_id, idempotency_key).await?
-        {
-            match child {
-                Some(child) if existing.start_fingerprint.as_deref() != Some(child.fingerprint) => {
-                    return Err(ExecutionOutboxError::StartReplayConflict);
-                }
-                Some(_) => {}
-                None if existing.run_label != event.run_label => {
-                    return Err(ExecutionOutboxError::RunLabelConflict);
-                }
-                None => {}
-            }
-            tx.commit().await?;
-            return Ok(EnqueuedExecution {
-                request_id: existing.request_id,
-                instance_id: existing.instance_id,
-                duplicate: true,
+        let max_reservations =
+            i64::try_from(admission_limit).map_err(|_| ExecutionOutboxError::AdmissionFull {
+                limit: admission_limit,
+            })?;
+        if max_reservations <= 0 {
+            return Err(ExecutionOutboxError::AdmissionFull {
+                limit: admission_limit,
             });
+        }
+
+        let payload = serde_json::to_value(event)?;
+
+        // When Valkey holds the admission counter and this is a top-level
+        // (non-child) request, reserve the Valkey slot BEFORE opening a
+        // Postgres transaction or taking any advisory lock (SYN-993).
+        //
+        // If the tenant is already at cap:
+        // - Fresh server-generated UUIDs reject immediately with zero Postgres
+        //   round-trips.
+        // - Caller-provided keys fall back to a read-only idempotency lookup
+        //   (no BEGIN, no advisory lock, no ROLLBACK) so replays of already-
+        //   committed requests still succeed at cap.
+        let valkey_admission = crate::workers::admission_counter::is_enabled();
+        let mut holds_valkey_slot = false;
+        if valkey_admission && child.is_none() {
+            if !crate::workers::admission_counter::try_reserve(tenant_id, max_reservations)
+                .await
+                .map_err(|error| {
+                    ExecutionOutboxError::Database(sqlx::Error::Protocol(format!(
+                        "valkey admission reserve failed: {error}"
+                    )))
+                })?
+            {
+                if !fresh_idempotency
+                    && let Some(existing) = self
+                        .find_by_idempotency(tenant_id, idempotency_key, event.run_label.as_deref())
+                        .await?
+                {
+                    return Ok(existing);
+                }
+                return Err(ExecutionOutboxError::AdmissionFull {
+                    limit: admission_limit,
+                });
+            }
+            holds_valkey_slot = true;
+        }
+
+        // Any failure after a Valkey reservation is held must release it so
+        // rejected or aborted intakes never leak capacity.
+        macro_rules! give_back {
+            ($expr:expr) => {
+                match $expr {
+                    Ok(value) => value,
+                    Err(error) => {
+                        if holds_valkey_slot {
+                            let _ = crate::workers::admission_counter::release(tenant_id).await;
+                        }
+                        return Err(error.into());
+                    }
+                }
+            };
+        }
+
+        let mut tx = give_back!(self.pool.begin().await);
+
+        if !fresh_idempotency || child.is_some() {
+            // A lookup alone is not enough: two identical source deliveries can
+            // both observe no row before either inserts. The transaction-scoped
+            // advisory lock makes that idempotency race deterministic while
+            // still allowing unrelated tenants/requests to enqueue concurrently.
+            let lock_key = format!("{tenant_id}\u{1f}{idempotency_key}");
+            give_back!(
+                sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+                    .bind(lock_key)
+                    .execute(&mut *tx)
+                    .await
+            );
+
+            if let Some(existing) =
+                give_back!(find_by_idempotency_in_tx(&mut tx, tenant_id, idempotency_key).await)
+            {
+                if holds_valkey_slot {
+                    let _ = crate::workers::admission_counter::release(tenant_id).await;
+                }
+                match child {
+                    Some(child)
+                        if existing.start_fingerprint.as_deref() != Some(child.fingerprint) =>
+                    {
+                        return Err(ExecutionOutboxError::StartReplayConflict);
+                    }
+                    Some(_) => {}
+                    None if existing.run_label != event.run_label => {
+                        return Err(ExecutionOutboxError::RunLabelConflict);
+                    }
+                    None => {}
+                }
+                tx.commit().await?;
+                return Ok(EnqueuedExecution {
+                    request_id: existing.request_id,
+                    instance_id: existing.instance_id,
+                    duplicate: true,
+                });
+            }
         }
 
         if let Some(child) = child {
@@ -883,82 +988,56 @@ impl ExecutionOutbox {
             }
         }
 
-        let max_reservations =
-            i64::try_from(admission_limit).map_err(|_| ExecutionOutboxError::AdmissionFull {
-                limit: admission_limit,
-            })?;
-        if max_reservations <= 0 {
-            return Err(ExecutionOutboxError::AdmissionFull {
-                limit: admission_limit,
-            });
-        }
-
-        // Take the reservation before writing the durable rows. Valkey holds
-        // the counter when it is installed: `INCR` bounds admission atomically
-        // without pinning a row for the length of this transaction, which is
-        // what made the PostgreSQL counter serialize the entire pipeline.
-        // Every failure path below hands the reservation back, so a rejected
-        // or aborted intake leaves the count where it started.
-        let valkey_admission = crate::workers::admission_counter::is_enabled();
-        if valkey_admission {
-            if !crate::workers::admission_counter::try_reserve(tenant_id, max_reservations)
-                .await
-                .map_err(|error| {
-                    ExecutionOutboxError::Database(sqlx::Error::Protocol(format!(
-                        "valkey admission reserve failed: {error}"
-                    )))
-                })?
-            {
-                return Err(ExecutionOutboxError::AdmissionFull {
-                    limit: admission_limit,
-                });
-            }
-        } else {
-            sqlx::query(
-                r#"
-                INSERT INTO execution_admission_tenants (tenant_id)
-                VALUES ($1)
-                ON CONFLICT (tenant_id) DO NOTHING
-                "#,
-            )
-            .bind(tenant_id)
-            .execute(&mut *tx)
-            .await?;
-
-            let reserved = sqlx::query_scalar::<_, i64>(
-                r#"
-                UPDATE execution_admission_tenants
-                SET reserved_count = reserved_count + 1, updated_at = NOW()
-                WHERE tenant_id = $1 AND reserved_count < $2
-                RETURNING reserved_count
-                "#,
-            )
-            .bind(tenant_id)
-            .bind(max_reservations)
-            .fetch_optional(&mut *tx)
-            .await?;
-            if reserved.is_none() {
-                // Dropping the transaction rolls back the tenant-row creation
-                // too when it was only created for this rejected request.
-                return Err(ExecutionOutboxError::AdmissionFull {
-                    limit: admission_limit,
-                });
-            }
-        }
-
-        // From here the reservation is held; give it back on any failure.
-        macro_rules! give_back {
-            ($expr:expr) => {
-                match $expr {
-                    Ok(value) => value,
-                    Err(error) => {
-                        if valkey_admission {
-                            let _ = crate::workers::admission_counter::release(tenant_id).await;
-                        }
-                        return Err(error.into());
-                    }
+        // Take the reservation before writing the durable rows if we did not
+        // already reserve it in Valkey before opening the transaction (i.e.
+        // child `control:start` or Postgres-fallback admission counter).
+        if !holds_valkey_slot {
+            if valkey_admission {
+                if !crate::workers::admission_counter::try_reserve(tenant_id, max_reservations)
+                    .await
+                    .map_err(|error| {
+                        ExecutionOutboxError::Database(sqlx::Error::Protocol(format!(
+                            "valkey admission reserve failed: {error}"
+                        )))
+                    })?
+                {
+                    return Err(ExecutionOutboxError::AdmissionFull {
+                        limit: admission_limit,
+                    });
                 }
-            };
+                holds_valkey_slot = true;
+            } else {
+                sqlx::query(
+                    r#"
+                    INSERT INTO execution_admission_tenants (tenant_id)
+                    VALUES ($1)
+                    ON CONFLICT (tenant_id) DO NOTHING
+                    "#,
+                )
+                .bind(tenant_id)
+                .execute(&mut *tx)
+                .await?;
+
+                let reserved = sqlx::query_scalar::<_, i64>(
+                    r#"
+                    UPDATE execution_admission_tenants
+                    SET reserved_count = reserved_count + 1, updated_at = NOW()
+                    WHERE tenant_id = $1 AND reserved_count < $2
+                    RETURNING reserved_count
+                    "#,
+                )
+                .bind(tenant_id)
+                .bind(max_reservations)
+                .fetch_optional(&mut *tx)
+                .await?;
+                if reserved.is_none() {
+                    // Dropping the transaction rolls back the tenant-row creation
+                    // too when it was only created for this rejected request.
+                    return Err(ExecutionOutboxError::AdmissionFull {
+                        limit: admission_limit,
+                    });
+                }
+            }
         }
 
         let request_id = Uuid::new_v4();

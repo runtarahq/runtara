@@ -966,9 +966,25 @@ impl ExecutionEngine {
         event: TriggerEvent,
         idempotency_key: String,
     ) -> Result<EnqueuedExecution, ExecutionError> {
+        self.enqueue_trigger_event_with_freshness(tenant_id, event, idempotency_key, false)
+            .await
+    }
+
+    /// Like [`Self::enqueue_trigger_event`], but when `fresh_idempotency` is
+    /// `true` the server generated a fresh random UUID for this request so
+    /// pre-admission idempotency lookups and advisory locks can be skipped
+    /// (the DB `UNIQUE (tenant_id, idempotency_key)` constraint still protects
+    /// inserts).
+    pub async fn enqueue_trigger_event_with_freshness(
+        &self,
+        tenant_id: &str,
+        event: TriggerEvent,
+        idempotency_key: String,
+        fresh_idempotency: bool,
+    ) -> Result<EnqueuedExecution, ExecutionError> {
         let telemetry = crate::observability::metrics().map(|metrics| (metrics, Instant::now()));
         let result = self
-            .enqueue_trigger_event_inner(tenant_id, event, idempotency_key)
+            .enqueue_trigger_event_inner(tenant_id, event, idempotency_key, fresh_idempotency)
             .await;
         if let Some((metrics, started)) = telemetry {
             let outcome = admission_outcome(&result);
@@ -987,6 +1003,7 @@ impl ExecutionEngine {
         tenant_id: &str,
         mut event: TriggerEvent,
         idempotency_key: String,
+        fresh_idempotency: bool,
     ) -> Result<EnqueuedExecution, ExecutionError> {
         runtara_dsl::run_label::normalize_run_label(event.run_label.as_deref())
             .map_err(ExecutionError::ValidationError)?;
@@ -1003,11 +1020,12 @@ impl ExecutionEngine {
             None => ceiling,
         };
         event.permissions = (!effective.is_unrestricted()).then_some(effective);
-        if let Some(existing) = self
-            .outbox
-            .find_by_idempotency(tenant_id, &idempotency_key, event.run_label.as_deref())
-            .await
-            .map_err(map_outbox_error)?
+        if !fresh_idempotency
+            && let Some(existing) = self
+                .outbox
+                .find_by_idempotency(tenant_id, &idempotency_key, event.run_label.as_deref())
+                .await
+                .map_err(map_outbox_error)?
         {
             return Ok(existing);
         }
@@ -1028,11 +1046,17 @@ impl ExecutionEngine {
             }
         };
 
-        match self
-            .outbox
-            .enqueue(tenant_id, &event, &idempotency_key, cap)
-            .await
-        {
+        let enqueue_result = if fresh_idempotency {
+            self.outbox
+                .enqueue_fresh(tenant_id, &event, &idempotency_key, cap)
+                .await
+        } else {
+            self.outbox
+                .enqueue(tenant_id, &event, &idempotency_key, cap)
+                .await
+        };
+
+        match enqueue_result {
             Ok(enqueued) if enqueued.duplicate => {
                 // A replay admits no new work, so the optimistic reservation
                 // above is not backing anything.
@@ -1270,11 +1294,17 @@ impl ExecutionEngine {
         // 6. Atomically reserve admission + record the source request + write
         // its relay outbox row. A Valkey outage now leaves a durable pending
         // request instead of losing an already-accepted execution.
+        let fresh_idempotency = req.idempotency_key.is_none() && req.instance_id.is_none();
         let idempotency_key = req
             .idempotency_key
             .unwrap_or_else(|| source_idempotency_key(source_name, &instance_id.to_string()));
         let enqueued = self
-            .enqueue_trigger_event(req.tenant_id, event, idempotency_key)
+            .enqueue_trigger_event_with_freshness(
+                req.tenant_id,
+                event,
+                idempotency_key,
+                fresh_idempotency,
+            )
             .await?;
 
         // A retry carrying an HTTP idempotency key can find a request whose
@@ -4387,6 +4417,59 @@ mod tests {
         let fresh = format!("tenant-{}", uuid::Uuid::new_v4());
         engine.reservations_for(&fresh).store(3, Ordering::SeqCst);
         assert_eq!(engine.active_execution_count(&fresh, 100), 3);
+    }
+
+    #[tokio::test]
+    async fn fresh_idempotency_429_hits_zero_postgres_queries() {
+        crate::config::init_for_test();
+        // Lazy pool pointing at an unreachable host: any Postgres query
+        // (such as find_by_idempotency) would return DatabaseError instead of
+        // Refused (429).
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://127.0.0.1:1/unused")
+            .expect("lazy pool");
+        let (tx, _rx) = tokio::sync::mpsc::channel(1);
+        let engine = ExecutionEngine::new(
+            pool.clone(),
+            Arc::new(WorkflowRepository::new(pool)),
+            None,
+            None,
+            ProductEventSink::new(tx),
+        );
+        let tenant = format!("tenant-{}", uuid::Uuid::new_v4());
+        let cap = engine.effective_concurrency_cap(&tenant);
+        engine
+            .concurrency_counts
+            .insert(tenant.clone(), (Instant::now(), cap));
+
+        let event = TriggerEvent::http_event(
+            Uuid::new_v4().to_string(),
+            tenant.clone(),
+            "wf-1".to_string(),
+            None,
+            serde_json::json!({"data": {}, "variables": {}}),
+            "trig-1".to_string(),
+            "run".to_string(),
+            "POST".to_string(),
+            vec![],
+            false,
+            None,
+        );
+        let err = engine
+            .enqueue_trigger_event_with_freshness(
+                &tenant,
+                event,
+                source_idempotency_key("http-event", &Uuid::new_v4().to_string()),
+                true,
+            )
+            .await
+            .expect_err(
+                "fresh UUID webhook at cap must be refused with 429 without querying Postgres",
+            );
+        assert!(
+            matches!(err, ExecutionError::Refused(ref r) if r.status() == StatusCode::TOO_MANY_REQUESTS),
+            "expected 429 Refused without touching Postgres, got {err:?}"
+        );
     }
 
     /// Admissions the gate has made but the cached count cannot see yet must
