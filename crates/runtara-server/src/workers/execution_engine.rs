@@ -1062,17 +1062,24 @@ impl ExecutionEngine {
                             _ => "manual",
                         }
                     };
-                    crate::api::services::live_events::publish_queued_run_started(
-                        &self.pool,
-                        engine_arc.as_deref(),
-                        &bus,
-                        tenant_id,
-                        &enqueued.instance_id,
-                        &event.workflow_id,
-                        started_by,
-                        event.run_label.clone(),
-                    )
-                    .await;
+                    let pool = self.pool.clone();
+                    let tenant = tenant_id.to_string();
+                    let instance_id = enqueued.instance_id.clone();
+                    let workflow_id = event.workflow_id.clone();
+                    let run_label = event.run_label.clone();
+                    runtara_store_postgres::tenant_scope::spawn(async move {
+                        crate::api::services::live_events::publish_queued_run_started(
+                            &pool,
+                            engine_arc,
+                            &bus,
+                            &tenant,
+                            &instance_id,
+                            &workflow_id,
+                            started_by,
+                            run_label,
+                        )
+                        .await;
+                    });
                 }
                 Ok(enqueued)
             }
@@ -1766,16 +1773,22 @@ impl ExecutionEngine {
                 "Started instance in detached mode"
             );
             if let Some((engine_arc, bus)) = self.live_handles() {
-                crate::api::services::live_events::publish_run_lifecycle(
-                    &self.pool,
-                    self.runtime_client.as_deref(),
-                    engine_arc.as_deref(),
-                    &bus,
-                    &event.tenant_id,
-                    &start.instance_id,
-                    false,
-                )
-                .await;
+                let pool = self.pool.clone();
+                let runtime_client = self.runtime_client.clone();
+                let tenant = event.tenant_id.clone();
+                let instance_id = start.instance_id.clone();
+                runtara_store_postgres::tenant_scope::spawn(async move {
+                    crate::api::services::live_events::publish_run_lifecycle_coalesced(
+                        &pool,
+                        runtime_client.as_deref(),
+                        engine_arc,
+                        &bus,
+                        &tenant,
+                        &instance_id,
+                        false,
+                    )
+                    .await;
+                });
             }
             DetachedExecution::Started(start.instance_id)
         };
@@ -3289,10 +3302,10 @@ impl ExecutionEngine {
         if matches!(outcome, StopOutcome::Stopped { .. })
             && let Some((engine_arc, bus)) = self.live_handles()
         {
-            crate::api::services::live_events::publish_run_lifecycle(
+            crate::api::services::live_events::publish_run_lifecycle_coalesced(
                 &self.pool,
                 Some(client),
-                engine_arc.as_deref(),
+                engine_arc.clone(),
                 &bus,
                 tenant_id,
                 instance_id,
@@ -3346,10 +3359,10 @@ impl ExecutionEngine {
         if matches!(outcome, PauseOutcome::Paused { .. })
             && let Some((engine_arc, bus)) = self.live_handles()
         {
-            crate::api::services::live_events::publish_run_lifecycle(
+            crate::api::services::live_events::publish_run_lifecycle_coalesced(
                 &self.pool,
                 Some(client),
-                engine_arc.as_deref(),
+                engine_arc,
                 &bus,
                 tenant_id,
                 instance_id,
@@ -3366,10 +3379,10 @@ impl ExecutionEngine {
         if let (Some(client), Some((engine_arc, bus))) =
             (self.runtime_client.as_ref(), self.live_handles())
         {
-            crate::api::services::live_events::publish_run_lifecycle(
+            crate::api::services::live_events::publish_run_lifecycle_coalesced(
                 &self.pool,
                 Some(client),
-                engine_arc.as_deref(),
+                engine_arc,
                 &bus,
                 tenant_id,
                 instance_id,
@@ -3405,10 +3418,10 @@ impl ExecutionEngine {
         if matches!(outcome, ResumeOutcome::Resumed { .. })
             && let Some((engine_arc, bus)) = self.live_handles()
         {
-            crate::api::services::live_events::publish_run_lifecycle(
+            crate::api::services::live_events::publish_run_lifecycle_coalesced(
                 &self.pool,
                 Some(client),
-                engine_arc.as_deref(),
+                engine_arc,
                 &bus,
                 tenant_id,
                 instance_id,
@@ -3541,10 +3554,10 @@ impl ExecutionEngine {
         }
 
         if let Some((engine_arc, bus)) = self.live_handles() {
-            crate::api::services::live_events::publish_run_lifecycle(
+            crate::api::services::live_events::publish_run_lifecycle_coalesced(
                 &self.pool,
                 Some(client),
-                engine_arc.as_deref(),
+                engine_arc.clone(),
                 &bus,
                 tenant_id,
                 instance_id,

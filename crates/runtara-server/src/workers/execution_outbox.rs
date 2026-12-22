@@ -2488,10 +2488,10 @@ impl runtara_environment::launch_dispatcher::LaunchLifecycleObserver
             let client = runtime_client.clone();
             tokio::spawn(async move {
                 runtara_store_postgres::tenant_scope::scoped(tenant.clone(), async move {
-                    crate::api::services::live_events::publish_run_lifecycle(
+                    crate::api::services::live_events::publish_run_lifecycle_coalesced(
                         &pool,
                         Some(&client),
-                        engine_arc.as_deref(),
+                        engine_arc,
                         &bus,
                         &tenant,
                         &instance,

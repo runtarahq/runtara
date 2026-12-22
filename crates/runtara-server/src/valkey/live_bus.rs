@@ -14,8 +14,10 @@
 //! tenant's (`PSUBSCRIBE *:live:events`).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use dashmap::DashMap;
@@ -43,6 +45,12 @@ pub const CLIENT_GRACE_MS: i64 = 60 * 1000;
 const REPLAY_TTL_SECS: i64 = 360;
 /// Grace key TTL in Valkey after disconnect.
 const CLIENT_GRACE_TTL_SECS: i64 = 65;
+/// TTL for cached Valkey subscriber-presence checks per tenant.
+const SUBSCRIBER_PRESENCE_TTL: Duration = Duration::from_secs(2);
+/// Upper bound before pruning idle workflow-refresh coalescing slots.
+const WORKFLOW_REFRESH_MAX_SLOTS: usize = 4096;
+/// Idle retention window when pruning workflow-refresh coalescing slots.
+const WORKFLOW_REFRESH_SLOT_TTL: Duration = Duration::from_secs(60);
 
 fn now_ms() -> i64 {
     Utc::now().timestamp_millis()
@@ -336,11 +344,34 @@ struct MemoryTenantStore {
     clients: RwLock<BTreeMap<(String, String), ClientRecord>>,
 }
 
+#[derive(Default)]
+struct WorkflowRefreshSlot {
+    in_flight: bool,
+    dirty: bool,
+    last_finished: Option<Instant>,
+}
+
+struct InFlightResetGuard {
+    slot: Arc<std::sync::Mutex<WorkflowRefreshSlot>>,
+    disarmed: bool,
+}
+
+impl Drop for InFlightResetGuard {
+    fn drop(&mut self) {
+        if !self.disarmed {
+            let mut guard = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+            guard.in_flight = false;
+        }
+    }
+}
+
 struct LocalLiveState {
     origin_id: Uuid,
     tx: broadcast::Sender<BroadcastMessage>,
     active_streams: DashMap<(String, String, String), ActiveLocalStream>,
     memory: DashMap<String, Arc<MemoryTenantStore>>,
+    subscriber_presence: DashMap<String, (Instant, bool)>,
+    workflow_refresh: DashMap<(String, String), Arc<std::sync::Mutex<WorkflowRefreshSlot>>>,
 }
 
 #[derive(Debug, Clone)]
@@ -418,6 +449,8 @@ impl LiveEventBus {
                 tx,
                 active_streams: DashMap::new(),
                 memory: DashMap::new(),
+                subscriber_presence: DashMap::new(),
+                workflow_refresh: DashMap::new(),
             }),
         })
     }
@@ -585,6 +618,9 @@ impl LiveEventBus {
                     new_gen_id,
                 } => {
                     if origin_id != origin_str {
+                        self.local
+                            .subscriber_presence
+                            .insert(tenant_id.clone(), (Instant::now(), true));
                         self.detach_local_if_older(&tenant_id, &owner_key, &client_id, new_gen_id);
                     }
                 }
@@ -596,16 +632,20 @@ impl LiveEventBus {
                     gen_id,
                     topics,
                 } => {
-                    if origin_id != origin_str
-                        && let Some(entry) = self
+                    if origin_id != origin_str {
+                        self.local
+                            .subscriber_presence
+                            .insert(tenant_id.clone(), (Instant::now(), true));
+                        if let Some(entry) = self
                             .local
                             .active_streams
                             .get(&(tenant_id, owner_key, client_id))
-                        && entry.gen_id == gen_id
-                    {
-                        let topics_arc = entry.topics.clone();
-                        drop(entry);
-                        *topics_arc.write().await = topics;
+                            && entry.gen_id == gen_id
+                        {
+                            let topics_arc = entry.topics.clone();
+                            drop(entry);
+                            *topics_arc.write().await = topics;
+                        }
                     }
                 }
             }
@@ -909,6 +949,163 @@ return {cur or '0', items}
         );
     }
 
+    /// Returns `true` if `tenant_id` currently has at least one active SSE
+    /// stream or a disconnected client within the reconnect grace window.
+    ///
+    /// Brand-new clients never receive replay events (`open_stream` only
+    /// replays when `within_grace` is true), so skipping expensive run-triggered
+    /// live projections when no client is present or within grace loses nothing
+    /// visible to any UI session.
+    pub async fn has_live_clients(&self, tenant_id: &str) -> bool {
+        if self
+            .local
+            .active_streams
+            .iter()
+            .any(|entry| entry.key().0 == tenant_id)
+        {
+            return true;
+        }
+
+        if let Some(conn) = &self.valkey_conn {
+            if let Some(cached) = self.local.subscriber_presence.get(tenant_id)
+                && cached.0.elapsed() < SUBSCRIBER_PRESENCE_TTL
+            {
+                return cached.1;
+            }
+            let now = now_ms();
+            let mut c = conn.clone();
+            let pattern = format!("{tenant_id}:live:client:*");
+            let mut cursor_it: u64 = 0;
+            let mut found = false;
+            'scan: loop {
+                let scan_res: Result<(u64, Vec<String>), _> = redis::cmd("SCAN")
+                    .arg(cursor_it)
+                    .arg("MATCH")
+                    .arg(&pattern)
+                    .arg("COUNT")
+                    .arg(200)
+                    .query_async(&mut c)
+                    .await;
+                let Ok((next_cursor, keys)) = scan_res else {
+                    // Fail open on transient Valkey error so live UI updates are not lost.
+                    return true;
+                };
+                for key in keys {
+                    let Ok(Some(raw)) = c.get::<_, Option<String>>(&key).await else {
+                        continue;
+                    };
+                    let Ok(rec) = serde_json::from_str::<ClientRecord>(&raw) else {
+                        continue;
+                    };
+                    let alive = rec.active_gen.is_some()
+                        || rec
+                            .disconnected_at_ms
+                            .is_some_and(|d| now - d <= CLIENT_GRACE_MS);
+                    if alive {
+                        found = true;
+                        break 'scan;
+                    }
+                }
+                if next_cursor == 0 {
+                    break;
+                }
+                cursor_it = next_cursor;
+            }
+            self.local
+                .subscriber_presence
+                .insert(tenant_id.to_string(), (Instant::now(), found));
+            return found;
+        }
+
+        let Some(mem) = self.local.memory.get(tenant_id) else {
+            return false;
+        };
+        let now = now_ms();
+        let guard = mem.clients.read().await;
+        guard.values().any(|rec| {
+            rec.active_gen.is_some()
+                || rec
+                    .disconnected_at_ms
+                    .is_some_and(|d| now - d <= CLIENT_GRACE_MS)
+        })
+    }
+
+    /// Coalesce and rate-limit run-triggered `workflow.changed` projections per
+    /// `(tenant_id, workflow_id)` with leading- + trailing-edge semantics.
+    ///
+    /// - The first event after idle projects immediately on a background task.
+    /// - Any burst of events while a projection is in flight (or within
+    ///   `min_interval` of the previous completion) sets `dirty = true` and
+    ///   collapses into a single trailing-edge projection after `min_interval`,
+    ///   guaranteeing the UI observes the final state without running O(RPS)
+    ///   rollup queries.
+    pub fn schedule_workflow_changed<F, Fut>(
+        &self,
+        tenant_id: &str,
+        workflow_id: &str,
+        min_interval: Duration,
+        project: F,
+    ) where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        if self.local.workflow_refresh.len() > WORKFLOW_REFRESH_MAX_SLOTS {
+            self.local.workflow_refresh.retain(|_, slot| {
+                slot.lock().is_ok_and(|g| {
+                    g.in_flight
+                        || g.last_finished
+                            .is_some_and(|t| t.elapsed() < WORKFLOW_REFRESH_SLOT_TTL)
+                })
+            });
+        }
+
+        let key = (tenant_id.to_string(), workflow_id.to_string());
+        let slot = self
+            .local
+            .workflow_refresh
+            .entry(key)
+            .or_insert_with(|| Arc::new(std::sync::Mutex::new(WorkflowRefreshSlot::default())))
+            .clone();
+
+        let initial_delay = {
+            let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.in_flight {
+                guard.dirty = true;
+                return;
+            }
+            guard.in_flight = true;
+            guard.dirty = false;
+            guard
+                .last_finished
+                .map(|t| min_interval.saturating_sub(t.elapsed()))
+                .unwrap_or(Duration::ZERO)
+        };
+
+        runtara_store_postgres::tenant_scope::spawn(async move {
+            let mut reset = InFlightResetGuard {
+                slot: Arc::clone(&slot),
+                disarmed: false,
+            };
+            let mut delay = initial_delay;
+            loop {
+                if !delay.is_zero() {
+                    tokio::time::sleep(delay).await;
+                }
+                project().await;
+                let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+                guard.last_finished = Some(Instant::now());
+                if guard.dirty {
+                    guard.dirty = false;
+                    delay = min_interval;
+                } else {
+                    guard.in_flight = false;
+                    reset.disarmed = true;
+                    break;
+                }
+            }
+        });
+    }
+
     /// List all currently subscribed `rollup:<spaceId>~<cutId>` topics across
     /// active/retained clients for `tenant_id` so mutations can emit `rollup.changed`
     /// for subscribed cuts in addition to non-cut ancestor scopes.
@@ -1060,6 +1257,9 @@ return {cur or '0', items}
         };
         self.write_client_record(tenant_id, owner_key, client_id, &rec, None)
             .await;
+        self.local
+            .subscriber_presence
+            .insert(tenant_id.to_string(), (Instant::now(), true));
 
         if let Some(conn) = &self.valkey_conn {
             let mut c = conn.clone();
@@ -1116,6 +1316,9 @@ return {cur or '0', items}
         rec.topics = topics.clone();
         self.write_client_record(tenant_id, owner_key, client_id, &rec, None)
             .await;
+        self.local
+            .subscriber_presence
+            .insert(tenant_id.to_string(), (Instant::now(), true));
 
         if let Some(entry) = self.local.active_streams.get(&key)
             && entry.gen_id == active_gen
@@ -1231,6 +1434,7 @@ return {cur or '0', items}
         if !removed_mine {
             return;
         }
+        self.local.subscriber_presence.remove(tenant_id);
         let now = now_ms();
         let bus = self.clone();
         let tenant = tenant_id.to_string();
@@ -1263,6 +1467,7 @@ return {cur or '0', items}
         if !removed_mine {
             return;
         }
+        self.local.subscriber_presence.remove(tenant_id);
         let now = now_ms();
         self.mark_disconnected_if_gen(tenant_id, owner_key, client_id, gen_id, now)
             .await;
@@ -2486,5 +2691,71 @@ mod tests {
             .await;
         bus.disconnect_stream_async("t1", "owner-b", "c1", open_b.gen_id)
             .await;
+    }
+
+    #[tokio::test]
+    async fn has_live_clients_tracks_active_and_grace_clients() {
+        let bus = LiveEventBus::new(None);
+        assert!(!bus.has_live_clients("t1").await);
+        assert!(!bus.has_live_clients("t2").await);
+
+        let open = bus.open_stream("t1", "owner-a", "c1", None).await;
+        assert!(bus.has_live_clients("t1").await);
+        assert!(!bus.has_live_clients("t2").await);
+
+        // Immediately after disconnect the client is still inside the 60s grace window.
+        bus.disconnect_stream_async("t1", "owner-a", "c1", open.gen_id)
+            .await;
+        assert!(bus.has_live_clients("t1").await);
+
+        // Expire the grace window and confirm the tenant reports no live clients.
+        {
+            let mem = bus.mem_tenant("t1");
+            let mut guard = mem.clients.write().await;
+            if let Some(rec) = guard.get_mut(&("owner-a".to_string(), "c1".to_string())) {
+                rec.disconnected_at_ms = Some(now_ms() - CLIENT_GRACE_MS - 1_000);
+            }
+        }
+        assert!(!bus.has_live_clients("t1").await);
+    }
+
+    #[tokio::test]
+    async fn schedule_workflow_changed_coalesces_burst_with_trailing_edge() {
+        use std::sync::atomic::AtomicUsize;
+
+        let bus = LiveEventBus::new(None);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let interval = Duration::from_millis(40);
+
+        // Burst of 25 rapid run events for the same (tenant, workflow).
+        for _ in 0..25 {
+            let c = Arc::clone(&calls);
+            bus.schedule_workflow_changed("t1", "wf-1", interval, move || {
+                let c = Arc::clone(&c);
+                async move {
+                    c.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            });
+        }
+
+        // Wait long enough for leading + trailing edge to complete.
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        let count = calls.load(Ordering::SeqCst);
+        assert!(
+            (1..=2).contains(&count),
+            "expected burst of 25 events to coalesce into 1–2 projections, got {count}"
+        );
+
+        // Once idle past min_interval, a new event triggers another projection.
+        let c = Arc::clone(&calls);
+        bus.schedule_workflow_changed("t1", "wf-1", interval, move || {
+            let c = Arc::clone(&c);
+            async move {
+                c.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(calls.load(Ordering::SeqCst), count + 1);
     }
 }

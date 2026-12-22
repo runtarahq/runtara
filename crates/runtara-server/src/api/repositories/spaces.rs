@@ -216,10 +216,18 @@ impl SpaceRepository {
 
     /// Concurrency-safe auto-provisioning of the tenant's workspace, root top space,
     /// and onboarding setup row. Safe under simultaneous `Promise.all` on first load.
+    ///
+    /// Fast-paths already-provisioned tenants with a single read-only PK join
+    /// so hot read paths (`load_tree`, `load_run_scope_data`) never issue
+    /// `INSERT ... ON CONFLICT DO NOTHING` writes once a tenant is initialized.
     pub async fn ensure_workspace_and_top_space(
         &self,
         org_id: &str,
     ) -> Result<WorkspaceRow, sqlx::Error> {
+        if let Some(ws) = self.find_bootstrapped_workspace(org_id).await? {
+            return Ok(ws);
+        }
+
         let default_name = default_workspace_name(org_id);
         let candidate_top_id = format!("sp_{}", Uuid::new_v4().simple());
 
@@ -259,6 +267,41 @@ impl SpaceRepository {
         .await?;
 
         self.get_workspace(org_id).await
+    }
+
+    async fn find_bootstrapped_workspace(
+        &self,
+        org_id: &str,
+    ) -> Result<Option<WorkspaceRow>, sqlx::Error> {
+        type WorkspaceTuple = (
+            String,
+            String,
+            String,
+            String,
+            String,
+            DateTime<Utc>,
+            DateTime<Utc>,
+        );
+        let row: Option<WorkspaceTuple> = sqlx::query_as(
+            "SELECT w.org_id, w.name, w.description, w.top_space_id, w.time_zone, \
+                    w.created_at, w.updated_at \
+             FROM workspaces w \
+             INNER JOIN onboarding_setup o ON o.org_id = w.org_id \
+             WHERE w.org_id = $1",
+        )
+        .bind(org_id)
+        .fetch_optional(&self.pool)
+        .await?;
+
+        Ok(row.map(|r| WorkspaceRow {
+            org_id: r.0,
+            name: r.1,
+            description: r.2,
+            top_space_id: r.3,
+            time_zone: r.4,
+            created_at: r.5,
+            updated_at: r.6,
+        }))
     }
 
     pub async fn get_workspace(&self, org_id: &str) -> Result<WorkspaceRow, sqlx::Error> {

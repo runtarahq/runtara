@@ -4,6 +4,8 @@
 //! exact DTO shape expected by `runtara-ui`, and publishes onto [`LiveEventBus`].
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
 
 use chrono::Utc;
 use sqlx::PgPool;
@@ -504,17 +506,56 @@ pub(crate) async fn publish_ai_tool_connected(
         .await;
 }
 
+/// Minimum spacing between consecutive run-triggered `workflow.changed`
+/// rollup projections for the same `(tenant_id, workflow_id)`.
+const RUN_WORKFLOW_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
+
+fn schedule_workflow_changed_for_run(
+    pool: &PgPool,
+    engine: Arc<dyn Engine>,
+    bus: &Arc<LiveEventBus>,
+    tenant_id: &str,
+    workflow_id: &str,
+) {
+    let pool = pool.clone();
+    let bus_for_task = Arc::clone(bus);
+    let tenant = tenant_id.to_string();
+    let wf = workflow_id.to_string();
+    bus.schedule_workflow_changed(
+        tenant_id,
+        workflow_id,
+        RUN_WORKFLOW_REFRESH_INTERVAL,
+        move || {
+            let pool = pool.clone();
+            let engine = Arc::clone(&engine);
+            let bus = Arc::clone(&bus_for_task);
+            let tenant = tenant.clone();
+            let wf = wf.clone();
+            async move {
+                if !bus.has_live_clients(&tenant).await {
+                    return;
+                }
+                publish_workflow_changed(&pool, engine.as_ref(), &bus, &tenant, &wf, None, &[])
+                    .await;
+            }
+        },
+    );
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn publish_queued_run_started(
     pool: &PgPool,
-    engine: Option<&dyn Engine>,
-    bus: &LiveEventBus,
+    engine: Option<Arc<dyn Engine>>,
+    bus: &Arc<LiveEventBus>,
     tenant_id: &str,
     instance_id: &str,
     workflow_id: &str,
     started_by: &str,
     run_label: Option<String>,
 ) {
+    if !bus.has_live_clients(tenant_id).await {
+        return;
+    }
     let space_service = SpaceService::new(SpaceRepository::new(pool.clone()));
     let Ok(scope_data) = space_service.load_run_scope_data(tenant_id).await else {
         return;
@@ -551,7 +592,7 @@ pub(crate) async fn publish_queued_run_started(
     )
     .await;
     if let Some(engine) = engine {
-        publish_workflow_changed(pool, engine, bus, tenant_id, workflow_id, None, &[]).await;
+        schedule_workflow_changed_for_run(pool, engine, bus, tenant_id, workflow_id);
     }
 }
 
@@ -566,6 +607,9 @@ pub(crate) async fn publish_outbox_run_expired(
     run_label: Option<String>,
     started_at: chrono::DateTime<Utc>,
 ) {
+    if !bus.has_live_clients(tenant_id).await {
+        return;
+    }
     let space_service = SpaceService::new(SpaceRepository::new(pool.clone()));
     let Ok(scope_data) = space_service.load_run_scope_data(tenant_id).await else {
         return;
@@ -608,28 +652,24 @@ pub(crate) async fn publish_outbox_run_expired(
     .await;
 }
 
-pub(crate) async fn publish_run_lifecycle(
+async fn publish_run_lifecycle_core(
     pool: &PgPool,
     runtime_client: Option<&RuntimeClient>,
-    engine: Option<&dyn Engine>,
     bus: &LiveEventBus,
     tenant_id: &str,
     instance_id: &str,
     is_started: bool,
-) {
-    let Some(client) = runtime_client else {
-        return;
-    };
-    let Ok(info) = client.get_instance_info(instance_id).await else {
-        return;
-    };
+) -> Option<String> {
+    if !bus.has_live_clients(tenant_id).await {
+        return None;
+    }
+    let client = runtime_client?;
+    let info = client.get_instance_info(instance_id).await.ok()?;
     if info.tenant_id != tenant_id {
-        return;
+        return None;
     }
     let space_service = SpaceService::new(SpaceRepository::new(pool.clone()));
-    let Ok(scope_data) = space_service.load_run_scope_data(tenant_id).await else {
-        return;
-    };
+    let scope_data = space_service.load_run_scope_data(tenant_id).await.ok()?;
 
     let mut dto = runtara_info_to_dto(info);
     let ids = vec![instance_id.to_string()];
@@ -678,10 +718,64 @@ pub(crate) async fn publish_run_lifecycle(
     };
     bus.publish(tenant_id, payload).await;
 
-    if let Some(engine) = engine
-        && !workflow_id.is_empty()
-    {
+    (!workflow_id.is_empty()).then_some(workflow_id)
+}
+
+pub(crate) async fn publish_run_lifecycle(
+    pool: &PgPool,
+    runtime_client: Option<&RuntimeClient>,
+    engine: Option<&dyn Engine>,
+    bus: &LiveEventBus,
+    tenant_id: &str,
+    instance_id: &str,
+    is_started: bool,
+) {
+    let Some(workflow_id) = publish_run_lifecycle_core(
+        pool,
+        runtime_client,
+        bus,
+        tenant_id,
+        instance_id,
+        is_started,
+    )
+    .await
+    else {
+        return;
+    };
+
+    if let Some(engine) = engine {
         publish_workflow_changed(pool, engine, bus, tenant_id, &workflow_id, None, &[]).await;
+    }
+}
+
+/// Variant of [`publish_run_lifecycle`] for high-throughput run start and
+/// completion paths: publishes `run.started`/`run.changed` and coalesces the
+/// accompanying `workflow.changed` rollup projection via
+/// [`LiveEventBus::schedule_workflow_changed`].
+pub(crate) async fn publish_run_lifecycle_coalesced(
+    pool: &PgPool,
+    runtime_client: Option<&RuntimeClient>,
+    engine: Option<Arc<dyn Engine>>,
+    bus: &Arc<LiveEventBus>,
+    tenant_id: &str,
+    instance_id: &str,
+    is_started: bool,
+) {
+    let Some(workflow_id) = publish_run_lifecycle_core(
+        pool,
+        runtime_client,
+        bus,
+        tenant_id,
+        instance_id,
+        is_started,
+    )
+    .await
+    else {
+        return;
+    };
+
+    if let Some(engine) = engine {
+        schedule_workflow_changed_for_run(pool, engine, bus, tenant_id, &workflow_id);
     }
 }
 
