@@ -800,6 +800,135 @@ async fn test_start_instance_missing_artifact_does_not_reserve_instance_id() {
     cleanup(&pool, Some(&instance_id), Some(&image_id)).await;
 }
 
+/// A transient artifact-store error (such as `EMFILE` under FD pressure or an
+/// object-store outage) must return `StartRejection::Internal`, never
+/// `StartRejection::ImageNotRunnable`, so the caller does not invalidate and
+/// poison a healthy compiled workflow image.
+#[tokio::test]
+async fn test_start_instance_artifact_store_io_error_is_internal_not_missing() {
+    skip_if_no_db!();
+    let _db = get_test_db().await;
+    let pool = _db.pool.clone();
+
+    struct FailingExistsStore;
+
+    #[async_trait::async_trait]
+    impl runtara_artifact_store::ArtifactStore for FailingExistsStore {
+        async fn put(
+            &self,
+            _bytes: &[u8],
+        ) -> Result<runtara_artifact_store::Digest, runtara_artifact_store::ArtifactError> {
+            unimplemented!()
+        }
+        async fn exists(
+            &self,
+            _digest: &runtara_artifact_store::Digest,
+        ) -> Result<bool, runtara_artifact_store::ArtifactError> {
+            Err(runtara_artifact_store::ArtifactError::Io(
+                std::io::Error::other("Too many open files (os error 24)"),
+            ))
+        }
+        async fn get(
+            &self,
+            _digest: &runtara_artifact_store::Digest,
+        ) -> Result<Option<Vec<u8>>, runtara_artifact_store::ArtifactError> {
+            unimplemented!()
+        }
+        async fn local_path(
+            &self,
+            _digest: &runtara_artifact_store::Digest,
+        ) -> Result<Option<PathBuf>, runtara_artifact_store::ArtifactError> {
+            unimplemented!()
+        }
+        async fn delete(
+            &self,
+            _digest: &runtara_artifact_store::Digest,
+        ) -> Result<bool, runtara_artifact_store::ArtifactError> {
+            unimplemented!()
+        }
+        async fn put_manifest(
+            &self,
+            _key: &str,
+            _manifest: &runtara_artifact_store::Manifest,
+        ) -> Result<(), runtara_artifact_store::ArtifactError> {
+            unimplemented!()
+        }
+        async fn get_manifest(
+            &self,
+            _key: &str,
+        ) -> Result<Option<runtara_artifact_store::Manifest>, runtara_artifact_store::ArtifactError>
+        {
+            unimplemented!()
+        }
+        async fn list_manifests(
+            &self,
+            _prefix: &str,
+        ) -> Result<Vec<String>, runtara_artifact_store::ArtifactError> {
+            unimplemented!()
+        }
+        async fn delete_manifest(
+            &self,
+            _key: &str,
+        ) -> Result<bool, runtara_artifact_store::ArtifactError> {
+            unimplemented!()
+        }
+    }
+
+    let temp_dir = tempfile::TempDir::new().unwrap();
+    let runner = Arc::new(MockRunner::new());
+    let persistence = Arc::new(PostgresPersistence::new(pool.clone()));
+    let state = EnvironmentHandlerState::new(
+        pool.clone(),
+        persistence,
+        runner,
+        temp_dir.path().to_path_buf(),
+    )
+    .with_artifacts(Arc::new(FailingExistsStore));
+
+    let image_id = format!("io-err-image-{}", Uuid::new_v4());
+    let image_name = format!("io-err-test-{}", Uuid::new_v4());
+    sqlx::query(
+        r#"
+        INSERT INTO images (image_id, tenant_id, name, description, binary_digest)
+        VALUES ($1, 'test-tenant', $2, 'desc', $3)
+        "#,
+    )
+    .bind(&image_id)
+    .bind(&image_name)
+    .bind(test_artifact_digest())
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let instance_id = format!("io-err-instance-{}", Uuid::new_v4());
+    let response = handle_start_instance(
+        &state,
+        StartInstanceRequest {
+            run_label: None,
+            parent: None,
+            image_id: image_id.clone(),
+            tenant_id: "test-tenant".to_string(),
+            instance_id: Some(instance_id.clone()),
+            input: None,
+            timeout_seconds: None,
+            max_lifetime_seconds: None,
+            env: std::collections::HashMap::new(),
+            permissions: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert!(!response.is_accepted());
+    assert!(
+        matches!(response.rejection, Some(StartRejection::Internal(_))),
+        "transient artifact-store I/O error must return Internal, not ImageNotRunnable: {:?}",
+        response.rejection
+    );
+
+    cleanup(&pool, Some(&instance_id), Some(&image_id)).await;
+}
+
 /// An image-association failure must roll back the fresh instance claim.
 ///
 /// The image is valid at request validation time, so this deliberately fails

@@ -106,9 +106,16 @@ pub async fn inspect_current_workflow_image(
     let bytes = artifacts
         .get(&digest)
         .await
-        .map_err(|error| crate::error::Error::Other(format!("read workflow artifact: {error}")))?
+        .map_err(|error| match error {
+            runtara_artifact_store::ArtifactError::Io(io_err) => crate::error::Error::Io(io_err),
+            other => crate::error::Error::Io(std::io::Error::other(format!(
+                "read workflow artifact: {other}"
+            ))),
+        })?
         .ok_or_else(|| {
-            crate::error::Error::Other(format!("workflow artifact {digest} is not in the store"))
+            crate::error::Error::ImageNotFound(format!(
+                "workflow artifact {digest} is not in the store"
+            ))
         })?;
     let inspected = tokio::task::spawn_blocking(move || {
         runtara_component_host::lifecycle::require_workflow_entry(&bytes)?;
@@ -835,6 +842,114 @@ mod tests {
         assert!(
             without_envelope.workflow_binary_checksum().is_err(),
             "every image records its checksum"
+        );
+    }
+
+    #[tokio::test]
+    async fn inspect_distinguishes_store_io_errors_from_missing_artifacts() {
+        use std::path::PathBuf;
+
+        struct StubStore {
+            fail_with_io: bool,
+        }
+
+        #[async_trait::async_trait]
+        impl ArtifactStore for StubStore {
+            async fn put(
+                &self,
+                _bytes: &[u8],
+            ) -> std::result::Result<
+                runtara_artifact_store::Digest,
+                runtara_artifact_store::ArtifactError,
+            > {
+                unimplemented!()
+            }
+            async fn exists(
+                &self,
+                _digest: &runtara_artifact_store::Digest,
+            ) -> std::result::Result<bool, runtara_artifact_store::ArtifactError> {
+                unimplemented!()
+            }
+            async fn get(
+                &self,
+                _digest: &runtara_artifact_store::Digest,
+            ) -> std::result::Result<Option<Vec<u8>>, runtara_artifact_store::ArtifactError>
+            {
+                if self.fail_with_io {
+                    Err(runtara_artifact_store::ArtifactError::Io(
+                        std::io::Error::other("Too many open files (os error 24)"),
+                    ))
+                } else {
+                    Ok(None)
+                }
+            }
+            async fn local_path(
+                &self,
+                _digest: &runtara_artifact_store::Digest,
+            ) -> std::result::Result<Option<PathBuf>, runtara_artifact_store::ArtifactError>
+            {
+                unimplemented!()
+            }
+            async fn delete(
+                &self,
+                _digest: &runtara_artifact_store::Digest,
+            ) -> std::result::Result<bool, runtara_artifact_store::ArtifactError> {
+                unimplemented!()
+            }
+            async fn put_manifest(
+                &self,
+                _key: &str,
+                _manifest: &runtara_artifact_store::Manifest,
+            ) -> std::result::Result<(), runtara_artifact_store::ArtifactError> {
+                unimplemented!()
+            }
+            async fn get_manifest(
+                &self,
+                _key: &str,
+            ) -> std::result::Result<
+                Option<runtara_artifact_store::Manifest>,
+                runtara_artifact_store::ArtifactError,
+            > {
+                unimplemented!()
+            }
+            async fn list_manifests(
+                &self,
+                _prefix: &str,
+            ) -> std::result::Result<Vec<String>, runtara_artifact_store::ArtifactError>
+            {
+                unimplemented!()
+            }
+            async fn delete_manifest(
+                &self,
+                _key: &str,
+            ) -> std::result::Result<bool, runtara_artifact_store::ArtifactError> {
+                unimplemented!()
+            }
+        }
+
+        let mut image = ImageBuilder::new("tenant", "workflow").build();
+        image.binary_digest =
+            Some(runtara_artifact_store::Digest::of(b"unique-io-test-blob").to_string());
+
+        let io_err = inspect_current_workflow_image(&image, &StubStore { fail_with_io: true })
+            .await
+            .expect_err("store I/O failure must error");
+        assert!(
+            matches!(io_err, crate::error::Error::Io(_)),
+            "transient store read failure must surface as Error::Io, got {io_err:?}"
+        );
+
+        let missing_err = inspect_current_workflow_image(
+            &image,
+            &StubStore {
+                fail_with_io: false,
+            },
+        )
+        .await
+        .expect_err("missing blob must error");
+        assert!(
+            matches!(missing_err, crate::error::Error::ImageNotFound(_)),
+            "missing blob must surface as Error::ImageNotFound, got {missing_err:?}"
         );
     }
 }
