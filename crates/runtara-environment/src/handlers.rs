@@ -688,7 +688,25 @@ pub async fn handle_start_instance(
     // any instance state. Otherwise a stale image row creates a failed instance
     // and the trigger retry collides with that row after recompilation.
     let artifact_present = match image.artifact_digest() {
-        Ok(digest) => state.artifacts.exists(&digest).await.unwrap_or(false),
+        Ok(digest) => match state.artifacts.exists(&digest).await {
+            Ok(present) => present,
+            Err(error) => {
+                error!(
+                    image_id = %request.image_id,
+                    digest = %digest,
+                    error = %error,
+                    "Failed to check image artifact in artifact store"
+                );
+                // Deliberately NOT an image refusal. The caller repairs a
+                // missing artifact by invalidating and recompiling the
+                // workflow; doing that because of a transient I/O or FD-limit
+                // error (e.g. EMFILE, object-store outage) would poison a
+                // healthy compilation record.
+                return Ok(StartInstanceResponse::rejected(StartRejection::Internal(
+                    format!("failed to check artifact store: {error}"),
+                )));
+            }
+        },
         Err(_) => false,
     };
     if !artifact_present {
