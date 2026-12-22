@@ -230,6 +230,14 @@ pub struct ShadowHost {
     shadow: Mutex<Shadow>,
 }
 
+/// Whether `key` is a mutable branch capture pair (`_c`, `x_c`, `each~i_c`).
+fn is_capture_checkpoint(key: &str) -> bool {
+    runtara_durable_keys::parse(key)
+        .ok()
+        .and_then(|parsed| parsed.record())
+        .is_some_and(|record| record.kind() == runtara_durable_keys::Kind::Capture)
+}
+
 /// The group record key a lookup of `key` would be, with the id of its
 /// step: a key of frames only, its last frame the step's.
 fn group_record(key: &str) -> Option<String> {
@@ -357,7 +365,12 @@ impl ShadowHost {
         if let Some(found) = shadow.written.get(key) {
             return Ok(Some(found.clone()));
         }
-        if !self.setup.hidden.contains(key)
+        // Shadow replay ignores stored `Kind::Capture` pairs so both baseline
+        // and target replay from `pc = 0` over the real step/effect records
+        // (preserving full `read` sets, `missed` group keys, and orphaned-record
+        // detection).
+        if !is_capture_checkpoint(key)
+            && !self.setup.hidden.contains(key)
             && let Some(found) = self.setup.checkpoints.get(key)
         {
             shadow.report.read.insert(key.to_owned());
@@ -612,6 +625,15 @@ impl RuntimeHost for ShadowHost {
         state: Vec<u8>,
     ) -> Result<RuntimeCheckpointResult, String> {
         let mut shadow = self.lock();
+        if is_capture_checkpoint(&checkpoint_id) {
+            Self::write_ephemeral(&mut shadow, checkpoint_id, state)?;
+            return Ok(RuntimeCheckpointResult {
+                found: false,
+                state: Vec::new(),
+                pending_signal: None,
+                custom_signal: None,
+            });
+        }
         let found = self.find(&mut shadow, &checkpoint_id)?;
         if found.is_none() {
             // A state write the run never made: the target writes state the

@@ -186,6 +186,9 @@ struct CheckpointingRuntimeHost {
     /// The state service the run's published state is kept by: the
     /// server's workflow API serves state from the runtime's own.
     run_state: Mutex<Option<Arc<dyn runtara_component_host::RunStateHost>>>,
+    /// When set, refuse writes to `Kind::Capture` checkpoints (simulating
+    /// `TooLarge` / store write failure) to verify best-effort drop.
+    fail_capture_writes: std::sync::atomic::AtomicBool,
 }
 
 impl CheckpointingRuntimeHost {
@@ -209,6 +212,7 @@ impl CheckpointingRuntimeHost {
             debug_mode: std::sync::atomic::AtomicBool::new(false),
             operation_continuations: Mutex::new(HashMap::new()),
             run_state: Mutex::new(None),
+            fail_capture_writes: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -418,10 +422,20 @@ impl runtara_component_host::runtime_host::RuntimeHost for CheckpointingRuntimeH
         checkpoint_id: String,
         state: Vec<u8>,
     ) -> Result<runtara_component_host::runtime_host::RuntimeCheckpointResult, String> {
-        // Mirror core `handle_checkpoint`: hit returns the stored state; a miss
-        // saves only non-empty state (empty state is a read-only probe).
+        // Mirror core `handle_checkpoint`: capture pairs (`Kind::Capture`) are
+        // latest-write-wins; all other keys are first-write-wins (hit returns
+        // stored state; miss saves only non-empty state).
+        let is_capture =
+            runtara_core::persistence::checkpoint_scope::is_capture_checkpoint(&checkpoint_id);
+        if is_capture
+            && self
+                .fail_capture_writes
+                .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return Err("capture checkpoint too large".into());
+        }
         let mut checkpoints = self.checkpoints.lock().unwrap();
-        if let Some(existing) = checkpoints.get(&checkpoint_id) {
+        if !is_capture && let Some(existing) = checkpoints.get(&checkpoint_id) {
             return Ok(
                 runtara_component_host::runtime_host::RuntimeCheckpointResult {
                     found: true,

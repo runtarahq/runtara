@@ -579,9 +579,119 @@ pub async fn unowned_writes_yield_to_an_owning_execution(p: &dyn Persistence) {
     p.delete_instances_batch(&[id]).await.unwrap();
 }
 
+/// Branch capture pairs (`Kind::Capture`: `_c`, `x_c`, `each~i_c`) are
+/// latest-write-wins, leave `instances.checkpoint_id` untouched, remain fenced
+/// by `ExecutionWriter`, are hidden from `list_visible_checkpoints` (while
+/// `count_checkpoints` still sees them), survive `Suspended`, and are removed
+/// when an instance reaches a terminal status.
+pub async fn record_checkpoint_capture_overwrites_hides_and_cleans_up(p: &dyn Persistence) {
+    let id = running(p, "capture").await;
+    assert_eq!(
+        p.record_checkpoint(&id, "step-a", b"step-result", None)
+            .await
+            .unwrap(),
+        CheckpointWrite::Recorded
+    );
+    assert_eq!(
+        p.record_checkpoint(&id, "_c", b"pair-v1", None)
+            .await
+            .unwrap(),
+        CheckpointWrite::Recorded
+    );
+    assert_eq!(
+        p.record_checkpoint(&id, "_c", b"pair-v2", None)
+            .await
+            .unwrap(),
+        CheckpointWrite::Recorded
+    );
+    assert_eq!(
+        p.record_checkpoint(&id, "each~0_c", b"branch-v1", None)
+            .await
+            .unwrap(),
+        CheckpointWrite::Recorded
+    );
+    assert_eq!(
+        p.record_checkpoint(&id, "each~0_c", b"branch-v2", None)
+            .await
+            .unwrap(),
+        CheckpointWrite::Recorded
+    );
+
+    assert_eq!(
+        p.load_checkpoint(&id, "_c").await.unwrap().unwrap().state,
+        b"pair-v2"
+    );
+    assert_eq!(
+        p.load_checkpoint(&id, "each~0_c")
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        b"branch-v2"
+    );
+    let instance = p.get_instance(&id).await.unwrap().unwrap();
+    assert_eq!(
+        instance.checkpoint_id.as_deref(),
+        Some("step-a"),
+        "capture writes must not overwrite instances.checkpoint_id"
+    );
+
+    // Fencing still applies to capture writes.
+    let stale = claim(p, &id, "runner-a").await;
+    let active = relaunch(p, &id, "runner-b").await;
+    superseded(
+        p.record_checkpoint(&id, "_c", b"stale", Some(&stale)).await,
+        "stale capture write",
+    );
+    assert_eq!(
+        p.record_checkpoint(&id, "_c", b"pair-v3", Some(&active))
+            .await
+            .unwrap(),
+        CheckpointWrite::Recorded
+    );
+    assert_eq!(
+        p.load_checkpoint(&id, "_c").await.unwrap().unwrap().state,
+        b"pair-v3"
+    );
+
+    // Raw counts include capture rows (so has_checkpoints works), while
+    // user-facing visible listings exclude them and keep exact total_count.
+    assert_eq!(p.count_checkpoints(&id, None, None, None).await.unwrap(), 3);
+    let (visible, visible_total) = p
+        .list_visible_checkpoints(&id, None, 20, 0, None, None)
+        .await
+        .unwrap();
+    assert_eq!(visible_total, 1);
+    assert_eq!(visible.len(), 1);
+    assert_eq!(visible[0].checkpoint_id, "step-a");
+    let (explicit_capture, explicit_total) = p
+        .list_visible_checkpoints(&id, Some("_c"), 20, 0, None, None)
+        .await
+        .unwrap();
+    assert!(explicit_capture.is_empty());
+    assert_eq!(explicit_total, 0);
+
+    // Suspending retains capture rows so the next wake can restore from them.
+    p.update_instance_status(&id, InstanceStatus::Suspended, None)
+        .await
+        .unwrap();
+    assert!(p.load_checkpoint(&id, "_c").await.unwrap().is_some());
+
+    // Terminal state cleans up remaining capture rows while preserving step results.
+    p.complete_instance(CompleteInstanceParams::new(&id, InstanceStatus::Completed))
+        .await
+        .unwrap();
+    assert!(p.load_checkpoint(&id, "_c").await.unwrap().is_none());
+    assert!(p.load_checkpoint(&id, "each~0_c").await.unwrap().is_none());
+    assert!(p.load_checkpoint(&id, "step-a").await.unwrap().is_some());
+
+    p.delete_instances_batch(&[id]).await.unwrap();
+}
+
 /// Every single-backend case in this module.
 pub async fn run_all(p: &dyn Persistence) {
     record_checkpoint_first_write_wins(p).await;
+    record_checkpoint_capture_overwrites_hides_and_cleans_up(p).await;
     owned_park_retry_is_already_parked(p).await;
     superseded_execution_cannot_park_or_complete(p).await;
     pause_or_cancel_before_park_supersedes_it(p).await;

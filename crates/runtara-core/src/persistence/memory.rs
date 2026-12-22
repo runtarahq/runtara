@@ -170,6 +170,13 @@ impl Store {
         });
     }
 
+    fn delete_capture_checkpoints(&mut self, instance_id: &str) {
+        self.checkpoints.retain(|c| {
+            c.instance_id != instance_id
+                || !checkpoint_scope::is_capture_checkpoint(&c.checkpoint_id)
+        });
+    }
+
     /// Delete the rows that recording `checkpoint_id` makes obsolete, if its
     /// kind has a closure (see [`checkpoint_scope::closure`]).
     fn collapse_checkpoints(&mut self, instance_id: &str, checkpoint_id: &str) {
@@ -250,6 +257,7 @@ impl Store {
         if params.status.is_terminal() {
             let now = Utc::now();
             inputs::close_root(self, params.instance_id, now);
+            self.delete_capture_checkpoints(params.instance_id);
             if !was_terminal {
                 waits::target_finished(self, params.instance_id, now);
                 waits::waiter_finished(self, params.instance_id);
@@ -360,6 +368,7 @@ impl Store {
         self.revoke_inactive_execution(instance_id);
         if self.instances[instance_id].status.is_terminal() {
             inputs::close_root(self, instance_id, now);
+            self.delete_capture_checkpoints(instance_id);
             if !was_terminal {
                 waits::target_finished(self, instance_id, now);
                 waits::waiter_finished(self, instance_id);
@@ -881,6 +890,7 @@ impl Persistence for InMemoryPersistence {
         if status.is_terminal() {
             let now = Utc::now();
             inputs::close_root(&mut store, instance_id, now);
+            store.delete_capture_checkpoints(instance_id);
             if !was_terminal {
                 waits::target_finished(&mut store, instance_id, now);
                 waits::waiter_finished(&mut store, instance_id);
@@ -984,6 +994,11 @@ impl Persistence for InMemoryPersistence {
     ) -> Result<CheckpointWrite, CoreError> {
         let mut store = self.store.lock().unwrap();
         store.admit_writer(instance_id, owner)?;
+        if checkpoint_scope::is_capture_checkpoint(checkpoint_id) {
+            store.instance_mut(instance_id)?;
+            store.upsert_checkpoint(instance_id, checkpoint_id, state);
+            return Ok(CheckpointWrite::Recorded);
+        }
         if let Some(existing) = store
             .checkpoints
             .iter()
@@ -1070,6 +1085,44 @@ impl Persistence for InMemoryPersistence {
             .filter(|c| created_after.is_none_or(|t| c.created_at >= t))
             .filter(|c| created_before.is_none_or(|t| c.created_at < t))
             .count() as i64)
+    }
+
+    async fn list_visible_checkpoints(
+        &self,
+        instance_id: &str,
+        checkpoint_id: Option<&str>,
+        limit: i64,
+        offset: i64,
+        created_after: Option<DateTime<Utc>>,
+        created_before: Option<DateTime<Utc>>,
+    ) -> Result<(Vec<CheckpointRecord>, i64), CoreError> {
+        if checkpoint_id.is_some_and(checkpoint_scope::is_capture_checkpoint) {
+            return Ok((Vec::new(), 0));
+        }
+        let store = self.store.lock().unwrap();
+        let mut found: Vec<&CheckpointRecord> = store
+            .checkpoints
+            .iter()
+            .filter(|c| c.instance_id == instance_id)
+            .filter(|c| !checkpoint_scope::is_capture_checkpoint(&c.checkpoint_id))
+            .filter(|c| checkpoint_id.is_none_or(|id| c.checkpoint_id == id))
+            .filter(|c| created_after.is_none_or(|t| c.created_at >= t))
+            .filter(|c| created_before.is_none_or(|t| c.created_at < t))
+            .collect();
+        let total = found.len() as i64;
+        found.sort_by(|a, b| {
+            a.created_at
+                .cmp(&b.created_at)
+                .then_with(|| a.checkpoint_id.cmp(&b.checkpoint_id))
+        });
+        found.reverse();
+        let page = found
+            .into_iter()
+            .skip(offset.max(0) as usize)
+            .take(limit.max(0) as usize)
+            .cloned()
+            .collect();
+        Ok((page, total))
     }
 
     async fn checkpoint_progress(&self, instance_id: &str) -> Result<i64, CoreError> {
@@ -2024,12 +2077,16 @@ impl Persistence for InMemoryPersistence {
         }
 
         // 2. Truncate checkpoints belonging to target_step_ids (or all when from_step == 1),
-        // and collect SHA-256 operation IDs for any deleted `state` / `state-local` checkpoints.
+        // plus every Kind::Capture branch pair (`_c`, `x_c`, `each~i_c`) so the retried run
+        // cannot jump past the retried step via a stale snapshot, and collect SHA-256 operation
+        // IDs for any deleted `state` / `state-local` checkpoints.
         store.checkpoints.retain(|cp| {
             if cp.instance_id != instance_id {
                 return true;
             }
-            let doomed = plan.from_step == 1 || is_checkpoint_target(&cp.checkpoint_id);
+            let doomed = plan.from_step == 1
+                || checkpoint_scope::is_capture_checkpoint(&cp.checkpoint_id)
+                || is_checkpoint_target(&cp.checkpoint_id);
             if doomed {
                 cleared.note(record_targets, &cp.checkpoint_id);
             }

@@ -1201,7 +1201,11 @@ fn orphaned_records(
     baseline
         .read
         .iter()
-        .filter(|key| !target.read.contains(*key) && !moved.contains(key))
+        .filter(|key| {
+            !runtara_core::persistence::checkpoint_scope::is_capture_checkpoint(key)
+                && !target.read.contains(*key)
+                && !moved.contains(key)
+        })
         .filter(|key| {
             !stopped_early
                 || !group_step(key)
@@ -1729,10 +1733,20 @@ impl RunUpgrades {
             }
         };
         let clock_ms = snapshot.pinned_clock(now);
+        // Strip mutable `Kind::Capture` branch pairs so both baseline and target
+        // replay from `pc = 0` over the real durable records.
+        let durable_checkpoints: BTreeMap<String, Vec<u8>> = snapshot
+            .checkpoints
+            .iter()
+            .filter(|(key, _)| {
+                !runtara_core::persistence::checkpoint_scope::is_capture_checkpoint(key)
+            })
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
         let base_setup = ShadowSetup {
             instance_id: snapshot.instance_id.clone(),
             clock_ms,
-            checkpoints: snapshot.checkpoints.clone(),
+            checkpoints: durable_checkpoints.clone(),
             hidden: BTreeSet::new(),
             state: snapshot.state.clone(),
             inputs: snapshot.seeded_inputs(),
@@ -1756,7 +1770,7 @@ impl RunUpgrades {
         // bodies too: the target makes each under the same key and
         // capability.
         let in_flight = baseline.1.in_flight.clone();
-        let mut checkpoints = snapshot.checkpoints.clone();
+        let mut checkpoints = durable_checkpoints;
         checkpoints.extend(decided.added.clone());
         let target_setup = ShadowSetup {
             checkpoints,
@@ -1933,6 +1947,17 @@ impl RunUpgrades {
                 .execute(&mut *tx)
                 .await?;
         }
+        // Clear any `Kind::Capture` branch pairs (`_c`, `x_c`, `each~i_c`) so the
+        // upgraded run (and any future rollback after decisions edited/skipped/mapped
+        // records) cannot restore a stale capture blob and storage stays clean.
+        sqlx::query(
+            "DELETE FROM checkpoints \
+             WHERE instance_id = $1 \
+               AND checkpoint_id LIKE '%!_c' ESCAPE '!'",
+        )
+        .bind(&request.instance_id)
+        .execute(&mut *tx)
+        .await?;
         sqlx::query("UPDATE instances SET shared_child_steps = $2 WHERE instance_id = $1")
             .bind(&request.instance_id)
             .bind(

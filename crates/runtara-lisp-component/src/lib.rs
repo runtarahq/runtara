@@ -412,7 +412,11 @@ mod module {
         Ok(())
     }
 
-    struct Checkpoints;
+    struct Checkpoints {
+        /// When true (for `put_pair` capture writes), drop store errors such as
+        /// `TooLarge` rather than faulting the run.
+        best_effort: bool,
+    }
 
     /// The frames at an effect site on `path`: the steps around the call,
     /// each with its pass, as the plug keys the site's outcome
@@ -484,7 +488,9 @@ mod module {
             if faulted().is_some() {
                 return;
             }
-            if let Err(error) = checkpoint_put(&plug_key(key), value) {
+            if let Err(error) = checkpoint_put(&plug_key(key), value)
+                && !self.best_effort
+            {
                 fault("a checkpoint could not be written", &error);
             }
         }
@@ -953,13 +959,48 @@ mod module {
             });
             let _ = event("step_debug_end", &end_payload);
         }
+
+        fn checkpoint(&mut self) -> bool {
+            if faulted().is_some()
+                || !settings(|s| s.durable)
+                || !NOT_DURABLE.with(|steps| steps.borrow().is_empty())
+            {
+                return false;
+            }
+            self.durable.checkpoint()
+        }
+
+        fn put_pair(&mut self, key: &[u8], pair: &[u8]) {
+            // A branch pair is an acceleration cache: skip if faulted, if the
+            // workflow is not durable, or if any step in this execution opted
+            // out of durability (`:durable false`) and must re-run on relaunch.
+            if faulted().is_some()
+                || !settings(|s| s.durable)
+                || !NOT_DURABLE.with(|steps| steps.borrow().is_empty())
+            {
+                return;
+            }
+            // Best-effort write: TooLarge or store write errors drop the pair
+            // rather than faulting the run, because replay from pc = 0 always
+            // remains valid.
+            self.durable.store().best_effort = true;
+            self.durable.put_pair(key, pair);
+            self.durable.store().best_effort = false;
+        }
+
+        fn get_pair(&mut self, key: &[u8], branch_path: &[u32]) -> Option<Vec<u8>> {
+            if faulted().is_some() || !settings(|s| s.durable) {
+                return None;
+            }
+            self.durable.get_pair(key, branch_path)
+        }
     }
 
     /// Install the plug. A compiled workflow calls this before anything else.
     #[unsafe(no_mangle)]
     pub extern "C" fn rt_plug_install() {
         plug::install(Box::new(Steps {
-            durable: Durable::new(Checkpoints),
+            durable: Durable::new(Checkpoints { best_effort: false }),
             pending_starts: std::collections::HashMap::new(),
         }));
     }

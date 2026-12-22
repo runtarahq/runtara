@@ -78,6 +78,8 @@ pub async fn recording_a_loop_result_collapses_its_passes(p: &dyn Persistence) {
         .chain(keys(&[
             "items~3.each_e4",
             "items~3_e1",
+            "items~0_c",
+            "items_c",
             "items~4.embed",
             "items~4.embed.embed-c1",
             "items~4.embed.embed-c1_e2",
@@ -103,6 +105,7 @@ pub async fn recording_a_loop_result_collapses_its_passes(p: &dyn Persistence) {
             "items~1.each_w",
             "items~1.each_s",
             "_e3",
+            "_c",
             "not a key",
         ]
         .map(String::from),

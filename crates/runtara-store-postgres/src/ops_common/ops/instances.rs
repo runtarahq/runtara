@@ -317,7 +317,9 @@ macro_rules! impl_instance_ops {
                 };
                 not_found_if_empty::<<$Dialect as Dialect>::Database>(&result, instance_id)?;
                 if status.is_terminal() {
-                    crate::inputs::close_roots(&mut tx, &[instance_id.to_string()]).await.db()?;
+                    let ids = [instance_id.to_string()];
+                    crate::inputs::close_roots(&mut tx, &ids).await.db()?;
+                    crate::checkpoints::delete_captures(&mut tx, &ids).await.db()?;
                 }
                 tx.commit().await.db()?;
                 Ok(())

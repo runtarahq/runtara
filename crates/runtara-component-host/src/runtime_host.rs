@@ -629,6 +629,19 @@ impl RuntimeHost for CallWithNoRun {
             .checkpoints
             .lock()
             .expect("a call's checkpoints poisoned");
+        let is_capture = runtara_durable_keys::parse(&checkpoint_id)
+            .ok()
+            .and_then(|key| key.record())
+            .is_some_and(|record| record.kind() == runtara_durable_keys::Kind::Capture);
+        if is_capture {
+            checkpoints.insert(checkpoint_id, state);
+            return Ok(RuntimeCheckpointResult {
+                found: false,
+                state: Vec::new(),
+                pending_signal: None,
+                custom_signal: None,
+            });
+        }
         let found = checkpoints.get(&checkpoint_id).cloned();
         if found.is_none() {
             checkpoints.insert(checkpoint_id, state);

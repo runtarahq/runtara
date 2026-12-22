@@ -42,6 +42,9 @@ mod tests {
             "charge",
             "each-order~3.charge_e7",
             "_e4",
+            "_c",
+            "charge_c",
+            "each-order~3_c",
             "approve_w",
             "save_s",
         ] {

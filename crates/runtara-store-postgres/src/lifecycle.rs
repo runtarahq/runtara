@@ -119,6 +119,7 @@ pub(crate) async fn apply_transition(
     }
     if effects.status.is_some_and(InstanceStatus::is_terminal) {
         crate::inputs::close_roots(tx, ids).await.db()?;
+        crate::checkpoints::delete_captures(tx, ids).await.db()?;
     }
     if let Some(event) = effects.event {
         sqlx::query("INSERT INTO instance_events (instance_id, event_type, created_at) SELECT unnest($1::text[]), $2::instance_event_type, NOW()")
@@ -223,9 +224,9 @@ pub(crate) async fn complete(
         .rows_affected()
         > 0;
     if updated && params.status.is_terminal() {
-        crate::inputs::close_roots(tx, &[params.instance_id.to_string()])
-            .await
-            .db()?;
+        let ids = [params.instance_id.to_string()];
+        crate::inputs::close_roots(tx, &ids).await.db()?;
+        crate::checkpoints::delete_captures(tx, &ids).await.db()?;
     }
     Ok(updated)
 }
