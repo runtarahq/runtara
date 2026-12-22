@@ -129,11 +129,14 @@ pub async fn handle_checkpoint(
         ensure_instance_running(state.persistence.as_ref(), &request.instance_id).await?;
     }
 
-    // 2. Check if checkpoint already exists
-    if let Some(existing) = state
-        .persistence
-        .load_checkpoint(&request.instance_id, &request.checkpoint_id)
-        .await?
+    // 2. Check if checkpoint already exists. Capture pairs (`_c`, `x_c`,
+    // `each~i_c`) are mutable (latest-write-wins), so they bypass this
+    // first-write-wins check and flow straight to `record_checkpoint`.
+    if !crate::persistence::checkpoint_scope::is_capture_checkpoint(&request.checkpoint_id)
+        && let Some(existing) = state
+            .persistence
+            .load_checkpoint(&request.instance_id, &request.checkpoint_id)
+            .await?
     {
         debug!(
             checkpoint_id = %request.checkpoint_id,
@@ -968,5 +971,49 @@ mod tests {
             .unwrap()
             .expect("the sleep checkpoint must be persisted");
         assert_eq!(saved.state, b"sleep state");
+    }
+
+    #[tokio::test]
+    async fn test_capture_checkpoint_overwrites_on_subsequent_write() {
+        let persistence = Arc::new(MockPersistence::new().with_instance(make_instance(
+            "inst-1",
+            "tenant-1",
+            CoreInstanceStatus::Running,
+        )));
+        let state = InstanceHandlerState::new(persistence.clone());
+
+        let first = handle_checkpoint(
+            &state,
+            CheckpointRequest {
+                instance_id: "inst-1".to_string(),
+                checkpoint_id: "_c".to_string(),
+                state: b"pair-1".to_vec(),
+                owner: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!first.found);
+
+        let second = handle_checkpoint(
+            &state,
+            CheckpointRequest {
+                instance_id: "inst-1".to_string(),
+                checkpoint_id: "_c".to_string(),
+                state: b"pair-2".to_vec(),
+                owner: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!second.found);
+        assert!(second.state.is_empty());
+
+        let stored = persistence
+            .load_checkpoint("inst-1", "_c")
+            .await
+            .unwrap()
+            .expect("capture checkpoint stored");
+        assert_eq!(stored.state, b"pair-2");
     }
 }

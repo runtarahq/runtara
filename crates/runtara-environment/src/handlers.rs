@@ -2447,15 +2447,15 @@ pub struct ListCheckpointsResult {
     pub total_count: i64,
 }
 
-/// List an instance's checkpoints.
+/// List an instance's checkpoints (excluding internal `Kind::Capture` branch pairs).
 pub async fn handle_list_checkpoints(
     state: &EnvironmentHandlerState,
     instance_id: &str,
     params: &ListCheckpointsParams,
 ) -> Result<ListCheckpointsResult> {
-    let checkpoints = state
+    let (checkpoints, total_count) = state
         .persistence
-        .list_checkpoints(
+        .list_visible_checkpoints(
             instance_id,
             params.checkpoint_id.as_deref(),
             params.limit,
@@ -2464,17 +2464,6 @@ pub async fn handle_list_checkpoints(
             params.created_before,
         )
         .await?;
-
-    let total_count = state
-        .persistence
-        .count_checkpoints(
-            instance_id,
-            params.checkpoint_id.as_deref(),
-            params.created_after,
-            params.created_before,
-        )
-        .await
-        .unwrap_or(0);
 
     Ok(ListCheckpointsResult {
         checkpoints: checkpoints

@@ -134,6 +134,15 @@ pub async fn clears_by_prefix_and_what_each_pass_recorded(p: &dyn Persistence) {
         .await
         .unwrap();
 
+    // Even if capture pairs (`_c`, `outer_c`) exist at retry time, retrying
+    // any step must clear every capture pair so the retried run cannot jump
+    // past the retried step.
+    for capture in ["_c", "outer_c", "rows~0_c"] {
+        p.save_checkpoint(&id, capture, b"stale-pair")
+            .await
+            .unwrap();
+    }
+
     let plan = RetryTruncationPlan {
         from_step: 2,
         target_step_ids: Vec::new(),

@@ -10,19 +10,44 @@ use runtara_core::persistence::checkpoint_scope::ScopeClosure;
 use sqlx::PgConnection;
 use std::sync::LazyLock;
 
-/// Insert a result checkpoint unless the key exists, and point the instance
-/// at it, inside the caller's transaction. A losing writer, including one
-/// that raced past its own read, gets the winner's bytes and writes nothing.
+/// Record a checkpoint inside the caller's transaction.
 ///
-/// When this call stores a composite step's result, the rows inside the step
-/// are deleted in the same transaction (see [`point_and_collapse`]). A losing
-/// writer leaves that to the winner, whose transaction already did it.
+/// - For branch capture pairs (`Kind::Capture`: `_c`, `x_c`, `each~i_c`),
+///   latest-write-wins: upserts `state`, `scope`, and `created_at` in place
+///   without overwriting `instances.checkpoint_id`.
+/// - For all other checkpoints, first-write-wins: inserts unless the key
+///   exists, and points the instance at it. A losing writer, including one
+///   that raced past its own read, gets the winner's bytes and writes nothing.
+///   When this call stores a composite step's result, the rows inside the step
+///   are deleted in the same transaction (see [`point_and_collapse`]).
 pub(crate) async fn record(
     db: &mut PgConnection,
     instance_id: &str,
     checkpoint_id: &str,
     state: &[u8],
 ) -> Result<CheckpointWrite, CoreError> {
+    if checkpoint_scope::is_capture_checkpoint(checkpoint_id) {
+        let upserted = sqlx::query(
+            "INSERT INTO checkpoints (instance_id, checkpoint_id, state, scope, created_at) \
+             SELECT $1, $2, $3, $4, NOW() FROM instances WHERE instance_id = $1 \
+             ON CONFLICT (instance_id, checkpoint_id) DO UPDATE \
+             SET state = EXCLUDED.state, scope = EXCLUDED.scope, created_at = NOW()",
+        )
+        .bind(instance_id)
+        .bind(checkpoint_id)
+        .bind(state)
+        .bind(checkpoint_scope::scope(checkpoint_id))
+        .execute(&mut *db)
+        .await
+        .map_err(|e| wrap_checkpoint_save(e, instance_id))?
+        .rows_affected();
+        if upserted == 0 {
+            return Err(CoreError::InstanceNotFound {
+                instance_id: instance_id.to_string(),
+            });
+        }
+        return Ok(CheckpointWrite::Recorded);
+    }
     let inserted = sqlx::query(
         "INSERT INTO checkpoints (instance_id, checkpoint_id, state, scope, created_at) \
          VALUES ($1, $2, $3, $4, NOW()) ON CONFLICT (instance_id, checkpoint_id) DO NOTHING",
@@ -128,6 +153,34 @@ pub(crate) async fn point_and_collapse(
         .await?
         .rows_affected();
     Ok(moved)
+}
+
+/// SQL `LIKE` filter matching every `Kind::Capture` durability key (`_c`,
+/// `x_c`, `each~i_c`). Step IDs never contain `_`, and `Kind::Capture` is the
+/// only record kind whose suffix is `_c` with no digits.
+pub(crate) const CAPTURE_LIKE_PATTERN: &str = "%!_c";
+pub(crate) const CAPTURE_LIKE_ESCAPE: &str = "!";
+
+/// Delete all `Kind::Capture` checkpoints for `instance_ids` inside the
+/// caller's transaction (used when instances reach a terminal status).
+pub(crate) async fn delete_captures(
+    db: &mut PgConnection,
+    instance_ids: &[String],
+) -> Result<(), sqlx::Error> {
+    if instance_ids.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(
+        "DELETE FROM checkpoints \
+         WHERE instance_id = ANY($1) \
+           AND checkpoint_id LIKE $2 ESCAPE $3",
+    )
+    .bind(instance_ids)
+    .bind(CAPTURE_LIKE_PATTERN)
+    .bind(CAPTURE_LIKE_ESCAPE)
+    .execute(&mut *db)
+    .await?;
+    Ok(())
 }
 
 /// Delete the instance's rows that `closure` covers, keeping `checkpoint_id`

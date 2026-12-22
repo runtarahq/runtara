@@ -190,8 +190,13 @@ pub struct RetryRecordsCleared {
 
 impl RetryRecordsCleared {
     /// Whether `checkpoint_id` is a checkpoint `targets` clear.
+    ///
+    /// When `targets` is non-empty, every `Kind::Capture` branch pair (`_c`,
+    /// `x_c`, `each~i_c`) is also cleared so the retried run cannot jump past
+    /// the retried step via a stale snapshot.
     pub fn is_target(targets: &[RetryRecordTarget], checkpoint_id: &str) -> bool {
-        targets.iter().any(|target| target.covers(checkpoint_id))
+        (!targets.is_empty() && checkpoint_scope::is_capture_checkpoint(checkpoint_id))
+            || targets.iter().any(|target| target.covers(checkpoint_id))
     }
 
     /// Note what the record `checkpoint_id` names elsewhere, when `targets`
@@ -1207,9 +1212,16 @@ pub trait Persistence: Send + Sync {
     ///
     /// When the key is a composite step's result with a
     /// [`checkpoint_scope::closure`], the transaction that stores it also
-    /// deletes the rows that closure names: replay reads the result first and
-    /// never needs them again. Only the call that stores the row collapses; a
-    /// call that finds the key stored writes nothing at all.
+    /// Record a checkpoint inside one fenced transaction, returning whether
+    /// this call stored it or another writer already had.
+    ///
+    /// - For step/effect results (all non-capture keys), first-write-wins:
+    ///   when a row exists, returns [`CheckpointWrite::Existing`] and writes
+    ///   nothing. When it stores a step's result whose [`checkpoint_scope::closure`]
+    ///   is `Some`, it deletes the rows that closure names in the same transaction.
+    /// - For branch capture pairs (`Kind::Capture`: `_c`, `x_c`, `each~i_c`),
+    ///   latest-write-wins: overwrites the stored bytes and timestamp in place
+    ///   without overwriting `instances.checkpoint_id` or collapsing.
     ///
     /// The default is a non-atomic, unfenced read-then-write for test
     /// doubles, and collapses nothing; durable backends override it.
@@ -1221,6 +1233,11 @@ pub trait Persistence: Send + Sync {
         owner: ExecutionWriter<'_>,
     ) -> Result<CheckpointWrite, CoreError> {
         unfenced_default(owner, "record_checkpoint")?;
+        if checkpoint_scope::is_capture_checkpoint(checkpoint_id) {
+            self.save_checkpoint(instance_id, checkpoint_id, state)
+                .await?;
+            return Ok(CheckpointWrite::Recorded);
+        }
         if let Some(existing) = self.load_checkpoint(instance_id, checkpoint_id).await? {
             return Ok(CheckpointWrite::Existing(existing.state));
         }
@@ -1323,6 +1340,41 @@ pub trait Persistence: Send + Sync {
         created_after: Option<DateTime<Utc>>,
         created_before: Option<DateTime<Utc>>,
     ) -> Result<i64, CoreError>;
+
+    /// Page through an instance's user-visible checkpoints (excluding internal
+    /// `Kind::Capture` branch pairs such as `_c`, `x_c`, `each~i_c`) along with
+    /// the total count matching the filter.
+    async fn list_visible_checkpoints(
+        &self,
+        instance_id: &str,
+        checkpoint_id: Option<&str>,
+        limit: i64,
+        offset: i64,
+        created_after: Option<DateTime<Utc>>,
+        created_before: Option<DateTime<Utc>>,
+    ) -> Result<(Vec<CheckpointRecord>, i64), CoreError> {
+        if checkpoint_id.is_some_and(checkpoint_scope::is_capture_checkpoint) {
+            return Ok((Vec::new(), 0));
+        }
+        let checkpoints: Vec<CheckpointRecord> = self
+            .list_checkpoints(
+                instance_id,
+                checkpoint_id,
+                limit,
+                offset,
+                created_after,
+                created_before,
+            )
+            .await?
+            .into_iter()
+            .filter(|cp| !checkpoint_scope::is_capture_checkpoint(&cp.checkpoint_id))
+            .collect();
+        let total = self
+            .count_checkpoints(instance_id, checkpoint_id, created_after, created_before)
+            .await
+            .unwrap_or(checkpoints.len() as i64);
+        Ok((checkpoints, total))
+    }
 
     /// A number that rises whenever the instance stores a new checkpoint row,
     /// and does not fall when recording a composite step's result deletes the

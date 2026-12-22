@@ -882,6 +882,62 @@ impl Persistence for PostgresPersistence {
         .await
     }
 
+    async fn list_visible_checkpoints(
+        &self,
+        instance_id: &str,
+        checkpoint_id: Option<&str>,
+        limit: i64,
+        offset: i64,
+        created_after: Option<DateTime<Utc>>,
+        created_before: Option<DateTime<Utc>>,
+    ) -> Result<(Vec<CheckpointRecord>, i64), CoreError> {
+        use crate::dialect::Dialect;
+        if checkpoint_id
+            .is_some_and(runtara_core::persistence::checkpoint_scope::is_capture_checkpoint)
+        {
+            return Ok((Vec::new(), 0));
+        }
+        let id_tiebreak = crate::dialect::PostgresDialect::text_byte_order("checkpoint_id");
+        let list_sql = format!(
+            "SELECT instance_id, checkpoint_id, state, created_at \
+             FROM checkpoints \
+             WHERE instance_id = $1 \
+               AND checkpoint_id NOT LIKE '%!_c' ESCAPE '!' \
+               AND ($2::TEXT IS NULL OR checkpoint_id = $2) \
+               AND ($3::TIMESTAMPTZ IS NULL OR created_at >= $3) \
+               AND ($4::TIMESTAMPTZ IS NULL OR created_at < $4) \
+             ORDER BY created_at DESC, {id_tiebreak} DESC \
+             LIMIT $5 OFFSET $6"
+        );
+        let rows = sqlx::query_as::<_, crate::rows::CheckpointRow>(&list_sql)
+            .bind(instance_id)
+            .bind(checkpoint_id)
+            .bind(created_after)
+            .bind(created_before)
+            .bind(limit)
+            .bind(offset)
+            .fetch_all(&self.pool)
+            .await
+            .db()?;
+        let count: (i64,) = sqlx::query_as(
+            "SELECT COUNT(*) \
+             FROM checkpoints \
+             WHERE instance_id = $1 \
+               AND checkpoint_id NOT LIKE '%!_c' ESCAPE '!' \
+               AND ($2::TEXT IS NULL OR checkpoint_id = $2) \
+               AND ($3::TIMESTAMPTZ IS NULL OR created_at >= $3) \
+               AND ($4::TIMESTAMPTZ IS NULL OR created_at < $4)",
+        )
+        .bind(instance_id)
+        .bind(checkpoint_id)
+        .bind(created_after)
+        .bind(created_before)
+        .fetch_one(&self.pool)
+        .await
+        .db()?;
+        Ok((rows.into_iter().map(|r| r.0).collect(), count.0))
+    }
+
     /// The instance's highest row id: it rises with every new row, since ids
     /// come from one sequence. A collapse inserts the step's result row in
     /// the transaction that deletes the rows inside the step, so the maximum
@@ -1804,7 +1860,9 @@ impl Persistence for PostgresPersistence {
                     .db()?;
             let doomed_ckpts: Vec<String> = ckpt_ids
                 .into_iter()
-                .filter(|cid| is_checkpoint_target(cid))
+                .filter(|cid| {
+                    checkpoint_scope::is_capture_checkpoint(cid) || is_checkpoint_target(cid)
+                })
                 .collect();
             for cid in &doomed_ckpts {
                 cleared.note(record_targets, cid);

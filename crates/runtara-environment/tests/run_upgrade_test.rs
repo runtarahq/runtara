@@ -1579,3 +1579,62 @@ async fn an_accepted_signal_carries_note_safe_actor_and_accepted_at_across_upgra
         );
     }
 }
+
+#[tokio::test]
+async fn upgrade_check_ignores_and_apply_clears_capture_checkpoints() {
+    let context = TestContext::new().await.unwrap();
+    let fix = fixture(
+        &context,
+        vec![Op::Step("order", "shop", "get"), Op::Signal("approve_w")],
+        vec![Op::Step("order", "shop", "get"), Op::Signal("approve_w")],
+        json!([
+            {"stepId": "order", "kind": "Agent", "effect": "shop/get", "resultUsed": true}
+        ]),
+        &[
+            ("order", record("Agent:shop/get")),
+            (
+                "_c",
+                runtara_plug_durable::encode_capture(
+                    br#"{"branch":0,"pc":1,"path":[],"values":[]}"#,
+                ),
+            ),
+            (
+                "branch_c",
+                runtara_plug_durable::encode_capture(
+                    br#"{"branch":1,"pc":2,"path":[],"values":[]}"#,
+                ),
+            ),
+        ],
+    )
+    .await;
+
+    let check = fix
+        .upgrades
+        .check(fix.check(BTreeMap::new()))
+        .await
+        .unwrap();
+    assert_eq!(check.verdict, Verdict::Pass, "{:?}", check.reasons);
+    assert!(
+        check.orphaned.is_empty(),
+        "capture checkpoints must never appear as orphaned records: {:?}",
+        check.orphaned
+    );
+
+    fix.upgrades
+        .apply(fix.apply(check.fingerprint, BTreeMap::new()))
+        .await
+        .unwrap();
+
+    let remaining: Vec<String> = sqlx::query_scalar(
+        "SELECT checkpoint_id FROM checkpoints WHERE instance_id = $1 ORDER BY checkpoint_id",
+    )
+    .bind(&fix.instance_id)
+    .fetch_all(&fix.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        remaining,
+        vec!["order".to_string()],
+        "apply must clear all Kind::Capture rows while preserving step records"
+    );
+}

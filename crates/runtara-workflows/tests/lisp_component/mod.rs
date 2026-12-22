@@ -4793,3 +4793,91 @@ fn step_debug_start_enforces_step_input_size_caps() {
     assert!(keys.contains(&json!("connectionId")));
     assert!(serde_json::to_vec(&step["inputs"]).unwrap().len() <= 32 * 1024);
 }
+
+#[test]
+fn event_horizon_capture_pair_overwrites_across_suspensions_and_resumes() {
+    let harness = Harness::new();
+    let built = harness.build(
+        r#"(ns demo.event-horizon (:require [runtara.core :as wf] [http :as http]))
+(def config {:name "event-horizon"})
+(defn run [data]
+  (let [first ^{:id "first" :max-retries 0} (http/http-request {:url "https://service.test/1"})
+        _ ^{:id "pause-1"} (wf/delay 5000)
+        second ^{:id "second" :max-retries 0} (http/http-request {:url "https://service.test/2"})
+        _ ^{:id "pause-2"} (wf/delay 5000)
+        third ^{:id "third" :max-retries 0} (http/http-request {:url "https://service.test/3"})]
+    {:statuses [(:status_code first) (:status_code second) (:status_code third)]}))"#,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+
+    // First launch: runs `first`, suspends at `pause-1`, writes `_c`.
+    suspended(harness.launch(&built, &host, json!({})));
+    assert_eq!(harness.service.sent(), 1);
+    let first_capture = host
+        .checkpoints
+        .lock()
+        .unwrap()
+        .get("_c")
+        .cloned()
+        .expect("first suspension must persist `_c` capture pair");
+
+    // Second launch after first delay: restores from `_c`, runs `second`,
+    // suspends at `pause-2`, and overwrites `_c` with a newer capture pair.
+    *host.clock_offset_ms.lock().unwrap() = 5_001;
+    suspended(harness.launch(&built, &host, json!({})));
+    assert_eq!(harness.service.sent(), 1);
+    let second_capture = host
+        .checkpoints
+        .lock()
+        .unwrap()
+        .get("_c")
+        .cloned()
+        .expect("second suspension must persist `_c` capture pair");
+    assert_ne!(
+        first_capture, second_capture,
+        "subsequent suspension must overwrite `_c` with the newer pair"
+    );
+
+    // Third launch after second delay: restores from updated `_c`, runs only `third`.
+    *host.clock_offset_ms.lock().unwrap() = 10_002;
+    assert_eq!(
+        completed(harness.launch(&built, &host, json!({}))),
+        json!({"statuses": [200, 200, 200]})
+    );
+    assert_eq!(harness.service.sent(), 1);
+}
+
+#[test]
+fn event_horizon_capture_write_failure_is_best_effort_and_falls_back_to_replay() {
+    let harness = Harness::new();
+    let built = harness.build(
+        r#"(ns demo.capture-drop (:require [runtara.core :as wf] [http :as http]))
+(def config {:name "capture-drop"})
+(defn run [data]
+  (let [first ^{:id "first" :max-retries 0} (http/http-request {:url "https://service.test/1"})
+        _ ^{:id "pause"} (wf/delay 5000)
+        second ^{:id "second" :max-retries 0} (http/http-request {:url "https://service.test/2"})]
+    {:statuses [(:status_code first) (:status_code second)]}))"#,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    host.fail_capture_writes
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+
+    // Even when `put_pair` fails (e.g. TooLarge), the run does not fault; it
+    // drops `_c` best-effort and suspends cleanly.
+    suspended(harness.launch(&built, &host, json!({})));
+    assert_eq!(harness.service.sent(), 1);
+    assert!(
+        !host.checkpoints.lock().unwrap().contains_key("_c"),
+        "failed capture write must not be stored"
+    );
+
+    // On wake, with no `_c`, the run replays from `pc = 0` using recorded step
+    // results and completes without repeating `first`.
+    *host.clock_offset_ms.lock().unwrap() = 5_001;
+    assert_eq!(
+        completed(harness.launch(&built, &host, json!({}))),
+        json!({"statuses": [200, 200]})
+    );
+    assert_eq!(harness.service.sent(), 1);
+}

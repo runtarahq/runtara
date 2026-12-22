@@ -229,6 +229,27 @@ impl Persistence for MockPersistence {
             .await
     }
 
+    async fn list_visible_checkpoints(
+        &self,
+        instance_id: &str,
+        checkpoint_id: Option<&str>,
+        limit: i64,
+        offset: i64,
+        created_after: Option<DateTime<Utc>>,
+        created_before: Option<DateTime<Utc>>,
+    ) -> Result<(Vec<CheckpointRecord>, i64), CoreError> {
+        self.inner
+            .list_visible_checkpoints(
+                instance_id,
+                checkpoint_id,
+                limit,
+                offset,
+                created_after,
+                created_before,
+            )
+            .await
+    }
+
     async fn insert_event(&self, event: &EventRecord) -> Result<(), CoreError> {
         self.inner.insert_event(event).await
     }

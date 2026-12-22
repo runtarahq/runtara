@@ -350,6 +350,17 @@ pub fn is_state_checkpoint_kind(checkpoint_id: &str) -> bool {
         .is_some_and(|record| record.kind() == Kind::State)
 }
 
+/// Whether `checkpoint_id` is a branch capture pair (`_c`, `x_c`, `each~i_c`):
+/// mutable (latest-write-wins) resumable state, cleared on retry-from-step,
+/// run upgrade, and terminal instance transitions, and hidden from user-facing
+/// checkpoint listings.
+pub fn is_capture_checkpoint(checkpoint_id: &str) -> bool {
+    keys::parse(checkpoint_id)
+        .ok()
+        .and_then(|key| key.record())
+        .is_some_and(|record| record.kind() == Kind::Capture)
+}
+
 /// The 64-char lowercase hex `SHA-256` of a key: a state write's
 /// `operation_id`, a wait's id, an operation's `op_hash`.
 pub fn state_operation_id_hash(key: &str) -> String {
@@ -397,9 +408,41 @@ mod tests {
 
     #[test]
     fn kept_records_and_records_outside_every_step_have_no_scope() {
-        for kept in ["approve_w", "approve_w2", "save_s", "rows~1.note_s", "_e4"] {
+        for kept in [
+            "approve_w",
+            "approve_w2",
+            "save_s",
+            "rows~1.note_s",
+            "_e4",
+            "_c",
+        ] {
             assert_eq!(scope(kept), None, "{kept}");
         }
+    }
+
+    #[test]
+    fn capture_checkpoints_are_identified_and_scoped() {
+        for capture in ["_c", "branch_c", "each-order~3_c", "outer.inner_c"] {
+            assert!(is_capture_checkpoint(capture), "{capture}");
+            assert!(closure(capture).is_none(), "{capture}");
+        }
+        for non_capture in [
+            "charge",
+            "charge_e0",
+            "approve_w",
+            "save_s",
+            "_e4",
+            "not_c1",
+        ] {
+            assert!(!is_capture_checkpoint(non_capture), "{non_capture}");
+        }
+        assert_eq!(scope("_c"), None);
+        assert_eq!(scope("branch_c").as_deref(), Some("branch"));
+        assert_eq!(scope("each-order~3_c").as_deref(), Some("each-order~3"));
+        let branch_closure = closure("branch").expect("step result has a closure");
+        assert!(branch_closure.covers(scope("branch_c").as_deref().unwrap()));
+        let each_closure = closure("each-order").expect("each result has a closure");
+        assert!(each_closure.covers(scope("each-order~3_c").as_deref().unwrap()));
     }
 
     #[test]
