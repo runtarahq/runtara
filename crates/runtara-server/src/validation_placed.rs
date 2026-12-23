@@ -27,6 +27,9 @@ use crate::compile_placed::Places;
 pub const VALIDATE_GUEST: &str = "runtara-validate-placed.wasm";
 /// The setting that names it, for a deployment that keeps it elsewhere.
 pub const VALIDATE_GUEST_ENV: &str = "RUNTARA_VALIDATE_GUEST_WASM";
+/// Manifest key that pins the placed validator blob in the artifact store so
+/// artifact GC (`runtara_artifact_store::gc::plan`) retains it across engines.
+pub const VALIDATE_GUEST_MANIFEST_KEY: &str = "platform/guests/runtara-validate-placed.json";
 
 /// The validator's memory.
 const MEMORY_BYTES: u64 = 256 * 1024 * 1024;
@@ -109,9 +112,41 @@ pub fn installed() -> bool {
     PLACED.get().is_some()
 }
 
+/// The digest of the validator currently placed with the runner, once
+/// [`runner_is_up`] has stored it.
+pub fn digest() -> Option<runtara_artifact_store::Digest> {
+    PLACED
+        .get()
+        .and_then(|placed| placed.placement.get())
+        .map(|placement| placement.validator.clone())
+}
+
+/// Store the validator bytes in `artifacts` and record a manifest referencing
+/// them so artifact GC treats the blob as a live root across all engines.
+async fn store_guest(
+    artifacts: &dyn runtara_artifact_store::ArtifactStore,
+    validator: &[u8],
+) -> Result<runtara_artifact_store::Digest, String> {
+    let digest = artifacts
+        .put(validator)
+        .await
+        .map_err(|error| format!("keeping the validator in the artifact store: {error}"))?;
+    let metadata = serde_json::to_vec(&serde_json::json!({ "guest": VALIDATE_GUEST }))
+        .expect("validator guest metadata serializes");
+    let manifest = runtara_artifact_store::Manifest::new(digest.clone(), &metadata)
+        .expect("validator guest metadata is JSON");
+    artifacts
+        .put_manifest(VALIDATE_GUEST_MANIFEST_KEY, &manifest)
+        .await
+        .map_err(|error| {
+            format!("recording the validator manifest in the artifact store: {error}")
+        })?;
+    Ok(digest)
+}
+
 /// The runner is up: validations are placed with it. `validator` is the WASI
-/// command to place, which is put in the artifact store for its runner to
-/// fetch. A no-op unless [`install`] was called.
+/// command to place, which is put in the artifact store (and pinned with a
+/// manifest) for its runner to fetch. A no-op unless [`install`] was called.
 pub async fn runner_is_up(
     runner: Arc<dyn Runner>,
     artifacts: &dyn runtara_artifact_store::ArtifactStore,
@@ -120,10 +155,7 @@ pub async fn runner_is_up(
     let Some(placed) = PLACED.get() else {
         return Ok(());
     };
-    let validator = artifacts
-        .put(validator)
-        .await
-        .map_err(|error| format!("keeping the validator in the artifact store: {error}"))?;
+    let validator = store_guest(artifacts, validator).await?;
     let _ = placed.placement.set(Placement {
         places: Arc::new(runner),
         validator,
@@ -286,5 +318,43 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.contains("not up yet"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn stored_validator_writes_manifest_and_survives_gc() {
+        use runtara_artifact_store::{ArtifactStore, FilesystemArtifactStore};
+        use std::time::{Duration, SystemTime};
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = FilesystemArtifactStore::new(dir.path().join("store"));
+        let bytes = b"\0asm\x01\0\0\0 validate-placed";
+        let digest = store_guest(&store, bytes).await.unwrap();
+
+        let manifest = store
+            .get_manifest(VALIDATE_GUEST_MANIFEST_KEY)
+            .await
+            .unwrap()
+            .expect("validator manifest recorded");
+        assert_eq!(manifest.content, digest);
+
+        let later = SystemTime::now() + Duration::from_secs(48 * 3600);
+        let plan = runtara_artifact_store::gc::plan(&store, Duration::from_secs(24 * 3600), later)
+            .await
+            .unwrap();
+        assert!(
+            !plan.blobs.contains(&digest),
+            "validator blob must not be marked for GC"
+        );
+        assert!(
+            !plan
+                .records
+                .iter()
+                .any(|k| k == VALIDATE_GUEST_MANIFEST_KEY),
+            "validator manifest must not be marked for GC"
+        );
+        assert_eq!(
+            store.get(&digest).await.unwrap().as_deref(),
+            Some(bytes.as_slice())
+        );
     }
 }

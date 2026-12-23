@@ -61,7 +61,7 @@ use crate::image_registry::{ImageRegistry, default_artifact_store};
 use crate::launch_dispatcher::{LaunchDispatcher, LaunchLifecycleObservers};
 use crate::runner::Runner;
 use crate::wake_scheduler::{WakeScheduler, WakeSchedulerConfig, default_wake_concurrency};
-use runtara_artifact_store::ArtifactStore;
+use runtara_artifact_store::{ArtifactStore, Digest};
 
 // Every setting here follows `crate::config::positive`, which rejects a
 // non-positive or unparseable value rather than honouring it: a zero interval
@@ -107,6 +107,7 @@ pub struct EnvironmentRuntimeBuilder {
     runner: Option<Arc<dyn Runner>>,
     data_dir: PathBuf,
     artifacts: Option<Arc<dyn ArtifactStore>>,
+    pinned_artifacts: Vec<Digest>,
     wake_poll_interval: Duration,
     wake_batch_size: i64,
     wake_concurrency: usize,
@@ -129,6 +130,7 @@ impl Default for EnvironmentRuntimeBuilder {
             runner: None,
             data_dir: PathBuf::from(".data"),
             artifacts: None,
+            pinned_artifacts: Vec::new(),
             wake_poll_interval: wake_poll_interval(&ProcessEnv),
             wake_batch_size: wake_batch_size(&ProcessEnv),
             wake_concurrency: wake_concurrency(&ProcessEnv),
@@ -184,6 +186,13 @@ impl EnvironmentRuntimeBuilder {
     /// from the same store. Default: files under `<data_dir>/artifacts`.
     pub fn artifacts(mut self, artifacts: Arc<dyn ArtifactStore>) -> Self {
         self.artifacts = Some(artifacts);
+        self
+    }
+
+    /// Pin artifact digests that background artifact GC must preserve (such as
+    /// placed platform guests used by this engine process).
+    pub fn pinned_artifacts(mut self, pinned: impl IntoIterator<Item = Digest>) -> Self {
+        self.pinned_artifacts.extend(pinned);
         self
     }
 
@@ -300,6 +309,7 @@ impl EnvironmentRuntimeBuilder {
             artifacts: self
                 .artifacts
                 .unwrap_or_else(|| Arc::new(default_artifact_store(&self.data_dir))),
+            pinned_artifacts: self.pinned_artifacts,
             data_dir: self.data_dir,
             wake_poll_interval: self.wake_poll_interval,
             wake_batch_size: self.wake_batch_size,
@@ -324,6 +334,7 @@ pub struct EnvironmentRuntimeConfig {
     runner: Arc<dyn Runner>,
     data_dir: PathBuf,
     artifacts: Arc<dyn ArtifactStore>,
+    pinned_artifacts: Vec<Digest>,
     wake_poll_interval: Duration,
     wake_batch_size: i64,
     wake_concurrency: usize,
@@ -487,7 +498,8 @@ impl EnvironmentRuntimeConfig {
         image_cleanup_config.data_dir = self.data_dir.clone();
         let image_cleanup_enabled = image_cleanup_config.enabled;
         let image_cleanup_worker = ImageCleanupWorker::new(self.pool.clone(), image_cleanup_config)
-            .with_artifacts(self.artifacts.clone());
+            .with_artifacts(self.artifacts.clone())
+            .with_pinned_artifacts(self.pinned_artifacts);
         let image_cleanup = Worker::spawn_configurable(
             "image cleanup",
             image_cleanup_worker.shutdown_handle(),

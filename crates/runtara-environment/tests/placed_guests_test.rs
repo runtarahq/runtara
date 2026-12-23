@@ -338,3 +338,214 @@ async fn a_prewarmed_workflow_is_offered_with_a_credential_that_fetches_it() {
         .expect("the workflow is served to it");
     assert_eq!(fetched, b"\0asm\x01\0\0\0 workflow");
 }
+
+/// SYN-998: a freshly started runner with an empty local cache fetches placed
+/// compiler and validator guests through `LaunchWorkflows::get` even after
+/// multiple artifact GC cycles past the grace period.
+#[tokio::test]
+async fn fresh_runner_fetches_compile_and_validate_guests_after_gc_cycles() {
+    use runtara_artifact_store::Manifest;
+    use std::time::SystemTime;
+
+    type FetchedGuests = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
+
+    struct FetchingProvider {
+        router: axum::Router,
+        workflows: Arc<LaunchWorkflows>,
+        fetched: FetchedGuests,
+        placed: Arc<AtomicUsize>,
+        ended: Arc<Mutex<Vec<String>>>,
+    }
+
+    #[async_trait]
+    impl Provider for FetchingProvider {
+        fn name(&self) -> &'static str {
+            "fetching"
+        }
+        fn spec(&self, _options: &LaunchOptions, _component_bytes: u64) -> Value {
+            json!({})
+        }
+        fn guest_spec(&self, memory_bytes: u64, lifetime: Duration) -> Option<Value> {
+            Some(json!({"wasm_memory_bytes": memory_bytes, "lifetime_seconds": lifetime.as_secs()}))
+        }
+        async fn stage(&self, _tenant: &str, _bytes: &[u8]) -> Result<String, String> {
+            unreachable!("guests are fetched from LaunchWorkflows")
+        }
+        async fn place(
+            &self,
+            spec: Value,
+            artifact: &str,
+            binding: &Binding,
+        ) -> Result<String, String> {
+            // Simulate a fresh runner with an empty cache fetching the guest
+            // via LaunchWorkflows::get (the handler behind GET /executor/v1/artifacts/{digest}).
+            let bytes = self
+                .workflows
+                .get(&binding.launch_id, artifact)
+                .await?
+                .ok_or_else(|| format!("404 Not Found fetching guest {artifact}"))?;
+            self.fetched
+                .lock()
+                .unwrap()
+                .push((artifact.to_owned(), bytes));
+
+            let credential = spec["channel"]["credential"].as_str().unwrap().to_owned();
+            let run = format!("run-{}", self.placed.fetch_add(1, Ordering::SeqCst));
+            let (router, ended, id) = (self.router.clone(), self.ended.clone(), run.clone());
+            tokio::spawn(async move {
+                let bearer = format!("Bearer {credential}");
+                let (status, input) = call(
+                    &router,
+                    Request::get("/v1/run/input")
+                        .header("authorization", &bearer)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await;
+                assert_eq!(status, 200);
+                let (status, _) = call(
+                    &router,
+                    Request::post("/v1/run/outcome")
+                        .header("authorization", &bearer)
+                        .header("runtara-outcome", "completed")
+                        .header("idempotency-key", "outcome")
+                        .body(Body::from(input))
+                        .unwrap(),
+                )
+                .await;
+                assert!(status < 300);
+                ended.lock().unwrap().push(id);
+            });
+            Ok(run)
+        }
+        async fn stop(&self, _run: &str) {}
+        async fn ended(&self, run: &str, timeout: Duration) -> Option<ProviderEnd> {
+            if self.ended.lock().unwrap().iter().any(|ended| ended == run) {
+                return Some(ProviderEnd::Exited(0));
+            }
+            tokio::time::sleep(timeout.min(Duration::from_millis(50))).await;
+            None
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let artifacts = Arc::new(FilesystemArtifactStore::new(dir.path().join("artifacts")));
+    let compiler_bytes = b"\0asm\x01\0\0\0 compile-guest";
+    let validator_bytes = b"\0asm\x01\0\0\0 validate-placed";
+
+    let compiler = artifacts.put(compiler_bytes).await.unwrap();
+    artifacts
+        .put_manifest(
+            "platform/guests/runtara-compile-guest.json",
+            &Manifest::new(
+                compiler.clone(),
+                br#"{"guest":"runtara-compile-guest.wasm"}"#,
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    let validator = artifacts.put(validator_bytes).await.unwrap();
+    artifacts
+        .put_manifest(
+            "platform/guests/runtara-validate-placed.json",
+            &Manifest::new(
+                validator.clone(),
+                br#"{"guest":"runtara-validate-placed.wasm"}"#,
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    let orphan = artifacts.put(b"\0asm orphan").await.unwrap();
+
+    // Run multiple GC sweeps well past the 24h grace period.
+    for _ in 0..3 {
+        let future = SystemTime::now() + Duration::from_secs(72 * 3600);
+        let plan = runtara_artifact_store::gc::plan(
+            artifacts.as_ref(),
+            Duration::from_secs(24 * 3600),
+            future,
+        )
+        .await
+        .unwrap();
+        for key in &plan.records {
+            artifacts.delete_manifest(key).await.unwrap();
+        }
+        for digest in &plan.blobs {
+            artifacts.delete(digest).await.unwrap();
+        }
+    }
+    assert!(
+        !artifacts.exists(&orphan).await.unwrap(),
+        "orphan was collected"
+    );
+
+    // Fresh runner places both a compile and a validation; each fetches its
+    // guest from LaunchWorkflows with an empty cache.
+    let launches = Arc::new(ApiLaunches::default());
+    let workflows = Arc::new(LaunchWorkflows::default());
+    let fetched = Arc::new(Mutex::new(Vec::new()));
+    let provider = Arc::new(FetchingProvider {
+        router: launches.credentialed_router(),
+        workflows: workflows.clone(),
+        fetched: fetched.clone(),
+        placed: Arc::new(AtomicUsize::new(0)),
+        ended: Arc::default(),
+    });
+    let runner = ProviderRunner::new(
+        provider,
+        RunnerParts {
+            persistence: Arc::new(InMemoryPersistence::new()),
+            event_observer: None,
+            services: HostServices::default(),
+            artifacts,
+        },
+        launches,
+        2,
+    )
+    .with_run_channel(RunChannel {
+        endpoint: "https://127.0.0.1:1".into(),
+        ca_pem: "ca".into(),
+        pin: None,
+        server_name: None,
+    })
+    .with_launch_workflows(workflows);
+
+    let mut comp = compile("acme", 1, &compiler);
+    comp.warm = false;
+    let out = runner
+        .compile_elsewhere(comp)
+        .await
+        .expect("compile placed")
+        .expect("compile succeeded after GC");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.outcome).unwrap(),
+        json!({"compile": 1})
+    );
+
+    let mut val = compile("acme", 2, &validator);
+    val.warm = false;
+    let out = runner
+        .compile_elsewhere(val)
+        .await
+        .expect("validation placed")
+        .expect("validation succeeded after GC");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.outcome).unwrap(),
+        json!({"compile": 2})
+    );
+
+    let fetched = fetched.lock().unwrap();
+    assert_eq!(fetched.len(), 2);
+    assert_eq!(
+        fetched[0],
+        (compiler.as_str().to_owned(), compiler_bytes.to_vec())
+    );
+    assert_eq!(
+        fetched[1],
+        (validator.as_str().to_owned(), validator_bytes.to_vec())
+    );
+}

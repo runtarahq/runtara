@@ -108,6 +108,9 @@ pub struct ImageCleanupWorker {
     /// Where the images' artifacts are kept; a deleted image's artifact is
     /// released here once no other image names it.
     artifacts: Arc<dyn ArtifactStore>,
+    /// Digests actively used by this process (e.g. placed compiler/validator
+    /// guests) that artifact GC must never delete.
+    pinned_artifacts: HashSet<Digest>,
     shutdown: Arc<Notify>,
 }
 
@@ -117,6 +120,7 @@ impl ImageCleanupWorker {
         Self {
             pool,
             artifacts: Arc::new(default_artifact_store(&config.data_dir)),
+            pinned_artifacts: HashSet::new(),
             config,
             shutdown: Arc::new(Notify::new()),
         }
@@ -126,6 +130,13 @@ impl ImageCleanupWorker {
     /// the data directory.
     pub fn with_artifacts(mut self, artifacts: Arc<dyn ArtifactStore>) -> Self {
         self.artifacts = artifacts;
+        self
+    }
+
+    /// Pin artifact digests that artifact GC must preserve (for example,
+    /// active placed platform guests in this engine process).
+    pub fn with_pinned_artifacts(mut self, pinned: impl IntoIterator<Item = Digest>) -> Self {
+        self.pinned_artifacts.extend(pinned);
         self
     }
 
@@ -193,7 +204,11 @@ impl ImageCleanupWorker {
     async fn collect_artifacts(&self) {
         let images = ImageRegistry::new(self.pool.clone());
         let releases = match images
-            .collect_artifacts(self.artifacts.as_ref(), ARTIFACT_GRACE)
+            .collect_artifacts_preserving(
+                self.artifacts.as_ref(),
+                ARTIFACT_GRACE,
+                &self.pinned_artifacts,
+            )
             .await
         {
             Ok((collected, releases)) => {

@@ -8,7 +8,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use runtara_artifact_store::{ArtifactStore, Digest, FilesystemArtifactStore};
@@ -698,6 +698,20 @@ impl ImageRegistry {
         artifacts: &dyn ArtifactStore,
         grace: Duration,
     ) -> Result<(CollectedArtifacts, Vec<Digest>)> {
+        self.collect_artifacts_preserving(artifacts, grace, &HashSet::new())
+            .await
+    }
+
+    /// Like [`Self::collect_artifacts`], while also preserving every digest in
+    /// `pinned` (such as this engine's active placed platform guests, so an
+    /// engine never collects a guest it is actively placing even if another
+    /// replica updates the shared manifest during a rolling upgrade).
+    pub async fn collect_artifacts_preserving(
+        &self,
+        artifacts: &dyn ArtifactStore,
+        grace: Duration,
+        pinned: &HashSet<Digest>,
+    ) -> Result<(CollectedArtifacts, Vec<Digest>)> {
         let other = |error: runtara_artifact_store::ArtifactError| {
             crate::error::Error::Other(format!("collect artifacts: {error}"))
         };
@@ -711,6 +725,9 @@ impl ImageRegistry {
             }
         }
         for digest in &plan.blobs {
+            if pinned.contains(digest) {
+                continue;
+            }
             let mut tx = self.pool.begin().await?;
             lock_artifact(&mut tx, digest).await?;
             let named: bool =
