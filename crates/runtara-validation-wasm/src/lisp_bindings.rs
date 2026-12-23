@@ -302,12 +302,8 @@ pub(crate) fn analyze_lisp_horizon_json_with_catalog(
         }
     };
     let mut diagnostics = check_lisp_workflow_with_horizon(&wf, Some(catalog));
-    let flow_graph = project_flow_graph_with_options(
-        &wf,
-        Some(source),
-        None,
-        &FlowProjectionOptions::default(),
-    );
+    let flow_graph =
+        project_flow_graph_with_options(&wf, Some(source), None, &FlowProjectionOptions::default());
     attach_diagnostic_node_ids(&mut diagnostics, &flow_graph.nodes);
     let valid = !diagnostics
         .iter()
@@ -1468,7 +1464,10 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(plan_res["success"], true, "{plan_res}");
-        assert_eq!(plan_res["plan"]["budget"]["maxLiveBuffers"], 2, "{plan_res}");
+        assert_eq!(
+            plan_res["plan"]["budget"]["maxLiveBuffers"], 2,
+            "{plan_res}"
+        );
         assert!(
             plan_res["plan"]["diagnostics"]
                 .as_array()

@@ -120,13 +120,13 @@ runtara-dsl = { path = "crates/runtara-dsl", version = "0.0.0", default-features
 #   [patch."https://github.com/runtarahq/runtara-compiler"]
 #   runtara-lisp = { path = "../runtara-compiler/crates/runtara-lisp" }
 #   ...
-runtara-lisp = { git = "https://github.com/runtarahq/runtara-compiler", rev = "513a03045a22146995d2625aa00ac88d8ba73b87" }
-runtara-lisp-analysis = { git = "https://github.com/runtarahq/runtara-compiler", rev = "513a03045a22146995d2625aa00ac88d8ba73b87" }
-runtara-lisp-forms = { git = "https://github.com/runtarahq/runtara-compiler", rev = "513a03045a22146995d2625aa00ac88d8ba73b87" }
-runtara-lisp-rt = { git = "https://github.com/runtarahq/runtara-compiler", rev = "513a03045a22146995d2625aa00ac88d8ba73b87" }
-runtara-plug-durable = { git = "https://github.com/runtarahq/runtara-compiler", rev = "513a03045a22146995d2625aa00ac88d8ba73b87" }
-runtara-compiler = { git = "https://github.com/runtarahq/runtara-compiler", rev = "513a03045a22146995d2625aa00ac88d8ba73b87" }
-runtara-rt-plain = { git = "https://github.com/runtarahq/runtara-compiler", rev = "513a03045a22146995d2625aa00ac88d8ba73b87" }
+runtara-lisp = { git = "https://github.com/runtarahq/runtara-compiler", rev = "b62dc2c295893f3c06e117220fb9c51c5e64e433" }
+runtara-lisp-analysis = { git = "https://github.com/runtarahq/runtara-compiler", rev = "b62dc2c295893f3c06e117220fb9c51c5e64e433" }
+runtara-lisp-forms = { git = "https://github.com/runtarahq/runtara-compiler", rev = "b62dc2c295893f3c06e117220fb9c51c5e64e433" }
+runtara-lisp-rt = { git = "https://github.com/runtarahq/runtara-compiler", rev = "b62dc2c295893f3c06e117220fb9c51c5e64e433" }
+runtara-plug-durable = { git = "https://github.com/runtarahq/runtara-compiler", rev = "b62dc2c295893f3c06e117220fb9c51c5e64e433" }
+runtara-compiler = { git = "https://github.com/runtarahq/runtara-compiler", rev = "b62dc2c295893f3c06e117220fb9c51c5e64e433" }
+runtara-rt-plain = { git = "https://github.com/runtarahq/runtara-compiler", rev = "b62dc2c295893f3c06e117220fb9c51c5e64e433" }
 # The durability keys a run's records are stored under: built and read only here
 # (`docs/lisp-module.md`). Dependency-free, so the store, the server and the
 # runtime module all take it.
