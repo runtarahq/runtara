@@ -31,7 +31,7 @@ use runtara_lisp::{Diagnostic, DiagnosticSeverity, LineIndex, SourceSpanView};
 use runtara_lisp_analysis::{format_workflow, parse_workflow_recover};
 use runtara_workflows::lisp_check::{
     check_lisp_expr_against, check_lisp_workflow_against, check_lisp_workflow_with_horizon,
-    scope_at_lisp_node,
+    diff_lisp_workflows, inspect_lisp_horizon_plan, scope_at_lisp_node,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -301,7 +301,14 @@ pub(crate) fn analyze_lisp_horizon_json_with_catalog(
             }));
         }
     };
-    let diagnostics = check_lisp_workflow_with_horizon(&wf, Some(catalog));
+    let mut diagnostics = check_lisp_workflow_with_horizon(&wf, Some(catalog));
+    let flow_graph = project_flow_graph_with_options(
+        &wf,
+        Some(source),
+        None,
+        &FlowProjectionOptions::default(),
+    );
+    attach_diagnostic_node_ids(&mut diagnostics, &flow_graph.nodes);
     let valid = !diagnostics
         .iter()
         .any(|d| d.severity == DiagnosticSeverity::Error);
@@ -314,6 +321,109 @@ pub(crate) fn analyze_lisp_horizon_json_with_catalog(
         "valid": valid,
         "diagnostics": diag_views
     }))
+}
+
+fn parse_optional_children(
+    raw: Option<&str>,
+) -> Result<std::collections::HashMap<String, String>, String> {
+    match raw {
+        Some(s) if !s.trim().is_empty() => {
+            serde_json::from_str(s).map_err(|e| format!("Invalid childrenJson: {e}"))
+        }
+        _ => Ok(std::collections::HashMap::new()),
+    }
+}
+
+/// Lower `source` through Runtara's forms and return the full post-`sm` [`HorizonPlan`]
+/// (branches, suspension points, waves, elided `Each` buffers, auto-narrowed bindings,
+/// [`SnapshotBudget`], and node-linked `W101`–`W109` diagnostics) directly in the browser.
+#[wasm_bindgen(js_name = inspectLispHorizonPlanJson)]
+pub fn inspect_lisp_horizon_plan_json(source: &str, children_json: Option<String>) -> String {
+    let catalog = cached_catalog();
+    inspect_lisp_horizon_plan_json_with_catalog(source, children_json.as_deref(), &catalog)
+}
+
+pub(crate) fn inspect_lisp_horizon_plan_json_with_catalog(
+    source: &str,
+    children_json: Option<&str>,
+    catalog: &AgentCatalog,
+) -> String {
+    let children = match parse_optional_children(children_json) {
+        Ok(c) => c,
+        Err(err) => return to_json_string(&json!({ "success": false, "error": err })),
+    };
+    let li = LineIndex::new(source);
+    let plan = match inspect_lisp_horizon_plan(source, catalog, &children) {
+        Ok(p) => p,
+        Err(err) => {
+            return to_json_string(&json!({
+                "success": false,
+                "error": err.to_string()
+            }));
+        }
+    };
+    let mut diags = plan.diagnostics.clone();
+    if let Ok(wf) = parse_workflow(source) {
+        let flow_graph = project_flow_graph_with_options(
+            &wf,
+            Some(source),
+            None,
+            &FlowProjectionOptions::default(),
+        );
+        attach_diagnostic_node_ids(&mut diags, &flow_graph.nodes);
+    }
+    let diag_views: Vec<DiagnosticView> = diags
+        .iter()
+        .map(|d| DiagnosticView::from_diag(&li, d))
+        .collect();
+    to_json_string(&json!({
+        "success": true,
+        "plan": {
+            "aheadEnabled": plan.ahead_enabled,
+            "maxPathDepth": plan.max_path_depth,
+            "branches": plan.branches,
+            "waves": plan.waves,
+            "eachBuffers": plan.each_buffers,
+            "narrowedBindings": plan.narrowed_bindings,
+            "budget": plan.budget,
+            "diagnostics": diag_views
+        }
+    }))
+}
+
+/// Statically diff two workflow sources (`v1_source -> v2_source`) and classify upgrade
+/// compatibility (`fastRestore`, `safeReplay`, `needsAttention`, `incompatible`) directly in
+/// the browser.
+#[wasm_bindgen(js_name = diffLispWorkflowsJson)]
+pub fn diff_lisp_workflows_json(
+    v1_source: &str,
+    v2_source: &str,
+    children_json: Option<String>,
+) -> String {
+    let catalog = cached_catalog();
+    diff_lisp_workflows_json_with_catalog(v1_source, v2_source, children_json.as_deref(), &catalog)
+}
+
+pub(crate) fn diff_lisp_workflows_json_with_catalog(
+    v1_source: &str,
+    v2_source: &str,
+    children_json: Option<&str>,
+    catalog: &AgentCatalog,
+) -> String {
+    let children = match parse_optional_children(children_json) {
+        Ok(c) => c,
+        Err(err) => return to_json_string(&json!({ "success": false, "error": err })),
+    };
+    match diff_lisp_workflows(v1_source, v2_source, catalog, &children) {
+        Ok(report) => to_json_string(&json!({
+            "success": true,
+            "report": report
+        })),
+        Err(err) => to_json_string(&json!({
+            "success": false,
+            "error": err.to_string()
+        })),
+    }
 }
 
 /// Validate a standalone Runtara Lisp expression in the scope of `workflow_source`
@@ -1342,6 +1452,52 @@ mod tests {
                 .iter()
                 .any(|d| d["code"] == "W101"),
             "{horizon}"
+        );
+
+        // 4. inspectLispHorizonPlanJson returns full HorizonPlan + SnapshotBudget.
+        let nested = r#"(ns demo (:require [runtara.core :as wf]))
+(def config {:name "Demo"})
+(defn run [data]
+  ^{:id "outer"}
+  (mapv (fn [x]
+          ^{:id "inner"}
+          (mapv (fn [y] (wf/log :info "item")) (:ys data)))
+        (:xs data)))"#;
+        let plan_res: Value = serde_json::from_str(&inspect_lisp_horizon_plan_json_with_catalog(
+            nested, None, &catalog,
+        ))
+        .unwrap();
+        assert_eq!(plan_res["success"], true, "{plan_res}");
+        assert_eq!(plan_res["plan"]["budget"]["maxLiveBuffers"], 2, "{plan_res}");
+        assert!(
+            plan_res["plan"]["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d["code"] == "W108"),
+            "{plan_res}"
+        );
+
+        // 5. diffLispWorkflowsJson classifies safe vs incompatible upgrades.
+        let v1 = r#"(ns demo (:require [runtara.core :as wf]))
+(def config {:name "Demo"})
+(defn run [data]
+  (let [_ ^{:id "step-a"} (wf/log :info "one")]
+    {:ok true}))"#;
+        let v2_safe = r#"(ns demo (:require [runtara.core :as wf]))
+(def config {:name "Demo"})
+(defn run [data]
+  (let [_ ^{:id "step-a"} (wf/log :info "one")]
+    {:ok true :extra 1}))"#;
+        let diff_res: Value = serde_json::from_str(&diff_lisp_workflows_json_with_catalog(
+            v1, v2_safe, None, &catalog,
+        ))
+        .unwrap();
+        assert_eq!(diff_res["success"], true, "{diff_res}");
+        assert!(
+            diff_res["report"]["compatibility"] == "safe-replay"
+                || diff_res["report"]["compatibility"] == "fast-restore",
+            "{diff_res}"
         );
     }
 }

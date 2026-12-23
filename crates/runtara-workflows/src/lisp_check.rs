@@ -193,7 +193,7 @@ pub fn scope_at_lisp_node(
 /// Lower a workflow through Runtara's forms and inspect its exact post-`sm` Event-Horizon &
 /// snapshot plan (waves, suspension points, elided `Each` buffers, auto-narrowed slots, and
 /// exact horizon diagnostics) without linking a Wasm runtime module.
-#[cfg(feature = "compiler")]
+#[cfg(feature = "analysis-ir")]
 pub fn inspect_lisp_horizon_plan(
     source: &str,
     catalog: &AgentCatalog,
@@ -218,7 +218,7 @@ pub fn inspect_lisp_horizon_plan(
 /// Statically diff two workflow sources (`v1_source -> v2_source`) through Runtara's forms to
 /// classify upgrade compatibility (`FastRestore`, `SafeReplay`, `NeedsAttention`, `Incompatible`)
 /// against durability key templates, provenance, `OrderTables`, and `Description::build`.
-#[cfg(feature = "compiler")]
+#[cfg(feature = "analysis-ir")]
 pub fn diff_lisp_workflows(
     v1_source: &str,
     v2_source: &str,

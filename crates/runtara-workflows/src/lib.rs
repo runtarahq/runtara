@@ -117,10 +117,7 @@ pub mod lisp_declarations;
 
 /// Runtara's forms for the Runtara Lisp compiler: retries, a wait's handlers,
 /// a child workflow run in place.
-#[cfg(all(
-    feature = "compiler",
-    not(all(target_family = "wasm", not(target_os = "wasi")))
-))]
+#[cfg(feature = "analysis-ir")]
 pub mod lisp_forms;
 
 /// A workflow compiled by the Runtara Lisp compiler to the logic of a
