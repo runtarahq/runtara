@@ -10,11 +10,13 @@
 //! wherever a workflow is checked, the browser included, so nothing here
 //! depends on the compiler.
 
-use runtara_dsl::agent_meta::AgentCatalog;
+use std::collections::BTreeMap;
+
+use runtara_dsl::agent_meta::{AgentCatalog, CapabilityField, FieldTypeInfo, OutputField};
 use runtara_lisp::ast::DataType;
 use runtara_lisp::{
     CoreType, EffectDeclaration, EffectDeclarations, EffectImports, EffectInput, EffectName,
-    EffectSignature, HandedImport, ImportName,
+    EffectSignature, EffectType, EffectTypeKind, HandedImport, ImportName,
 };
 
 /// The namespace of the effects the engine itself answers.
@@ -111,13 +113,200 @@ fn import_of(effect: &EffectName, overlap: bool) -> EffectImports {
 fn data_type(type_name: &str) -> Option<DataType> {
     Some(match type_name {
         "string" => DataType::String,
-        "integer" => DataType::Integer,
-        "number" => DataType::Number,
-        "boolean" => DataType::Boolean,
+        "integer" | "int" | "long" => DataType::Integer,
+        "number" | "float" | "double" => DataType::Number,
+        "boolean" | "bool" => DataType::Boolean,
         "array" => DataType::Array,
         "object" => DataType::Object,
         _ => return None,
     })
+}
+
+fn type_kind(type_name: &str) -> EffectTypeKind {
+    match type_name {
+        "null" | "void" => EffectTypeKind::Null,
+        "boolean" | "bool" => EffectTypeKind::Boolean,
+        "integer" | "int" | "long" => EffectTypeKind::Integer,
+        "number" | "float" | "double" => EffectTypeKind::Number,
+        "string" => EffectTypeKind::String,
+        "array" => EffectTypeKind::Array,
+        "object" => EffectTypeKind::Object,
+        _ => EffectTypeKind::Any,
+    }
+}
+
+fn output_field_to_effect_type(field: &OutputField, depth: usize) -> EffectType {
+    if depth > 12 {
+        return EffectType::any();
+    }
+    let kind = type_kind(&field.type_name);
+    let fields = if kind == EffectTypeKind::Object {
+        field.fields.as_deref().and_then(|fs| {
+            (!fs.is_empty()).then(|| {
+                fs.iter()
+                    .map(|f| (f.name.clone(), output_field_to_effect_type(f, depth + 1)))
+                    .collect::<BTreeMap<_, _>>()
+            })
+        })
+    } else {
+        None
+    };
+    let items = if kind == EffectTypeKind::Array {
+        field
+            .items
+            .as_deref()
+            .map(|it| Box::new(field_type_to_effect_type(it, depth + 1)))
+    } else {
+        None
+    };
+    EffectType {
+        kind,
+        nullable: field.nullable,
+        fields,
+        items,
+        enum_values: None,
+    }
+}
+
+fn field_type_to_effect_type(fti: &FieldTypeInfo, depth: usize) -> EffectType {
+    if depth > 12 {
+        return EffectType::any();
+    }
+    let kind = type_kind(&fti.type_name);
+    let fields = if kind == EffectTypeKind::Object {
+        fti.fields.as_deref().and_then(|fs| {
+            (!fs.is_empty()).then(|| {
+                fs.iter()
+                    .map(|f| (f.name.clone(), output_field_to_effect_type(f, depth + 1)))
+                    .collect::<BTreeMap<_, _>>()
+            })
+        })
+    } else {
+        None
+    };
+    let items = if kind == EffectTypeKind::Array {
+        fti.items
+            .as_deref()
+            .map(|it| Box::new(field_type_to_effect_type(it, depth + 1)))
+    } else {
+        None
+    };
+    EffectType {
+        kind,
+        nullable: fti.nullable,
+        fields,
+        items,
+        enum_values: None,
+    }
+}
+
+fn json_schema_to_effect_type(schema: &serde_json::Value, depth: usize) -> Option<EffectType> {
+    if depth > 8 {
+        return None;
+    }
+    let obj = schema.as_object()?;
+    let mut nullable = false;
+    let kind = match obj.get("type") {
+        Some(serde_json::Value::String(s)) => type_kind(s),
+        Some(serde_json::Value::Array(arr)) => {
+            let mut chosen = EffectTypeKind::Any;
+            for item in arr {
+                if let Some(s) = item.as_str() {
+                    if s == "null" {
+                        nullable = true;
+                    } else if chosen == EffectTypeKind::Any {
+                        chosen = type_kind(s);
+                    }
+                }
+            }
+            chosen
+        }
+        _ => {
+            if obj.contains_key("properties") {
+                EffectTypeKind::Object
+            } else if obj.contains_key("items") {
+                EffectTypeKind::Array
+            } else {
+                EffectTypeKind::Any
+            }
+        }
+    };
+    let enum_values = obj.get("enum").and_then(|v| v.as_array()).and_then(|arr| {
+        let strs: Vec<String> = arr
+            .iter()
+            .filter_map(|item| item.as_str().map(str::to_string))
+            .collect();
+        (!strs.is_empty()).then_some(strs)
+    });
+    // Only treat an object JSON Schema as closed when it declares explicit `properties` and does
+    // not explicitly allow arbitrary extra keys via `additionalProperties: true` (or a schema map).
+    let allows_extra = matches!(
+        obj.get("additionalProperties"),
+        Some(serde_json::Value::Bool(true) | serde_json::Value::Object(_))
+    );
+    let fields = if kind == EffectTypeKind::Object && !allows_extra {
+        obj.get("properties")
+            .and_then(|p| p.as_object())
+            .and_then(|props| {
+                (!props.is_empty()).then(|| {
+                    props
+                        .iter()
+                        .map(|(k, v)| {
+                            (
+                                k.clone(),
+                                json_schema_to_effect_type(v, depth + 1)
+                                    .unwrap_or_else(EffectType::any),
+                            )
+                        })
+                        .collect::<BTreeMap<_, _>>()
+                })
+            })
+    } else {
+        None
+    };
+    let items = if kind == EffectTypeKind::Array {
+        obj.get("items")
+            .and_then(|it| json_schema_to_effect_type(it, depth + 1))
+            .map(Box::new)
+    } else {
+        None
+    };
+    Some(EffectType {
+        kind,
+        nullable,
+        fields,
+        items,
+        enum_values,
+    })
+}
+
+fn capability_input_to_effect_input(input: &CapabilityField) -> EffectInput {
+    let schema = if let Some(items) = &input.items {
+        Some(EffectType::array(field_type_to_effect_type(items, 0)))
+    } else {
+        input
+            .schema
+            .as_ref()
+            .and_then(|s| json_schema_to_effect_type(s, 0))
+    };
+    EffectInput {
+        name: input.name.clone(),
+        data_type: data_type(&input.type_name),
+        required: input.required && input.default_value.is_none(),
+        enum_values: input.enum_values.clone(),
+        schema,
+    }
+}
+
+fn core_output_type(member: &str) -> EffectType {
+    match member {
+        "delay" | "log" | "set-state" => EffectType::null(),
+        "now" | "rand-int" => EffectType::integer(),
+        "rand" => EffectType::number(),
+        "random-uuid" => EffectType::string(),
+        "get-state" | "wait-request" => EffectType::open_object(),
+        _ => EffectType::any(),
+    }
 }
 
 /// The effects a workflow may call: every capability of every agent in
@@ -213,8 +402,11 @@ fn declarations(
                             name: (*input).to_string(),
                             data_type: None,
                             required: effect.required.contains(input),
+                            enum_values: None,
+                            schema: None,
                         })
                         .collect(),
+                    output: core_output_type(effect.member),
                 },
                 positional: effect.inputs.iter().map(|p| (*p).to_string()).collect(),
                 kind: Some(effect.kind.to_string()),
@@ -226,6 +418,7 @@ fn declarations(
     for agent in catalog.agents() {
         for capability in &agent.capabilities {
             let name = EffectName::new(&agent.id, &capability.id);
+            let expanded_output = capability.output.expanded();
             // A catalog that lists a capability twice declares it once.
             let _ = declarations.declare(EffectDeclaration {
                 imports: imports_of(&name, &agent.id),
@@ -234,12 +427,9 @@ fn declarations(
                     inputs: capability
                         .inputs
                         .iter()
-                        .map(|input| EffectInput {
-                            name: input.name.clone(),
-                            data_type: data_type(&input.type_name),
-                            required: input.required && input.default_value.is_none(),
-                        })
+                        .map(capability_input_to_effect_input)
                         .collect(),
+                    output: field_type_to_effect_type(&expanded_output, 0),
                 },
                 positional: Vec::new(),
                 kind: Some("Agent".to_string()),
@@ -261,15 +451,248 @@ pub fn declare_child_workflow(declarations: &mut EffectDeclarations, namespace: 
         imports: import_of(&name, false),
         name,
         signature: EffectSignature {
-            inputs: vec![EffectInput {
-                name: "input".to_string(),
-                data_type: None,
-                required: false,
-            }],
+            inputs: vec![EffectInput::new("input", None, false)],
+            output: EffectType::any(),
         },
         positional: vec!["input".to_string()],
         kind: Some("workflow".to_string()),
         clock: false,
         starts_run: None,
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use runtara_dsl::agent_meta::{AgentInfo, CapabilityInfo};
+    use serde_json::json;
+
+    #[test]
+    fn translates_capability_output_and_input_schemas_into_effect_declarations() {
+        let mut definitions = BTreeMap::new();
+        definitions.insert(
+            "LineItem".to_string(),
+            FieldTypeInfo {
+                type_name: "object".to_string(),
+                format: None,
+                display_name: None,
+                description: None,
+                fields: Some(Box::new(vec![OutputField {
+                    name: "sku".to_string(),
+                    display_name: None,
+                    description: None,
+                    type_name: "string".to_string(),
+                    format: None,
+                    example: None,
+                    nullable: false,
+                    items: None,
+                    fields: None,
+                    type_ref: None,
+                }])),
+                items: None,
+                nullable: false,
+                type_ref: None,
+                definitions: None,
+            },
+        );
+
+        let agent = AgentInfo {
+            id: "http".to_string(),
+            name: "HTTP".to_string(),
+            description: String::new(),
+            has_side_effects: true,
+            supports_connections: false,
+            integration_ids: Vec::new(),
+            capabilities: vec![CapabilityInfo {
+                id: "request".to_string(),
+                name: "Request".to_string(),
+                display_name: None,
+                description: None,
+                summary: None,
+                input_type: "object".to_string(),
+                inputs: vec![
+                    CapabilityField {
+                        name: "url".to_string(),
+                        display_name: None,
+                        description: None,
+                        summary: None,
+                        type_name: "string".to_string(),
+                        format: None,
+                        items: None,
+                        required: true,
+                        default_value: None,
+                        example: None,
+                        enum_values: None,
+                        schema: None,
+                    },
+                    CapabilityField {
+                        name: "method".to_string(),
+                        display_name: None,
+                        description: None,
+                        summary: None,
+                        type_name: "string".to_string(),
+                        format: None,
+                        items: None,
+                        required: false,
+                        default_value: None,
+                        example: None,
+                        enum_values: Some(vec!["GET".to_string(), "POST".to_string()]),
+                        schema: None,
+                    },
+                    CapabilityField {
+                        name: "options".to_string(),
+                        display_name: None,
+                        description: None,
+                        summary: None,
+                        type_name: "object".to_string(),
+                        format: None,
+                        items: None,
+                        required: false,
+                        default_value: None,
+                        example: None,
+                        enum_values: None,
+                        schema: Some(json!({
+                            "type": "object",
+                            "properties": {
+                                "retries": {"type": "integer"}
+                            }
+                        })),
+                    },
+                ],
+                output: FieldTypeInfo {
+                    type_name: "object".to_string(),
+                    format: None,
+                    display_name: None,
+                    description: None,
+                    fields: Some(Box::new(vec![
+                        OutputField {
+                            name: "status_code".to_string(),
+                            display_name: None,
+                            description: None,
+                            type_name: "integer".to_string(),
+                            format: None,
+                            example: None,
+                            nullable: false,
+                            items: None,
+                            fields: None,
+                            type_ref: None,
+                        },
+                        OutputField {
+                            name: "headers".to_string(),
+                            display_name: None,
+                            description: None,
+                            type_name: "object".to_string(),
+                            format: None,
+                            example: None,
+                            nullable: false,
+                            items: None,
+                            fields: None,
+                            type_ref: None,
+                        },
+                        OutputField {
+                            name: "body".to_string(),
+                            display_name: None,
+                            description: None,
+                            type_name: "any".to_string(),
+                            format: None,
+                            example: None,
+                            nullable: true,
+                            items: None,
+                            fields: None,
+                            type_ref: None,
+                        },
+                        OutputField {
+                            name: "items".to_string(),
+                            display_name: None,
+                            description: None,
+                            type_name: "array".to_string(),
+                            format: None,
+                            example: None,
+                            nullable: false,
+                            items: Some(Box::new(FieldTypeInfo {
+                                type_name: "object".to_string(),
+                                format: None,
+                                display_name: None,
+                                description: None,
+                                fields: None,
+                                items: None,
+                                nullable: false,
+                                type_ref: Some("LineItem".to_string()),
+                                definitions: None,
+                            })),
+                            fields: None,
+                            type_ref: None,
+                        },
+                    ])),
+                    items: None,
+                    nullable: false,
+                    type_ref: None,
+                    definitions: Some(definitions),
+                },
+                has_side_effects: true,
+                is_idempotent: false,
+                rate_limited: false,
+                suspends: false,
+                known_errors: Vec::new(),
+                tags: Vec::new(),
+                workflow_run: None,
+            }],
+        };
+
+        let catalog = AgentCatalog::from_agents(vec![agent]);
+
+        let decls = effect_declarations(&catalog, true);
+        let req = decls.get("http", "request").expect("http/request declared");
+        assert_eq!(
+            req.signature
+                .input("method")
+                .unwrap()
+                .enum_values
+                .as_deref(),
+            Some(&["GET".to_string(), "POST".to_string()][..])
+        );
+        assert!(
+            req.signature
+                .input("options")
+                .unwrap()
+                .schema
+                .as_ref()
+                .and_then(|s| s.fields.as_ref())
+                .is_some_and(
+                    |fs| fs.get("retries").map(|f| f.kind) == Some(EffectTypeKind::Integer)
+                )
+        );
+        let out_fields = req.signature.output.fields.as_ref().expect("closed output");
+        assert_eq!(out_fields["status_code"].kind, EffectTypeKind::Integer);
+        assert_eq!(out_fields["headers"].kind, EffectTypeKind::Object);
+        assert!(out_fields["headers"].fields.is_none());
+        assert_eq!(out_fields["body"].kind, EffectTypeKind::Any);
+        assert!(out_fields["body"].nullable);
+        let item_fields = out_fields["items"]
+            .items
+            .as_ref()
+            .and_then(|i| i.fields.as_ref())
+            .expect("typeRef expanded");
+        assert_eq!(item_fields["sku"].kind, EffectTypeKind::String);
+
+        // Core effect outputs are populated too.
+        assert_eq!(
+            decls
+                .get(CORE_NAMESPACE, "now")
+                .unwrap()
+                .signature
+                .output
+                .kind,
+            EffectTypeKind::Integer
+        );
+        assert_eq!(
+            decls
+                .get(CORE_NAMESPACE, "delay")
+                .unwrap()
+                .signature
+                .output
+                .kind,
+            EffectTypeKind::Null
+        );
+    }
 }

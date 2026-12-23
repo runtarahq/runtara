@@ -4410,8 +4410,7 @@ fn effectful_if_truthiness_treats_only_false_and_nil_as_falsy() {
             [testkit :as testkit]))
 
 (def config
-  {:name "Truthiness"
-   :inputs {:msg {:type :string :required true}}})
+  {:name "Truthiness"})
 
 (defn run [data]
   (let [chosen (if (:flag data)
@@ -4740,9 +4739,9 @@ fn step_debug_start_enforces_step_input_size_caps() {
   ^{:id "capped-str" :connection "openai:prod"} (http/http-request
     {:url "https://service.test/ai"
      :method "POST"
-     :model "gpt-4o"
-     :prompt (:prompt data)
-     :blob (:blob data)}))"#,
+     :body {:model "gpt-4o"
+            :prompt (:prompt data)
+            :blob (:blob data)}}))"#,
     );
     let host = Arc::new(CheckpointingRuntimeHost::new());
     let prompt = "🦀".repeat(1200); // 4800 UTF-8 bytes > 4 KiB
@@ -4754,15 +4753,18 @@ fn step_debug_start_enforces_step_input_size_caps() {
         .find(|e| e["step_id"] == "capped-str")
         .expect("capped-str start");
     assert_eq!(step["inputs"]["connectionId"], "openai:prod");
-    assert_eq!(step["inputs"]["model"], "gpt-4o");
     assert_eq!(step["inputs"]["url"], "https://service.test/ai");
     assert_eq!(step["inputs"]["method"], "POST");
-    assert_eq!(step["inputs"]["prompt"]["_truncated"], true);
-    assert_eq!(step["inputs"]["prompt"]["originalBytes"], 4800);
-    assert_eq!(step["inputs"]["prompt"]["preview"], "🦀".repeat(256));
-    assert_eq!(step["inputs"]["blob"]["_truncated"], true);
-    assert_eq!(step["inputs"]["blob"]["originalBytes"], 10_000);
-    assert_eq!(step["inputs"]["blob"]["preview"], "B".repeat(256));
+    assert_eq!(step["inputs"]["body"]["model"], "gpt-4o");
+    assert_eq!(step["inputs"]["body"]["prompt"]["_truncated"], true);
+    assert_eq!(step["inputs"]["body"]["prompt"]["originalBytes"], 4800);
+    assert_eq!(
+        step["inputs"]["body"]["prompt"]["preview"],
+        "🦀".repeat(256)
+    );
+    assert_eq!(step["inputs"]["body"]["blob"]["_truncated"], true);
+    assert_eq!(step["inputs"]["body"]["blob"]["originalBytes"], 10_000);
+    assert_eq!(step["inputs"]["body"]["blob"]["preview"], "B".repeat(256));
     assert!(serde_json::to_vec(&step["inputs"]).unwrap().len() <= 32 * 1024);
 
     // 2. Total 32 KiB cap emits compact summary with keys and connectionId.
@@ -4772,9 +4774,10 @@ fn step_debug_start_enforces_step_input_size_caps() {
 (defn run [data]
   ^{:id "capped-total" :connection "http:big"} (http/http-request
     {:url "https://service.test/big"
-     :f00 (:s data) :f01 (:s data) :f02 (:s data) :f03 (:s data)
-     :f04 (:s data) :f05 (:s data) :f06 (:s data) :f07 (:s data)
-     :f08 (:s data) :f09 (:s data) :f10 (:s data) :f11 (:s data)}))"#,
+     :method "POST"
+     :body {:f00 (:s data) :f01 (:s data) :f02 (:s data) :f03 (:s data)
+            :f04 (:s data) :f05 (:s data) :f06 (:s data) :f07 (:s data)
+            :f08 (:s data) :f09 (:s data) :f10 (:s data) :f11 (:s data)}}))"#,
     );
     let host = Arc::new(CheckpointingRuntimeHost::new());
     let chunk = "x".repeat(3_000); // Under 4 KiB individually, > 32 KiB across 12 fields.
@@ -4788,7 +4791,7 @@ fn step_debug_start_enforces_step_input_size_caps() {
     assert!(step["inputs"]["originalBytes"].as_u64().unwrap() > 32 * 1024);
     assert_eq!(step["inputs"]["connectionId"], "http:big");
     let keys = step["inputs"]["keys"].as_array().expect("keys array");
-    assert!(keys.contains(&json!("f00")));
+    assert!(keys.contains(&json!("body")));
     assert!(keys.contains(&json!("url")));
     assert!(keys.contains(&json!("connectionId")));
     assert!(serde_json::to_vec(&step["inputs"]).unwrap().len() <= 32 * 1024);
