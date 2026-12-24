@@ -18,7 +18,8 @@ pub use lifecycle::{
 };
 pub use mock::MockRunner;
 pub use provider::{
-    LaunchWorkflows, Provider, ProviderEnd, ProviderRunner, RunChannel, WarmCompilers, WarmSettings,
+    LaunchWorkflows, Provider, ProviderEnd, ProviderRunner, RunChannel, RunChannelCa,
+    WarmCompilers, WarmSettings,
 };
 pub use traits::*;
 

@@ -198,14 +198,28 @@ struct CertificateFiles {
 const CERTIFICATE_FILES: [&str; 3] = ["ca.pem", "tls.pem", "tls.key"];
 
 /// What tells one version of the files from the next: when each was last
-/// written and how long it is, read through any link. `None` for a file that
-/// is not there.
-type Stamp = [Option<(SystemTime, u64)>; 3];
+/// written, its inode on Unix, and how long it is, read through any link.
+/// `None` for a file that is not there.
+#[cfg(unix)]
+type FileStamp = (SystemTime, u64, u64);
+#[cfg(not(unix))]
+type FileStamp = (SystemTime, u64);
+
+type Stamp = [Option<FileStamp>; 3];
 
 fn stamp(tls_dir: &Path) -> Stamp {
     CERTIFICATE_FILES.map(|file| {
         let metadata = std::fs::metadata(tls_dir.join(file)).ok()?;
-        Some((metadata.modified().ok()?, metadata.len()))
+        let modified = metadata.modified().ok()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Some((modified, metadata.ino(), metadata.len()))
+        }
+        #[cfg(not(unix))]
+        {
+            Some((modified, metadata.len()))
+        }
     })
 }
 
@@ -604,5 +618,46 @@ mod tests {
         write_certificates(dir.path(), "not a certificate");
         let invalid = mode.client().err().unwrap();
         assert!(invalid.contains(TLS_DIR_ENV), "{invalid}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn same_mtime_and_length_atomic_rename_is_detected_via_inode() {
+        use std::os::unix::fs::MetadataExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        write_certificates(dir.path(), "cert-aaaa");
+        let (client, built) = following(dir.path());
+        let before = client.client_after(Duration::ZERO);
+        assert_eq!(certificate_of(&before).await, "cert-aaaa");
+        assert_eq!(built.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        let cert_path = dir.path().join("tls.pem");
+        let old_meta = std::fs::metadata(&cert_path).unwrap();
+        let old_mtime = old_meta.modified().unwrap();
+        let old_ino = old_meta.ino();
+        let old_len = old_meta.len();
+        // Keep the old inode open while creating the replacement so the
+        // filesystem allocates a distinct inode for the new file.
+        let _keep_old_inode = std::fs::File::open(&cert_path).unwrap();
+
+        let staged = dir.path().join(".tls.pem.new");
+        std::fs::write(&staged, "cert-bbbb").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&staged)
+            .unwrap()
+            .set_modified(old_mtime)
+            .unwrap();
+        std::fs::rename(&staged, &cert_path).unwrap();
+
+        let new_meta = std::fs::metadata(&cert_path).unwrap();
+        assert_eq!(new_meta.modified().unwrap(), old_mtime);
+        assert_eq!(new_meta.len(), old_len);
+        assert_ne!(new_meta.ino(), old_ino);
+
+        let after = client.client_after(Duration::ZERO);
+        assert_eq!(certificate_of(&after).await, "cert-bbbb");
+        assert_eq!(built.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 }

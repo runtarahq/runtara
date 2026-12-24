@@ -39,8 +39,8 @@ use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use runtara_component_host::api_launches::ApiLaunches;
 use runtara_environment::runner::{
-    LaunchOptions, LaunchWorkflows, Provider, ProviderEnd, ProviderRunner, RunChannel, Runner,
-    RunnerFactory, WarmCompilers, WarmSettings,
+    LaunchOptions, LaunchWorkflows, Provider, ProviderEnd, ProviderRunner, RunChannel,
+    RunChannelCa, Runner, RunnerFactory, WarmCompilers, WarmSettings,
 };
 use runtara_executor::protocol::{
     ARTIFACTS_PATH, EXECUTOR_NAME, Placed, Refusal, RunState, SERVER_NAME, TENANT_NOT_SERVED,
@@ -333,6 +333,62 @@ fn report_groups(executors: &Arc<Registry>) {
                     for (group, live) in executors.live_by_group() {
                         observer.observe(live, &[opentelemetry::KeyValue::new("group", group)]);
                     }
+                }
+            })
+            .build()
+    });
+}
+
+/// Reports the in-memory mTLS leaf certificate's remaining lifetime and disk
+/// reload counts (`runtara.tls.in_memory_cert_time_left_seconds`,
+/// `runtara.tls.cert_reloads_total`), while `executors` lives.
+fn report_tls(executors: &Arc<Registry>) {
+    static TIME_LEFT: std::sync::OnceLock<opentelemetry::metrics::ObservableGauge<f64>> =
+        std::sync::OnceLock::new();
+    static RELOADS: std::sync::OnceLock<opentelemetry::metrics::ObservableCounter<u64>> =
+        std::sync::OnceLock::new();
+    let for_expiry = Arc::downgrade(executors);
+    // One registry per server process; a second (tests) is not reported.
+    TIME_LEFT.get_or_init(move || {
+        meter()
+            .f64_observable_gauge("runtara.tls.in_memory_cert_time_left_seconds")
+            .with_description("Seconds remaining until the in-memory mTLS leaf certificate expires")
+            .with_callback(move |observer| {
+                if let Some(executors) = for_expiry.upgrade()
+                    && let Some(not_after) = executors.identity().not_after()
+                {
+                    let now = std::time::SystemTime::now();
+                    let seconds = match not_after.duration_since(now) {
+                        Ok(remaining) => remaining.as_secs_f64(),
+                        Err(past) => -past.duration().as_secs_f64(),
+                    };
+                    observer.observe(seconds, &[opentelemetry::KeyValue::new("role", "executor")]);
+                }
+            })
+            .build()
+    });
+    let for_reloads = Arc::downgrade(executors);
+    RELOADS.get_or_init(move || {
+        meter()
+            .u64_observable_counter("runtara.tls.cert_reloads_total")
+            .with_description("In-memory mTLS certificate disk reloads")
+            .with_callback(move |observer| {
+                if let Some(executors) = for_reloads.upgrade() {
+                    let stats = executors.identity().reload_stats();
+                    observer.observe(
+                        stats.ok,
+                        &[
+                            opentelemetry::KeyValue::new("role", "executor"),
+                            opentelemetry::KeyValue::new("result", "ok"),
+                        ],
+                    );
+                    observer.observe(
+                        stats.error,
+                        &[
+                            opentelemetry::KeyValue::new("role", "executor"),
+                            opentelemetry::KeyValue::new("result", "error"),
+                        ],
+                    );
                 }
             })
             .build()
@@ -735,39 +791,49 @@ pub async fn prepare(config: Config) -> Result<Prepared, String> {
         "workflows run on the executors that register here; run channel listening"
     );
     let server_config = identity.server_config()?;
+    let groups = PlacementGroups::new(config.placement_groups)?;
+    if !groups.is_empty() {
+        tracing::info!(groups = groups.len(), "runs are placed by placement groups");
+    }
+    // What a run may ask, each route answering only its launch's credential.
+    let runs_router = launches
+        .credentialed_router()
+        .merge(workflow_router(launches.clone(), workflows.clone()));
+    let guest_bound = match &config.guest {
+        Some(guest) => Some((
+            guest.listen,
+            guest.endpoint.clone(),
+            tls::bind(guest.listen).await?,
+            identity.server_only_config()?,
+        )),
+        None => None,
+    };
+    let executors = Arc::new(Registry::with_groups(identity, groups));
+    report_groups(&executors);
+    report_tls(&executors);
     // Runs reach the guest listener when there is one, else this one.
+    let ca_source = Arc::clone(&executors);
     let channel = RunChannel {
         endpoint: config
             .guest
             .as_ref()
             .map_or(config.run_channel_endpoint, |guest| guest.endpoint.clone()),
-        ca_pem: identity.ca_pem.clone(),
+        ca_pem: RunChannelCa::Dynamic(Arc::new(move || ca_source.identity().ca_pem())),
         pin: None,
         server_name: Some(SERVER_NAME.to_owned()),
     };
-    // What a run may ask, each route answering only its launch's credential.
-    let runs_router = launches
-        .credentialed_router()
-        .merge(workflow_router(launches.clone(), workflows.clone()));
-    if let Some(guest) = &config.guest {
-        let guest_listener = tls::bind(guest.listen).await?;
+    if let Some((listen, endpoint, guest_listener, guest_config)) = guest_bound {
         tracing::info!(
-            listen = %guest.listen,
-            endpoint = %guest.endpoint,
+            %listen,
+            %endpoint,
             "runs reach the run channel without a client certificate here"
         );
         tokio::spawn(tls::serve_anyone(
             guest_listener,
-            identity.server_only_config()?,
+            guest_config,
             in_platform_scope(runs_router.clone()),
         ));
     }
-    let groups = PlacementGroups::new(config.placement_groups)?;
-    if !groups.is_empty() {
-        tracing::info!(groups = groups.len(), "runs are placed by placement groups");
-    }
-    let executors = Arc::new(Registry::with_groups(identity, groups));
-    report_groups(&executors);
     tokio::spawn(tls::serve(
         listener,
         server_config,
@@ -845,5 +911,242 @@ mod tests {
         let odd = tenant_segment("a/b");
         assert!(valid_tenant(&odd), "{odd}");
         assert_ne!(odd, tenant_segment("a.b"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn run_channel_hot_reloads_symlinked_server_cert_and_places_run() {
+        use axum::routing::post;
+        use rcgen::{
+            BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer,
+            KeyPair, KeyUsagePurpose, SerialNumber,
+        };
+        use runtara_executor::registration::Registrar;
+        use runtara_executor::tls::{CA_FILE, CERTIFICATE_FILE, KEY_FILE};
+
+        struct StubHeld;
+        impl runtara_runner_sdk::runs::Held for StubHeld {
+            fn running(&self) -> usize {
+                0
+            }
+            fn serve(&self, _told: &runtara_executor::protocol::Registered) {}
+        }
+
+        let ca_key = KeyPair::generate().unwrap();
+        let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
+        ca_params
+            .distinguished_name
+            .push(DnType::CommonName, "runtara test CA");
+        ca_params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+        ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign];
+        let now = time::OffsetDateTime::now_utc();
+        ca_params.not_before = now - time::Duration::days(1);
+        ca_params.not_after = now + time::Duration::days(30);
+        let ca_pem = ca_params.self_signed(&ca_key).unwrap().pem();
+        let issuer = Issuer::from_params(&ca_params, &ca_key);
+
+        let sign = |name: &str, key: &KeyPair, hours: i64, serial: u64| {
+            let mut params = CertificateParams::new(vec![name.to_owned()]).unwrap();
+            params.distinguished_name.push(DnType::CommonName, name);
+            params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+            params.extended_key_usages = vec![
+                ExtendedKeyUsagePurpose::ServerAuth,
+                ExtendedKeyUsagePurpose::ClientAuth,
+            ];
+            params.serial_number = Some(SerialNumber::from_slice(&serial.to_be_bytes()));
+            params.not_before = now - time::Duration::hours(1);
+            params.not_after = now + time::Duration::hours(hours);
+            let cert = params.signed_by(key, &issuer).unwrap();
+            (cert.pem(), cert.der().to_vec())
+        };
+
+        let server_key = KeyPair::generate().unwrap();
+        let (server_cert_a, server_der_a) = sign(SERVER_NAME, &server_key, 12, 1);
+        let (server_cert_b, server_der_b) = sign(SERVER_NAME, &server_key, 36, 2);
+
+        let executor_key = KeyPair::generate().unwrap();
+        let (executor_cert, _) = sign(EXECUTOR_NAME, &executor_key, 12, 3);
+
+        let dir = tempfile::tempdir().unwrap();
+        let server_tls = dir.path().join("server-tls");
+        let executor_tls = dir.path().join("executor-tls");
+        std::fs::create_dir_all(&server_tls).unwrap();
+        std::fs::create_dir_all(&executor_tls).unwrap();
+
+        let target_cert = server_tls.join("runtara-server.pem");
+        let target_key = server_tls.join("runtara-server.key");
+        std::fs::write(server_tls.join(CA_FILE), &ca_pem).unwrap();
+        std::fs::write(&target_cert, &server_cert_a).unwrap();
+        std::fs::write(&target_key, server_key.serialize_pem()).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("runtara-server.pem", server_tls.join(CERTIFICATE_FILE))
+                .unwrap();
+            std::os::unix::fs::symlink("runtara-server.key", server_tls.join(KEY_FILE)).unwrap();
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::write(server_tls.join(CERTIFICATE_FILE), &server_cert_a).unwrap();
+            std::fs::write(server_tls.join(KEY_FILE), server_key.serialize_pem()).unwrap();
+        }
+
+        std::fs::write(executor_tls.join(CA_FILE), &ca_pem).unwrap();
+        std::fs::write(executor_tls.join(CERTIFICATE_FILE), &executor_cert).unwrap();
+        std::fs::write(executor_tls.join(KEY_FILE), executor_key.serialize_pem()).unwrap();
+
+        // Bind an ephemeral port for the server's run channel.
+        let run_channel_addr = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let run_channel_url = format!("https://{run_channel_addr}");
+        let prepared = prepare(Config {
+            tls_dir: server_tls.clone(),
+            run_channel_listen: run_channel_addr,
+            run_channel_endpoint: run_channel_url.clone(),
+            runner_limit: 4,
+            guest: None,
+            warm_compilers: None,
+            prewarm: false,
+            placement_groups: Vec::new(),
+        })
+        .await
+        .unwrap();
+
+        // Start a mock executor placement listener over mTLS.
+        let executor_identity = Identity::load(&executor_tls).unwrap();
+        let executor_listener = tls::bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
+        let executor_port = executor_listener.local_addr().unwrap().port();
+        let placed_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let placed_seen = Arc::clone(&placed_count);
+        let placement_router = Router::new().route(
+            "/v1/runs",
+            post(move || {
+                let placed_seen = Arc::clone(&placed_seen);
+                async move {
+                    let n = placed_seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                    axum::Json(Placed {
+                        run: format!("run-{n}"),
+                    })
+                }
+            }),
+        );
+        let executor_server = tokio::spawn(tls::serve(
+            executor_listener,
+            executor_identity.server_config().unwrap(),
+            SERVER_NAME,
+            placement_router,
+        ));
+
+        // Register executor via Registrar.
+        let registrar = Arc::new(
+            Registrar::new(
+                &executor_identity,
+                &run_channel_url,
+                None,
+                executor_port,
+                4,
+                Arc::new(StubHeld),
+            )
+            .unwrap(),
+        );
+        let boot = registrar.boot().to_owned();
+        let registrar_task = tokio::spawn(Arc::clone(&registrar).keep());
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while prepared.executors.get(&boot).is_none() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("executor should register before rotation");
+
+        let inspect_server_cert = || {
+            let client_config = executor_identity
+                .client_config(&executor_identity.ca_pem(), None)
+                .unwrap();
+            async move {
+                let tcp = tokio::net::TcpStream::connect(run_channel_addr)
+                    .await
+                    .unwrap();
+                let connector = tokio_rustls::TlsConnector::from(Arc::new(client_config));
+                let name = rustls::pki_types::ServerName::try_from(SERVER_NAME.to_owned()).unwrap();
+                let stream = connector.connect(name, tcp).await.unwrap();
+                stream.get_ref().1.peer_certificates().unwrap()[0]
+                    .as_ref()
+                    .to_vec()
+            }
+        };
+
+        assert_eq!(inspect_server_cert().await, server_der_a);
+
+        // Atomically replace the server's symlink target with cert B.
+        #[cfg(unix)]
+        {
+            let staged = server_tls.join(".runtara-server.pem.new");
+            std::fs::write(&staged, &server_cert_b).unwrap();
+            std::fs::rename(&staged, &target_cert).unwrap();
+        }
+        #[cfg(not(unix))]
+        {
+            let staged = server_tls.join(".tls.pem.new");
+            std::fs::write(&staged, &server_cert_b).unwrap();
+            std::fs::rename(&staged, server_tls.join(CERTIFICATE_FILE)).unwrap();
+        }
+
+        // Wait for the real background watcher started by `prepare()` (5s poll).
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while prepared.executors.identity().reload_stats().ok < 1 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("run channel identity watcher should hot-reload symlinked server cert");
+
+        // Fresh TLS connection observes cert B without server restart.
+        assert_eq!(inspect_server_cert().await, server_der_b);
+
+        // Stop the initial registrar loop before registering a fresh Registrar
+        // on the same executor port so its 5s heartbeat does not race and
+        // replace `fresh_boot`.
+        registrar_task.abort();
+
+        // Fresh Registrar establishes a new mTLS connection and registers cleanly.
+        let fresh_registrar = Registrar::new(
+            &executor_identity,
+            &run_channel_url,
+            None,
+            executor_port,
+            4,
+            Arc::new(StubHeld),
+        )
+        .unwrap();
+        let fresh_boot = fresh_registrar.boot().to_owned();
+        fresh_registrar
+            .here()
+            .await
+            .expect("fresh registrar should register cleanly after server cert rotation");
+        assert!(prepared.executors.get(&fresh_boot).is_some());
+
+        // Place a run over mTLS after rotation.
+        let provider = ExecutorProvider::new(Arc::clone(&prepared.executors));
+        let binding = Binding {
+            tenant_id: "tenant-1".to_owned(),
+            instance_id: "inst-1".to_owned(),
+            launch_id: "launch-1".to_owned(),
+            root_lease_epoch: 1,
+        };
+        let placed_run = provider
+            .place(
+                json!({"wasm_memory_bytes": 1024, "lifetime_seconds": 60, "env": {}}),
+                "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                &binding,
+            )
+            .await
+            .expect("placement over mTLS should succeed after cert hot-reload");
+        assert!(placed_run.ends_with(":run-1"), "{placed_run}");
+        assert_eq!(placed_count.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        registrar_task.abort();
+        executor_server.abort();
     }
 }

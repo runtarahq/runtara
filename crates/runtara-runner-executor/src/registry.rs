@@ -280,6 +280,11 @@ impl Registry {
         &self.groups
     }
 
+    /// The server's mTLS identity used to reach registered executors.
+    pub fn identity(&self) -> &Identity {
+        &self.identity
+    }
+
     fn members(&self) -> std::sync::MutexGuard<'_, HashMap<String, Member>> {
         self.members
             .lock()
@@ -358,7 +363,7 @@ impl Registry {
                 }
             }
             _ => {
-                let config = self.identity.client_config(&self.identity.ca_pem, None)?;
+                let config = self.identity.client_config(&self.identity.ca_pem(), None)?;
                 let client = tls::client(config, EXECUTOR_NAME)?;
                 tracing::info!(
                     %boot,
