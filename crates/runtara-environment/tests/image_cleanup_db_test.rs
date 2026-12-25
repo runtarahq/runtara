@@ -302,3 +302,93 @@ async fn unreferenced_artifacts_are_collected_and_an_images_kept() {
     );
     registry.delete(&image.image_id, &store).await.unwrap();
 }
+
+/// SYN-998: placed platform guests (`runtara-validate-placed.wasm`,
+/// `runtara-compile-guest.wasm`) pinned by platform manifests, release indices,
+/// or active engine roots survive repeated GC cycles after the grace period,
+/// so a fresh runner with an empty cache can still fetch them.
+#[tokio::test]
+async fn platform_guests_and_pinned_artifacts_survive_repeated_gc_cycles() {
+    use runtara_environment::artifacts::{ArtifactStore, FilesystemArtifactStore, Manifest};
+    use runtara_environment::image_registry::ImageRegistry;
+    use std::collections::HashSet;
+
+    let _db = test_db().await;
+    let pool = _db.pool.clone();
+    let dir = tempfile::tempdir().unwrap();
+    let store = FilesystemArtifactStore::new(dir.path().join("store"));
+    let registry = ImageRegistry::new(pool.clone());
+
+    let compile_bytes = b"\0asm\x01\0\0\0 runtara-compile-guest";
+    let validate_bytes = b"\0asm\x01\0\0\0 runtara-validate-placed";
+    let rolling_bytes = b"\0asm\x01\0\0\0 previous-version-guest";
+
+    let compile_digest = store.put(compile_bytes).await.unwrap();
+    store
+        .put_manifest(
+            "platform/guests/runtara-compile-guest.json",
+            &Manifest::new(
+                compile_digest.clone(),
+                br#"{"guest":"runtara-compile-guest.wasm"}"#,
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    let validate_digest = store.put(validate_bytes).await.unwrap();
+    store
+        .put_manifest(
+            "platform/guests/runtara-validate-placed.json",
+            &Manifest::new(
+                validate_digest.clone(),
+                br#"{"guest":"runtara-validate-placed.wasm"}"#,
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    // Rolling-upgrade case: an active engine's previous digest after another
+    // replica overwrote the shared manifest, protected via `pinned`.
+    let rolling_digest = store.put(rolling_bytes).await.unwrap();
+    let orphan_digest = store.put(b"\0asm unreferenced orphan").await.unwrap();
+    let pinned = HashSet::from([rolling_digest.clone()]);
+
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+
+    // Run multiple GC cycles past grace.
+    for cycle in 0..3 {
+        let (collected, _) = registry
+            .collect_artifacts_preserving(&store, std::time::Duration::ZERO, &pinned)
+            .await
+            .unwrap();
+        if cycle == 0 {
+            assert_eq!(collected.blobs, 1, "only the genuine orphan is collected");
+        } else {
+            assert_eq!(
+                collected.blobs, 0,
+                "no further blobs collected on cycle {cycle}"
+            );
+        }
+        assert!(
+            !store.exists(&orphan_digest).await.unwrap(),
+            "orphan was deleted"
+        );
+        assert_eq!(
+            store.get(&compile_digest).await.unwrap().as_deref(),
+            Some(compile_bytes.as_slice()),
+            "fresh runner can still fetch compile guest after cycle {cycle}"
+        );
+        assert_eq!(
+            store.get(&validate_digest).await.unwrap().as_deref(),
+            Some(validate_bytes.as_slice()),
+            "fresh runner can still fetch validate guest after cycle {cycle}"
+        );
+        assert_eq!(
+            store.get(&rolling_digest).await.unwrap().as_deref(),
+            Some(rolling_bytes.as_slice()),
+            "pinned active digest stays fetchable after cycle {cycle}"
+        );
+    }
+}

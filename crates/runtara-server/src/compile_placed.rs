@@ -28,6 +28,9 @@ use crate::compile_executor::{CompileExecutor, Compiler, Shown, Untrusted};
 pub const COMPILE_GUEST: &str = "runtara-compile-guest.wasm";
 /// The setting that names it, for a deployment that keeps it elsewhere.
 pub const COMPILE_GUEST_ENV: &str = "RUNTARA_COMPILE_GUEST_WASM";
+/// Manifest key that pins the placed compiler blob in the artifact store so
+/// artifact GC (`runtara_artifact_store::gc::plan`) retains it across engines.
+pub const COMPILE_GUEST_MANIFEST_KEY: &str = "platform/guests/runtara-compile-guest.json";
 
 /// The compiler's memory: as the sandbox in this process gives it.
 const MEMORY_BYTES: u64 = 3 * 1024 * 1024 * 1024;
@@ -220,9 +223,41 @@ pub fn installed() -> bool {
     PLACED.get().is_some()
 }
 
+/// The digest of the compiler currently placed with the runner, once
+/// [`runner_is_up`] has stored it.
+pub fn digest() -> Option<runtara_artifact_store::Digest> {
+    PLACED
+        .get()
+        .and_then(|placed| placed.placement.get())
+        .map(|placement| placement.compiler.clone())
+}
+
+/// Store the compiler bytes in `artifacts` and record a manifest referencing
+/// them so artifact GC treats the blob as a live root across all engines.
+async fn store_guest(
+    artifacts: &dyn runtara_artifact_store::ArtifactStore,
+    compiler: &[u8],
+) -> Result<runtara_artifact_store::Digest, String> {
+    let digest = artifacts
+        .put(compiler)
+        .await
+        .map_err(|error| format!("keeping the compiler in the artifact store: {error}"))?;
+    let metadata = serde_json::to_vec(&serde_json::json!({ "guest": COMPILE_GUEST }))
+        .expect("compiler guest metadata serializes");
+    let manifest = runtara_artifact_store::Manifest::new(digest.clone(), &metadata)
+        .expect("compiler guest metadata is JSON");
+    artifacts
+        .put_manifest(COMPILE_GUEST_MANIFEST_KEY, &manifest)
+        .await
+        .map_err(|error| {
+            format!("recording the compiler manifest in the artifact store: {error}")
+        })?;
+    Ok(digest)
+}
+
 /// The runner is up: compiles are placed with it. `compiler` is the WASI
-/// command to place, which is put in the artifact store for its runner to
-/// fetch. A no-op unless [`install`] was called.
+/// command to place, which is put in the artifact store (and pinned with a
+/// manifest) for its runner to fetch. A no-op unless [`install`] was called.
 pub async fn runner_is_up(
     runner: Arc<dyn Runner>,
     artifacts: &dyn runtara_artifact_store::ArtifactStore,
@@ -231,10 +266,7 @@ pub async fn runner_is_up(
     let Some(placed) = PLACED.get() else {
         return Ok(());
     };
-    let compiler = artifacts
-        .put(compiler)
-        .await
-        .map_err(|error| format!("keeping the compiler in the artifact store: {error}"))?;
+    let compiler = store_guest(artifacts, compiler).await?;
     let _ = placed.placement.set(Placement {
         places: Arc::new(runner),
         compiler,
@@ -532,5 +564,40 @@ mod tests {
         assert_eq!(made_as_named(named, b"abc".to_vec()).unwrap(), b"abc");
         let error = made_as_named(named, b"abd".to_vec()).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    }
+
+    #[tokio::test]
+    async fn stored_compiler_writes_manifest_and_survives_gc() {
+        use runtara_artifact_store::{ArtifactStore, FilesystemArtifactStore};
+        use std::time::{Duration, SystemTime};
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = FilesystemArtifactStore::new(dir.path().join("store"));
+        let bytes = b"\0asm\x01\0\0\0 compile-guest";
+        let digest = store_guest(&store, bytes).await.unwrap();
+
+        let manifest = store
+            .get_manifest(COMPILE_GUEST_MANIFEST_KEY)
+            .await
+            .unwrap()
+            .expect("compiler manifest recorded");
+        assert_eq!(manifest.content, digest);
+
+        let later = SystemTime::now() + Duration::from_secs(48 * 3600);
+        let plan = runtara_artifact_store::gc::plan(&store, Duration::from_secs(24 * 3600), later)
+            .await
+            .unwrap();
+        assert!(
+            !plan.blobs.contains(&digest),
+            "compiler blob must not be marked for GC"
+        );
+        assert!(
+            !plan.records.iter().any(|k| k == COMPILE_GUEST_MANIFEST_KEY),
+            "compiler manifest must not be marked for GC"
+        );
+        assert_eq!(
+            store.get(&digest).await.unwrap().as_deref(),
+            Some(bytes.as_slice())
+        );
     }
 }

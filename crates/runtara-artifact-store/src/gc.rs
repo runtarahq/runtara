@@ -83,6 +83,11 @@ pub async fn plan(
                 marked.insert(component.clone());
             }
         }
+        // Platform guest tools have no per-tool record: the index names their
+        // content so GC retains them for every live release.
+        for entry in &index.tools {
+            marked.insert(entry.content.clone());
+        }
     }
 
     let mut plan = Plan {
@@ -214,6 +219,131 @@ mod tests {
         assert!(
             !found.blobs.contains(&workflow_agent),
             "a workflow-agent's content stays"
+        );
+    }
+
+    /// SYN-998: platform guest tools in a release index and platform guest
+    /// manifests under `platform/guests/` survive GC past the grace period,
+    /// while superseded versions become collectable once no index or manifest
+    /// references them.
+    #[tokio::test]
+    async fn platform_tools_and_guest_manifests_survive_gc() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FilesystemArtifactStore::new(dir.path().join("store"));
+
+        // Release v1 with both platform guest tools.
+        let rel_a = dir.path().join("a");
+        bundle(&rel_a, "v1", false).await;
+        tokio::fs::write(
+            rel_a.join("runtara-compile-guest.wasm"),
+            b"\0asm compile v1",
+        )
+        .await
+        .unwrap();
+        tokio::fs::write(
+            rel_a.join("runtara-validate-placed.wasm"),
+            b"\0asm validate v1",
+        )
+        .await
+        .unwrap();
+        let first = publish_dir(&store, &rel_a, "dev").await.unwrap();
+        let compile_v1 = first
+            .tools
+            .iter()
+            .find(|t| t.name == "runtara-compile-guest.wasm")
+            .unwrap()
+            .content
+            .clone();
+        let validate_v1 = first
+            .tools
+            .iter()
+            .find(|t| t.name == "runtara-validate-placed.wasm")
+            .unwrap()
+            .content
+            .clone();
+
+        // Also pin a custom guest outside the release via a `platform/guests/`
+        // manifest (as `compile_placed` / `validation_placed` do at boot).
+        let custom_guest = store.put(b"\0asm custom guest").await.unwrap();
+        store
+            .put_manifest(
+                "platform/guests/runtara-validate-placed.json",
+                &crate::Manifest::new(
+                    custom_guest.clone(),
+                    br#"{"guest":"runtara-validate-placed.wasm"}"#,
+                )
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        let later = SystemTime::now() + Duration::from_secs(7200);
+        let found = plan(&store, Duration::from_secs(3600), later)
+            .await
+            .unwrap();
+        assert!(
+            !found.blobs.contains(&compile_v1),
+            "release's compile guest stays after grace"
+        );
+        assert!(
+            !found.blobs.contains(&validate_v1),
+            "release's validate guest stays after grace"
+        );
+        assert!(
+            !found.blobs.contains(&custom_guest),
+            "platform guest manifest root stays after grace"
+        );
+        assert!(
+            !found
+                .records
+                .iter()
+                .any(|k| k.starts_with("platform/guests/")),
+            "platform guest manifests are not release records"
+        );
+
+        // Replace `dev` with v2 (new compile guest, shared validate guest).
+        let rel_b = dir.path().join("b");
+        bundle(&rel_b, "v2", false).await;
+        tokio::fs::write(
+            rel_b.join("runtara-compile-guest.wasm"),
+            b"\0asm compile v2",
+        )
+        .await
+        .unwrap();
+        tokio::fs::write(
+            rel_b.join("runtara-validate-placed.wasm"),
+            b"\0asm validate v1",
+        )
+        .await
+        .unwrap();
+        let second = publish_dir(&store, &rel_b, "dev").await.unwrap();
+        let compile_v2 = second
+            .tools
+            .iter()
+            .find(|t| t.name == "runtara-compile-guest.wasm")
+            .unwrap()
+            .content
+            .clone();
+
+        let later = SystemTime::now() + Duration::from_secs(7200);
+        let found = plan(&store, Duration::from_secs(3600), later)
+            .await
+            .unwrap();
+        assert!(
+            found.blobs.contains(&compile_v1),
+            "superseded compile guest is collectable after grace"
+        );
+        assert!(
+            !found.blobs.contains(&compile_v2),
+            "new compile guest stays"
+        );
+        assert!(
+            !found.blobs.contains(&validate_v1),
+            "shared validate guest stays"
+        );
+        assert!(
+            !found.blobs.contains(&custom_guest),
+            "platform guest manifest root still stays"
         );
     }
 }

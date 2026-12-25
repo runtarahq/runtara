@@ -41,6 +41,23 @@ pub struct ReleaseIndex {
     /// so such an index's digest is what it was before there were any.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub connection_types: Vec<ConnectionTypeEntry>,
+    /// Platform guest tools shipped beside the components
+    /// (`runtara-compile-guest.wasm`, `runtara-validate-placed.wasm`). Sorted
+    /// by name. Left out of an index that holds none, so such an index's
+    /// digest is unchanged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<ToolEntry>,
+}
+
+/// One platform guest tool of a release: a WASI command placed on a runner
+/// (`runtara-compile-guest.wasm`, `runtara-validate-placed.wasm`).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolEntry {
+    /// File name of the tool (e.g. `runtara-compile-guest.wasm`).
+    pub name: String,
+    /// The digest of the tool's `.wasm` bytes.
+    pub content: Digest,
 }
 
 /// One connection type of a release: its declaration's bytes, and the
@@ -78,6 +95,10 @@ const AGENT_PREFIX: &str = "runtara_agent_";
 
 /// The file stem of a connection type's declaration and component.
 pub const CONNECTION_PREFIX: &str = "runtara_connection_";
+
+/// Platform guest tools shipped beside components in a release bundle
+/// (WASI commands placed on runners; they carry no `.meta.json`).
+pub const PLATFORM_TOOLS: &[&str] = &["runtara-compile-guest.wasm", "runtara-validate-placed.wasm"];
 
 /// The key of a release's index.
 pub fn index_key(release: &str) -> Result<String, ArtifactError> {
@@ -117,6 +138,14 @@ pub async fn publish_dir(
         };
         // A connection type's hooks: published with its declaration, below.
         if stem.starts_with(CONNECTION_PREFIX) {
+            continue;
+        }
+        // Platform guest tools: published in `tools` below.
+        if path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| PLATFORM_TOOLS.contains(&name))
+        {
             continue;
         }
         let agent = stem
@@ -204,11 +233,30 @@ pub async fn publish_dir(
     }
     connection_types.sort_by(|a, b| a.id.cmp(&b.id));
 
+    // Platform guest tools shipped beside the components (no `.meta.json`).
+    let mut tools = Vec::new();
+    for path in &files {
+        let Some(name) = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| PLATFORM_TOOLS.contains(name))
+        else {
+            continue;
+        };
+        let content = store.put(&tokio::fs::read(path).await?).await?;
+        tools.push(ToolEntry {
+            name: name.to_owned(),
+            content,
+        });
+    }
+    tools.sort_by(|a, b| a.name.cmp(&b.name));
+
     let index = ReleaseIndex {
         release: release.to_owned(),
         agents,
         components,
         connection_types,
+        tools,
     };
     let document = serde_json::to_vec(&index).expect("a release index serializes");
     let content = store.put(&document).await?;
@@ -511,9 +559,11 @@ mod tests {
             agents: Vec::new(),
             components: Vec::new(),
             connection_types: Vec::new(),
+            tools: Vec::new(),
         };
         let text = serde_json::to_string(&index).unwrap();
         assert!(!text.contains("connectionTypes"), "{text}");
+        assert!(!text.contains("tools"), "{text}");
         let old: ReleaseIndex =
             serde_json::from_str(r#"{"release":"1","agents":[],"components":[]}"#).unwrap();
         assert_eq!(old, index);
@@ -551,5 +601,56 @@ mod tests {
             .join(index.agents[1].content.as_str());
         std::fs::write(blob, b"tampered").unwrap();
         assert!(read(&store, &index.agents[1]).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn platform_tools_are_published_in_release_index() {
+        let bundle_dir = tempfile::tempdir().unwrap();
+        bundle(bundle_dir.path());
+        std::fs::write(
+            bundle_dir.path().join("runtara-compile-guest.wasm"),
+            b"\0asm compile",
+        )
+        .unwrap();
+        std::fs::write(
+            bundle_dir.path().join("runtara-validate-placed.wasm"),
+            b"\0asm validate",
+        )
+        .unwrap();
+        let store_dir = tempfile::tempdir().unwrap();
+        let store = FilesystemArtifactStore::new(store_dir.path());
+
+        let published = publish_dir(&store, bundle_dir.path(), "9.0.1")
+            .await
+            .unwrap();
+        let tool_names: Vec<&str> = published.tools.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(
+            tool_names,
+            ["runtara-compile-guest.wasm", "runtara-validate-placed.wasm"]
+        );
+        assert_eq!(
+            published.tools[0].content,
+            Digest::of(b"\0asm compile"),
+            "compile guest digest pinned"
+        );
+        assert_eq!(
+            published.tools[1].content,
+            Digest::of(b"\0asm validate"),
+            "validate guest digest pinned"
+        );
+        assert_eq!(
+            store.get(&published.tools[0].content).await.unwrap(),
+            Some(b"\0asm compile".to_vec())
+        );
+        assert_eq!(
+            store.get(&published.tools[1].content).await.unwrap(),
+            Some(b"\0asm validate".to_vec())
+        );
+        // Unrelated `.wasm` files without `.meta.json` are still skipped.
+        assert!(
+            !published.components.iter().any(|c| c.id == "scratch")
+                && !published.tools.iter().any(|t| t.name == "scratch.wasm")
+        );
+        assert_eq!(load(&store, "9.0.1").await.unwrap(), Some(published));
     }
 }

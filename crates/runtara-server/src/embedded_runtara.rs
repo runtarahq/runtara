@@ -144,6 +144,13 @@ impl EmbeddedRuntara {
         // Start Environment. It owns the image registry, the instance
         // lifecycle and the durable launch queue; guests reach core through the
         // runner's host imports, so it needs no core address of its own.
+        let pinned_artifacts: Vec<runtara_artifact_store::Digest> = [
+            crate::compile_placed::digest(),
+            crate::validation_placed::digest(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         info!("Starting runtara-environment...");
         let environment = EnvironmentRuntime::builder()
             .pool(config.pool)
@@ -151,6 +158,7 @@ impl EmbeddedRuntara {
             .core_persistence(persistence.clone())
             .data_dir(config.data_dir)
             .artifacts(config.artifacts)
+            .pinned_artifacts(pinned_artifacts)
             .execution_timeout_policy(config.execution_timeout_policy)
             .build()?
             .start()
