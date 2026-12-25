@@ -471,8 +471,9 @@ impl RemoteEngine {
             return Err("the engine's address is not an https:// one".to_owned());
         }
         let identity = tls::Identity::load(tls_dir)?;
-        let config = identity.client_config(&identity.ca_pem, None)?;
-        let stream_config = identity.client_config(&identity.ca_pem, None)?;
+        let ca_pem = identity.ca_pem();
+        let config = identity.client_config(&ca_pem, None)?;
+        let stream_config = identity.client_config(&ca_pem, None)?;
         let client = tls::client(config, server_name)?;
         let stream_client = tls::stream_client(stream_config, server_name)?;
         Ok(Arc::new(Self {

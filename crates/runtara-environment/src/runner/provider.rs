@@ -46,6 +46,39 @@ use crate::runtime_host::PersistenceRuntimeHost;
 /// The run protocol version a spec speaks (fenders-shim's `protocol`).
 pub const RUN_PROTOCOL: u64 = 1;
 
+/// The CA bundle a [`RunChannel`] embeds into each placed run spec: either a
+/// fixed PEM string or a dynamic callback so CA rotations on disk propagate to
+/// subsequent launches without a server restart.
+#[derive(Clone)]
+pub enum RunChannelCa {
+    /// A fixed CA PEM bundle captured once.
+    Static(String),
+    /// A callback returning the current CA PEM bundle on each launch.
+    Dynamic(Arc<dyn Fn() -> String + Send + Sync>),
+}
+
+impl RunChannelCa {
+    /// Returns the current CA PEM bundle.
+    pub fn current(&self) -> String {
+        match self {
+            Self::Static(pem) => pem.clone(),
+            Self::Dynamic(read) => read(),
+        }
+    }
+}
+
+impl From<String> for RunChannelCa {
+    fn from(pem: String) -> Self {
+        Self::Static(pem)
+    }
+}
+
+impl From<&str> for RunChannelCa {
+    fn from(pem: &str) -> Self {
+        Self::Static(pem.to_owned())
+    }
+}
+
 /// Where a run's runner reaches the workflow API: the run channel, served by
 /// this process ([`ApiLaunches::credentialed_router`]), and how the runner
 /// verifies it. Each launch gets its own credential in its spec, so specs
@@ -55,7 +88,7 @@ pub struct RunChannel {
     /// `https://host:port`, reachable from the runners.
     pub endpoint: String,
     /// The CA the endpoint's certificate chains to (PEM).
-    pub ca_pem: String,
+    pub ca_pem: RunChannelCa,
     /// The SHA-256 of the endpoint certificate's public key, hex.
     pub pin: Option<String>,
     /// The name the endpoint's certificate is for, when not its host.
@@ -63,6 +96,11 @@ pub struct RunChannel {
 }
 
 impl RunChannel {
+    /// Returns the CA PEM bundle currently configured for this run channel.
+    pub fn ca_pem(&self) -> String {
+        self.ca_pem.current()
+    }
+
     /// Mints `binding`'s launch credential and puts the run protocol into
     /// `spec`: `protocol`, `run` (the launch, its root lease epoch, a trace
     /// id) and `channel` (endpoint, credential, trust). The launch must be
@@ -89,7 +127,7 @@ impl RunChannel {
         spec["channel"] = json!({
             "endpoint": self.endpoint,
             "credential": credential,
-            "trust": {"ca_pem": self.ca_pem, "pin": self.pin, "server_name": self.server_name},
+            "trust": {"ca_pem": self.ca_pem(), "pin": self.pin, "server_name": self.server_name},
         });
         Ok(())
     }
@@ -1934,6 +1972,40 @@ mod tests {
                 .is_some_and(|c| c.starts_with("rlc1_"))
         );
         assert_eq!(spec["channel"]["trust"]["server_name"], "control");
+    }
+
+    #[test]
+    fn the_run_channel_reads_dynamic_ca_pem_on_each_attach() {
+        let launches = ApiLaunches::default();
+        let binding = Binding {
+            tenant_id: "t".into(),
+            instance_id: "i".into(),
+            launch_id: "fleet_launch.dyn".into(),
+            root_lease_epoch: 1,
+        };
+        launches
+            .begin_standalone(
+                binding.clone(),
+                runtara_component_host::api_launches::StandaloneControl::Denied,
+            )
+            .unwrap();
+        let current_ca = Arc::new(Mutex::new("ca-v1".to_owned()));
+        let reader = Arc::clone(&current_ca);
+        let channel = RunChannel {
+            endpoint: "https://10.0.0.1:7444".into(),
+            ca_pem: RunChannelCa::Dynamic(Arc::new(move || reader.lock().unwrap().clone())),
+            pin: None,
+            server_name: Some("control".into()),
+        };
+
+        let mut spec1 = json!({"mode": "command"});
+        channel.attach(&mut spec1, &launches, &binding).unwrap();
+        assert_eq!(spec1["channel"]["trust"]["ca_pem"], "ca-v1");
+
+        *current_ca.lock().unwrap() = "ca-v2".to_owned();
+        let mut spec2 = json!({"mode": "command"});
+        channel.attach(&mut spec2, &launches, &binding).unwrap();
+        assert_eq!(spec2["channel"]["trust"]["ca_pem"], "ca-v2");
     }
 
     #[tokio::test]

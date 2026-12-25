@@ -85,7 +85,7 @@ impl Registrar {
         if !server.starts_with("https://") {
             return Err("the server's address must be https://host:port".to_owned());
         }
-        let config = identity.client_config(&identity.ca_pem, None)?;
+        let config = identity.client_config(&identity.ca_pem(), None)?;
         Ok(Self {
             client: crate::tls::client(config, SERVER_NAME)?,
             url: format!("{server}{EXECUTORS_PATH}/{boot}"),

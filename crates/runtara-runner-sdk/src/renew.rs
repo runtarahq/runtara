@@ -45,7 +45,7 @@ enum Renewal {
 
 /// A request for a certificate for `identity`'s key, PEM.
 fn request(identity: &Identity) -> Result<String, String> {
-    let key = rcgen::KeyPair::try_from(identity.key())
+    let key = rcgen::KeyPair::try_from(&identity.key())
         .map_err(|error| format!("the key cannot sign a request: {error}"))?;
     let mut params =
         rcgen::CertificateParams::new(Vec::<String>::new()).map_err(|error| error.to_string())?;
@@ -66,7 +66,10 @@ async fn renew(identity: &Identity, servers: &[String]) -> Result<Renewal, Strin
         })
         .map_err(|error| error.to_string())?,
     );
-    let client = crate::tls::client(identity.client_config(&identity.ca_pem, None)?, SERVER_NAME)?;
+    let client = crate::tls::client(
+        identity.client_config(&identity.ca_pem(), None)?,
+        SERVER_NAME,
+    )?;
     let mut offered = false;
     let mut last = "no server".to_owned();
     for server in servers {
