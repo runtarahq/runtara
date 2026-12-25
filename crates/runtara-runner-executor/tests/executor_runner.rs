@@ -1096,3 +1096,187 @@ async fn a_connection_hook_placed_on_an_executor_finds_its_account() {
         ["https://api.xero.com/connections"]
     );
 }
+
+/// Real end-to-end mTLS certificate hot-reload: server run channel behind
+/// `tls.pem -> runtara-server.pem` symlink + real `runtara-executor` + real
+/// sandboxed `runtara-run` executing the compiled WASM probe workflow before
+/// and after zero-restart rotation of both server and executor certificates.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hot_reloads_symlinked_mtls_certs_and_keeps_running_real_guests() {
+    use rcgen::{
+        BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer,
+        KeyPair, KeyUsagePurpose, SerialNumber,
+    };
+    use runtara_executor::protocol::{EXECUTOR_NAME, SERVER_NAME};
+    use runtara_executor::tls::{CA_FILE, CERTIFICATE_FILE, Identity, KEY_FILE};
+
+    let ca_key = KeyPair::generate().unwrap();
+    let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
+    ca_params
+        .distinguished_name
+        .push(DnType::CommonName, "runtara e2e CA");
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+    ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign];
+    let now = time::OffsetDateTime::now_utc();
+    ca_params.not_before = now - time::Duration::days(1);
+    ca_params.not_after = now + time::Duration::days(30);
+    let ca_pem = ca_params.self_signed(&ca_key).unwrap().pem();
+    let issuer = Issuer::from_params(&ca_params, &ca_key);
+
+    let sign = |name: &str, key: &KeyPair, hours: i64, serial: u64| {
+        let mut params = CertificateParams::new(vec![name.to_owned()]).unwrap();
+        params.distinguished_name.push(DnType::CommonName, name);
+        params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        params.extended_key_usages = vec![
+            ExtendedKeyUsagePurpose::ServerAuth,
+            ExtendedKeyUsagePurpose::ClientAuth,
+        ];
+        params.serial_number = Some(SerialNumber::from_slice(&serial.to_be_bytes()));
+        params.not_before = now - time::Duration::hours(1);
+        params.not_after = now + time::Duration::hours(hours);
+        let cert = params.signed_by(key, &issuer).unwrap();
+        (cert.pem(), cert.der().to_vec())
+    };
+
+    let server_key = KeyPair::generate().unwrap();
+    let (server_cert_a, server_der_a) = sign(SERVER_NAME, &server_key, 12, 1);
+    let (server_cert_b, server_der_b) = sign(SERVER_NAME, &server_key, 36, 2);
+
+    let executor_key = KeyPair::generate().unwrap();
+    let (executor_cert_a, _) = sign(EXECUTOR_NAME, &executor_key, 12, 3);
+    let (executor_cert_b, _) = sign(EXECUTOR_NAME, &executor_key, 36, 4);
+
+    let dir = tempfile::tempdir().unwrap();
+    let server_tls = dir.path().join("server-tls");
+    let executor_tls = dir.path().join("executor-tls");
+    std::fs::create_dir_all(&server_tls).unwrap();
+    std::fs::create_dir_all(&executor_tls).unwrap();
+
+    let server_target_cert = server_tls.join("runtara-server.pem");
+    let server_target_key = server_tls.join("runtara-server.key");
+    std::fs::write(server_tls.join(CA_FILE), &ca_pem).unwrap();
+    std::fs::write(&server_target_cert, &server_cert_a).unwrap();
+    std::fs::write(&server_target_key, server_key.serialize_pem()).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("runtara-server.pem", server_tls.join(CERTIFICATE_FILE))
+            .unwrap();
+        std::os::unix::fs::symlink("runtara-server.key", server_tls.join(KEY_FILE)).unwrap();
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(server_tls.join(CERTIFICATE_FILE), &server_cert_a).unwrap();
+        std::fs::write(server_tls.join(KEY_FILE), server_key.serialize_pem()).unwrap();
+    }
+
+    std::fs::write(executor_tls.join(CA_FILE), &ca_pem).unwrap();
+    std::fs::write(executor_tls.join(CERTIFICATE_FILE), &executor_cert_a).unwrap();
+    std::fs::write(executor_tls.join(KEY_FILE), executor_key.serialize_pem()).unwrap();
+
+    let run_channel = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let prepared = runtara_runner_executor::prepare(runtara_runner_executor::Config {
+        tls_dir: server_tls.clone(),
+        run_channel_listen: run_channel,
+        run_channel_endpoint: format!("https://{run_channel}"),
+        runner_limit: 4,
+        warm_compilers: None,
+        prewarm: false,
+        placement_groups: Vec::new(),
+        guest: None,
+    })
+    .await
+    .unwrap();
+
+    let persistence: Arc<dyn Persistence> = Arc::new(InMemoryPersistence::new());
+    let artifacts = Arc::new(FilesystemArtifactStore::new(dir.path().join("artifacts")));
+    let workflow = artifacts.put(&probe()).await.unwrap();
+    let runner = (prepared.factory)(RunnerParts {
+        persistence: persistence.clone(),
+        event_observer: None,
+        services: HostServices::default(),
+        artifacts: artifacts.clone(),
+    })
+    .unwrap();
+    let mut deployment = Deployment {
+        runner,
+        persistence,
+        workflow,
+        artifacts,
+        registry: prepared.executors,
+        executors: Vec::new(),
+        executor_tls: executor_tls.clone(),
+        run_channel,
+        dir,
+    };
+
+    // Start first real executor and run a real WASM guest before rotation.
+    deployment.add_executor(4).await;
+    deployment.complete_as("before-rotation", "tenant-x").await;
+
+    let probe_identity = Identity::from_pem(
+        ca_pem.clone(),
+        executor_cert_a.as_bytes(),
+        executor_key.serialize_pem().as_bytes(),
+    )
+    .unwrap();
+    let inspect_server_cert = || {
+        let client_config = probe_identity
+            .client_config(&probe_identity.ca_pem(), None)
+            .unwrap();
+        async move {
+            let tcp = tokio::net::TcpStream::connect(run_channel).await.unwrap();
+            let connector = tokio_rustls::TlsConnector::from(Arc::new(client_config));
+            let name = rustls::pki_types::ServerName::try_from(SERVER_NAME.to_owned()).unwrap();
+            let stream = connector.connect(name, tcp).await.unwrap();
+            stream.get_ref().1.peer_certificates().unwrap()[0]
+                .as_ref()
+                .to_vec()
+        }
+    };
+    assert_eq!(inspect_server_cert().await, server_der_a);
+
+    // Atomically rotate server cert behind the symlink and executor cert on disk.
+    #[cfg(unix)]
+    {
+        let staged = server_tls.join(".runtara-server.pem.new");
+        std::fs::write(&staged, &server_cert_b).unwrap();
+        std::fs::rename(&staged, &server_target_cert).unwrap();
+    }
+    #[cfg(not(unix))]
+    {
+        let staged = server_tls.join(".tls.pem.new");
+        std::fs::write(&staged, &server_cert_b).unwrap();
+        std::fs::rename(&staged, server_tls.join(CERTIFICATE_FILE)).unwrap();
+    }
+    let staged_exec = executor_tls.join(".tls.pem.new");
+    std::fs::write(&staged_exec, &executor_cert_b).unwrap();
+    std::fs::rename(&staged_exec, executor_tls.join(CERTIFICATE_FILE)).unwrap();
+
+    // Wait for the server's in-process 5s watcher to hot-reload the new cert.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while deployment.registry.identity().reload_stats().ok < 1 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("server run channel should hot-reload symlinked cert");
+
+    // Verify new TLS handshakes present cert B with zero restarts.
+    assert_eq!(inspect_server_cert().await, server_der_b);
+
+    // Start a second real executor (fresh mTLS handshake after server cert rotation)
+    // and execute real WASM probe workflows across the fleet.
+    deployment.add_executor(4).await;
+    for idx in 0..3 {
+        deployment
+            .complete_as(&format!("after-rotation-{idx}"), "tenant-x")
+            .await;
+    }
+
+    for executor in &deployment.executors {
+        executor.serving.abort();
+    }
+}
