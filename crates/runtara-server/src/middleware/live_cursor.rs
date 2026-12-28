@@ -5,12 +5,13 @@
 //! reconcile snapshots against SSE events (`event.cursor <= response.Live-Cursor`).
 //!
 //! Snapshot consistency invariant:
-//! - For `GET` requests, the baseline cursor is read **before** `next.run(request)`
-//!   executes, so `Live-Cursor` is never ahead of the handler's DB snapshot.
+//! - For `GET` requests and non-mutating `POST` read/prepare snapshot routes, the
+//!   baseline cursor is read **before** `next.run(request)` executes, so `Live-Cursor`
+//!   is never ahead of the handler's DB snapshot.
 //! - For live mutations (`POST`, `PUT`, `PATCH`, `DELETE` under `/api/runtime/*`,
-//!   `/api/onboarding/*`, `/api/live/*`), the cursor is read **after**
-//!   `next.run(request)` completes (after DB commit + event publish), so the
-//!   mutation's `Live-Cursor` is `>=` any event cursor it emitted.
+//!   `/api/onboarding/*`, `/api/live/*`, excluding snapshot `POST`s), the cursor is
+//!   read **after** `next.run(request)` completes (after DB commit + event publish),
+//!   so the mutation's `Live-Cursor` is `>=` any event cursor it emitted.
 
 use std::sync::Arc;
 
@@ -69,11 +70,28 @@ fn is_live_mutation_path(path: &str) -> bool {
         && !path.starts_with("/api/runtime/events/http/")
 }
 
+/// Non-mutating read/prepare/validate `POST` endpoints that must capture
+/// `Live-Cursor` before handler execution rather than after.
+pub fn is_live_snapshot_post(method: &Method, path: &str) -> bool {
+    *method == Method::POST
+        && matches!(
+            path,
+            "/api/runtime/operations/requests/query"
+                | "/api/runtime/executions/query"
+                | "/api/runtime/executions/summary"
+                | "/api/runtime/runs/query"
+                | "/api/runtime/capabilities/schemas"
+                | "/api/runtime/workflows/dry-run/prepare"
+                | "/api/runtime/workflows/graph/validate"
+        )
+}
+
 fn emits_live_cursor_for_mutation(method: &Method, path: &str) -> bool {
     matches!(
         *method,
         Method::POST | Method::PUT | Method::PATCH | Method::DELETE
     ) && is_live_mutation_path(path)
+        && !is_live_snapshot_post(method, path)
 }
 
 async fn run_live_cursor(
@@ -83,13 +101,14 @@ async fn run_live_cursor(
 ) -> Response<Body> {
     let method = request.method().clone();
     let path = request.uri().path().to_string();
-    let is_get = method == Method::GET;
+    let is_snapshot = method == Method::GET || is_live_snapshot_post(&method, &path);
     let is_mutation = emits_live_cursor_for_mutation(&method, &path);
     let tenant = runtara_store_postgres::tenant_scope::current();
 
-    // Snapshot consistency: for GETs, read the cursor BEFORE the DB read runs so
-    // any concurrent mutation cannot make Live-Cursor jump ahead of the snapshot.
-    let pre_cursor = if is_get && let Some(ref tenant) = tenant {
+    // Snapshot consistency: for GETs and non-mutating POST snapshots, read the cursor
+    // BEFORE the DB read runs so any concurrent mutation cannot make Live-Cursor jump
+    // ahead of the snapshot.
+    let pre_cursor = if is_snapshot && let Some(ref tenant) = tenant {
         Some(current_cursor_for_tenant(bus.as_deref(), tenant).await)
     } else {
         None
@@ -376,18 +395,31 @@ mod tests {
     }
 
     #[test]
-    fn emits_live_cursor_on_summary_and_lifecycle_mutations() {
-        assert!(emits_live_cursor_for_mutation(
-            &Method::POST,
-            "/api/runtime/executions/summary"
-        ));
-        assert!(emits_live_cursor_for_mutation(
-            &Method::POST,
-            "/api/runtime/operations/requests/query"
-        ));
+    fn snapshot_posts_are_excluded_from_mutation_cursor_path() {
+        for path in [
+            "/api/runtime/operations/requests/query",
+            "/api/runtime/executions/query",
+            "/api/runtime/executions/summary",
+            "/api/runtime/runs/query",
+            "/api/runtime/capabilities/schemas",
+            "/api/runtime/workflows/dry-run/prepare",
+            "/api/runtime/workflows/graph/validate",
+        ] {
+            assert!(is_live_snapshot_post(&Method::POST, path), "POST {path}");
+            assert!(!is_live_snapshot_post(&Method::GET, path), "GET {path}");
+            assert!(
+                !emits_live_cursor_for_mutation(&Method::POST, path),
+                "snapshot POST {path} must not emit post-handler cursor"
+            );
+        }
+
         assert!(emits_live_cursor_for_mutation(
             &Method::POST,
             "/api/runtime/operations/requests/submit-batch"
+        ));
+        assert!(emits_live_cursor_for_mutation(
+            &Method::POST,
+            "/api/runtime/workflows/create"
         ));
         assert!(emits_live_cursor_for_mutation(
             &Method::PUT,
@@ -401,6 +433,121 @@ mod tests {
             &Method::POST,
             "/api/runtime/events/http/trig_1/run"
         ));
+    }
+
+    #[tokio::test]
+    async fn snapshot_post_reads_pre_cursor_while_post_mutations_emit_post_cursor() {
+        let bus = LiveEventBus::new(None);
+        // Seed baseline cursor to 1.
+        assert_eq!(
+            bus.publish("acme", LiveBusEventPayload::Resync).await,
+            "000000000001"
+        );
+
+        let snapshot_paths = [
+            "/api/runtime/operations/requests/query",
+            "/api/runtime/executions/query",
+            "/api/runtime/executions/summary",
+            "/api/runtime/runs/query",
+            "/api/runtime/capabilities/schemas",
+            "/api/runtime/workflows/dry-run/prepare",
+            "/api/runtime/workflows/graph/validate",
+        ];
+
+        let mut app = Router::new();
+        for path in snapshot_paths {
+            let bus_for_snap = bus.clone();
+            app = app.route(
+                path,
+                post(move || {
+                    let bus = bus_for_snap.clone();
+                    async move {
+                        // Concurrent event published while snapshot POST query runs.
+                        let _ = bus.publish("acme", LiveBusEventPayload::Resync).await;
+                        "snapshot"
+                    }
+                }),
+            );
+        }
+
+        for mut_path in [
+            "/api/runtime/operations/requests/submit-batch",
+            "/api/runtime/workflows/create",
+        ] {
+            let bus_for_mut = bus.clone();
+            app = app.route(
+                mut_path,
+                post(move || {
+                    let bus = bus_for_mut.clone();
+                    async move {
+                        let _ = bus.publish("acme", LiveBusEventPayload::Resync).await;
+                        "mutated"
+                    }
+                }),
+            );
+        }
+
+        let app = app.layer(from_fn_with_state(
+            bus.clone(),
+            live_cursor_middleware_with_bus,
+        ));
+
+        // Each snapshot POST must emit the cursor captured BEFORE its handler ran,
+        // even though a concurrent bus.publish() incremented the bus inside the handler.
+        for (idx, path) in snapshot_paths.iter().enumerate() {
+            let expected_pre = format_cursor((idx + 1) as u64);
+            let res = runtara_store_postgres::tenant_scope::scoped(
+                "acme",
+                app.clone().oneshot(
+                    Request::builder()
+                        .method(Method::POST)
+                        .uri(*path)
+                        .body(Body::empty())
+                        .unwrap(),
+                ),
+            )
+            .await
+            .unwrap();
+            assert_eq!(res.status(), StatusCode::OK, "POST {path}");
+            assert_eq!(
+                res.headers()
+                    .get(&LIVE_CURSOR_HEADER)
+                    .and_then(|v| v.to_str().ok()),
+                Some(expected_pre.as_str()),
+                "snapshot POST {path} must emit pre_cursor {expected_pre}"
+            );
+        }
+
+        // After 7 snapshot handler publishes (from initial 1 -> 8), real POST mutations
+        // must still emit post_cursor (9, then 10).
+        for (mut_path, expected_post) in [
+            (
+                "/api/runtime/operations/requests/submit-batch",
+                "000000000009",
+            ),
+            ("/api/runtime/workflows/create", "000000000010"),
+        ] {
+            let res = runtara_store_postgres::tenant_scope::scoped(
+                "acme",
+                app.clone().oneshot(
+                    Request::builder()
+                        .method(Method::POST)
+                        .uri(mut_path)
+                        .body(Body::empty())
+                        .unwrap(),
+                ),
+            )
+            .await
+            .unwrap();
+            assert_eq!(res.status(), StatusCode::OK, "POST {mut_path}");
+            assert_eq!(
+                res.headers()
+                    .get(&LIVE_CURSOR_HEADER)
+                    .and_then(|v| v.to_str().ok()),
+                Some(expected_post),
+                "mutation POST {mut_path} must emit post_cursor {expected_post}"
+            );
+        }
     }
 
     #[tokio::test]
