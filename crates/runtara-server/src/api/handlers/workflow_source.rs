@@ -90,6 +90,7 @@ pub async fn read_workflow_source_handler(
                         "checksum": stored.checksum,
                         "compiled": stored.compiled,
                         "layoutSidecar": if stored.has_layout_sidecar { "present" } else { "absent" },
+                        "memoryMb": stored.memory_mb,
                         "source": stored.source,
                     }
                 })),
@@ -114,6 +115,9 @@ pub struct SaveSourceRequest {
     /// Validate (and check `base`) without writing.
     #[serde(default)]
     pub check_only: bool,
+    /// Optional memory allocation in MiB (`1..=65_536`).
+    #[serde(default)]
+    pub memory_mb: Option<u32>,
 }
 
 /// Save a workflow's source: a new version when the latest is the current
@@ -166,13 +170,14 @@ pub async fn save_workflow_source_handler(
     let service = WorkflowService::new(repository, engine.clone(), agent_catalog);
 
     let result = match service
-        .save_lisp_source(
+        .save_lisp_source_with_memory(
             &tenant_id,
             &workflow_id,
             &request.source,
             request.base,
             request.layout_sidecar,
             request.check_only,
+            request.memory_mb,
         )
         .await
     {
@@ -372,4 +377,25 @@ async fn repository_sidecar(
     .ok()
     .flatten()
     .flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn save_source_request_deserializes_optional_memory_mb() {
+        let with_mem: SaveSourceRequest = serde_json::from_value(json!({
+            "source": "(ns demo)\n(defn run [_] nil)",
+            "memoryMb": 512,
+        }))
+        .unwrap();
+        assert_eq!(with_mem.memory_mb, Some(512));
+
+        let without_mem: SaveSourceRequest = serde_json::from_value(json!({
+            "source": "(ns demo)\n(defn run [_] nil)",
+        }))
+        .unwrap();
+        assert_eq!(without_mem.memory_mb, None);
+    }
 }

@@ -34,17 +34,18 @@ impl BlobLedger for InMemoryPersistence {
         let mut store = self.store.lock().unwrap();
         let now = Utc::now();
 
-        // Check idempotency key within (tenant_id, instance_id)
-        if let (Some(inst_id), Some(idem_key)) = (&req.instance_id, &req.idempotency_key) {
+        // Check idempotency key within (tenant_id, instance_id) or pre-launch (tenant_id, None).
+        if let Some(idem_key) = &req.idempotency_key {
             let existing_id = store
                 .blobs
                 .values()
-                .find(|b| {
+                .filter(|b| {
                     b.tenant_id == req.tenant_id
-                        && b.instance_id.as_deref() == Some(inst_id.as_str())
+                        && b.instance_id == req.instance_id
                         && b.idempotency_key.as_deref() == Some(idem_key.as_str())
                         && b.state != BlobState::Deleted
                 })
+                .max_by_key(|b| b.created_at)
                 .map(|b| b.blob_id.clone());
 
             if let Some(existing_id) = existing_id {
@@ -676,5 +677,79 @@ mod tests {
         assert!(store.abort_blob("t1", &r1.blob_id).await.unwrap().is_some());
         assert_eq!(store.get_tenant_usage("t1").await.unwrap().active_bytes, 0);
         assert_eq!(store.get_tenant_usage("t1").await.unwrap().active_count, 0);
+    }
+
+    #[tokio::test]
+    async fn direct_upload_idempotency_without_instance_id_replaces_uploading_and_reuses_ready() {
+        let store = InMemoryPersistence::new();
+        let quota = test_quota();
+        let sha = "b".repeat(64);
+
+        // 1. First pre-launch reservation (instance_id = None) with idempotency key.
+        let req1 = reserve_req("t1", None, 400, Some("direct-upload-1"));
+        let BlobReserveOutcome::Reserved(rec1) = store.reserve_blob(&req1, &quota).await.unwrap()
+        else {
+            panic!("expected Reserved");
+        };
+        assert_eq!(
+            store.get_tenant_usage("t1").await.unwrap().active_bytes,
+            400
+        );
+        assert_eq!(store.get_tenant_usage("t1").await.unwrap().active_count, 1);
+
+        // 2. Retrying while still Uploading replaces the stale attempt without leaking quota.
+        let req2 = reserve_req("t1", None, 500, Some("direct-upload-1"));
+        let BlobReserveOutcome::Reserved(rec2) = store.reserve_blob(&req2, &quota).await.unwrap()
+        else {
+            panic!("expected Reserved replacement");
+        };
+        assert_ne!(rec2.blob_id, rec1.blob_id);
+        assert!(store.get_blob("t1", &rec1.blob_id).await.unwrap().is_none());
+        assert_eq!(
+            store.get_tenant_usage("t1").await.unwrap().active_bytes,
+            500
+        );
+        assert_eq!(store.get_tenant_usage("t1").await.unwrap().active_count, 1);
+
+        // 3. Commit rec2 -> Ready.
+        let committed = store
+            .commit_blob(
+                &BlobCommitRequest {
+                    tenant_id: "t1".into(),
+                    blob_id: rec2.blob_id.clone(),
+                    actual_size_bytes: 350,
+                    sha256: sha,
+                    expires_at: Utc::now() + Duration::hours(1),
+                    object_key: None,
+                },
+                &quota,
+            )
+            .await
+            .unwrap();
+        assert_eq!(committed.state, BlobState::Ready);
+
+        // 4. Retrying after commit returns ExistingReady without reserving extra quota.
+        let req3 = reserve_req("t1", None, 350, Some("direct-upload-1"));
+        let BlobReserveOutcome::ExistingReady(reused) =
+            store.reserve_blob(&req3, &quota).await.unwrap()
+        else {
+            panic!("expected ExistingReady");
+        };
+        assert_eq!(reused.blob_id, rec2.blob_id);
+        assert_eq!(reused.size_bytes, 350);
+        assert_eq!(
+            store.get_tenant_usage("t1").await.unwrap().active_bytes,
+            350
+        );
+        assert_eq!(store.get_tenant_usage("t1").await.unwrap().active_count, 1);
+
+        // 5. Same idempotency key in a different tenant still reserves independently.
+        let other_tenant = reserve_req("t2", None, 200, Some("direct-upload-1"));
+        let BlobReserveOutcome::Reserved(t2_rec) =
+            store.reserve_blob(&other_tenant, &quota).await.unwrap()
+        else {
+            panic!("expected Reserved for other tenant");
+        };
+        assert_ne!(t2_rec.blob_id, rec2.blob_id);
     }
 }

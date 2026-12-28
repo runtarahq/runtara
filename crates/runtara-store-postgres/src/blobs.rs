@@ -115,22 +115,41 @@ impl BlobLedger for PostgresPersistence {
         let (mut active_bytes, mut active_count) =
             ensure_and_lock_usage(&mut tx, &req.tenant_id).await?;
 
-        // Check idempotency key within (tenant_id, instance_id).
-        if let (Some(inst_id), Some(idem_key)) = (&req.instance_id, &req.idempotency_key) {
-            let query = format!(
-                "SELECT {SELECT_BLOB_COLS} FROM run_blobs \
-                 WHERE tenant_id = $1 AND instance_id = $2 AND idempotency_key = $3 \
-                   AND state <> 'deleted' \
-                 FOR UPDATE"
-            );
-            if let Some(existing_row) = sqlx::query_as::<_, BlobRow>(&query)
-                .bind(&req.tenant_id)
-                .bind(inst_id)
-                .bind(idem_key)
-                .fetch_optional(&mut *tx)
-                .await
-                .db()?
-            {
+        // Check idempotency key within (tenant_id, instance_id) or pre-launch (tenant_id, None).
+        if let Some(idem_key) = &req.idempotency_key {
+            let existing_row = match &req.instance_id {
+                Some(inst_id) => {
+                    let query = format!(
+                        "SELECT {SELECT_BLOB_COLS} FROM run_blobs \
+                         WHERE tenant_id = $1 AND instance_id = $2 AND idempotency_key = $3 \
+                           AND state <> 'deleted' \
+                         FOR UPDATE"
+                    );
+                    sqlx::query_as::<_, BlobRow>(&query)
+                        .bind(&req.tenant_id)
+                        .bind(inst_id)
+                        .bind(idem_key)
+                        .fetch_optional(&mut *tx)
+                        .await
+                        .db()?
+                }
+                None => {
+                    let query = format!(
+                        "SELECT {SELECT_BLOB_COLS} FROM run_blobs \
+                         WHERE tenant_id = $1 AND instance_id IS NULL AND idempotency_key = $2 \
+                           AND state <> 'deleted' \
+                         ORDER BY created_at DESC LIMIT 1 \
+                         FOR UPDATE"
+                    );
+                    sqlx::query_as::<_, BlobRow>(&query)
+                        .bind(&req.tenant_id)
+                        .bind(idem_key)
+                        .fetch_optional(&mut *tx)
+                        .await
+                        .db()?
+                }
+            };
+            if let Some(existing_row) = existing_row {
                 let existing = existing_row.into_record()?;
                 if existing.state.is_readable() {
                     tx.commit().await.db()?;

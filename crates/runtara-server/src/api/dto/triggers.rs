@@ -194,6 +194,11 @@ pub struct UpdateInvocationTriggerRequest {
 
     #[serde(default)]
     pub name: Option<String>,
+
+    /// External app name for `APPLICATION` triggers (e.g. `"Shopify"`, `"Stripe"`).
+    #[serde(default)]
+    #[schema(example = "Shopify")]
+    pub app: Option<String>,
 }
 
 /// R2/R3 request to issue a pending start before a workflow exists (`POST /api/runtime/triggers`).
@@ -238,6 +243,9 @@ pub struct PendingStart {
     pub waiting_line: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub secondary_action: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<Object>)]
+    pub configuration: Option<Value>,
     #[schema(value_type = String)]
     pub created_at: DateTime<Utc>,
     #[schema(value_type = String)]
@@ -300,6 +308,7 @@ mod tests {
             value_action: Some("copy".to_string()),
             waiting_line: "Listening".to_string(),
             secondary_action: Some("Send a sample instead".to_string()),
+            configuration: None,
             created_at: now,
             updated_at: now,
         };
@@ -307,5 +316,48 @@ mod tests {
         let obj = val.as_object().unwrap();
         assert_eq!(obj.get("payload"), Some(&Value::Null));
         assert_eq!(obj.get("receivedVia"), Some(&Value::Null));
+        assert!(!obj.contains_key("configuration"));
+
+        let sched = PendingStart {
+            id: "trig-2".to_string(),
+            space_id: "sp-1".to_string(),
+            tags: vec![],
+            source: "schedule".to_string(),
+            name: "Nightly".to_string(),
+            app: None,
+            suggestion_id: None,
+            status: "listening".to_string(),
+            payload: None,
+            received_via: None,
+            heading: "Runs on a schedule".to_string(),
+            value: "Every day at 09:00 UTC".to_string(),
+            value_action: Some("edit".to_string()),
+            waiting_line: "Send a sample".to_string(),
+            secondary_action: Some("Send sample".to_string()),
+            configuration: Some(serde_json::json!({
+                "expression": "0 9 * * *",
+                "timezone": "UTC",
+            })),
+            created_at: now,
+            updated_at: now,
+        };
+        let sched_val = serde_json::to_value(sched).unwrap();
+        assert_eq!(sched_val["configuration"]["expression"], "0 9 * * *");
+        assert_eq!(sched_val["configuration"]["timezone"], "UTC");
+    }
+
+    #[test]
+    fn update_invocation_trigger_request_deserializes_optional_app() {
+        let with_app: UpdateInvocationTriggerRequest = serde_json::from_value(serde_json::json!({
+            "app": "Shopify",
+            "name": "Orders",
+        }))
+        .unwrap();
+        assert_eq!(with_app.app.as_deref(), Some("Shopify"));
+        assert_eq!(with_app.name.as_deref(), Some("Orders"));
+
+        let without_app: UpdateInvocationTriggerRequest =
+            serde_json::from_value(serde_json::json!({ "active": false })).unwrap();
+        assert_eq!(without_app.app, None);
     }
 }

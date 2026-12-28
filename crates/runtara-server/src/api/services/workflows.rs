@@ -1011,6 +1011,33 @@ impl WorkflowService {
         layout_sidecar: Option<Value>,
         check_only: bool,
     ) -> Result<SourceSaveResult, ServiceError> {
+        self.save_lisp_source_with_memory(
+            tenant_id,
+            workflow_id,
+            lisp_source,
+            base,
+            layout_sidecar,
+            check_only,
+            None,
+        )
+        .await
+    }
+
+    /// Save source the way source editing does, with an optional `memory_mb`
+    /// override (`1..=65_536` MiB) persisted in-place on drafts or carried into
+    /// a newly created version.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn save_lisp_source_with_memory(
+        &self,
+        tenant_id: &str,
+        workflow_id: &str,
+        lisp_source: &str,
+        base: Option<SourceBase>,
+        layout_sidecar: Option<Value>,
+        check_only: bool,
+        memory_mb: Option<u32>,
+    ) -> Result<SourceSaveResult, ServiceError> {
+        validate_memory_mb(memory_mb)?;
         let lisp_source = normalize_lisp_source(lisp_source);
         let latest = self
             .repository
@@ -1090,7 +1117,7 @@ impl WorkflowService {
                 &validated.metadata_def,
                 &lisp_source,
                 layout_sidecar.as_ref(),
-                None,
+                memory_mb,
             )
             .await?;
         if !saved.created {
@@ -1673,6 +1700,7 @@ fn apply_create_name_to_lisp_source(source: &str, name: &str) -> String {
         label_required: None,
         on_upgrade: None,
         execution_timeout_ms: None,
+        max_lifetime: None,
         rate_limit_budget_ms: None,
         data_param: None,
         ctx_param: None,

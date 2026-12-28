@@ -254,6 +254,16 @@ pub(crate) fn pending_start_from_trigger(t: &InvocationTrigger) -> PendingStart 
         }
     };
 
+    let configuration = if t.trigger_type == TriggerType::Cron || source == "schedule" {
+        let (expression, timezone) = schedule_of(t);
+        Some(json!({
+            "expression": expression,
+            "timezone": timezone,
+        }))
+    } else {
+        None
+    };
+
     PendingStart {
         id: t.id.clone(),
         space_id: t.space_id.clone().unwrap_or_default(),
@@ -270,6 +280,7 @@ pub(crate) fn pending_start_from_trigger(t: &InvocationTrigger) -> PendingStart 
         value_action,
         waiting_line,
         secondary_action,
+        configuration,
         created_at: t.created_at,
         updated_at: t.updated_at,
     }
@@ -1520,6 +1531,10 @@ mod tests {
         assert_eq!(sched.received_via.as_deref(), Some("sample"));
         assert_eq!(sched.value_action.as_deref(), Some("edit"));
         assert_eq!(sched.value, "Every day at 09:00 UTC");
+        assert_eq!(
+            sched.configuration,
+            Some(json!({"expression": "0 9 * * *", "timezone": "UTC"}))
+        );
         let mut edited = sample_trigger(
             TriggerType::Cron,
             Some("schedule"),
@@ -1527,12 +1542,36 @@ mod tests {
             Some("listening"),
             None,
         );
-        edited.configuration = Some(json!({"expression": "0 6 * * 1-5", "timezone": "UTC"}));
+        edited.configuration = Some(json!({
+            "expression": "0 6 * * 1-5",
+            "timezone": "UTC",
+            "webhook_secret": "should-never-leak"
+        }));
+        let edited_pending = pending_start_from_trigger(&edited);
+        assert_eq!(edited_pending.value, "Weekdays at 06:00 UTC");
         assert_eq!(
-            pending_start_from_trigger(&edited).value,
-            "Weekdays at 06:00 UTC"
+            edited_pending.configuration,
+            Some(json!({"expression": "0 6 * * 1-5", "timezone": "UTC"}))
         );
         assert!(sched.payload.is_some());
+
+        // Non-schedule pending starts must never expose configuration (e.g. webhook_secret).
+        let mut http_with_secret = sample_trigger(
+            TriggerType::Http,
+            Some("request"),
+            None,
+            Some("listening"),
+            None,
+        );
+        http_with_secret.configuration = Some(json!({"webhook_secret": "top-secret"}));
+        let http_pending = pending_start_from_trigger(&http_with_secret);
+        assert_eq!(http_pending.configuration, None);
+        assert!(
+            serde_json::to_value(&http_pending)
+                .unwrap()
+                .get("configuration")
+                .is_none()
+        );
 
         let email = pending_start_from_trigger(&sample_trigger(
             TriggerType::Email,

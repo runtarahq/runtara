@@ -365,6 +365,7 @@ impl TriggerRepository {
                 remote_tenant_id = COALESCE($6, remote_tenant_id),
                 single_instance = COALESCE($7, single_instance),
                 name = COALESCE($9, name),
+                app = COALESCE($10, app),
                 updated_at = NOW()
             WHERE id = $1 AND ($8::text IS NULL OR tenant_id = $8)
             RETURNING {TRIGGER_SELECT}
@@ -380,6 +381,7 @@ impl TriggerRepository {
             .bind(request.single_instance)
             .bind(tenant_id)
             .bind(&request.name)
+            .bind(&request.app)
             .fetch_optional(&self.pool)
             .await?;
         Self::invalidate_cached(id);

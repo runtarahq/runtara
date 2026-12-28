@@ -1499,4 +1499,67 @@ mod tests {
             "{diff_res}"
         );
     }
+
+    #[test]
+    fn wasm_update_workflow_config_max_lifetime_round_trip_and_validation() {
+        let catalog = AgentCatalog::from_json(LISP_TEST_CATALOG).unwrap();
+
+        let set_edit = json!({
+            "op": "updateWorkflowConfig",
+            "maxLifetime": "14d"
+        })
+        .to_string();
+        let set_res: Value = serde_json::from_str(&apply_lisp_ui_edit_json_with_catalog(
+            SAMPLE_LISP,
+            &set_edit,
+            None,
+            None,
+            &catalog,
+        ))
+        .unwrap();
+        assert_eq!(set_res["success"], true, "{set_res}");
+        let set_src = set_res["source"].as_str().unwrap();
+        assert!(set_src.contains(":max-lifetime \"14d\""), "{set_src}");
+        assert_eq!(set_res["flowGraph"]["config"]["maxLifetime"], "14d");
+
+        let clear_edit = json!({
+            "op": "updateWorkflowConfig",
+            "maxLifetime": null
+        })
+        .to_string();
+        let clear_res: Value = serde_json::from_str(&apply_lisp_ui_edit_json_with_catalog(
+            set_src,
+            &clear_edit,
+            None,
+            None,
+            &catalog,
+        ))
+        .unwrap();
+        assert_eq!(clear_res["success"], true, "{clear_res}");
+        let clear_src = clear_res["source"].as_str().unwrap();
+        assert!(!clear_src.contains(":max-lifetime"), "{clear_src}");
+        assert!(
+            clear_res["flowGraph"]["config"]
+                .get("maxLifetime")
+                .is_none()
+                || clear_res["flowGraph"]["config"]["maxLifetime"].is_null(),
+            "{clear_res}"
+        );
+
+        let bad_edit = json!({
+            "op": "updateWorkflowConfig",
+            "maxLifetime": "soon"
+        })
+        .to_string();
+        let bad_res: Value = serde_json::from_str(&apply_lisp_ui_edit_json_with_catalog(
+            SAMPLE_LISP,
+            &bad_edit,
+            None,
+            None,
+            &catalog,
+        ))
+        .unwrap();
+        assert_eq!(bad_res["success"], false, "{bad_res}");
+        assert_eq!(bad_res["diagnostic"]["code"], "L023", "{bad_res}");
+    }
 }
