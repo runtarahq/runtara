@@ -433,15 +433,16 @@ pub async fn get_single_decision(
         .map_err(|e| WorkflowRuntimeError::Runtime(e.to_string()))?
         .ok_or_else(|| WorkflowRuntimeError::NotFound("Decision request not found".into()))?;
 
-    let now = Utc::now();
-    if row.state == "closed" || (row.state == "open" && !row.is_active_open(now)) {
-        return Err(WorkflowRuntimeError::NotFound(
-            "Decision request not found".into(),
-        ));
-    }
-
     let proj_ctx = DecisionProjectionContext::load(pool, &auth.org_id, &auth.user_id).await;
-    Ok(build_decision_from_source(&proj_ctx, &row, None))
+    Ok(project_single_decision(&proj_ctx, &row))
+}
+
+/// Project a single fetched decision source row, including closed and inactive-open rows.
+fn project_single_decision(
+    proj_ctx: &DecisionProjectionContext,
+    row: &runtara_environment::operations::DecisionSourceRow,
+) -> DecisionDto {
+    build_decision_from_source(proj_ctx, row, None)
 }
 
 /// Answer up to 200 choice decisions independently (`POST /api/runtime/operations/requests/submit-batch`).
@@ -1244,5 +1245,71 @@ mod tests {
         );
         // First item was attempted independently of the duplicate short-circuit.
         assert_eq!(res.answered.len() + res.invalid.len(), 2);
+    }
+
+    #[test]
+    fn project_single_decision_preserves_closed_and_normalizes_inactive_open_rows() {
+        use chrono::Duration;
+        use runtara_core::persistence::inputs::InputRequestSpec;
+        use runtara_environment::operations::DecisionSourceRow;
+
+        let now = Utc::now();
+        let spec = InputRequestSpec {
+            signal_id: "inst-1/root/wait".into(),
+            response_schema: Some(json!({
+                "decision": { "type": "string", "enum": ["approve", "reject"] }
+            })),
+            metadata: json!({ "question": "Approve?" }),
+            deadline: None,
+            on_timeout: Default::default(),
+        };
+        let base_row = DecisionSourceRow {
+            tenant_id: "t1".into(),
+            instance_id: "inst-1".into(),
+            instance_status: "running".into(),
+            image_name: "wf_procure:1".into(),
+            request_id: "req_1".into(),
+            signal_id: "inst-1/root/wait".into(),
+            action_key: None,
+            spec: serde_json::to_string(&spec).unwrap(),
+            created_at: now,
+            deadline: None,
+            on_timeout: "fail".into(),
+            reminded_at: None,
+            state: "closed".into(),
+            receipt_id: None,
+            operation_id: None,
+            accepted_payload: None,
+            acceptance_context: None,
+            accepted_at: None,
+            note: None,
+            answered_by: None,
+            closure_reason: Some("abandoned".into()),
+            closed_at: Some(now),
+            run_label: None,
+        };
+        let ctx = DecisionProjectionContext::default();
+
+        let closed = project_single_decision(&ctx, &base_row);
+        assert_eq!(closed.status, "closed");
+        assert_eq!(closed.closure_reason.as_deref(), Some("abandoned"));
+
+        let mut expired_row = base_row.clone();
+        expired_row.state = "open".into();
+        expired_row.closure_reason = None;
+        expired_row.closed_at = None;
+        expired_row.deadline = Some(now - Duration::minutes(5));
+        let expired = project_single_decision(&ctx, &expired_row);
+        assert_eq!(expired.status, "closed");
+        assert_eq!(expired.closure_reason.as_deref(), Some("expired"));
+
+        let mut ended_row = base_row;
+        ended_row.state = "open".into();
+        ended_row.closure_reason = None;
+        ended_row.closed_at = None;
+        ended_row.instance_status = "failed".into();
+        let ended = project_single_decision(&ctx, &ended_row);
+        assert_eq!(ended.status, "closed");
+        assert_eq!(ended.closure_reason.as_deref(), Some("instance_terminated"));
     }
 }
