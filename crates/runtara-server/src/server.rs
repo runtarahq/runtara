@@ -219,6 +219,7 @@ use runtime_client::RuntimeClient;
             api::handlers::api_keys::ApiKey,
             api::handlers::api_keys::CreateApiKeyRequest,
             api::handlers::api_keys::CreateApiKeyResponse,
+            api::handlers::api_keys::RevokeUserKeysResponse,
             crate::authz::ApiKeyScope,
             // Workflow DTOs (refactored)
             api::dto::workflows::WorkflowDto,
@@ -256,6 +257,8 @@ use runtime_client::RuntimeClient;
             api::handlers::run_query::RunQueryRequest,
             api::handlers::run_query::RunQueryResultDto,
             api::handlers::run_query::RemoveRecordsRequest,
+            api::handlers::run_query::RemovedRecordDto,
+            api::handlers::run_query::RemoveRecordsResultDto,
             api::services::run_query::WorkflowState,
             api::dto::executions::ExecutionSummaryResponse,
             api::dto::executions::StateFilterDto,
@@ -1715,7 +1718,8 @@ fn api_app(parts: ApiParts) -> Router {
         ))
 }
 
-const STUDIO_UI_CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https:; frame-src 'self' https:; frame-ancestors 'none'; base-uri 'self'; object-src 'none'";
+const STUDIO_UI_CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https:; frame-src 'self' https:; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; object-src 'none'";
+const STUDIO_SILENT_CALLBACK_CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https:; frame-src 'self' https:; worker-src 'self' blob:; frame-ancestors 'self'; base-uri 'self'; object-src 'none'";
 
 fn attach_optional_ui_dir(router: Router, ui_dir: Option<&str>) -> Router {
     let Some(dir) = ui_dir.map(str::trim).filter(|s| !s.is_empty()) else {
@@ -1737,10 +1741,15 @@ async fn serve_ui_fallback(
     ui_dir: std::path::PathBuf,
     req: axum::extract::Request,
 ) -> axum::response::Response {
-    use axum::http::{HeaderValue, Method, StatusCode, header::CONTENT_SECURITY_POLICY};
+    use axum::http::{
+        HeaderValue, Method, StatusCode,
+        header::{CONTENT_SECURITY_POLICY, HeaderName},
+    };
     use axum::response::IntoResponse;
     use tower::ServiceExt;
     use tower_http::services::{ServeDir, ServeFile};
+
+    const X_FRAME_OPTIONS: HeaderName = HeaderName::from_static("x-frame-options");
 
     let path = req.uri().path();
     if path == "/api"
@@ -1758,6 +1767,7 @@ async fn serve_ui_fallback(
     }
 
     let is_immutable_asset = path.starts_with("/_app/");
+    let is_silent_callback = path == "/silent-callback.html";
     let response = if is_immutable_asset {
         ServeDir::new(&ui_dir)
             .oneshot(req)
@@ -1775,10 +1785,15 @@ async fn serve_ui_fallback(
     match response {
         Ok(mut resp) => {
             if resp.status() != StatusCode::NOT_FOUND {
-                resp.headers_mut().insert(
-                    CONTENT_SECURITY_POLICY,
-                    HeaderValue::from_static(STUDIO_UI_CSP),
-                );
+                let (csp, x_frame_options) = if is_silent_callback {
+                    (STUDIO_SILENT_CALLBACK_CSP, "SAMEORIGIN")
+                } else {
+                    (STUDIO_UI_CSP, "DENY")
+                };
+                resp.headers_mut()
+                    .insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static(csp));
+                resp.headers_mut()
+                    .insert(X_FRAME_OPTIONS, HeaderValue::from_static(x_frame_options));
             }
             resp
         }
@@ -4746,6 +4761,11 @@ mod ui_static_tests {
     async fn opt_in_ui_dir_serves_spa_with_studio_csp_and_keeps_api_404_strict() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("index.html"), "<html>studio</html>").unwrap();
+        std::fs::write(
+            dir.path().join("silent-callback.html"),
+            "<html>silent</html>",
+        )
+        .unwrap();
         std::fs::create_dir_all(dir.path().join("_app")).unwrap();
         std::fs::write(dir.path().join("_app/app.js"), "console.log(1);").unwrap();
 
@@ -4757,7 +4777,7 @@ mod ui_static_tests {
             middleware::security_headers::security_headers_middleware,
         ));
 
-        // API 404 stays 404 with strict default-src 'none' CSP
+        // API 404 stays 404 with strict default-src 'none' CSP and DENY X-Frame-Options
         let api_res = app
             .clone()
             .oneshot(
@@ -4772,6 +4792,7 @@ mod ui_static_tests {
             api_res.headers().get(CONTENT_SECURITY_POLICY).unwrap(),
             "default-src 'none'; frame-ancestors 'none'"
         );
+        assert_eq!(api_res.headers().get("x-frame-options").unwrap(), "DENY");
 
         // Missing _app asset returns 404 instead of index.html
         let missing_asset = app
@@ -4785,7 +4806,7 @@ mod ui_static_tests {
             .unwrap();
         assert_eq!(missing_asset.status(), StatusCode::NOT_FOUND);
 
-        // Static asset gets Studio CSP
+        // Static asset gets Studio CSP (with worker-src 'self' blob: and frame-ancestors 'none') and X-Frame-Options: DENY
         let asset_res = app
             .clone()
             .oneshot(Request::get("/_app/app.js").body(Body::empty()).unwrap())
@@ -4799,8 +4820,42 @@ mod ui_static_tests {
             .to_str()
             .unwrap();
         assert!(csp.contains("'wasm-unsafe-eval'"), "{csp}");
+        assert!(csp.contains("worker-src 'self' blob:"), "{csp}");
+        assert!(csp.contains("frame-ancestors 'none'"), "{csp}");
+        assert_eq!(asset_res.headers().get("x-frame-options").unwrap(), "DENY");
 
-        // Client-side SPA route falls back to index.html with Studio CSP
+        // /silent-callback.html allows same-origin framing (SAMEORIGIN + frame-ancestors 'self') and blob workers
+        let silent_res = app
+            .clone()
+            .oneshot(
+                Request::get("/silent-callback.html")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(silent_res.status(), StatusCode::OK);
+        let silent_csp = silent_res
+            .headers()
+            .get(CONTENT_SECURITY_POLICY)
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert!(
+            silent_csp.contains("frame-ancestors 'self'"),
+            "{silent_csp}"
+        );
+        assert!(
+            silent_csp.contains("worker-src 'self' blob:"),
+            "{silent_csp}"
+        );
+        assert!(silent_csp.contains("'wasm-unsafe-eval'"), "{silent_csp}");
+        assert_eq!(
+            silent_res.headers().get("x-frame-options").unwrap(),
+            "SAMEORIGIN"
+        );
+
+        // Client-side SPA route falls back to index.html with Studio CSP and DENY X-Frame-Options
         let spa_res = app
             .oneshot(
                 Request::get("/workflows/wf_123")
@@ -4818,6 +4873,9 @@ mod ui_static_tests {
             .unwrap();
         assert!(spa_csp.contains("'wasm-unsafe-eval'"), "{spa_csp}");
         assert!(spa_csp.contains("font-src 'self' data:"), "{spa_csp}");
+        assert!(spa_csp.contains("worker-src 'self' blob:"), "{spa_csp}");
+        assert!(spa_csp.contains("frame-ancestors 'none'"), "{spa_csp}");
+        assert_eq!(spa_res.headers().get("x-frame-options").unwrap(), "DENY");
     }
 }
 

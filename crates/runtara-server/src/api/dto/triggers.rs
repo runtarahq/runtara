@@ -42,6 +42,11 @@ pub struct InvocationTrigger {
     #[schema(example = "workflow-456")]
     pub workflow_id: Option<String>,
 
+    /// User ID of the caller who created this trigger (for `Own`-scoped authorization).
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<String>,
+
     /// Type of trigger
     #[schema(example = "CRON")]
     pub trigger_type: TriggerType,

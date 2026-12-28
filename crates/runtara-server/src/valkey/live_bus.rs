@@ -238,10 +238,18 @@ pub enum LiveBusEventPayload {
         space_paths: BTreeMap<String, String>,
         scope_ctx: ScopeMatchInfo,
     },
+    WorkflowDeleted {
+        workflow_id: String,
+        scope_ctx: ScopeMatchInfo,
+    },
     ConnectionChanged {
         connection: ConnectionSummary,
         space_paths: BTreeMap<String, String>,
         used_by_placements: Vec<ScopeMatchInfo>,
+        scope_ctx: ScopeMatchInfo,
+    },
+    ConnectionDeleted {
+        connection_id: String,
         scope_ctx: ScopeMatchInfo,
     },
     RunStarted {
@@ -1608,31 +1616,10 @@ pub fn render_event_for_subscriber(
                 }
             }
         }
-        LiveBusEventPayload::WorkflowChanged { scope_ctx, .. } => {
-            for t in client_topics {
-                match parse_topic(t) {
-                    Some(ParsedTopic::Contents(scope)) => {
-                        if scope_ctx.matches_direct_contents(&scope.space_id, scope.cut.as_deref())
-                        {
-                            if first_matched_scope.is_none() {
-                                first_matched_scope = Some(scope);
-                            }
-                            matched_topics.push(t.clone());
-                        }
-                    }
-                    Some(ParsedTopic::ContentsDeep(scope))
-                        if scope_ctx.in_scope(&scope.space_id, scope.cut.as_deref()) =>
-                    {
-                        if first_matched_scope.is_none() {
-                            first_matched_scope = Some(scope);
-                        }
-                        matched_topics.push(t.clone());
-                    }
-                    _ => {}
-                }
-            }
-        }
-        LiveBusEventPayload::ConnectionChanged { scope_ctx, .. } => {
+        LiveBusEventPayload::WorkflowChanged { scope_ctx, .. }
+        | LiveBusEventPayload::WorkflowDeleted { scope_ctx, .. }
+        | LiveBusEventPayload::ConnectionChanged { scope_ctx, .. }
+        | LiveBusEventPayload::ConnectionDeleted { scope_ctx, .. } => {
             for t in client_topics {
                 match parse_topic(t) {
                     Some(ParsedTopic::Contents(scope)) => {
@@ -1783,6 +1770,9 @@ pub fn render_event_for_subscriber(
             }
             ("workflow.changed", json!({ "workflow": wf }))
         }
+        LiveBusEventPayload::WorkflowDeleted { workflow_id, .. } => {
+            ("workflow.deleted", json!({ "workflowId": workflow_id }))
+        }
         LiveBusEventPayload::ConnectionChanged {
             connection,
             space_paths,
@@ -1801,6 +1791,10 @@ pub fn render_event_for_subscriber(
             }
             ("connection.changed", json!({ "connection": conn }))
         }
+        LiveBusEventPayload::ConnectionDeleted { connection_id, .. } => (
+            "connection.deleted",
+            json!({ "connectionId": connection_id }),
+        ),
         LiveBusEventPayload::RunStarted { run, .. } => ("run.started", json!({ "run": run })),
         LiveBusEventPayload::RunChanged { run, .. } => ("run.changed", json!({ "run": run })),
         LiveBusEventPayload::RunStep { run_id, step } => {
@@ -2757,5 +2751,79 @@ mod tests {
         });
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(calls.load(Ordering::SeqCst), count + 1);
+    }
+
+    #[test]
+    fn workflow_and_connection_deleted_match_contents_and_emit_expected_payloads() {
+        let wf_deleted = StoredLiveEvent {
+            seq: 1,
+            cursor: "000000000001".to_string(),
+            at: Utc::now(),
+            time_ms: now_ms(),
+            payload: LiveBusEventPayload::WorkflowDeleted {
+                workflow_id: "wf-gone".to_string(),
+                scope_ctx: make_scope_ctx("billing", &["top", "ops"], &["tag-eu"]),
+            },
+        };
+
+        let rendered_wf = render_event_for_subscriber(
+            &wf_deleted,
+            &[
+                "contents-deep:top".to_string(),
+                "contents:billing".to_string(),
+                "contents:ops".to_string(),
+                "contents-deep:top~tag-eu".to_string(),
+                "contents:other".to_string(),
+            ],
+            "u1",
+            &[],
+        )
+        .expect("workflow.deleted should match contents and contents-deep");
+        assert_eq!(rendered_wf.event_type, "workflow.deleted");
+        let wf_json: Value = serde_json::from_str(&rendered_wf.data_json).unwrap();
+        assert_eq!(
+            wf_json["topics"],
+            json!([
+                "contents-deep:top",
+                "contents:billing",
+                "contents-deep:top~tag-eu"
+            ])
+        );
+        assert_eq!(wf_json["data"], json!({ "workflowId": "wf-gone" }));
+
+        let conn_deleted = StoredLiveEvent {
+            seq: 2,
+            cursor: "000000000002".to_string(),
+            at: Utc::now(),
+            time_ms: now_ms(),
+            payload: LiveBusEventPayload::ConnectionDeleted {
+                connection_id: "conn-gone".to_string(),
+                scope_ctx: make_scope_ctx("ops", &["top"], &[]),
+            },
+        };
+
+        assert!(
+            render_event_for_subscriber(
+                &conn_deleted,
+                &["contents:billing".to_string()],
+                "u1",
+                &[]
+            )
+            .is_none()
+        );
+        let rendered_conn = render_event_for_subscriber(
+            &conn_deleted,
+            &["contents-deep:top".to_string(), "contents:ops".to_string()],
+            "u1",
+            &[],
+        )
+        .expect("connection.deleted should match contents and contents-deep");
+        assert_eq!(rendered_conn.event_type, "connection.deleted");
+        let conn_json: Value = serde_json::from_str(&rendered_conn.data_json).unwrap();
+        assert_eq!(
+            conn_json["topics"],
+            json!(["contents-deep:top", "contents:ops"])
+        );
+        assert_eq!(conn_json["data"], json!({ "connectionId": "conn-gone" }));
     }
 }

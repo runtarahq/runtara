@@ -926,6 +926,7 @@ mod tests {
             id: "trig-1".to_string(),
             tenant_id: Some("tenant-1".to_string()),
             workflow_id: Some("wf-1".to_string()),
+            created_by: None,
             trigger_type: crate::api::dto::triggers::TriggerType::Http,
             active: true,
             configuration,

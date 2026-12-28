@@ -189,6 +189,7 @@ impl ConnectionHostHooks for ServerConnectionHostHooks {
                         engine.as_ref(),
                         bus.as_ref(),
                         tenant_id,
+                        connection_id,
                         space_id.as_deref(),
                         &tags,
                     )

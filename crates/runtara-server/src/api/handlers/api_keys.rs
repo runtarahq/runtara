@@ -70,6 +70,11 @@ pub struct CreateApiKeyResponse {
     pub key: String,
 }
 
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RevokeUserKeysResponse {
+    pub revoked: usize,
+}
+
 fn sha256_hex(input: &str) -> String {
     hex::encode(sha2::Sha256::digest(input.as_bytes()))
 }
@@ -483,7 +488,7 @@ pub async fn revoke_api_key(
     path = "/api/runtime/api-keys/users/{user_id}/revoke",
     params(("user_id" = String, Path, description = "Auth0 `sub` whose keys to revoke")),
     responses(
-        (status = 200, description = "Keys revoked"),
+        (status = 200, description = "Keys revoked", body = RevokeUserKeysResponse),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Caller is not an owner or admin"),
         (status = 500, description = "Internal server error")
@@ -519,7 +524,13 @@ pub async fn revoke_user_keys(
                 crate::audit::AuditEvent::new("token.revoke_user").resource("user", user_id),
             )
             .await;
-            (StatusCode::OK, Json(json!({ "revoked": count })))
+            (
+                StatusCode::OK,
+                Json(
+                    serde_json::to_value(RevokeUserKeysResponse { revoked: count })
+                        .expect("RevokeUserKeysResponse serializes"),
+                ),
+            )
         }
         Err(e) => api_key_error(
             StatusCode::INTERNAL_SERVER_ERROR,

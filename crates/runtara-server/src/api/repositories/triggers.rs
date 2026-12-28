@@ -17,7 +17,7 @@ fn trigger_cache() -> &'static DashMap<String, (Instant, InvocationTrigger)> {
     CACHE.get_or_init(DashMap::new)
 }
 
-const TRIGGER_SELECT: &str = "id, tenant_id, workflow_id, trigger_type, active, configuration, \
+const TRIGGER_SELECT: &str = "id, tenant_id, workflow_id, created_by, trigger_type, active, configuration, \
     created_at, last_run, updated_at, remote_tenant_id, single_instance, \
     space_id, COALESCE(tags, '[]'::jsonb) AS tags, name, app, start_source, \
     sample_status, sample_payload, received_via, suggestion_id";
@@ -530,7 +530,7 @@ impl TriggerRepository {
                     AND w.deleted_at IS NULL
                     AND w.tenant_id = t.tenant_id
               )
-            RETURNING t.id, t.tenant_id, t.workflow_id, t.trigger_type, t.active, t.configuration,
+            RETURNING t.id, t.tenant_id, t.workflow_id, t.created_by, t.trigger_type, t.active, t.configuration,
                       t.created_at, t.last_run, t.updated_at, t.remote_tenant_id, t.single_instance,
                       t.space_id, COALESCE(t.tags, '[]'::jsonb) AS tags, t.name, t.app,
                       t.start_source, t.sample_status, t.sample_payload, t.received_via,
@@ -558,6 +558,7 @@ mod tests {
             id: id.to_string(),
             tenant_id: Some("tenant-1".to_string()),
             workflow_id: workflow_id.map(str::to_owned),
+            created_by: None,
             trigger_type: TriggerType::Http,
             active,
             configuration: None,
@@ -624,5 +625,21 @@ mod tests {
         TriggerRepository::put_cached_entry(&cache, &active, t0, ttl);
         cache.remove("trig-active");
         assert!(TriggerRepository::get_cached_entry(&cache, "trig-active", t0, ttl).is_none());
+    }
+
+    #[test]
+    fn invocation_trigger_serializes_created_by_when_present_and_omits_when_none() {
+        let mut without_creator = sample_trigger("trig-1", true, Some("wf-1"));
+        without_creator.created_by = None;
+        let json_none = serde_json::to_value(&without_creator).unwrap();
+        assert!(
+            json_none.get("created_by").is_none(),
+            "created_by should be omitted when None: {json_none}"
+        );
+
+        let mut with_creator = sample_trigger("trig-2", true, Some("wf-1"));
+        with_creator.created_by = Some("usr_alice".to_string());
+        let json_some = serde_json::to_value(&with_creator).unwrap();
+        assert_eq!(json_some["created_by"], "usr_alice");
     }
 }

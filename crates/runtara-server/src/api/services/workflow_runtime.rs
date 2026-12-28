@@ -699,7 +699,7 @@ pub(crate) fn build_decision_from_source(
     });
     let status = if row.state == "accepted" && row.accepted_at.is_some() {
         "answered"
-    } else if row.state == "closed" {
+    } else if row.state == "closed" || (row.state == "open" && !row.is_active_open(Utc::now())) {
         "closed"
     } else {
         "open"
@@ -722,7 +722,16 @@ pub(crate) fn build_decision_from_source(
     );
     decision.run_label = row.run_label.clone();
     if status == "closed" {
-        decision.closure_reason = row.closure_reason.clone();
+        decision.closure_reason = row.closure_reason.clone().or_else(|| {
+            if matches!(
+                row.instance_status.as_str(),
+                "completed" | "failed" | "cancelled"
+            ) {
+                Some("instance_terminated".to_owned())
+            } else {
+                Some("expired".to_owned())
+            }
+        });
     }
     decision
 }
@@ -1795,6 +1804,7 @@ mod tests {
         );
 
         row.state = "open".into();
+        row.deadline = Some(now + chrono::Duration::minutes(5));
         row.closure_reason = None;
         row.closed_at = None;
         let open = build_decision_from_source(&ctx, &row, None);
@@ -1804,6 +1814,27 @@ mod tests {
                 .unwrap()
                 .get("closureReason")
                 .is_none()
+        );
+
+        // Open row past its non-remind deadline normalizes to closed / expired.
+        row.deadline = Some(now - chrono::Duration::minutes(5));
+        let expired_open = build_decision_from_source(&ctx, &row, None);
+        assert_eq!(expired_open.status, "closed");
+        assert_eq!(expired_open.closure_reason.as_deref(), Some("expired"));
+
+        // Open row with remind timeout stays open past its deadline.
+        row.on_timeout = "remind".into();
+        let remind_open = build_decision_from_source(&ctx, &row, None);
+        assert_eq!(remind_open.status, "open");
+        assert!(remind_open.closure_reason.is_none());
+
+        // Open row whose instance terminated normalizes to closed / instance_terminated.
+        row.instance_status = "completed".into();
+        let terminated_open = build_decision_from_source(&ctx, &row, None);
+        assert_eq!(terminated_open.status, "closed");
+        assert_eq!(
+            terminated_open.closure_reason.as_deref(),
+            Some("instance_terminated")
         );
     }
 

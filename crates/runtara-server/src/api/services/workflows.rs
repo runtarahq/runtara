@@ -359,6 +359,7 @@ impl WorkflowService {
         let first_source = match lisp_source {
             Some(source) => {
                 let source = normalize_lisp_source(&source);
+                let source = apply_create_name_to_lisp_source(&source, &name);
                 let validated = self
                     .validate_lisp_source(tenant_id, &workflow_id, &source, layout_sidecar.as_ref())
                     .await?;
@@ -1633,6 +1634,53 @@ fn is_unwritten(stored: &StoredLispSource) -> bool {
     stored.version == 1 && stored.latest_version == 1 && stored.source.trim().is_empty()
 }
 
+fn has_def_config(source: &str) -> bool {
+    let Ok(forms) = runtara_lisp::sexpr::parse_many_sexprs(source) else {
+        return false;
+    };
+    forms.iter().any(|form| {
+        matches!(
+            &form.node,
+            runtara_lisp::sexpr::SExpr::List(items)
+                if matches!(
+                    items.as_slice(),
+                    [
+                        runtara_lisp::Spanned { node: runtara_lisp::sexpr::SExpr::Symbol(def_sym), .. },
+                        runtara_lisp::Spanned { node: runtara_lisp::sexpr::SExpr::Symbol(cfg_sym), .. },
+                        ..
+                    ] if def_sym == "def" && cfg_sym == "config"
+                )
+        )
+    })
+}
+
+/// Preserve the caller's custom workflow `name` inside `(def config {:name "..."})`
+/// when creating a workflow from `lisp_source` (e.g. a starter template), without
+/// altering invalid Lisp syntax (which `validate_lisp_source` still rejects) or
+/// synthesizing `(def config ...)` on sources that omit it.
+fn apply_create_name_to_lisp_source(source: &str, name: &str) -> String {
+    if !has_def_config(source) {
+        return source.to_string();
+    }
+    let edit = runtara_dsl::lisp_steps::ui_edits::UiEdit::UpdateWorkflowConfig {
+        namespace: None,
+        name: Some(name.to_string()),
+        description: None,
+        durable: None,
+        carry_state_forward: None,
+        keep_latest_per_label: None,
+        label_concurrency: None,
+        label_required: None,
+        on_upgrade: None,
+        execution_timeout_ms: None,
+        rate_limit_budget_ms: None,
+        data_param: None,
+        ctx_param: None,
+    };
+    runtara_dsl::lisp_steps::ui_edits::apply_ui_edit(source, edit)
+        .unwrap_or_else(|_| source.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     /// A slug kept by a deleted workflow says so, and that it is kept on
@@ -2015,5 +2063,33 @@ mod tests {
     fn test_validate_path_rejects_empty_string() {
         let result = validate_path("");
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn apply_create_name_updates_def_config_and_metadata_without_touching_invalid_syntax() {
+        let template = "(ns workflow.intake (:require [runtara.core :as wf]))\n(def config {:name \"Starter Template\" :description \"From template\" :durable true})\n(defn run [data] {:ok true})\n";
+        let updated = apply_create_name_to_lisp_source(template, "My Custom Order Flow");
+        let wf = runtara_dsl::lisp_steps::parse_workflow(&updated).expect("updated source parses");
+        let metadata = runtara_dsl::lisp_steps::summary::metadata_summary_json(&wf);
+        assert_eq!(wf.name, "My Custom Order Flow");
+        assert_eq!(metadata["name"], "My Custom Order Flow");
+        assert_eq!(metadata["description"], "From template");
+        assert!(
+            updated.contains(":name \"My Custom Order Flow\""),
+            "expected updated def config name in:\n{updated}"
+        );
+
+        let invalid = "(ns broken)\n(def config {:name \"Broken\"})\n(defn run [data]\n";
+        assert_eq!(
+            apply_create_name_to_lisp_source(invalid, "My Custom"),
+            invalid
+        );
+
+        let no_config =
+            "(ns demo.gate (:require [runtara.core :as wf]))\n(defn run [data] {:ok true})\n";
+        assert_eq!(
+            apply_create_name_to_lisp_source(no_config, "Gate"),
+            no_config
+        );
     }
 }

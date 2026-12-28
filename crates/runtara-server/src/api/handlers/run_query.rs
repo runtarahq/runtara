@@ -138,6 +138,38 @@ pub struct RemoveRecordsRequest {
     pub purge: bool,
 }
 
+/// OpenAPI-typed projection of [`runtara_environment::record_removal::RemovedRecord`].
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RemovedRecordDto {
+    pub label: String,
+    pub generation: i32,
+    pub draining: i64,
+}
+
+/// OpenAPI-typed projection of [`runtara_environment::record_removal::RemoveRecordsResult`].
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoveRecordsResultDto {
+    pub removed: Vec<RemovedRecordDto>,
+}
+
+impl From<runtara_environment::record_removal::RemoveRecordsResult> for RemoveRecordsResultDto {
+    fn from(value: runtara_environment::record_removal::RemoveRecordsResult) -> Self {
+        Self {
+            removed: value
+                .removed
+                .into_iter()
+                .map(|r| RemovedRecordDto {
+                    label: r.label,
+                    generation: r.generation,
+                    draining: r.draining,
+                })
+                .collect(),
+        }
+    }
+}
+
 /// Remove records of one workflow. Each label's record is gone from
 /// queries, `get-latest-run` and the label's history at once, and the next
 /// run started with the label begins a new record. Runs of the label already
@@ -148,12 +180,14 @@ pub struct RemoveRecordsRequest {
     path = "/api/runtime/runs/remove",
     request_body = RemoveRecordsRequest,
     responses(
-        (status = 200, description = "Each label removed: its new generation and the runs still draining", body = Value),
-        (status = 400, description = "The request is not valid", body = Value),
-        (status = 404, description = "No such workflow", body = Value),
-        (status = 401, description = "Missing Authorization header", body = Value),
-        (status = 500, description = "The removal failed; the cause is logged, not returned", body = Value),
-        (status = 503, description = "The engine is not reachable", body = Value)
+        (status = 200, description = "Each label removed: its new generation and the runs still draining", body = ApiResponse<RemoveRecordsResultDto>),
+        (status = 400, description = "The request is not valid", body = ErrorResponse),
+        (status = 404, description = "No such workflow", body = ErrorResponse),
+        (status = 429, description = "Too many requests at once; try again shortly", body = ErrorResponse),
+        (status = 401, description = "Missing Authorization header", body = ErrorResponse),
+        (status = 500, description = "The removal failed; the cause is logged, not returned", body = ErrorResponse),
+        (status = 503, description = "The engine is not reachable", body = ErrorResponse),
+        (status = 504, description = "The removal ran past its limit", body = ErrorResponse)
     ),
     tag = "runs"
 )]
@@ -175,24 +209,48 @@ pub async fn run_remove_handler(
     {
         Ok(result) => (
             StatusCode::OK,
-            Json(json!({ "success": true, "data": result })),
+            Json(json!(ApiResponse::success(RemoveRecordsResultDto::from(
+                result
+            )))),
         ),
         Err(error) => {
-            let (status, message) = match &error {
-                QueryRunsError::Invalid(_) => (StatusCode::BAD_REQUEST, error.to_string()),
-                QueryRunsError::NoWorkflow(_) => (StatusCode::NOT_FOUND, error.to_string()),
-                QueryRunsError::Busy(_) => (StatusCode::TOO_MANY_REQUESTS, error.to_string()),
-                QueryRunsError::Timeout(_) => (StatusCode::GATEWAY_TIMEOUT, error.to_string()),
-                QueryRunsError::Unavailable => (StatusCode::SERVICE_UNAVAILABLE, error.to_string()),
+            let (status, code, message) = match &error {
+                QueryRunsError::Invalid(_) => (
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    error.to_string(),
+                ),
+                QueryRunsError::NoWorkflow(_) => {
+                    (StatusCode::NOT_FOUND, "not_found", error.to_string())
+                }
+                QueryRunsError::Busy(_) => (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "rate_limited",
+                    error.to_string(),
+                ),
+                QueryRunsError::Timeout(_) => (
+                    StatusCode::GATEWAY_TIMEOUT,
+                    "query_timeout",
+                    error.to_string(),
+                ),
+                QueryRunsError::Unavailable => (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "unavailable",
+                    error.to_string(),
+                ),
                 QueryRunsError::Failed(_) => {
                     tracing::warn!(error = %error, "removing workflow records failed");
                     (
                         StatusCode::INTERNAL_SERVER_ERROR,
+                        "internal_error",
                         "could not remove the workflow's records".to_owned(),
                     )
                 }
             };
-            (status, Json(json!({ "success": false, "error": message })))
+            (
+                status,
+                Json(json!(ErrorResponse::with_message(code, message))),
+            )
         }
     }
 }
