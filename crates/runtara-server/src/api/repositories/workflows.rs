@@ -83,6 +83,7 @@ pub(crate) fn rewrite_cloned_lisp_name(source: &str, new_name: &str) -> String {
             label_required: None,
             on_upgrade: None,
             execution_timeout_ms: None,
+            max_lifetime: None,
             rate_limit_budget_ms: None,
             data_param: None,
             ctx_param: None,
@@ -144,7 +145,7 @@ pub enum LispSaveOutcome {
     NotFound,
 }
 
-/// `(version, definition, lisp_source, has sidecar, latest, current, compiled)`.
+/// `(version, definition, lisp_source, has sidecar, latest, current, compiled, memory_mb)`.
 type StoredSourceRow = (
     i32,
     Value,
@@ -153,6 +154,7 @@ type StoredSourceRow = (
     Option<i32>,
     Option<i32>,
     bool,
+    Option<i32>,
 );
 
 /// A stored version's Lisp source and where it stands.
@@ -167,6 +169,7 @@ pub struct StoredLispSource {
     pub current_version: Option<i32>,
     pub compiled: bool,
     pub has_layout_sidecar: bool,
+    pub memory_mb: u32,
 }
 
 /// Whether durable compilation provenance still describes this server's
@@ -1986,6 +1989,7 @@ impl WorkflowRepository {
                         lisp_source = $2,
                         layout_sidecar = COALESCE($3, layout_sidecar),
                         file_size = $4,
+                        memory_mb = COALESCE($8, memory_mb),
                         updated_at = NOW()
                     WHERE tenant_id = $5 AND workflow_id = $6 AND version = $7 AND deleted_at IS NULL
                     "#,
@@ -1997,6 +2001,7 @@ impl WorkflowRepository {
                 .bind(tenant_id)
                 .bind(workflow_id)
                 .bind(version)
+                .bind(memory_mb.map(|mb| mb as i32))
                 .execute(&mut *tx)
                 .await?;
                 if result.rows_affected() == 0 {
@@ -2127,7 +2132,8 @@ impl WorkflowRepository {
                     w.latest_version, {} AS current_version, \
                     EXISTS (SELECT 1 FROM workflow_compilations c \
                             WHERE c.tenant_id = d.tenant_id AND c.workflow_id = d.workflow_id \
-                              AND c.version = d.version AND c.compilation_status = 'success') \
+                              AND c.version = d.version AND c.compilation_status = 'success'), \
+                    d.memory_mb \
              FROM workflows w \
              JOIN workflow_definitions d \
                ON d.tenant_id = w.tenant_id AND d.workflow_id = w.workflow_id \
@@ -2142,7 +2148,7 @@ impl WorkflowRepository {
             .fetch_optional(&self.pool)
             .await?;
         Ok(row.map(
-            |(version, definition, source, has_sidecar, latest, current, compiled)| {
+            |(version, definition, source, has_sidecar, latest, current, compiled, memory_mb)| {
                 let latest = latest.unwrap_or(version);
                 StoredLispSource {
                     checksum: workflow_source_checksum(&definition, source.as_deref()),
@@ -2154,6 +2160,10 @@ impl WorkflowRepository {
                     current_version: current,
                     compiled,
                     has_layout_sidecar: has_sidecar,
+                    memory_mb: memory_mb
+                        .and_then(|mb| u32::try_from(mb).ok())
+                        .filter(|&mb| mb > 0)
+                        .unwrap_or(DEFAULT_MEMORY_MB),
                 }
             },
         ))

@@ -44,7 +44,7 @@ use super::model::{
     StepNode, WaitForInstancesExpr, WaitForSignalExpr,
 };
 use super::read::{read_fail, read_step};
-use super::settings::{DEFAULT_RATE_LIMIT_BUDGET_MS, read_settings};
+use super::settings::{DEFAULT_RATE_LIMIT_BUDGET_MS, parse_lifetime_secs, read_settings};
 use super::visual_specs::{ConditionSpec, ReturnPayloadSpec};
 use super::write::{is_plain_key, schema_field_literal, write_node};
 use super::{CORE_NAMESPACE, Recorded, StepKind, WORKFLOW_NAMESPACE_PREFIX, step_of};
@@ -486,6 +486,8 @@ pub enum UiEdit {
         on_upgrade: Option<Option<crate::OnUpgrade>>,
         #[serde(default, deserialize_with = "deserialize_patch")]
         execution_timeout_ms: Option<Option<u64>>,
+        #[serde(default, deserialize_with = "deserialize_patch")]
+        max_lifetime: Option<Option<String>>,
         #[serde(default)]
         rate_limit_budget_ms: Option<u64>,
         #[serde(default)]
@@ -1230,6 +1232,7 @@ fn apply_edit_to_workflow(wf: &mut LispWorkflow, edit: UiEdit) -> Result<(), Dia
             label_required,
             on_upgrade,
             execution_timeout_ms,
+            max_lifetime,
             rate_limit_budget_ms,
             data_param,
             ctx_param,
@@ -1246,6 +1249,7 @@ fn apply_edit_to_workflow(wf: &mut LispWorkflow, edit: UiEdit) -> Result<(), Dia
                 label_required,
                 on_upgrade,
                 execution_timeout_ms,
+                max_lifetime,
                 rate_limit_budget_ms,
                 data_param,
                 ctx_param,
@@ -5868,6 +5872,7 @@ struct WorkflowConfigPatch {
     label_required: Option<Option<bool>>,
     on_upgrade: Option<Option<crate::OnUpgrade>>,
     execution_timeout_ms: Option<Option<u64>>,
+    max_lifetime: Option<Option<String>>,
     rate_limit_budget_ms: Option<u64>,
     data_param: Option<String>,
     ctx_param: Option<Option<String>>,
@@ -5961,6 +5966,25 @@ fn handle_update_workflow_config(
             )),
         };
         set_setting(wf, "execution-timeout-ms", written);
+    }
+    if let Some(ml_opt) = patch.max_lifetime {
+        let written = match ml_opt {
+            None => None,
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if parse_lifetime_secs(trimmed).is_some() {
+                    Some(SExpr::Str(trimmed.to_string()))
+                } else {
+                    return Err(Diagnostic::error(
+                        "L023",
+                        "`:max-lifetime` is a positive duration: a whole number and `s`, `m`, `h`, `d`, `w` or `y`",
+                        Span::default(),
+                    )
+                    .with_hint("e.g. `:max-lifetime \"30d\"`"));
+                }
+            }
+        };
+        set_setting(wf, "max-lifetime", written);
     }
     if let Some(budget) = patch.rate_limit_budget_ms {
         // The budget a workflow has when it names none is not written.
