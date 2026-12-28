@@ -365,7 +365,8 @@ impl BlobReserveRequest {
 pub enum BlobReserveOutcome {
     /// A new `uploading` reservation was created and quota reserved.
     Reserved(BlobRecord),
-    /// An already-committed (`ready` or `pinned`) blob matched `(tenant_id, instance_id, idempotency_key)`.
+    /// An already-committed (`ready` or `pinned`) blob matched `(tenant_id, instance_id, idempotency_key)`
+    /// (including `instance_id = None` for pre-launch direct uploads).
     ExistingReady(BlobRecord),
 }
 
@@ -417,9 +418,10 @@ impl BlobCommitRequest {
 pub trait BlobLedger: Send + Sync {
     /// Atomically reserve quota and insert an `uploading` row in `run_blobs`.
     ///
-    /// When `req.instance_id` and `req.idempotency_key` are both `Some`:
-    /// - If a `ready` or `pinned` row already exists for `(tenant_id, instance_id, idempotency_key)`,
-    ///   returns [`BlobReserveOutcome::ExistingReady`] without reserving additional quota.
+    /// When `req.idempotency_key` is `Some`:
+    /// - If a `ready` or `pinned` row already exists for `(tenant_id, instance_id, idempotency_key)`
+    ///   (including `instance_id = None` for pre-launch direct uploads), returns
+    ///   [`BlobReserveOutcome::ExistingReady`] without reserving additional quota.
     /// - If a stale `uploading` row exists from a crashed attempt, replaces it cleanly after
     ///   reconciling its reserved bytes.
     async fn reserve_blob(

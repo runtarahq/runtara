@@ -145,11 +145,16 @@ fn default_octet_stream() -> String {
 #[serde(rename_all = "camelCase")]
 pub struct BlobUploadInitResponse {
     pub blob_id: String,
-    /// Either `"presigned_put"` or `"engine_proxy"`.
+    /// `"presigned_put"`, `"engine_proxy"`, or `"already_ready"`.
     pub upload_mode: String,
-    pub upload_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upload_url: Option<String>,
     pub max_bytes: u64,
     pub expires_at: DateTime<Utc>,
+    #[serde(default)]
+    pub already_ready: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blob_ref: Option<BlobRef>,
 }
 
 /// Response payload for `GET /api/runtime/blobs/{blobId}/preview-url`.
@@ -1261,21 +1266,32 @@ impl NativeBlobService {
         };
 
         let reserved = scoped(tenant_id, ledger.reserve_blob(&reserve_req, &self.quota)).await?;
-        let record = match reserved {
-            BlobReserveOutcome::Reserved(r) | BlobReserveOutcome::ExistingReady(r) => r,
-        };
-
-        // Direct presigned PUT requires exact Content-Length bound on the signature;
-        // object_store::Signer does not emit Content-Length-bound S3 PUT URLs, so we
-        // safely route uploads through `PUT /api/runtime/blobs/{blobId}/content`
-        // (streaming mTLS `api` -> `engine` with DefaultBodyLimit::disable()).
-        Ok(BlobUploadInitResponse {
-            blob_id: record.blob_id.clone(),
-            upload_mode: "engine_proxy".into(),
-            upload_url: format!("/api/runtime/blobs/{}/content", record.blob_id),
-            max_bytes: self.quota.max_file_bytes,
-            expires_at: record.expires_at,
-        })
+        match reserved {
+            BlobReserveOutcome::Reserved(r) => {
+                // Direct presigned PUT requires exact Content-Length bound on the signature;
+                // object_store::Signer does not emit Content-Length-bound S3 PUT URLs, so we
+                // safely route uploads through `PUT /api/runtime/blobs/{blobId}/content`
+                // (streaming mTLS `api` -> `engine` with DefaultBodyLimit::disable()).
+                Ok(BlobUploadInitResponse {
+                    blob_id: r.blob_id.clone(),
+                    upload_mode: "engine_proxy".into(),
+                    upload_url: Some(format!("/api/runtime/blobs/{}/content", r.blob_id)),
+                    max_bytes: self.quota.max_file_bytes,
+                    expires_at: r.expires_at,
+                    already_ready: false,
+                    blob_ref: None,
+                })
+            }
+            BlobReserveOutcome::ExistingReady(r) => Ok(BlobUploadInitResponse {
+                blob_id: r.blob_id.clone(),
+                upload_mode: "already_ready".into(),
+                upload_url: None,
+                max_bytes: self.quota.max_file_bytes,
+                expires_at: r.expires_at,
+                already_ready: true,
+                blob_ref: Some(r.to_blob_ref()),
+            }),
+        }
     }
 
     pub async fn stream_blob_upload(
@@ -2240,5 +2256,409 @@ impl runtara_environment::blob_gc_worker::ByoObjectDeleter for NativeBlobService
             .await
             .map_err(|e| format!("delete ephemeral BYO blob object: {e:?}"))?;
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use runtara_component_host::outbound_http::{Response, StreamedResponse};
+    use runtara_core::persistence::blobs::TenantBlobUsage;
+    use std::sync::Mutex;
+
+    struct NoopOutboundHttp;
+
+    #[async_trait]
+    impl OutboundHttpHost for NoopOutboundHttp {
+        async fn request(
+            &self,
+            _context: &OutboundContext,
+            _request: RequestOptions,
+        ) -> Result<Response, OutboundError> {
+            unreachable!("not used in upload-init unit tests")
+        }
+
+        async fn request_streamed(
+            &self,
+            _context: &OutboundContext,
+            _request: RequestOptions,
+        ) -> Result<StreamedResponse, OutboundError> {
+            unreachable!("not used in upload-init unit tests")
+        }
+    }
+
+    struct MockReserveLedger {
+        existing_ready: Mutex<Option<BlobRecord>>,
+    }
+
+    #[async_trait]
+    impl BlobLedger for MockReserveLedger {
+        async fn reserve_blob(
+            &self,
+            req: &BlobReserveRequest,
+            _quota: &BlobQuotaConfig,
+        ) -> Result<BlobReserveOutcome, CoreError> {
+            if let Some(existing) = self.existing_ready.lock().unwrap().clone()
+                && req.idempotency_key.as_deref() == existing.idempotency_key.as_deref()
+            {
+                return Ok(BlobReserveOutcome::ExistingReady(existing));
+            }
+            let now = Utc::now();
+            Ok(BlobReserveOutcome::Reserved(BlobRecord {
+                blob_id: req.blob_id.clone(),
+                tenant_id: req.tenant_id.clone(),
+                instance_id: req.instance_id.clone(),
+                storage_kind: req.storage_kind,
+                connection_id: req.connection_id.clone(),
+                bucket: req.bucket.clone(),
+                object_key: req.object_key.clone(),
+                filename: req.filename.clone(),
+                content_type: req.content_type.clone(),
+                size_bytes: req.reserved_bytes,
+                sha256: None,
+                state: BlobState::Uploading,
+                source_kind: req.source_kind,
+                idempotency_key: req.idempotency_key.clone(),
+                pinned_until: None,
+                expires_at: req.expires_at,
+                created_at: now,
+                updated_at: now,
+            }))
+        }
+
+        async fn commit_blob(
+            &self,
+            _req: &BlobCommitRequest,
+            _quota: &BlobQuotaConfig,
+        ) -> Result<BlobRecord, CoreError> {
+            unreachable!()
+        }
+
+        async fn abort_blob(
+            &self,
+            _tenant_id: &str,
+            _blob_id: &str,
+        ) -> Result<Option<BlobRecord>, CoreError> {
+            unreachable!()
+        }
+
+        async fn get_blob(
+            &self,
+            _tenant_id: &str,
+            _blob_id: &str,
+        ) -> Result<Option<BlobRecord>, CoreError> {
+            unreachable!()
+        }
+
+        async fn find_ready_by_sha256(
+            &self,
+            _tenant_id: &str,
+            _sha256: &str,
+        ) -> Result<Option<BlobRecord>, CoreError> {
+            unreachable!()
+        }
+
+        async fn bind_or_pin_blobs_for_instance(
+            &self,
+            _tenant_id: &str,
+            _instance_id: &str,
+            _blob_ids: &[String],
+            _expires_at: DateTime<Utc>,
+        ) -> Result<(), CoreError> {
+            unreachable!()
+        }
+
+        async fn unpin_instance_blobs(
+            &self,
+            _tenant_id: &str,
+            _instance_id: &str,
+            _post_completion_expires_at: DateTime<Utc>,
+        ) -> Result<u64, CoreError> {
+            unreachable!()
+        }
+
+        async fn expire_instance_blobs_now(
+            &self,
+            _tenant_id: &str,
+            _instance_id: &str,
+            _now: DateTime<Utc>,
+        ) -> Result<u64, CoreError> {
+            unreachable!()
+        }
+
+        async fn get_tenant_usage(&self, _tenant_id: &str) -> Result<TenantBlobUsage, CoreError> {
+            unreachable!()
+        }
+
+        async fn list_gc_candidates(
+            &self,
+            _tenant_id: &str,
+            _now: DateTime<Utc>,
+            _limit: i64,
+        ) -> Result<Vec<BlobRecord>, CoreError> {
+            unreachable!()
+        }
+
+        async fn has_other_active_object_ref(
+            &self,
+            _tenant_id: &str,
+            _record: &BlobRecord,
+        ) -> Result<bool, CoreError> {
+            unreachable!()
+        }
+
+        async fn mark_blob_deleted(
+            &self,
+            _tenant_id: &str,
+            _blob_id: &str,
+        ) -> Result<bool, CoreError> {
+            unreachable!()
+        }
+
+        async fn list_blob_tenants(&self, _limit: i64) -> Result<Vec<String>, CoreError> {
+            unreachable!()
+        }
+    }
+
+    fn test_blob_service(
+        temp_dir: &std::path::Path,
+        existing_ready: Option<BlobRecord>,
+    ) -> NativeBlobService {
+        let scratch = Arc::new(ObjectBlobStore::local_fs(temp_dir).unwrap());
+        let catalog = Arc::new(runtara_dsl::agent_meta::AgentCatalog::from_agents(vec![]));
+        let connections = Arc::new(ConnectionsFacade::new(
+            runtara_connections::ConnectionsState {
+                db_pool: sqlx::PgPool::connect_lazy("postgres://unused@127.0.0.1:1/unused")
+                    .unwrap(),
+                redis_manager: None,
+                public_base_url: String::new(),
+                oauth_complete_url: None,
+                http_client: reqwest::Client::new(),
+                compatibility: Arc::new(
+                    runtara_connections::integration_compatibility::IntegrationCompatibility::from_catalog(&catalog),
+                ),
+                agent_catalog: catalog,
+                connection_events: None,
+                oauth: Default::default(),
+                sealed: runtara_connections::sealed::SealedCredentials::for_tests(),
+                host_hooks: Arc::new(runtara_connections::config::NoOpConnectionHostHooks),
+            },
+        ));
+        let svc = NativeBlobService::new(
+            scratch,
+            None,
+            connections,
+            Arc::new(NoopOutboundHttp),
+            BlobQuotaConfig::default(),
+        );
+        svc.bind_ledger(Arc::new(MockReserveLedger {
+            existing_ready: Mutex::new(existing_ready),
+        }));
+        svc
+    }
+
+    #[tokio::test]
+    async fn init_blob_upload_reserved_returns_engine_proxy_shape() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = test_blob_service(dir.path(), None);
+
+        let resp = svc
+            .init_blob_upload(
+                "acme",
+                BlobUploadInitRequest {
+                    filename: Some("report.pdf".into()),
+                    content_type: "application/pdf".into(),
+                    size_bytes: Some(128),
+                    idempotency_key: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(resp.upload_mode, "engine_proxy");
+        assert_eq!(
+            resp.upload_url.as_deref(),
+            Some(format!("/api/runtime/blobs/{}/content", resp.blob_id).as_str())
+        );
+        assert!(!resp.already_ready);
+        assert!(resp.blob_ref.is_none());
+
+        let json = serde_json::to_value(&resp).unwrap();
+        assert_eq!(json["uploadMode"], "engine_proxy");
+        assert_eq!(json["alreadyReady"], false);
+        assert!(json["uploadUrl"].is_string());
+        assert!(json.get("blobRef").is_none());
+    }
+
+    #[tokio::test]
+    async fn init_blob_upload_existing_ready_returns_already_ready_and_blob_ref() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = Utc::now();
+        let existing_id = new_blob_id();
+        let existing = BlobRecord {
+            blob_id: existing_id.clone(),
+            tenant_id: "acme".into(),
+            instance_id: None,
+            storage_kind: BlobStorageKind::PlatformScratch,
+            connection_id: None,
+            bucket: None,
+            object_key: format!("acme/{existing_id}"),
+            filename: Some("invoice.pdf".into()),
+            content_type: "application/pdf".into(),
+            size_bytes: 2048,
+            sha256: Some("a".repeat(64)),
+            state: BlobState::Ready,
+            source_kind: BlobSourceKind::DirectUpload,
+            idempotency_key: Some("idem-upload-1".into()),
+            pinned_until: None,
+            expires_at: now + chrono::Duration::hours(1),
+            created_at: now,
+            updated_at: now,
+        };
+        let svc = test_blob_service(dir.path(), Some(existing.clone()));
+
+        let resp = svc
+            .init_blob_upload(
+                "acme",
+                BlobUploadInitRequest {
+                    filename: Some("invoice.pdf".into()),
+                    content_type: "application/pdf".into(),
+                    size_bytes: Some(2048),
+                    idempotency_key: Some("idem-upload-1".into()),
+                },
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(resp.blob_id, existing_id);
+        assert_eq!(resp.upload_mode, "already_ready");
+        assert!(resp.upload_url.is_none());
+        assert!(resp.already_ready);
+        let blob_ref = resp.blob_ref.as_ref().expect("expected blobRef");
+        assert_eq!(blob_ref, &existing.to_blob_ref());
+
+        let json = serde_json::to_value(&resp).unwrap();
+        assert_eq!(json["uploadMode"], "already_ready");
+        assert!(json.get("uploadUrl").is_none());
+        assert_eq!(json["alreadyReady"], true);
+        assert_eq!(json["blobRef"]["$runtaraBlob"], existing_id);
+        assert_eq!(json["blobRef"]["sizeBytes"], 2048);
+
+        let round_trip: BlobUploadInitResponse = serde_json::from_value(json).unwrap();
+        assert!(round_trip.already_ready);
+        assert!(round_trip.upload_url.is_none());
+        assert_eq!(round_trip.upload_mode, "already_ready");
+        assert_eq!(round_trip.blob_ref, Some(existing.to_blob_ref()));
+    }
+
+    #[tokio::test]
+    async fn init_blob_upload_with_in_memory_ledger_deduplicates_idempotency_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let scratch = Arc::new(ObjectBlobStore::local_fs(dir.path()).unwrap());
+        let catalog = Arc::new(runtara_dsl::agent_meta::AgentCatalog::from_agents(vec![]));
+        let connections = Arc::new(ConnectionsFacade::new(
+            runtara_connections::ConnectionsState {
+                db_pool: sqlx::PgPool::connect_lazy("postgres://unused@127.0.0.1:1/unused")
+                    .unwrap(),
+                redis_manager: None,
+                public_base_url: String::new(),
+                oauth_complete_url: None,
+                http_client: reqwest::Client::new(),
+                compatibility: Arc::new(
+                    runtara_connections::integration_compatibility::IntegrationCompatibility::from_catalog(&catalog),
+                ),
+                agent_catalog: catalog,
+                connection_events: None,
+                oauth: Default::default(),
+                sealed: runtara_connections::sealed::SealedCredentials::for_tests(),
+                host_hooks: Arc::new(runtara_connections::config::NoOpConnectionHostHooks),
+            },
+        ));
+        let svc = NativeBlobService::new(
+            scratch,
+            None,
+            connections,
+            Arc::new(NoopOutboundHttp),
+            BlobQuotaConfig::default(),
+        );
+        let ledger = Arc::new(runtara_core::persistence::memory::InMemoryPersistence::new());
+        svc.bind_ledger(ledger.clone());
+
+        let payload = b"hello idempotent upload";
+
+        // 1. First upload-init with an idempotencyKey while uncommitted reserves a fresh blob.
+        let init1 = svc
+            .init_blob_upload(
+                "acme",
+                BlobUploadInitRequest {
+                    filename: Some("hello.txt".into()),
+                    content_type: "text/plain".into(),
+                    size_bytes: Some(payload.len() as u64),
+                    idempotency_key: Some("idem-direct-1".into()),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(init1.upload_mode, "engine_proxy");
+        assert!(!init1.already_ready);
+        assert!(init1.blob_ref.is_none());
+
+        // 2. Retrying upload-init before upload/commit replaces the stale uploading row.
+        let init2 = svc
+            .init_blob_upload(
+                "acme",
+                BlobUploadInitRequest {
+                    filename: Some("hello.txt".into()),
+                    content_type: "text/plain".into(),
+                    size_bytes: Some(payload.len() as u64),
+                    idempotency_key: Some("idem-direct-1".into()),
+                },
+            )
+            .await
+            .unwrap();
+        assert_ne!(init2.blob_id, init1.blob_id);
+        assert_eq!(init2.upload_mode, "engine_proxy");
+        assert!(!init2.already_ready);
+        assert_eq!(
+            ledger.get_tenant_usage("acme").await.unwrap().active_count,
+            1
+        );
+
+        // 3. Stream content and commit blob 2 -> Ready.
+        svc.stream_blob_upload(
+            "acme",
+            &init2.blob_id,
+            Body::from(Bytes::from_static(payload)),
+        )
+        .await
+        .unwrap();
+        let committed_ref = svc
+            .commit_blob_upload("acme", &init2.blob_id)
+            .await
+            .unwrap();
+        assert_eq!(committed_ref.blob_id, init2.blob_id);
+
+        // 4. Re-calling upload-init with the same idempotencyKey now hits ExistingReady!
+        let init3 = svc
+            .init_blob_upload(
+                "acme",
+                BlobUploadInitRequest {
+                    filename: Some("hello.txt".into()),
+                    content_type: "text/plain".into(),
+                    size_bytes: Some(payload.len() as u64),
+                    idempotency_key: Some("idem-direct-1".into()),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(init3.blob_id, init2.blob_id);
+        assert_eq!(init3.upload_mode, "already_ready");
+        assert_eq!(init3.upload_url, None);
+        assert!(init3.already_ready);
+        assert_eq!(init3.blob_ref, Some(committed_ref));
+        assert_eq!(
+            ledger.get_tenant_usage("acme").await.unwrap().active_count,
+            1
+        );
     }
 }
