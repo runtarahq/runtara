@@ -911,7 +911,7 @@ pub trait Engine: Send + Sync {
 }
 
 /// Summary returned after streaming blob bytes into the engine.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BlobUploadWritten {
     pub blob_id: String,

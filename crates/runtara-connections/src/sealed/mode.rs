@@ -14,9 +14,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 use async_trait::async_trait;
 use seal_client::{
-    AdmitRequest, ClientTls, ConnectRequest, Info, Mode, PgStream, PresignRequest, PublicKeyInfo,
-    SealClient, SealError, SendRequest, SendResponse, SshConnectRequest, SshExec, SshExecRequest,
-    SshStream, VerifyRequest, WrappedKey, Zeroizing,
+    AdmitRequest, ClientTls, ConnectRequest, FtpReply, FtpRequest, Info, Mode, PgStream,
+    PresignRequest, PublicKeyInfo, SealClient, SealError, SendRequest, SendResponse,
+    SshConnectRequest, SshExec, SshExecRequest, SshStream, VerifyRequest, WrappedKey, Zeroizing,
 };
 use seal_format::{Envelope, FieldName, KeysetId};
 
@@ -365,6 +365,10 @@ impl SealClient for FollowingCertificates {
         self.client().ssh_exec(request).await
     }
 
+    async fn ftp(&self, request: FtpRequest) -> Result<FtpReply, SealError> {
+        self.client().ftp(request).await
+    }
+
     async fn info(&self) -> Result<Info, SealError> {
         self.client().info().await
     }
@@ -497,6 +501,9 @@ mod tests {
             unreachable!()
         }
         async fn ssh_exec(&self, _: SshExecRequest) -> Result<SshExec, SealError> {
+            unreachable!()
+        }
+        async fn ftp(&self, _: FtpRequest) -> Result<FtpReply, SealError> {
             unreachable!()
         }
         async fn info(&self) -> Result<Info, SealError> {

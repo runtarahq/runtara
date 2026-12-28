@@ -252,6 +252,24 @@ pub struct PendingStart {
     pub updated_at: DateTime<Utc>,
 }
 
+/// Request payload for `POST /api/runtime/triggers`: creates either a
+/// workflow-bound invocation trigger or a pending start trigger before a
+/// workflow exists.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(untagged)]
+pub enum CreateInvocationTriggerBody {
+    Trigger(CreateInvocationTriggerRequest),
+    Start(IssueStartRequest),
+}
+
+/// Response payload inside `ApiResponse` for `POST /api/runtime/triggers`.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(untagged)]
+pub enum CreateInvocationTriggerResult {
+    Trigger(InvocationTrigger),
+    Start(PendingStart),
+}
+
 /// Request body for `POST /api/runtime/triggers/{id}/workflow`.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]

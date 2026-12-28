@@ -418,7 +418,16 @@ pub async fn offer_for_update_handler(
         ("integrationId" = Option<String>, Query, description = "Filter by integration ID (connection type identifier)"),
         ("status" = Option<String>, Query, description = "Filter by status (UNKNOWN, ACTIVE, REQUIRES_RECONNECTION, INVALID_CREDENTIALS, PENDING_CONFIRMATION)"),
         ("includeRateLimitStats" = Option<bool>, Query, description = "Include rate limit statistics for each connection"),
-        ("interval" = Option<String>, Query, description = "Time interval for rate limit stats: 1h, 24h, 7d, 30d (default: 24h)")
+        ("interval" = Option<String>, Query, description = "Time interval for rate limit stats: 1h, 24h, 7d, 30d (default: 24h)"),
+        ("view" = Option<String>, Query, description = "Optional view mode (`summary` returns a paginated `Page<ConnectionSummary>` envelope)"),
+        ("spaceId" = Option<String>, Query, description = "Optional space filter for summary views"),
+        ("cut" = Option<String>, Query, description = "Optional tag cut filter for summary views"),
+        ("deep" = Option<bool>, Query, description = "Include descendant spaces when `spaceId` is set"),
+        ("q" = Option<String>, Query, description = "Optional substring search on connection title/type"),
+        ("flag" = Option<String>, Query, description = "Optional flag filter (`attention`)"),
+        ("sort" = Option<String>, Query, description = "Optional sort (`health` | `name`)"),
+        ("page" = Option<u32>, Query, description = "0-based page index (for `view=summary`)"),
+        ("size" = Option<u32>, Query, description = "Page size (clamped 1..=200 for `view=summary`)")
     ),
     responses(
         (status = 200, description = "List of connections (without sensitive connection_parameters)", body = ListConnectionsResponse),

@@ -443,6 +443,9 @@ pub async fn get_live_stream(
     response
 }
 
+/// Maximum number of topics a single SSE client may subscribe to.
+pub const MAX_CLIENT_TOPICS: usize = 256;
+
 /// Replace the active topic subscription set for an open SSE client (`PUT /api/live/clients/{clientId}/topics`).
 #[utoipa::path(
     put,
@@ -453,6 +456,7 @@ pub async fn get_live_stream(
     request_body = SetTopicsRequest,
     responses(
         (status = 200, description = "Topics updated", body = ApiResponse<TopicsResponse>),
+        (status = 400, description = "Too many topics", body = ErrorResponse),
         (status = 401, description = "Unauthorized", body = ErrorResponse),
         (status = 404, description = "No open stream for this client", body = ErrorResponse)
     ),
@@ -469,6 +473,14 @@ pub async fn put_client_topics(
     Path(client_id): Path<String>,
     Json(req): Json<SetTopicsRequest>,
 ) -> Response {
+    if req.topics.len() > MAX_CLIENT_TOPICS {
+        return live_error(
+            StatusCode::BAD_REQUEST,
+            "too_many_topics",
+            &format!("At most {MAX_CLIENT_TOPICS} topics may be subscribed per client."),
+        );
+    }
+
     let mut parsed_topics = Vec::new();
     let mut needs_space_tree = false;
     for raw in &req.topics {
@@ -1789,5 +1801,67 @@ mod tests {
             StatusCode::NOT_FOUND,
             "StreamDisconnectGuard should have removed the active stream on close"
         );
+    }
+
+    #[tokio::test]
+    async fn put_client_topics_enforces_max_client_topics_cap() {
+        let bus = LiveEventBus::new(None);
+        let app = test_router(bus, Role::Member);
+
+        let stream_res = app
+            .clone()
+            .oneshot(
+                Request::get("/api/live/stream?clientId=cap-client")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stream_res.status(), StatusCode::OK);
+        let _keep_open = stream_res.into_body();
+
+        let over_cap: Vec<String> = (0..=MAX_CLIENT_TOPICS)
+            .map(|i| format!("unknown:topic:{i}"))
+            .collect();
+        let over_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/api/live/clients/cap-client/topics")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::to_string(&json!({ "topics": over_cap })).unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(over_res.status(), StatusCode::BAD_REQUEST);
+        let over_bytes = axum::body::to_bytes(over_res.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let over_json: Value = serde_json::from_slice(&over_bytes).unwrap();
+        assert_eq!(over_json["error"], "too_many_topics");
+        assert_eq!(over_json["code"], "too_many_topics");
+
+        let at_cap: Vec<String> = std::iter::once("onboarding:ai-tool".to_string())
+            .chain((1..MAX_CLIENT_TOPICS).map(|i| format!("unknown:topic:{i}")))
+            .collect();
+        assert_eq!(at_cap.len(), MAX_CLIENT_TOPICS);
+        let ok_res = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/api/live/clients/cap-client/topics")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::to_string(&json!({ "topics": at_cap })).unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_res.status(), StatusCode::OK);
     }
 }

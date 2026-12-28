@@ -17,7 +17,7 @@
 //! `:on-wait` shares no id with one around the wait (E152).
 //!
 //! And one warning about what a run parked for long needs of its steps:
-//! an unnamed step before a long wait (W083), whose synthetic id can change
+//! an unnamed step before a long wait (W085), whose synthetic id can change
 //! when a step is added or removed above it, so a parked run moved to a new
 //! version of its workflow would not find the step's record.
 //!
@@ -69,11 +69,11 @@ struct Scope {
 }
 
 /// A wait of at least this long, written, parks a run for long enough to
-/// see its workflow change (W083). A shorter one, and a retry's backoff,
+/// see its workflow change (W085). A shorter one, and a retry's backoff,
 /// does not.
 const LONG_WAIT_MS: i64 = 60 * 60 * 1000;
 
-/// A step that keeps a record, as W083 sees it.
+/// A step that keeps a record, as W085 sees it.
 #[derive(Debug)]
 struct Mark {
     at: Span,
@@ -96,7 +96,7 @@ type Ids = HashMap<String, (Span, usize)>;
 struct Rules<'a> {
     settings: &'a WorkflowSettings,
     catalog: Option<&'a AgentCatalog>,
-    /// The compiler's own step ids by `(span.start, span.end)` so W083 never
+    /// The compiler's own step ids by `(span.start, span.end)` so W085 never
     /// diverges from how the compiler decides whether a step is named.
     compiler_steps: BTreeMap<(usize, usize), StepId>,
     found: Vec<Diagnostic>,
@@ -422,7 +422,7 @@ impl Rules<'_> {
         self.parallels
     }
 
-    /// Note a step that keeps a record, for W083. A workflow that is not
+    /// Note a step that keeps a record, for W085. A workflow that is not
     /// durable keeps none, and neither does a call that says it is not
     /// durable. A journaled value (`wf/now`, `wf/rand`), a state read, a log
     /// and a `fail` are left out: served another's record, nothing is done
@@ -480,7 +480,7 @@ impl Rules<'_> {
         });
     }
 
-    /// W083: a step without an id of its own, before a long wait of its
+    /// W085: a step without an id of its own, before a long wait of its
     /// function, inside a wait's `:on-wait`, in a loop or `parallel` block
     /// that holds one, and such a wait itself. A run parked at the wait finds
     /// the step's record by the step's id; a synthetic id changes when a step
@@ -529,7 +529,7 @@ impl Rules<'_> {
                 {
                     found.push(
                         Diagnostic::warning(
-                            "W083",
+                            "W085",
                             if mark.long_wait {
                                 "unnamed long wait: a run parked here is found by this step's id, which changes when a step is added or removed above it"
                             } else {
@@ -864,22 +864,22 @@ mod tests {
     }
 
     /// The codes found in a workflow with `config` as its header, in order,
-    /// but W083, which the tests at the end judge on their own: most of these
+    /// but W085, which the tests at the end judge on their own: most of these
     /// write unnamed waits.
     fn codes_in(config: &str, body: &str) -> Vec<String> {
         check(config, body, Some(&catalog()))
             .into_iter()
             .map(|found| found.code)
-            .filter(|code| code != "W083")
+            .filter(|code| code != "W085")
             .collect()
     }
 
-    /// Where W083 is found, as the text it is found on.
+    /// Where W085 is found, as the text it is found on.
     fn unnamed_in(config: &str, body: &str) -> Vec<String> {
         let source = format!("{REQUIRES}\n(def config {config})\n(defn run [data]\n  {body})");
         check(config, body, Some(&catalog()))
             .into_iter()
-            .filter(|found| found.code == "W083")
+            .filter(|found| found.code == "W085")
             .map(|found| {
                 let text = &source[found.span.start..found.span.end];
                 text.split_whitespace()
@@ -1172,10 +1172,16 @@ mod tests {
     #[test]
     fn an_unnamed_step_before_a_long_wait_is_warned() {
         let body = format!(
-            r#"(do (http/http-request {{:url "a"}}) {SIGNAL} (http/http-request {{:url "b"}}))"#
+            r#"(do (http/http-request {{:url "a"}}) {SIGNAL} (control/start {{:workflowId "w"}}))"#
         );
         // The first call, not the one after the wait; the wait is named.
         assert_eq!(unnamed(&body), ["(http/http-request"]);
+        let diags = check(r#"{:name "x"}"#, &body, Some(&catalog()));
+        assert_eq!(
+            diags.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(),
+            ["W085"],
+            "{diags:?}"
+        );
     }
 
     #[test]
@@ -1314,10 +1320,12 @@ mod tests {
       ^{:id "call-child"} (child/run {})))
 "#;
         let workflow = runtara_dsl::lisp_steps::parse_workflow(source).unwrap();
-        let w083: Vec<_> = check_lisp_workflow_against(&workflow, Some(&cat))
-            .into_iter()
-            .filter(|d| d.code == "W083")
-            .collect();
-        assert_eq!(w083.len(), 1, "{w083:?}");
+        let diags = check_lisp_workflow_against(&workflow, Some(&cat));
+        let w085: Vec<_> = diags.iter().filter(|d| d.code == "W085").collect();
+        assert_eq!(w085.len(), 1, "{w085:?}");
+        assert!(
+            !diags.iter().any(|d| d.code == "W083"),
+            "W083 must not be emitted for unnamed step before wait: {diags:?}"
+        );
     }
 }

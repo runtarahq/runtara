@@ -70,6 +70,10 @@ use runtime_client::RuntimeClient;
         api::handlers::workflows::compilation_progress_handler,
         api::handlers::workflows::execute_workflow_handler,
         api::handlers::workflows_sync::run_workflow_sync_for_caller,
+        api::handlers::workflows_sync::run_workflow_sync_for_caller_get,
+        api::handlers::workflows_sync::run_workflow_sync_for_caller_put,
+        api::handlers::workflows_sync::run_workflow_sync_for_caller_patch,
+        api::handlers::workflows_sync::run_workflow_sync_for_caller_delete,
         api::handlers::workflows::get_execution_metrics_handler,
         api::handlers::workflows::get_instance_handler,
         api::handlers::workflows::list_instances_handler,
@@ -90,6 +94,9 @@ use runtime_client::RuntimeClient;
         api::handlers::workflows::replay_instance_handler,
         api::handlers::workflows::retry_instance_handler,
         api::handlers::workflows::validate_graph_handler,
+        api::handlers::workflows::patch_version_graph_handler,
+        api::handlers::workflows::get_workflow_dependencies_handler,
+        api::handlers::workflows::get_workflow_dependents_handler,
         api::handlers::workflows::get_version_schemas_handler,
         // Folder management endpoints
         api::handlers::workflows::move_workflow_handler,
@@ -97,6 +104,7 @@ use runtime_client::RuntimeClient;
         api::handlers::workflows::list_folders_handler,
         api::handlers::workflows::rename_folder_handler,
         api::handlers::step_events::get_step_events,
+        api::handlers::step_events::get_scope_ancestors,
         api::handlers::step_events::get_pending_input,
         api::handlers::step_events::submit_signal,
         api::handlers::step_events::list_workflow_open_actions,
@@ -158,6 +166,25 @@ use runtime_client::RuntimeClient;
         api::handlers::api_keys::revoke_user_keys,
         // Event Capture endpoints
         api::handlers::events::capture_http_event,
+        api::handlers::events::capture_http_event_get,
+        api::handlers::events::capture_http_event_put,
+        api::handlers::events::capture_http_event_patch,
+        api::handlers::events::capture_http_event_delete,
+        // Blobs & Storage endpoints
+        api::handlers::blobs::init_blob_upload_handler,
+        api::handlers::blobs::upload_blob_content_handler,
+        api::handlers::blobs::commit_blob_upload_handler,
+        api::handlers::blobs::get_blob_meta_handler,
+        api::handlers::blobs::get_blob_preview_url_handler,
+        api::handlers::blobs::preview_blob_handler,
+        api::handlers::blobs::get_tenant_blob_config_handler,
+        api::handlers::blobs::put_tenant_blob_config_handler,
+        // Access & Health endpoints
+        health_handler,
+        readiness_handler,
+        permissions_handler,
+        me_handler,
+        my_tenants_handler,
         // Workspace, spaces, dimensions, people & onboarding
         api::handlers::workspace::get_workspace,
         api::handlers::workspace::update_workspace,
@@ -239,6 +266,13 @@ use runtime_client::RuntimeClient;
             api::dto::workflows::CheckpointMetadataDto,
             api::dto::workflows::ListCheckpointsQuery,
             api::dto::workflows::ListCheckpointsResponse,
+            api::dto::workflows::GetDependenciesResponse,
+            api::dto::workflows::WorkflowDependency,
+            api::dto::workflows::GetDependentsResponse,
+            api::dto::workflows::WorkflowDependent,
+            api::handlers::step_events::ScopeAncestorsResponse,
+            api::handlers::step_events::ScopeAncestorsResponseData,
+            api::handlers::step_events::ScopeAncestorResponse,
             api::dto::workflows::VersionSchemasResponse,
             api::dto::workflows::ValidationErrorDto,
             api::dto::workflows::WorkflowValidationErrorResponse,
@@ -375,6 +409,8 @@ use runtime_client::RuntimeClient;
             api::dto::triggers::InvocationTrigger,
             api::dto::triggers::TriggerType,
             api::dto::triggers::CreateInvocationTriggerRequest,
+            api::dto::triggers::CreateInvocationTriggerBody,
+            api::dto::triggers::CreateInvocationTriggerResult,
             api::dto::triggers::UpdateInvocationTriggerRequest,
             api::dto::triggers::IssueStartRequest,
             api::dto::triggers::PendingStart,
@@ -471,6 +507,20 @@ use runtime_client::RuntimeClient;
             api::dto::onboarding::SuggestionsResponse,
             api::dto::live::SetTopicsRequest,
             api::dto::live::TopicsResponse,
+            // Blobs & Storage DTOs
+            api::services::blob_host::BlobUploadInitRequest,
+            api::services::blob_host::BlobUploadInitResponse,
+            api::services::blob_host::BlobPreviewUrlResponse,
+            api::services::blob_host::TenantBlobConfigDto,
+            crate::engine::BlobUploadWritten,
+            runtara_dsl::blob_ref::BlobRef,
+            // Access & Health DTOs
+            HealthResponse,
+            ReadinessResponse,
+            PermissionsMatrixResponse,
+            MeResponse,
+            MyTenantsResponse,
+            crate::members::MyTenant,
         )
     ),
     tags(
@@ -483,6 +533,7 @@ use runtime_client::RuntimeClient;
         (name = "oauth-callback", description = "Public OAuth2 provider callback endpoint (no JWT)"),
         (name = "Invocation Triggers", description = "Invocation trigger management API endpoints"),
         (name = "Event Capture", description = "Fast HTTP event capture API endpoints"),
+        (name = "blobs-controller", description = "Blob upload, metadata, preview, and storage configuration API endpoints"),
         (name = "workspace-controller", description = "Workspace settings and identity API endpoints"),
         (name = "spaces-controller", description = "Spaces, dimensions, cuts, rollups, and table auto-grouping API endpoints"),
         (name = "people-controller", description = "Workspace members, roles and invitations API endpoints"),
@@ -660,15 +711,55 @@ impl axum::extract::FromRef<ServedState>
     }
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, utoipa::ToSchema)]
 struct HealthResponse {
     status: String,
     version: String,
     commit: String,
 }
 
+#[derive(Serialize, utoipa::ToSchema)]
+struct ReadinessResponse {
+    status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<String>,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+struct PermissionsMatrixResponse {
+    version: u32,
+    roles: Vec<String>,
+    permissions: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+struct MeResponse {
+    org_id: String,
+    user_id: String,
+    email: Option<String>,
+    name: Option<String>,
+    role: Option<String>,
+    scope: String,
+    permissions: std::collections::BTreeMap<String, String>,
+    auth_provider: String,
+    invitations_supported: bool,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+struct MyTenantsResponse {
+    tenants: Vec<crate::members::MyTenant>,
+}
+
 /// Liveness. Public and unauthenticated, so it must not describe how the
 /// deployment is configured.
+#[utoipa::path(
+    get,
+    path = "/health",
+    responses((status = 200, description = "Service is healthy", body = HealthResponse)),
+    tag = "metadata"
+)]
 async fn health_handler() -> Json<HealthResponse> {
     Json(HealthResponse {
         status: "healthy".to_string(),
@@ -685,26 +776,48 @@ async fn health_handler() -> Json<HealthResponse> {
 /// probing it while serving nothing. This endpoint separates the two, so a monitor can tell
 /// the difference. Unauthenticated by construction: it lives on the public router, and a probe
 /// that needed a valid token could never report that tokens cannot be validated.
+#[utoipa::path(
+    get,
+    path = "/ready",
+    responses(
+        (status = 200, description = "Service is ready", body = ReadinessResponse),
+        (status = 503, description = "Service is not ready", body = ReadinessResponse)
+    ),
+    tag = "metadata"
+)]
 async fn readiness_handler(providers: auth::AuthProviders) -> impl axum::response::IntoResponse {
     if providers.is_ready().await {
         (
             axum::http::StatusCode::OK,
-            Json(serde_json::json!({ "status": "ready" })),
+            Json(ReadinessResponse {
+                status: "ready".to_string(),
+                reason: None,
+                detail: None,
+            }),
         )
     } else {
         (
             axum::http::StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({
-                "status": "not_ready",
-                "reason": "jwks_cache_empty",
-                "detail": "no signing keys loaded; every token will be rejected until a refresh succeeds",
-            })),
+            Json(ReadinessResponse {
+                status: "not_ready".to_string(),
+                reason: Some("jwks_cache_empty".to_string()),
+                detail: Some(
+                    "no signing keys loaded; every token will be rejected until a refresh succeeds"
+                        .to_string(),
+                ),
+            }),
         )
     }
 }
 
 /// The static role → permission map runtara enforces, as JSON. Unauthenticated and
 /// tenant-independent, so a console renders exactly what runtara enforces (see `docs/users.md`).
+#[utoipa::path(
+    get,
+    path = "/api/runtime/permissions",
+    responses((status = 200, description = "Static role-to-permission matrix", body = PermissionsMatrixResponse)),
+    tag = "workspace-controller"
+)]
 async fn permissions_handler() -> Json<serde_json::Value> {
     Json(crate::authz::permission_map_json())
 }
@@ -722,6 +835,12 @@ async fn permissions_handler() -> Json<serde_json::Value> {
 /// `/me` advertises is what the credential can actually do rather than what its issuing user
 /// could. `scope` is echoed alongside so a client can tell a narrowed key from a demoted user.
 /// See `docs/users.md`.
+#[utoipa::path(
+    get,
+    path = "/api/runtime/me",
+    responses((status = 200, description = "Authenticated caller identity and effective permissions", body = MeResponse)),
+    tag = "workspace-controller"
+)]
 async fn me_handler(
     auth_caps: crate::auth::AuthCapabilities,
     axum::Extension(auth): axum::Extension<crate::auth::AuthContext>,
@@ -774,6 +893,15 @@ async fn me_handler(
 /// The tenants the caller may act in, with their name and role in each: their memberships,
 /// read by the engine. The console picks and switches tenants by this. Without an identity
 /// provider a caller has one tenant, the one it authenticated for.
+#[utoipa::path(
+    get,
+    path = "/api/runtime/me/tenants",
+    responses(
+        (status = 200, description = "Tenants the caller belongs to", body = MyTenantsResponse),
+        (status = 503, description = "Membership unavailable", body = serde_json::Value)
+    ),
+    tag = "workspace-controller"
+)]
 async fn my_tenants_handler(
     auth_state: crate::auth::AuthState,
     engine: Arc<dyn crate::engine::Engine>,
@@ -5122,9 +5250,121 @@ mod openapi_doc_tests {
             "/api/onboarding/getting-started",
             "/api/onboarding/getting-started/dismiss",
             "/api/onboarding/suggestions",
+            "/api/runtime/blobs/upload-init",
+            "/api/runtime/blobs/{blobId}/content",
+            "/api/runtime/blobs/{blobId}/commit",
+            "/api/runtime/blobs/{blobId}/meta",
+            "/api/runtime/blobs/{blobId}/preview-url",
+            "/blobs/preview/{token}",
+            "/api/runtime/workspace/blob-storage",
+            "/api/runtime/me",
+            "/api/runtime/me/tenants",
+            "/api/runtime/permissions",
+            "/health",
+            "/ready",
+            "/api/runtime/workflows/{id}/dependencies",
+            "/api/runtime/workflows/{id}/dependents",
+            "/api/runtime/workflows/{workflowId}/instances/{instanceId}/scopes/{scopeId}/ancestors",
+            "/api/runtime/workflows/{id}/versions/{version}/graph",
+            "/api/runtime/events/http/{trigger_id}/{action}",
+            "/api/runtime/events/http-sync/{workflow_id}",
         ] {
             assert!(paths.contains_key(path), "missing OpenAPI path {path}");
         }
+
+        for excluded in [
+            "/.well-known/oauth-protected-resource",
+            "/.well-known/oauth-protected-resource/mcp",
+            "/.well-known/oauth-protected-resource/mcp/{tenant}",
+            "/.well-known/openid-configuration",
+            "/.well-known/oauth-authorization-server",
+            "/api/runtime/_internal/components/status",
+            "/api/runtime/openapi/docs.json",
+        ] {
+            assert!(
+                !paths.contains_key(excluded),
+                "internal/OIDC path {excluded} must remain excluded from OpenAPI"
+            );
+        }
+
+        for method in ["get", "post", "put", "patch", "delete"] {
+            assert!(
+                paths["/api/runtime/events/http/{trigger_id}/{action}"]
+                    .get(method)
+                    .is_some(),
+                "missing method {method} on /api/runtime/events/http/{{trigger_id}}/{{action}}"
+            );
+            let sync_op = &paths["/api/runtime/events/http-sync/{workflow_id}"][method];
+            assert!(
+                sync_op.is_object(),
+                "missing method {method} on /api/runtime/events/http-sync/{{workflow_id}}"
+            );
+            let has_run_label = sync_op["parameters"]
+                .as_array()
+                .expect("http-sync parameters")
+                .iter()
+                .any(|p| p["name"] == "runLabel");
+            assert!(
+                has_run_label,
+                "missing runLabel param on http-sync {method}"
+            );
+        }
+        assert_eq!(
+            paths["/api/runtime/events/http/{trigger_id}/{action}"]["post"]["operationId"],
+            "capture_http_event"
+        );
+        assert_eq!(
+            paths["/api/runtime/events/http-sync/{workflow_id}"]["post"]["operationId"],
+            "run_workflow_sync_for_caller"
+        );
+        assert!(
+            paths["/api/runtime/events/http/{trigger_id}/{action}"]["get"]
+                .get("requestBody")
+                .is_none()
+        );
+        assert!(
+            paths["/api/runtime/events/http/{trigger_id}/{action}"]["delete"]
+                .get("requestBody")
+                .is_none()
+        );
+        assert!(
+            paths["/api/runtime/events/http-sync/{workflow_id}"]["get"]
+                .get("requestBody")
+                .is_none()
+        );
+        assert!(
+            paths["/api/runtime/events/http-sync/{workflow_id}"]["delete"]
+                .get("requestBody")
+                .is_none()
+        );
+        assert!(
+            paths["/api/live/clients/{clientId}/topics"]["put"]["responses"]
+                .get("400")
+                .is_some(),
+            "missing 400 response on put_client_topics"
+        );
+        let compile_params =
+            paths["/api/runtime/workflows/{id}/versions/{version}/compile"]["post"]["parameters"]
+                .as_array()
+                .expect("compile params");
+        assert!(compile_params.iter().any(|p| p["name"] == "id"));
+        assert!(!compile_params.iter().any(|p| p["name"] == "workflow_id"));
+        assert!(compile_params.iter().any(|p| p["name"] == "forceRecompile"));
+        assert!(
+            paths["/api/runtime/workflows/instances/{instance_id}"]["get"]["parameters"]
+                .as_array()
+                .expect("instance metrics params")
+                .iter()
+                .any(|p| p["name"] == "full")
+        );
+        assert!(
+            paths["/api/runtime/workflows/{workflow_id}/instances/{instance_id}"]["get"]
+                ["parameters"]
+                .as_array()
+                .expect("instance detail params")
+                .iter()
+                .any(|p| p["name"] == "full")
+        );
     }
 
     #[tokio::test]

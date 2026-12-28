@@ -38,6 +38,84 @@ fn parse_webhook_max_body_bytes(raw: Option<&str>) -> usize {
         .unwrap_or(DEFAULT_WEBHOOK_MAX_BODY_BYTES)
 }
 
+/// OpenAPI documentation stub for `GET /api/runtime/events/http/{trigger_id}/{action}`.
+#[utoipa::path(
+    get,
+    path = "/api/runtime/events/http/{trigger_id}/{action}",
+    params(
+        ("trigger_id" = String, Path, description = "Trigger ID"),
+        ("action" = String, Path, description = "Action name"),
+    ),
+    responses(
+        (status = 200, description = "Event captured/queued successfully"),
+        (status = 404, description = "Trigger not found"),
+        (status = 400, description = "Trigger is inactive, or a run label was given (webhooks do not take one)"),
+        (status = 500, description = "Internal server error")
+    ),
+    tag = "Event Capture"
+)]
+#[allow(dead_code)]
+pub async fn capture_http_event_get() {}
+
+/// OpenAPI documentation stub for `PUT /api/runtime/events/http/{trigger_id}/{action}`.
+#[utoipa::path(
+    put,
+    path = "/api/runtime/events/http/{trigger_id}/{action}",
+    params(
+        ("trigger_id" = String, Path, description = "Trigger ID"),
+        ("action" = String, Path, description = "Action name"),
+    ),
+    request_body(content = String, description = "Optional raw HTTP request body (accepts any content type including multipart/form-data)", content_type = "application/octet-stream"),
+    responses(
+        (status = 200, description = "Event captured/queued successfully"),
+        (status = 404, description = "Trigger not found"),
+        (status = 400, description = "Trigger is inactive, or a run label was given (webhooks do not take one)"),
+        (status = 500, description = "Internal server error")
+    ),
+    tag = "Event Capture"
+)]
+#[allow(dead_code)]
+pub async fn capture_http_event_put() {}
+
+/// OpenAPI documentation stub for `PATCH /api/runtime/events/http/{trigger_id}/{action}`.
+#[utoipa::path(
+    patch,
+    path = "/api/runtime/events/http/{trigger_id}/{action}",
+    params(
+        ("trigger_id" = String, Path, description = "Trigger ID"),
+        ("action" = String, Path, description = "Action name"),
+    ),
+    request_body(content = String, description = "Optional raw HTTP request body (accepts any content type including multipart/form-data)", content_type = "application/octet-stream"),
+    responses(
+        (status = 200, description = "Event captured/queued successfully"),
+        (status = 404, description = "Trigger not found"),
+        (status = 400, description = "Trigger is inactive, or a run label was given (webhooks do not take one)"),
+        (status = 500, description = "Internal server error")
+    ),
+    tag = "Event Capture"
+)]
+#[allow(dead_code)]
+pub async fn capture_http_event_patch() {}
+
+/// OpenAPI documentation stub for `DELETE /api/runtime/events/http/{trigger_id}/{action}`.
+#[utoipa::path(
+    delete,
+    path = "/api/runtime/events/http/{trigger_id}/{action}",
+    params(
+        ("trigger_id" = String, Path, description = "Trigger ID"),
+        ("action" = String, Path, description = "Action name"),
+    ),
+    responses(
+        (status = 200, description = "Event captured/queued successfully"),
+        (status = 404, description = "Trigger not found"),
+        (status = 400, description = "Trigger is inactive, or a run label was given (webhooks do not take one)"),
+        (status = 500, description = "Internal server error")
+    ),
+    tag = "Event Capture"
+)]
+#[allow(dead_code)]
+pub async fn capture_http_event_delete() {}
+
 /// HTTP trigger execution endpoint
 ///
 /// When a trigger is found for the given trigger_id:

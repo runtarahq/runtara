@@ -341,9 +341,9 @@ fn addressed(mut trigger: InvocationTrigger) -> InvocationTrigger {
 #[utoipa::path(
     post,
     path = "/api/runtime/triggers",
-    request_body = CreateInvocationTriggerRequest,
+    request_body = CreateInvocationTriggerBody,
     responses(
-        (status = 201, description = "Trigger created successfully", body = ApiResponse<InvocationTrigger>),
+        (status = 201, description = "Trigger created successfully", body = ApiResponse<CreateInvocationTriggerResult>),
         (status = 400, description = "Validation error"),
         (status = 401, description = "Unauthorized"),
         (status = 500, description = "Internal server error")
