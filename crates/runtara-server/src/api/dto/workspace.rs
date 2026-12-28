@@ -99,19 +99,29 @@ pub struct UserPreferences {
     pub compact_density: Option<bool>,
 }
 
+/// Deserialize a JSON field where an explicit `null` maps to `Some(None)` (clear)
+/// and an omitted field (via `#[serde(default)]`) maps to `None` (preserve).
+fn deserialize_nullable<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
 /// Patch payload for per-user workspace preferences.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateUserPreferencesRequest {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_nullable")]
     pub theme: Option<Option<String>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_nullable")]
     pub timezone: Option<Option<String>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_nullable")]
     pub default_space_id: Option<Option<String>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_nullable")]
     pub studio_default_mode: Option<Option<String>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_nullable")]
     pub compact_density: Option<Option<bool>>,
 }
 
@@ -199,6 +209,103 @@ mod tests {
             prefs
                 .apply_patch(UpdateUserPreferencesRequest {
                     studio_default_mode: Some(Some("invalid".into())),
+                    ..Default::default()
+                })
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn update_user_preferences_deserializes_explicit_null_vs_omitted() {
+        let patch: UpdateUserPreferencesRequest =
+            serde_json::from_str(r#"{"timezone": null, "defaultSpaceId": null}"#)
+                .expect("valid patch json");
+        assert_eq!(patch.theme, None);
+        assert_eq!(patch.timezone, Some(None));
+        assert_eq!(patch.default_space_id, Some(None));
+        assert_eq!(patch.studio_default_mode, None);
+        assert_eq!(patch.compact_density, None);
+
+        let all_null: UpdateUserPreferencesRequest = serde_json::from_str(
+            r#"{"theme": null, "timezone": null, "defaultSpaceId": null, "studioDefaultMode": null, "compactDensity": null}"#,
+        )
+        .expect("valid all-null patch json");
+        assert_eq!(all_null.theme, Some(None));
+        assert_eq!(all_null.timezone, Some(None));
+        assert_eq!(all_null.default_space_id, Some(None));
+        assert_eq!(all_null.studio_default_mode, Some(None));
+        assert_eq!(all_null.compact_density, Some(None));
+
+        let with_values: UpdateUserPreferencesRequest = serde_json::from_str(
+            r#"{"theme": "light", "timezone": "UTC", "defaultSpaceId": "sp_123", "studioDefaultMode": "code", "compactDensity": false}"#,
+        )
+        .expect("valid valued patch json");
+        assert_eq!(with_values.theme, Some(Some("light".into())));
+        assert_eq!(with_values.timezone, Some(Some("UTC".into())));
+        assert_eq!(with_values.default_space_id, Some(Some("sp_123".into())));
+        assert_eq!(with_values.studio_default_mode, Some(Some("code".into())));
+        assert_eq!(with_values.compact_density, Some(Some(false)));
+    }
+
+    #[test]
+    fn apply_patch_clears_explicit_nulls_and_preserves_omitted_fields() {
+        let initial = UserPreferences {
+            theme: Some("dark".into()),
+            timezone: Some("Europe/Warsaw".into()),
+            default_space_id: Some("sp_main".into()),
+            studio_default_mode: Some("split".into()),
+            compact_density: Some(true),
+        };
+
+        let clear_tz_and_space: UpdateUserPreferencesRequest =
+            serde_json::from_str(r#"{"timezone": null, "defaultSpaceId": null}"#)
+                .expect("valid clear patch");
+        let after_partial_clear = initial
+            .apply_patch(clear_tz_and_space)
+            .expect("apply partial clear");
+        assert_eq!(after_partial_clear.theme.as_deref(), Some("dark"));
+        assert_eq!(after_partial_clear.timezone, None);
+        assert_eq!(after_partial_clear.default_space_id, None);
+        assert_eq!(
+            after_partial_clear.studio_default_mode.as_deref(),
+            Some("split")
+        );
+        assert_eq!(after_partial_clear.compact_density, Some(true));
+
+        let clear_remaining: UpdateUserPreferencesRequest = serde_json::from_str(
+            r#"{"theme": null, "studioDefaultMode": null, "compactDensity": null}"#,
+        )
+        .expect("valid clear remaining patch");
+        let after_full_clear = after_partial_clear
+            .apply_patch(clear_remaining)
+            .expect("apply remaining clear");
+        assert_eq!(after_full_clear, UserPreferences::default());
+    }
+
+    #[test]
+    fn apply_patch_trims_and_rejects_empty_timezone_or_space_id() {
+        let trimmed = UserPreferences::default()
+            .apply_patch(UpdateUserPreferencesRequest {
+                timezone: Some(Some("  America/New_York  ".into())),
+                default_space_id: Some(Some("  sp_alpha  ".into())),
+                ..Default::default()
+            })
+            .expect("trimmed values are valid");
+        assert_eq!(trimmed.timezone.as_deref(), Some("America/New_York"));
+        assert_eq!(trimmed.default_space_id.as_deref(), Some("sp_alpha"));
+
+        assert!(
+            UserPreferences::default()
+                .apply_patch(UpdateUserPreferencesRequest {
+                    timezone: Some(Some("   ".into())),
+                    ..Default::default()
+                })
+                .is_err()
+        );
+        assert!(
+            UserPreferences::default()
+                .apply_patch(UpdateUserPreferencesRequest {
+                    default_space_id: Some(Some("".into())),
                     ..Default::default()
                 })
                 .is_err()
