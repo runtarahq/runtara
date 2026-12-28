@@ -219,6 +219,7 @@ use runtime_client::RuntimeClient;
             api::handlers::api_keys::ApiKey,
             api::handlers::api_keys::CreateApiKeyRequest,
             api::handlers::api_keys::CreateApiKeyResponse,
+            api::handlers::api_keys::RevokeUserKeysResponse,
             crate::authz::ApiKeyScope,
             // Workflow DTOs (refactored)
             api::dto::workflows::WorkflowDto,
