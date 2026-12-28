@@ -257,6 +257,8 @@ use runtime_client::RuntimeClient;
             api::handlers::run_query::RunQueryRequest,
             api::handlers::run_query::RunQueryResultDto,
             api::handlers::run_query::RemoveRecordsRequest,
+            api::handlers::run_query::RemovedRecordDto,
+            api::handlers::run_query::RemoveRecordsResultDto,
             api::services::run_query::WorkflowState,
             api::dto::executions::ExecutionSummaryResponse,
             api::dto::executions::StateFilterDto,
