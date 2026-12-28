@@ -368,6 +368,7 @@ mod tests {
                         remote_tenant_id: None,
                         single_instance: None,
                         name: None,
+                        app: None,
                     },
                     Some(&tenant),
                 )
@@ -385,6 +386,7 @@ mod tests {
                         remote_tenant_id: None,
                         single_instance: None,
                         name: None,
+                        app: None,
                     },
                     Some(&tenant),
                 )
@@ -407,6 +409,7 @@ mod tests {
                         remote_tenant_id: None,
                         single_instance: None,
                         name: None,
+                        app: None,
                     },
                     Some(&tenant),
                 )
