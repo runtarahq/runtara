@@ -383,10 +383,25 @@ pub(crate) async fn publish_workflow_deleted(
     engine: &dyn Engine,
     bus: &LiveEventBus,
     tenant_id: &str,
+    workflow_id: &str,
     space_id: Option<&str>,
     tags: &[String],
 ) {
     let space_service = SpaceService::new(SpaceRepository::new(pool.clone()));
+    if let Ok(tree) = space_service.load_tree(tenant_id).await {
+        let eff_space_id = space_id
+            .filter(|s| !s.is_empty() && tree.get(s).is_some())
+            .unwrap_or(&tree.top.id);
+        let (scope_ctx, _) = build_scope_match_and_paths(&tree, eff_space_id, tags, None, &[]);
+        bus.publish(
+            tenant_id,
+            LiveBusEventPayload::WorkflowDeleted {
+                workflow_id: workflow_id.to_owned(),
+                scope_ctx,
+            },
+        )
+        .await;
+    }
     let cut_scopes = bus.subscribed_rollup_cut_scopes(tenant_id).await;
     let extra = vec![(space_id.unwrap_or_default().to_string(), tags.to_vec())];
     match space_service
@@ -402,6 +417,7 @@ pub(crate) async fn publish_workflow_deleted(
         Err(err) => {
             tracing::warn!(
                 tenant_id,
+                workflow_id,
                 ?err,
                 "Failed to project workflow delete live events"
             );
@@ -475,9 +491,25 @@ pub(crate) async fn publish_connection_deleted(
     engine: &dyn Engine,
     bus: &LiveEventBus,
     tenant_id: &str,
+    connection_id: &str,
     space_id: Option<&str>,
     tags: &[String],
 ) {
+    let space_service = SpaceService::new(SpaceRepository::new(pool.clone()));
+    if let Ok(tree) = space_service.load_tree(tenant_id).await {
+        let eff_space_id = space_id
+            .filter(|s| !s.is_empty() && tree.get(s).is_some())
+            .unwrap_or(&tree.top.id);
+        let (scope_ctx, _) = build_scope_match_and_paths(&tree, eff_space_id, tags, None, &[]);
+        bus.publish(
+            tenant_id,
+            LiveBusEventPayload::ConnectionDeleted {
+                connection_id: connection_id.to_owned(),
+                scope_ctx,
+            },
+        )
+        .await;
+    }
     publish_rollups_for_placements(
         pool,
         engine,

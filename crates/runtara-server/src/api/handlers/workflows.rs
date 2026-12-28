@@ -1276,6 +1276,7 @@ pub async fn delete_workflow_handler(
                 engine.as_ref(),
                 live_bus.as_ref(),
                 &tenant_id,
+                &workflow_id,
                 prev_space_id.as_deref(),
                 &prev_tags,
             )
