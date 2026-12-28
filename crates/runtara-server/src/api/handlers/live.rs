@@ -1373,6 +1373,7 @@ mod tests {
             id: "trig-1".into(),
             tenant_id: Some("tenant-1".into()),
             workflow_id: Some("wf-1".into()),
+            created_by: None,
             trigger_type: TriggerType::Http,
             active: true,
             configuration: cfg,

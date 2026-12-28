@@ -194,7 +194,7 @@ async fn get_active_cron_triggers(
 ) -> Result<Vec<InvocationTrigger>, sqlx::Error> {
     sqlx::query_as::<_, InvocationTrigger>(
         r#"
-        SELECT id, tenant_id, workflow_id, trigger_type, active, configuration,
+        SELECT id, tenant_id, workflow_id, created_by, trigger_type, active, configuration,
                created_at, last_run, updated_at, remote_tenant_id, single_instance,
                space_id, COALESCE(tags, '[]'::jsonb) AS tags, name, app, start_source,
                sample_status, sample_payload, received_via, suggestion_id
@@ -416,6 +416,7 @@ mod tests {
             id: "trigger-1".to_string(),
             tenant_id: Some("tenant-1".to_string()),
             workflow_id: Some("workflow-1".to_string()),
+            created_by: None,
             trigger_type: crate::api::dto::triggers::TriggerType::Cron,
             active: true,
             configuration: Some(json!({"expression": "0 0 6 * * *"})),

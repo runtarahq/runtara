@@ -1372,6 +1372,7 @@ mod tests {
         InvocationTrigger {
             id: "trig_test_01".to_string(),
             workflow_id: None,
+            created_by: None,
             tenant_id: Some("acme".to_string()),
             trigger_type,
             active: true,
