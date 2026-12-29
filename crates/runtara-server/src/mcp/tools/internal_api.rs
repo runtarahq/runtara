@@ -74,7 +74,7 @@ fn err(msg: impl Into<String>) -> rmcp::ErrorData {
 /// 404, 409, ...) map to `INVALID_REQUEST`. Anything else — 5xx, or 4xx
 /// bodies with neither shape — falls back to the flat
 /// "API error (status): message" shape this layer has always emitted.
-fn translate_api_error_response(
+pub(crate) fn translate_api_error_response(
     status: axum::http::StatusCode,
     body: serde_json::Value,
 ) -> rmcp::ErrorData {
@@ -265,6 +265,11 @@ pub fn encode_path_param(value: &str) -> String {
     urlencoding::encode(value).into_owned()
 }
 
+/// The current caller's [`AuthContext`], when bound for an in-flight MCP tool call.
+pub(crate) fn caller_auth() -> Option<AuthContext> {
+    CALLER_AUTH.try_with(|caller| caller.clone()).ok()
+}
+
 /// Build a request with AuthContext pre-injected.
 fn build_request(
     method: Method,
@@ -272,17 +277,17 @@ fn build_request(
     body: Option<serde_json::Value>,
     tenant_id: Option<&str>,
 ) -> Request<Body> {
+    let has_body = body.is_some();
     let body = match body {
         Some(b) => Body::from(serde_json::to_vec(&b).unwrap_or_default()),
         None => Body::empty(),
     };
 
-    let mut request = Request::builder()
-        .method(method)
-        .uri(path)
-        .header("Content-Type", "application/json")
-        .body(body)
-        .expect("valid request");
+    let mut builder = Request::builder().method(method).uri(path);
+    if has_body {
+        builder = builder.header("Content-Type", "application/json");
+    }
+    let mut request = builder.body(body).expect("valid request");
 
     // Pre-inject the AuthContext so the auth middleware treats this as a trusted
     // in-process call. Use the REAL caller identity bound by `with_caller_auth` for
@@ -496,6 +501,12 @@ pub async fn api_delete(
         .to_bytes();
 
     if body_bytes.is_empty() {
+        if !status.is_success() {
+            return Err(translate_api_error_response(
+                status,
+                serde_json::json!({ "error": status.canonical_reason().unwrap_or("request failed") }),
+            ));
+        }
         return Ok(serde_json::json!({"success": true}));
     }
 
@@ -535,6 +546,12 @@ pub async fn api_delete_with_body(
         .to_bytes();
 
     if body_bytes.is_empty() {
+        if !status.is_success() {
+            return Err(translate_api_error_response(
+                status,
+                serde_json::json!({ "error": status.canonical_reason().unwrap_or("request failed") }),
+            ));
+        }
         return Ok(serde_json::json!({"success": true}));
     }
 

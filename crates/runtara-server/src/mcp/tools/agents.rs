@@ -169,8 +169,13 @@ pub async fn get_agent(
     // The `id` field (hyphenated, e.g., "http-request") is what capabilityId expects.
     // Remove `name` (underscored, e.g., "http_request") to avoid confusion.
     // Use get_capability for full input/output schemas.
+    let capabilities_ptr = if result.pointer("/capabilities").is_some() {
+        "/capabilities"
+    } else {
+        "/data/capabilities"
+    };
     if let Some(capabilities) = result
-        .pointer_mut("/data/capabilities")
+        .pointer_mut(capabilities_ptr)
         .and_then(|v| v.as_array_mut())
     {
         for cap in capabilities {
@@ -261,7 +266,7 @@ fn requires_run_result(capability_id: &str) -> serde_json::Value {
     serde_json::json!({
         "success": false,
         "error": format!(
-            "{}: {capability_id} only runs as a step of a workflow run; add it with add_agent_step and execute the workflow",
+            "{}: {capability_id} only runs as a step of a workflow run; call it from a workflow's Lisp source (edit_source) and execute the workflow",
             runtara_control_contract::CONTROL_REQUIRES_INSTANCE
         ),
     })

@@ -7,5 +7,6 @@ pub mod repl;
 pub mod run_query;
 pub mod signals;
 pub mod source;
+pub mod spaces;
 pub mod triggers;
 pub mod workflows;

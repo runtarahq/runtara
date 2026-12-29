@@ -165,9 +165,83 @@ impl SmoMcpServer {
         self
     }
 
+    // ===== Spaces & Workspace Tools =====
+
+    #[tool(
+        description = "List all Spaces and Dimensions in the workspace. Use this before creating or moving workflows/connections/triggers to discover valid space_id and tag IDs."
+    )]
+    async fn list_spaces(
+        &self,
+        params: Parameters<tools::spaces::ListSpacesParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        tools::spaces::list_spaces(self, params.0).await
+    }
+
+    #[tool(
+        description = "Get workspace details including topSpaceId, name, description, timeZone, and current member info."
+    )]
+    async fn get_workspace(
+        &self,
+        params: Parameters<tools::spaces::GetWorkspaceParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        tools::spaces::get_workspace(self, params.0).await
+    }
+
+    #[tool(
+        description = "Get a Space's overview: rollup health, child spaces, attention items, workflows, and connections (optionally cross-cut by a secondary-dimension space)."
+    )]
+    async fn get_space_overview(
+        &self,
+        params: Parameters<tools::spaces::GetSpaceOverviewParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        tools::spaces::get_space_overview(self, params.0).await
+    }
+
+    #[tool(
+        description = "Create a new Space under a parent Space (pass topSpaceId from list_spaces/get_workspace for a top-level space). Owner/Admin only."
+    )]
+    async fn create_space(
+        &self,
+        params: Parameters<tools::spaces::CreateSpaceParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        tools::spaces::create_space(self, params.0).await
+    }
+
+    #[tool(
+        description = "Rename, reparent, or change the icon of an existing Space. Owner/Admin only."
+    )]
+    async fn update_space(
+        &self,
+        params: Parameters<tools::spaces::UpdateSpaceParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        tools::spaces::update_space(self, params.0).await
+    }
+
+    #[tool(
+        description = "Delete a leaf Space (vacating its workflows, triggers, connections, and members to its parent Space). Pass dry_run=true to preview counts first. Owner/Admin only."
+    )]
+    async fn delete_space(
+        &self,
+        params: Parameters<tools::spaces::DeleteSpaceParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        tools::spaces::delete_space(self, params.0).await
+    }
+
+    #[tool(
+        description = "Create a secondary cut/tag Dimension for cross-cutting organization (e.g. Region, Client, Environment). Owner/Admin only."
+    )]
+    async fn create_dimension(
+        &self,
+        params: Parameters<tools::spaces::CreateDimensionParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        tools::spaces::create_dimension(self, params.0).await
+    }
+
     // ===== Workflow Lifecycle Tools =====
 
-    #[tool(description = "List all workflows with pagination. Optional folder path filter.")]
+    #[tool(
+        description = "List workflows with pagination and optional Space (`space_id`, `cut`, `deep`), search, flag (`attention`), sort (`lastRun`|`name`), and `view` (`summary`) filters."
+    )]
     async fn list_workflows(
         &self,
         params: Parameters<tools::workflows::ListWorkflowsParams>,
@@ -176,7 +250,7 @@ impl SmoMcpServer {
     }
 
     #[tool(
-        description = "Get a workflow's metadata, versions, current and latest version, compile state, and its source's version and checksum. The source itself is read_source."
+        description = "Get a workflow's metadata, Space placement (`spaceId`, `tags`), current and latest version numbers, compile state, and source checksum. The source itself is read_source."
     )]
     async fn get_workflow(
         &self,
@@ -196,7 +270,7 @@ impl SmoMcpServer {
     }
 
     #[tool(
-        description = "Create a workflow with a name and description. With `source`, its Lisp source is saved as version 1 through the same validation as write_source."
+        description = "Create a workflow with a name, description, optional Space (`space_id`), optional secondary-dimension `tags`, optional `memory_mb`, and optional `source` (saved as version 1 through the same validation as write_source). Call list_spaces first to find valid space_id/tag IDs."
     )]
     async fn create_workflow(
         &self,
@@ -382,7 +456,7 @@ impl SmoMcpServer {
     }
 
     #[tool(
-        description = "Move a workflow into a folder. The path must start and end with '/' (e.g. '/Sales/'); use '/' for the root folder. Use list_workflow_folders to discover existing folders."
+        description = "Move a workflow to a different Space and/or replace its secondary-dimension tags. Use list_spaces first to discover valid space_id and tag IDs."
     )]
     async fn move_workflow(
         &self,
@@ -399,16 +473,6 @@ impl SmoMcpServer {
         params: Parameters<tools::workflows::DeleteWorkflowParams>,
     ) -> Result<CallToolResult, rmcp::ErrorData> {
         tools::workflows::delete_workflow(self, params.0).await
-    }
-
-    #[tool(
-        description = "List all distinct workflow folder paths in the tenant. Use before move_workflow to discover valid folders."
-    )]
-    async fn list_workflow_folders(
-        &self,
-        params: Parameters<tools::workflows::ListWorkflowFoldersParams>,
-    ) -> Result<CallToolResult, rmcp::ErrorData> {
-        tools::workflows::list_workflow_folders(self, params.0).await
     }
 
     // ===== Execution Monitoring Tools =====
@@ -588,7 +652,7 @@ impl SmoMcpServer {
     }
 
     #[tool(
-        description = "Test an agent capability with sample inputs. A capability tagged runtime:requires-run (control start, send-signal, cancel, pause and resume) only runs as a step of a workflow run and answers CONTROL_REQUIRES_INSTANCE without running; add it with add_agent_step and execute the workflow instead."
+        description = "Test an agent capability with sample inputs. A capability tagged runtime:requires-run (control start, send-signal, cancel, pause and resume) only runs as a step of a workflow run and answers CONTROL_REQUIRES_INSTANCE without running; call it from a workflow's Lisp source (edit_source) and execute the workflow instead."
     )]
     async fn test_capability(
         &self,
@@ -596,8 +660,6 @@ impl SmoMcpServer {
     ) -> Result<CallToolResult, rmcp::ErrorData> {
         tools::agents::test_capability(self, params.0).await
     }
-
-    // ===== Object Model Tools =====
 
     // ===== Graph Mutation Tools =====
     // Each mutation: fetches latest graph → mutates → saves in-place via PUT .../versions/{v}/graph.
@@ -929,7 +991,7 @@ impl ServerHandler for SmoMcpServer {
                 Implementation::new("runtara-server", crate::release_version::version())
                     .with_title("Runtara Runtime")
                     .with_description(
-                        "Workflow management, execution, object model, and agent discovery",
+                        "Workflow authoring, Spaces organization, execution, operations, and agent discovery",
                     ),
             )
             .with_instructions(
@@ -948,8 +1010,9 @@ impl ServerHandler for SmoMcpServer {
                 8. On failure, `why_execution_failed`: each step names its `source` lines in the version that ran.\n\n\
                 Comments (`;`) are notes on the construct below them; keep them.\n\n\
                 ## Tool Groups\n\n\
-                **Source**: read_source, edit_source, write_source, search_source (which workflows call an agent, embed a child, use a connection), diff_versions, restore_version (save an old version's source as the latest)\n\
-                **Workflows**: get_workflow_authoring_schema, list_workflows, get_workflow, create_workflow, compile_workflow, deploy_latest, preflight_compile, set_current_version, set_workflow_slug, move_workflow, delete_workflow, list_workflow_folders, publish_workflow_agent, unpublish_workflow_agent\n\
+                **Spaces**: list_spaces, get_workspace, get_space_overview, create_space, update_space, delete_space, create_dimension — discover Spaces and secondary-dimension tag IDs before creating or moving workflows/connections/triggers\n\
+                **Source**: read_source, edit_source, write_source, search_source (filter by space_id/cut; find which workflows call an agent, embed a child, use a connection), diff_versions, restore_version (save an old version's source as the latest)\n\
+                **Workflows**: get_workflow_authoring_schema, list_workflows, get_workflow, create_workflow (accepts space_id, tags, memory_mb, source), compile_workflow, deploy_latest, preflight_compile, set_current_version, set_workflow_slug, move_workflow (change space_id and/or tags), delete_workflow, publish_workflow_agent, unpublish_workflow_agent\n\
                 **Trying**: eval_repl (an expression or a helper, evaluated on a runner), dry_run_prepare, dry_run\n\
                 **Execution**: execute_workflow, execute_workflow_sync, execute_workflow_wait, list_executions, get_execution, query_runs (runs as records: filter, group, aggregate by state paths; describe_run_state first), remove_records (forget records by run label; their runs run on), get_step_summaries (supports compact mode), get_step_events, stop_execution, pause_execution, resume_execution\n\
                 **Debugging**: why_execution_failed (one-call failure diagnosis), inspect_step (one-call step debugger)\n\

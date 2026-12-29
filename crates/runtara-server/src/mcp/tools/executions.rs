@@ -27,9 +27,31 @@ fn push_query_param(query: &mut Vec<String>, key: &str, value: &str) {
 
 // ===== Parameter Structs =====
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ListExecutionsParams {
+    /// Filter by Space ID (from list_spaces).
+    pub space_id: Option<String>,
+    /// Filter by secondary-dimension cut/tag Space ID (from list_spaces).
+    pub cut: Option<String>,
+    /// Only runs handed off from workflows in this Space to another Space.
+    pub handoff_from_space_id: Option<String>,
+    /// Optional secondary-dimension cut within `handoff_from_space_id`.
+    pub handoff_cut: Option<String>,
+    /// Optional view mode: 'summary' returns RunSummary items.
+    pub view: Option<String>,
+    /// Display status bucket filter when view='summary': all, failed, turned_away, suspended, running, completed, cancelled.
+    pub show: Option<String>,
+    /// Time range preset when view='summary': today, yesterday, 7d, custom.
+    pub range: Option<String>,
+    /// Filter by created date (inclusive, ISO 8601).
+    pub created_from: Option<String>,
+    /// Filter by created date upper bound (inclusive, ISO 8601).
+    pub created_to: Option<String>,
+    /// Filter by completed date (inclusive, ISO 8601).
+    pub completed_from: Option<String>,
+    /// Filter by completed date upper bound (inclusive, ISO 8601).
+    pub completed_to: Option<String>,
     /// Case-insensitive literal substring search across run labels, workflow names/IDs,
     /// execution IDs, and statuses. Applied before pagination and total counting;
     /// punctuation is literal, not a wildcard pattern.
@@ -167,11 +189,19 @@ pub async fn list_executions(
                 server,
                 "/api/runtime/executions/query",
                 Some(json!({
+                    "spaceId": params.space_id,
+                    "cut": params.cut,
+                    "handoffFromSpaceId": params.handoff_from_space_id,
+                    "handoffCut": params.handoff_cut,
                     "search": params.search,
                     "runLabel": params.run_label,
                     "parentInstanceId": params.parent_instance_id,
                     "workflowId": params.workflow_id,
                     "status": params.status,
+                    "createdFrom": params.created_from,
+                    "createdTo": params.created_to,
+                    "completedFrom": params.completed_from,
+                    "completedTo": params.completed_to,
                     "page": params.page,
                     "size": params.size,
                     "sortBy": params.sort_by,
@@ -207,6 +237,46 @@ pub async fn list_executions(
 
 fn list_executions_query_string(params: &ListExecutionsParams) -> String {
     let mut query = Vec::new();
+    if let Some(space_id) = &params.space_id {
+        push_query_param(&mut query, "spaceId", space_id);
+    }
+    if let Some(cut) = &params.cut {
+        push_query_param(&mut query, "cut", cut);
+    }
+    if let Some(hf) = &params.handoff_from_space_id {
+        push_query_param(&mut query, "handoffFromSpaceId", hf);
+    }
+    if let Some(hc) = &params.handoff_cut {
+        push_query_param(&mut query, "handoffCut", hc);
+    }
+    let effective_view = params.view.as_deref().or_else(|| {
+        if params.show.is_some() || params.range.is_some() {
+            Some("summary")
+        } else {
+            None
+        }
+    });
+    if let Some(view) = effective_view {
+        push_query_param(&mut query, "view", view);
+    }
+    if let Some(show) = &params.show {
+        push_query_param(&mut query, "show", show);
+    }
+    if let Some(range) = &params.range {
+        push_query_param(&mut query, "range", range);
+    }
+    if let Some(cf) = &params.created_from {
+        push_query_param(&mut query, "createdFrom", cf);
+    }
+    if let Some(ct) = &params.created_to {
+        push_query_param(&mut query, "createdTo", ct);
+    }
+    if let Some(cpf) = &params.completed_from {
+        push_query_param(&mut query, "completedFrom", cpf);
+    }
+    if let Some(cpt) = &params.completed_to {
+        push_query_param(&mut query, "completedTo", cpt);
+    }
     if let Some(search) = &params.search {
         push_query_param(&mut query, "search", search);
     }
@@ -298,7 +368,7 @@ async fn get_step_events_records(
     validate_path_param("instance_id", &params.instance_id)?;
     let mut query = Vec::new();
     if let Some(subtype) = &params.subtype {
-        query.push(format!("subtype={}", subtype));
+        push_query_param(&mut query, "subtype", subtype);
     }
     if let Some(limit) = params.limit {
         query.push(format!("limit={}", limit));
@@ -307,7 +377,7 @@ async fn get_step_events_records(
         query.push(format!("rootScopesOnly={}", rso));
     }
     if let Some(so) = &params.sort_order {
-        query.push(format!("sortOrder={}", so));
+        push_query_param(&mut query, "sortOrder", so);
     }
     let qs = if query.is_empty() {
         String::new()
@@ -343,7 +413,7 @@ async fn get_step_summaries_records(
     validate_path_param("instance_id", &params.instance_id)?;
     let mut query = Vec::new();
     if let Some(status) = &params.status {
-        query.push(format!("status={}", status));
+        push_query_param(&mut query, "status", status);
     }
     if let Some(limit) = params.limit {
         query.push(format!("limit={}", limit));
@@ -2581,8 +2651,8 @@ mod tests {
     #[test]
     fn list_executions_query_uses_api_parameter_names() {
         let query = list_executions_query_string(&ListExecutionsParams {
-            search: None,
-            run_label: None,
+            space_id: Some("sp_gtm".to_string()),
+            cut: Some("sp_eu".to_string()),
             parent_instance_id: Some("parent 1".to_string()),
             workflow_id: Some("workflow/needs encoding".to_string()),
             status: Some("running,queued".to_string()),
@@ -2590,9 +2660,11 @@ mod tests {
             size: Some(50),
             sort_by: Some("createdAt".to_string()),
             sort_order: Some("desc".to_string()),
-            state: None,
+            ..Default::default()
         });
 
+        assert!(query.contains("spaceId=sp_gtm"));
+        assert!(query.contains("cut=sp_eu"));
         assert!(query.contains("workflowId=workflow%2Fneeds%20encoding"));
         assert!(query.contains("parentInstanceId=parent%201"));
         assert!(!query.contains("parent_instance_id="));

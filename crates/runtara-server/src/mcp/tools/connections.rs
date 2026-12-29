@@ -20,6 +20,26 @@ pub struct ListConnectionsParams {
         description = "Filter by integration type (the connection's `integrationId`, e.g., 'http_bearer', 'openai_api_key', 'mcp'). Discover valid values from each agent's `integrationIds` field returned by list_agents — do not pass an agent id like 'http' here."
     )]
     pub integration_id: Option<String>,
+    #[schemars(description = "Filter by Space ID (from list_spaces)")]
+    pub space_id: Option<String>,
+    #[schemars(description = "Filter by secondary-dimension cut/tag Space ID (from list_spaces)")]
+    pub cut: Option<String>,
+    #[schemars(description = "Include descendant spaces when space_id is set")]
+    pub deep: Option<bool>,
+    #[schemars(description = "Filter by connection status (e.g., 'active', 'pending', 'error')")]
+    pub status: Option<String>,
+    #[schemars(description = "Search connections by title (automatically selects summary view)")]
+    pub q: Option<String>,
+    #[schemars(description = "Optional view mode: 'summary' returns paged Space summaries")]
+    pub view: Option<String>,
+    #[schemars(description = "Optional flag filter: 'attention' (automatically selects summary view)")]
+    pub flag: Option<String>,
+    #[schemars(description = "Optional sort: 'health' or 'name' (automatically selects summary view)")]
+    pub sort: Option<String>,
+    #[schemars(description = "Page number (0-based, used with summary view)")]
+    pub page: Option<i64>,
+    #[schemars(description = "Page size (1..=200, used with summary view)")]
+    pub size: Option<i64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -81,9 +101,56 @@ pub async fn list_connections(
     server: &SmoMcpServer,
     params: ListConnectionsParams,
 ) -> Result<CallToolResult, rmcp::ErrorData> {
-    let qs = match &params.integration_id {
-        Some(id) => format!("?integrationId={}", id),
-        None => String::new(),
+    let mut query = Vec::new();
+    if let Some(id) = &params.integration_id {
+        query.push(format!("integrationId={}", urlencoding::encode(id)));
+    }
+    if let Some(space_id) = &params.space_id {
+        query.push(format!("spaceId={}", urlencoding::encode(space_id)));
+    }
+    if let Some(cut) = &params.cut {
+        query.push(format!("cut={}", urlencoding::encode(cut)));
+    }
+    if let Some(deep) = params.deep {
+        query.push(format!("deep={deep}"));
+    }
+    if let Some(status) = &params.status {
+        query.push(format!("status={}", urlencoding::encode(status)));
+    }
+    if let Some(q) = &params.q {
+        query.push(format!("q={}", urlencoding::encode(q)));
+    }
+    let effective_view = params.view.as_deref().or_else(|| {
+        if params.q.is_some()
+            || params.flag.is_some()
+            || params.sort.is_some()
+            || params.page.is_some()
+            || params.size.is_some()
+        {
+            Some("summary")
+        } else {
+            None
+        }
+    });
+    if let Some(view) = effective_view {
+        query.push(format!("view={}", urlencoding::encode(view)));
+    }
+    if let Some(flag) = &params.flag {
+        query.push(format!("flag={}", urlencoding::encode(flag)));
+    }
+    if let Some(sort) = &params.sort {
+        query.push(format!("sort={}", urlencoding::encode(sort)));
+    }
+    if let Some(page) = params.page {
+        query.push(format!("page={page}"));
+    }
+    if let Some(size) = params.size {
+        query.push(format!("size={size}"));
+    }
+    let qs = if query.is_empty() {
+        String::new()
+    } else {
+        format!("?{}", query.join("&"))
     };
     let result = api_get(server, &format!("/api/runtime/connections{}", qs)).await?;
     json_result(result)

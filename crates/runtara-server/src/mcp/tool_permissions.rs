@@ -50,23 +50,27 @@ pub(crate) fn tool_authz(tool: &str) -> ToolAuthz {
         | "get_agent"
         | "get_capability" => ToolAuthz::Metadata,
 
+        // ── Spaces & Workspace ──────────────────────────────────────────────────────────
+        "list_spaces" | "get_workspace" | "get_space_overview" => ToolAuthz::Needs(WorkflowRead),
+        "create_space" | "update_space" | "delete_space" | "create_dimension" => {
+            ToolAuthz::Needs(WorkflowFolderRename)
+        }
+
         // ── Workflow reads ──────────────────────────────────────────────────────────────
         "list_workflows"
         | "get_workflow"
         | "read_source"
         | "search_source"
         | "diff_versions"
-        | "list_workflow_folders"
-        | "get_signal_schema"
-        | "preflight_compile" => ToolAuthz::Needs(WorkflowRead),
+        | "dry_run_prepare" => ToolAuthz::Needs(WorkflowRead),
 
         // ── Workflow create ─────────────────────────────────────────────────────────────
         "create_workflow" => ToolAuthz::Needs(WorkflowCreate),
 
-        // ── Workflow update: graph mutations, metadata, versioning, deploy ──────────────
+        // ── Workflow update: source edits, metadata, placement, versioning, deploy ──────
         "edit_source"
         | "write_source"
-        | "compile_workflow"
+        | "preflight_compile"
         | "deploy_latest"
         | "set_current_version"
         | "restore_version"
@@ -78,8 +82,9 @@ pub(crate) fn tool_authz(tool: &str) -> ToolAuthz {
         // ── Workflow delete ─────────────────────────────────────────────────────────────
         "delete_workflow" => ToolAuthz::Needs(WorkflowDelete),
 
-        // ── Workflow execute: runs + lifecycle + answering a running run's waits ─────────
-        "execute_workflow"
+        // ── Workflow execute: compile + runs + lifecycle + answering a running run's waits ─
+        "compile_workflow"
+        | "execute_workflow"
         | "execute_workflow_sync"
         | "execute_workflow_wait"
         | "stop_execution"
@@ -88,7 +93,6 @@ pub(crate) fn tool_authz(tool: &str) -> ToolAuthz {
         | "submit_signal_response"
         | "submit_action_response"
         | "eval_repl"
-        | "dry_run_prepare"
         | "dry_run"
         | "test_capability" => ToolAuthz::Needs(WorkflowExecute),
 
@@ -100,6 +104,7 @@ pub(crate) fn tool_authz(tool: &str) -> ToolAuthz {
         | "inspect_step"
         | "why_execution_failed"
         | "list_pending_signals"
+        | "get_signal_schema"
         | "query_runs"
         | "describe_run_state" => ToolAuthz::Needs(InvocationHistoryRead),
         "remove_records" => ToolAuthz::Needs(InvocationHistoryDelete),
@@ -210,13 +215,17 @@ mod tests {
     /// the `#[tool]` functions in `mcp::server`.
     const ALL_TOOLS: &[&str] = &[
         "compile_workflow",
+        "create_dimension",
+        "create_space",
         "create_trigger",
         "create_workflow",
+        "delete_space",
         "delete_trigger",
         "delete_workflow",
         "deploy_latest",
         "describe_connection",
         "describe_run_state",
+        "eval_repl",
         "execute_workflow",
         "execute_workflow_sync",
         "execute_workflow_wait",
@@ -225,11 +234,13 @@ mod tests {
         "get_execution",
         "get_integration",
         "get_signal_schema",
+        "get_space_overview",
         "get_step_events",
         "get_step_summaries",
         "get_trigger",
         "get_workflow",
         "get_workflow_authoring_schema",
+        "get_workspace",
         "read_source",
         "edit_source",
         "write_source",
@@ -244,8 +255,8 @@ mod tests {
         "list_executions",
         "list_integrations",
         "list_pending_signals",
+        "list_spaces",
         "list_triggers",
-        "list_workflow_folders",
         "list_workflows",
         "list_workspaces",
         "move_workflow",
@@ -265,6 +276,7 @@ mod tests {
         "submit_signal_response",
         "test_capability",
         "unpublish_workflow_agent",
+        "update_space",
         "update_trigger",
         "why_execution_failed",
     ];
