@@ -830,14 +830,12 @@ impl WorkflowRepository {
         Ok(row.is_some())
     }
 
-    /// List all workflows (metadata only) with pagination and optional folder filtering
-    /// Returns (list of workflows, total count)
-    /// Note: name/description are extracted from the execution graph (definition)
+    /// List workflows (metadata only) with pagination and optional workflow ID / search filters.
+    /// Returns `(workflows, total_count)`.
     ///
     /// # Arguments
     /// * `page` - 0-based page number; page 0 is the first page.
-    /// * `path` - Optional folder path filter. If None, returns all workflows (backward compatible).
-    /// List workflows for a tenant with pagination and optional workflow ID / search filters.
+    /// * `workflow_ids` - Optional Space-resolved workflow ID allowlist.
     #[allow(clippy::type_complexity)]
     pub async fn list(
         &self,

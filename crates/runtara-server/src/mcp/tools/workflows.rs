@@ -280,15 +280,23 @@ pub struct ListWorkflowsParams {
     pub space_id: Option<String>,
     #[schemars(description = "Filter by secondary-dimension cut/tag Space ID (from list_spaces)")]
     pub cut: Option<String>,
-    #[schemars(description = "Include descendant spaces when space_id is set (default false when space_id is set, true when omitted)")]
+    #[schemars(
+        description = "Include descendant spaces when space_id is set (default false when space_id is set, true when omitted)"
+    )]
     pub deep: Option<bool>,
     #[schemars(description = "Case-insensitive substring search across workflow names")]
     pub search: Option<String>,
-    #[schemars(description = "Optional view mode: 'summary' returns rich Space summaries (spacePath, health, lastRun, needsAttention)")]
+    #[schemars(
+        description = "Optional view mode: 'summary' returns rich Space summaries (spacePath, health, lastRun, needsAttention)"
+    )]
     pub view: Option<String>,
-    #[schemars(description = "Optional flag filter: 'attention' (automatically selects summary view)")]
+    #[schemars(
+        description = "Optional flag filter: 'attention' (automatically selects summary view)"
+    )]
     pub flag: Option<String>,
-    #[schemars(description = "Optional sort: 'lastRun' or 'name' (automatically selects summary view)")]
+    #[schemars(
+        description = "Optional sort: 'lastRun' or 'name' (automatically selects summary view)"
+    )]
     pub sort: Option<String>,
 }
 
@@ -318,9 +326,7 @@ pub struct CreateWorkflowParams {
         description = "Home Space ID (from list_spaces). Must be the top space or a primary-dimension space; defaults to the workspace's top space when omitted."
     )]
     pub space_id: Option<String>,
-    #[schemars(
-        description = "Optional secondary-dimension tag Space IDs (from list_spaces)."
-    )]
+    #[schemars(description = "Optional secondary-dimension tag Space IDs (from list_spaces).")]
     pub tags: Option<Vec<String>>,
     #[schemars(
         description = "Optional linear memory limit in MiB for runs of this workflow (default 256)."

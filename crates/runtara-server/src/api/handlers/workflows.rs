@@ -1043,13 +1043,7 @@ pub async fn list_workflows_handler(
     let query_start = std::time::Instant::now();
 
     match service
-        .list_workflows(
-            &tenant_id,
-            page,
-            page_size,
-            scoped_ids.as_deref(),
-            search,
-        )
+        .list_workflows(&tenant_id, page, page_size, scoped_ids.as_deref(), search)
         .await
     {
         Ok((mut workflows, total, current_page, current_page_size)) => {

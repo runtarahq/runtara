@@ -352,7 +352,10 @@ pub async fn get_execution(
     let qs = if full { "?full=true" } else { "" };
     let mut result = api_get(
         server,
-        &format!("/api/runtime/workflows/instances/{}{}", params.instance_id, qs),
+        &format!(
+            "/api/runtime/workflows/instances/{}{}",
+            params.instance_id, qs
+        ),
     )
     .await?;
 
@@ -599,7 +602,9 @@ pub async fn resume_execution(
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReplayExecutionParams {
-    #[schemars(description = "Execution instance UUID to replay from scratch with the same inputs")]
+    #[schemars(
+        description = "Execution instance UUID to replay from scratch with the same inputs"
+    )]
     pub instance_id: String,
 }
 
@@ -608,7 +613,9 @@ pub struct ReplayExecutionParams {
 pub struct RetryExecutionParams {
     #[schemars(description = "Failed or cancelled execution instance UUID to retry")]
     pub instance_id: String,
-    #[schemars(description = "1-based step number (from get_step_summaries) to resume execution from")]
+    #[schemars(
+        description = "1-based step number (from get_step_summaries) to resume execution from"
+    )]
     pub from_step: i32,
 }
 

@@ -33,7 +33,9 @@ pub struct QueryOperationRequestsParams {
     pub for_whom: Option<String>,
     #[schemars(description = "Decision status filter: 'open' or 'answered'")]
     pub status: Option<String>,
-    #[schemars(description = "Filter to a specific decision question key (from list_operation_queues)")]
+    #[schemars(
+        description = "Filter to a specific decision question key (from list_operation_queues)"
+    )]
     pub question: Option<String>,
     #[schemars(description = "Optional key-value fact filters object")]
     #[schemars(schema_with = "crate::mcp::tools::internal_api::optional_json_object_schema")]
@@ -110,10 +112,7 @@ pub async fn query_operation_requests(
         body.insert("question".into(), json!(question));
     }
     if let Some(filters) = params.filters {
-        body.insert(
-            "filters".into(),
-            normalize_json_arg(filters, "filters")?,
-        );
+        body.insert("filters".into(), normalize_json_arg(filters, "filters")?);
     }
     if let Some(sort) = params.sort {
         body.insert("sort".into(), json!(sort));

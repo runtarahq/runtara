@@ -505,9 +505,7 @@ impl SmoMcpServer {
         tools::workflows::get_workflow_overview(self, params.0).await
     }
 
-    #[tool(
-        description = "List child workflows embedded by this workflow (impact analysis)."
-    )]
+    #[tool(description = "List child workflows embedded by this workflow (impact analysis).")]
     async fn get_workflow_dependencies(
         &self,
         params: Parameters<tools::workflows::GetWorkflowDependenciesParams>,
@@ -647,9 +645,7 @@ impl SmoMcpServer {
         tools::executions::retry_execution(self, params.0).await
     }
 
-    #[tool(
-        description = "List durable checkpoints saved by an execution instance."
-    )]
+    #[tool(description = "List durable checkpoints saved by an execution instance.")]
     async fn list_checkpoints(
         &self,
         params: Parameters<tools::executions::ListCheckpointsParams>,
@@ -709,9 +705,7 @@ impl SmoMcpServer {
         tools::upgrades::start_run_upgrades(self, params.0).await
     }
 
-    #[tool(
-        description = "List bulk upgrade jobs for a workflow."
-    )]
+    #[tool(description = "List bulk upgrade jobs for a workflow.")]
     async fn list_run_upgrades(
         &self,
         params: Parameters<tools::upgrades::ListRunUpgradesParams>,
@@ -719,9 +713,7 @@ impl SmoMcpServer {
         tools::upgrades::list_run_upgrades(self, params.0).await
     }
 
-    #[tool(
-        description = "Get status and per-run results of a bulk upgrade job."
-    )]
+    #[tool(description = "Get status and per-run results of a bulk upgrade job.")]
     async fn get_run_upgrade(
         &self,
         params: Parameters<tools::upgrades::GetRunUpgradeParams>,
@@ -729,9 +721,7 @@ impl SmoMcpServer {
         tools::upgrades::get_run_upgrade(self, params.0).await
     }
 
-    #[tool(
-        description = "Cancel an in-progress bulk upgrade job."
-    )]
+    #[tool(description = "Cancel an in-progress bulk upgrade job.")]
     async fn cancel_run_upgrade(
         &self,
         params: Parameters<tools::upgrades::CancelRunUpgradeParams>,
@@ -957,9 +947,7 @@ impl SmoMcpServer {
         tools::connections::update_connection(self, params.0).await
     }
 
-    #[tool(
-        description = "Delete a connection by UUID."
-    )]
+    #[tool(description = "Delete a connection by UUID.")]
     async fn delete_connection(
         &self,
         params: Parameters<tools::connections::DeleteConnectionParams>,
@@ -967,9 +955,7 @@ impl SmoMcpServer {
         tools::connections::delete_connection(self, params.0).await
     }
 
-    #[tool(
-        description = "Test a saved connection's live connectivity and refresh its status."
-    )]
+    #[tool(description = "Test a saved connection's live connectivity and refresh its status.")]
     async fn test_connection(
         &self,
         params: Parameters<tools::connections::TestConnectionParams>,

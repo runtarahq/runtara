@@ -282,7 +282,9 @@ pub struct EditSourceParams {
     #[schemars(description = "Return the full new source (default false)")]
     #[serde(default)]
     pub return_text: bool,
-    #[schemars(description = "Optional linear memory limit in MiB for runs of this version (keeps existing when omitted)")]
+    #[schemars(
+        description = "Optional linear memory limit in MiB for runs of this version (keeps existing when omitted)"
+    )]
     pub memory_mb: Option<u32>,
 }
 
@@ -300,7 +302,9 @@ pub struct WriteSourceParams {
     #[schemars(description = "Validate without saving (default false)")]
     #[serde(default)]
     pub check_only: bool,
-    #[schemars(description = "Optional linear memory limit in MiB for runs of this version (keeps existing when omitted)")]
+    #[schemars(
+        description = "Optional linear memory limit in MiB for runs of this version (keeps existing when omitted)"
+    )]
     pub memory_mb: Option<u32>,
 }
 
@@ -515,7 +519,9 @@ pub struct SearchSourceParams {
     pub space_id: Option<String>,
     #[schemars(description = "Only workflows tagged with this secondary-dimension Space ID")]
     pub cut: Option<String>,
-    #[schemars(description = "Include descendant spaces when space_id is set (default false when space_id is set, true when omitted)")]
+    #[schemars(
+        description = "Include descendant spaces when space_id is set (default false when space_id is set, true when omitted)"
+    )]
     pub deep: Option<bool>,
     #[schemars(description = "'latest' (default) or 'current'")]
     pub version: Option<String>,

@@ -67,7 +67,9 @@ pub struct UpdateSpaceParams {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DeleteSpaceParams {
-    #[schemars(description = "Space ID to delete (must have no child spaces and not be the top space)")]
+    #[schemars(
+        description = "Space ID to delete (must have no child spaces and not be the top space)"
+    )]
     pub space_id: String,
     #[schemars(
         description = "When true, preview how many workflows, triggers, connections, and members would move to the parent space without deleting anything"
@@ -85,7 +87,9 @@ pub struct CreateDimensionParams {
     pub name: String,
     #[schemars(description = "Singular noun for items in this dimension (e.g. 'region')")]
     pub noun: String,
-    #[schemars(description = "Label shown when an item has no tag in this dimension (e.g. 'No region')")]
+    #[schemars(
+        description = "Label shown when an item has no tag in this dimension (e.g. 'No region')"
+    )]
     pub none_label: String,
 }
 
@@ -158,7 +162,10 @@ pub async fn update_space(
     }
     let result = api_patch(
         server,
-        &format!("/api/runtime/spaces/{}", encode_path_param(&params.space_id)),
+        &format!(
+            "/api/runtime/spaces/{}",
+            encode_path_param(&params.space_id)
+        ),
         Some(serde_json::Value::Object(body)),
     )
     .await?;
@@ -176,7 +183,10 @@ pub async fn delete_space(
             encode_path_param(&params.space_id)
         )
     } else {
-        format!("/api/runtime/spaces/{}", encode_path_param(&params.space_id))
+        format!(
+            "/api/runtime/spaces/{}",
+            encode_path_param(&params.space_id)
+        )
     };
     let result = api_delete(server, &path).await?;
     json_result(result)

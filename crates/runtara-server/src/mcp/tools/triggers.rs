@@ -54,7 +54,9 @@ pub struct CreateTriggerParams {
     pub remote_tenant_id: Option<String>,
     #[schemars(description = "Human-readable name for the start (shown on runs it triggers)")]
     pub name: Option<String>,
-    #[schemars(description = "External app name for APPLICATION triggers (e.g., 'Shopify', 'Stripe')")]
+    #[schemars(
+        description = "External app name for APPLICATION triggers (e.g., 'Shopify', 'Stripe')"
+    )]
     pub app: Option<String>,
     #[schemars(
         description = "Optional Space ID (from list_spaces). For workflow-bound triggers, defaults to the target workflow's Space when omitted."
@@ -64,7 +66,9 @@ pub struct CreateTriggerParams {
         description = "Optional secondary-dimension tag Space IDs (from list_spaces). For workflow-bound triggers, defaults to the target workflow's tags when omitted."
     )]
     pub tags: Option<Vec<String>>,
-    #[schemars(description = "Optional starter template suggestion ID (for pending start triggers)")]
+    #[schemars(
+        description = "Optional starter template suggestion ID (for pending start triggers)"
+    )]
     pub suggestion_id: Option<String>,
 }
 
@@ -75,7 +79,9 @@ pub struct UpdateTriggerParams {
     pub trigger_id: String,
     #[schemars(description = "Optional new workflow ID to invoke when the trigger fires")]
     pub workflow_id: Option<String>,
-    #[schemars(description = "Optional new trigger type (uppercase): CRON, HTTP, EMAIL or APPLICATION")]
+    #[schemars(
+        description = "Optional new trigger type (uppercase): CRON, HTTP, EMAIL or APPLICATION"
+    )]
     pub trigger_type: Option<String>,
     #[schemars(description = "Optional active state")]
     pub active: Option<bool>,

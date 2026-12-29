@@ -363,8 +363,8 @@ pub async fn create_invocation_trigger(
     Json(raw_body): Json<Value>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     if raw_body.get("workflow_id").is_some() {
-        let mut request: CreateInvocationTriggerRequest =
-            serde_json::from_value(raw_body).map_err(|err| {
+        let mut request: CreateInvocationTriggerRequest = serde_json::from_value(raw_body)
+            .map_err(|err| {
                 (
                     StatusCode::BAD_REQUEST,
                     Json(json!({

@@ -34,9 +34,13 @@ pub struct ListConnectionsParams {
     pub q: Option<String>,
     #[schemars(description = "Optional view mode: 'summary' returns paged Space summaries")]
     pub view: Option<String>,
-    #[schemars(description = "Optional flag filter: 'attention' (automatically selects summary view)")]
+    #[schemars(
+        description = "Optional flag filter: 'attention' (automatically selects summary view)"
+    )]
     pub flag: Option<String>,
-    #[schemars(description = "Optional sort: 'health' or 'name' (automatically selects summary view)")]
+    #[schemars(
+        description = "Optional sort: 'health' or 'name' (automatically selects summary view)"
+    )]
     pub sort: Option<String>,
     #[schemars(description = "Page number (0-based, used with summary view)")]
     pub page: Option<i64>,
@@ -104,7 +108,9 @@ pub struct UpdateConnectionParams {
     pub tags: Option<Vec<String>>,
     #[schemars(description = "Optional list of agent IDs this connection is the default for")]
     pub default_for: Option<Vec<String>>,
-    #[schemars(description = "Optional expiry timestamp in RFC 3339 format (pass empty string to clear)")]
+    #[schemars(
+        description = "Optional expiry timestamp in RFC 3339 format (pass empty string to clear)"
+    )]
     pub valid_until: Option<String>,
     #[schemars(
         description = "Optional rate limit config JSON object ({requestsPerSecond, burstSize, retryOnLimit, maxRetries, maxWaitMs})"
