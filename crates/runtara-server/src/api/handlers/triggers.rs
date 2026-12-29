@@ -363,7 +363,7 @@ pub async fn create_invocation_trigger(
     Json(raw_body): Json<Value>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     if raw_body.get("workflow_id").is_some() {
-        let request: CreateInvocationTriggerRequest =
+        let mut request: CreateInvocationTriggerRequest =
             serde_json::from_value(raw_body).map_err(|err| {
                 (
                     StatusCode::BAD_REQUEST,
@@ -376,6 +376,34 @@ pub async fn create_invocation_trigger(
                     })),
                 )
             })?;
+        // Resolve explicit Space/tags if provided, otherwise inherit the target workflow's placement
+        // so triggers (and any APPLICATION stub connections they create) live in the workflow's Space.
+        let space_service = crate::api::services::spaces::SpaceService::new(
+            crate::api::repositories::spaces::SpaceRepository::new(pool.clone()),
+        );
+        let (wf_space, wf_tags) = space_service
+            .workflow_placement(&tenant_id, &request.workflow_id)
+            .await;
+        if request.space_id.is_some() || request.tags.is_some() {
+            let (validated_space, validated_tags) = space_service
+                .validate_space_and_tags(
+                    &tenant_id,
+                    request.space_id.as_deref(),
+                    request.tags.as_deref(),
+                    false,
+                )
+                .await
+                .map_err(|err| err.into_http_response())?;
+            request.space_id = validated_space.or(wf_space);
+            request.tags = if request.tags.is_some() {
+                Some(validated_tags)
+            } else {
+                Some(wf_tags)
+            };
+        } else {
+            request.space_id = wf_space;
+            request.tags = Some(wf_tags);
+        }
         let repository = Arc::new(TriggerRepository::new(pool.clone()));
         let service = TriggerService::new(repository);
 
@@ -715,6 +743,26 @@ pub async fn update_invocation_trigger(
         &user_id,
     ) {
         return Err((StatusCode::FORBIDDEN, Json(denial.json_body())));
+    }
+
+    let mut request = request;
+    if request.space_id.is_some() || request.tags.is_some() {
+        let space_service = crate::api::services::spaces::SpaceService::new(
+            crate::api::repositories::spaces::SpaceRepository::new(pool.clone()),
+        );
+        let (validated_space, validated_tags) = space_service
+            .validate_space_and_tags(
+                &tenant_id,
+                request.space_id.as_deref(),
+                request.tags.as_deref(),
+                false,
+            )
+            .await
+            .map_err(|err| err.into_http_response())?;
+        request.space_id = validated_space;
+        if request.tags.is_some() {
+            request.tags = Some(validated_tags);
+        }
     }
 
     let service = TriggerService::new(repository);
@@ -1224,7 +1272,6 @@ pub async fn create_workflow_from_trigger(
             String::new(),
             None,
             &user_id,
-            None,
             None,
             resolved_space.clone(),
             resolved_tags.clone(),

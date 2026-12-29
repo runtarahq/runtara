@@ -121,11 +121,13 @@ impl TriggerRepository {
         tenant_id: Option<&str>,
         created_by: Option<&str>,
     ) -> Result<InvocationTrigger, sqlx::Error> {
+        let tags_json = serde_json::to_value(request.tags.as_deref().unwrap_or(&[]))
+            .unwrap_or_else(|_| serde_json::json!([]));
         let query = format!(
             r#"
             INSERT INTO public.invocation_trigger
-                (tenant_id, workflow_id, trigger_type, active, configuration, remote_tenant_id, single_instance, created_by, name, app)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                (tenant_id, workflow_id, trigger_type, active, configuration, remote_tenant_id, single_instance, created_by, name, app, space_id, tags)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
             RETURNING {TRIGGER_SELECT}
             "#,
         );
@@ -140,6 +142,8 @@ impl TriggerRepository {
             .bind(created_by)
             .bind(&request.name)
             .bind(&request.app)
+            .bind(&request.space_id)
+            .bind(tags_json)
             .fetch_one(&self.pool)
             .await?;
 
@@ -339,6 +343,10 @@ impl TriggerRepository {
         request: &UpdateInvocationTriggerRequest,
         tenant_id: Option<&str>,
     ) -> Result<Option<InvocationTrigger>, sqlx::Error> {
+        let tags_json = request
+            .tags
+            .as_ref()
+            .map(|t| serde_json::to_value(t).unwrap_or_else(|_| serde_json::json!([])));
         let query = format!(
             r#"
             UPDATE public.invocation_trigger
@@ -366,6 +374,8 @@ impl TriggerRepository {
                 single_instance = COALESCE($7, single_instance),
                 name = COALESCE($9, name),
                 app = COALESCE($10, app),
+                space_id = COALESCE($11, space_id),
+                tags = COALESCE($12, tags),
                 updated_at = NOW()
             WHERE id = $1 AND ($8::text IS NULL OR tenant_id = $8)
             RETURNING {TRIGGER_SELECT}
@@ -382,6 +392,8 @@ impl TriggerRepository {
             .bind(tenant_id)
             .bind(&request.name)
             .bind(&request.app)
+            .bind(&request.space_id)
+            .bind(tags_json)
             .fetch_optional(&self.pool)
             .await?;
         Self::invalidate_cached(id);

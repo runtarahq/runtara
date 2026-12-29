@@ -24,10 +24,9 @@ use uuid::Uuid;
 use crate::api::dto::common::{ApiResponse, ErrorResponse};
 use crate::api::dto::workflows::{
     CheckpointMetadataDto, CompileWorkflowResponse, ExecuteWorkflowRequest,
-    ExecuteWorkflowResponse, FoldersResponse, GetDependenciesResponse, GetDependentsResponse,
+    ExecuteWorkflowResponse, GetDependenciesResponse, GetDependentsResponse,
     InstanceCommandOutcomeDto, ListCheckpointsQuery, ListCheckpointsResponse, ListInstancesQuery,
-    MoveWorkflowRequest, MoveWorkflowResponse, PageWorkflowDto, PageWorkflowInstanceHistoryDto,
-    RenameFolderRequest, RenameFolderResponse, ReplayInstanceResponse,
+    PageWorkflowDto, PageWorkflowInstanceHistoryDto, ReplayInstanceResponse,
     UpdateWorkflowPlacementRequest, VersionSchemasResponse, WorkflowDependency, WorkflowDependent,
     WorkflowDto, WorkflowInstanceDto, WorkflowValidationErrorResponse, WorkflowVersionInfoDto,
     validate_workflow_inputs,
@@ -67,10 +66,6 @@ pub struct CreateWorkflowRequest {
     /// the name when absent; a supplied slug that is taken or reserved is a 409.
     #[serde(default)]
     pub slug: Option<String>,
-    /// Folder to create the workflow in. Must start and end with '/'
-    /// (e.g. "/Sales/Q3/"); defaults to the root folder when absent.
-    #[serde(default)]
-    pub path: Option<String>,
     #[serde(default, rename = "spaceId")]
     pub space_id: Option<String>,
     #[serde(default)]
@@ -164,28 +159,22 @@ pub struct ListWorkflowsQuery {
     pub page_size: Option<i32>,
     /// Alias for `pageSize` (clamped 1..=200)
     pub size: Option<i32>,
-    /// Filter by folder path (e.g., "/Sales/")
-    /// If not provided, returns all workflows (backward compatible)
-    pub path: Option<String>,
-    /// If true and path is provided, includes workflows in subfolders
-    #[serde(default)]
-    pub recursive: bool,
     /// Search workflows by name (case-insensitive substring match)
     pub search: Option<String>,
     /// Alias for `search`
     pub q: Option<String>,
     /// Optional view mode (`summary` returns `Page<WorkflowSummary>`)
     pub view: Option<String>,
-    /// Space filter when `view=summary`
+    /// Space filter (supported in both default and `view=summary` modes)
     #[serde(rename = "spaceId")]
     pub space_id: Option<String>,
-    /// Cut filter when `view=summary`
+    /// Secondary-dimension cut filter (supported in both default and `view=summary` modes)
     pub cut: Option<String>,
     /// Include descendant spaces when `spaceId` is set
     pub deep: Option<bool>,
-    /// Optional flag filter (`attention`)
+    /// Optional flag filter (`attention`, used with `view=summary`)
     pub flag: Option<String>,
-    /// Optional sort (`lastRun` | `name`)
+    /// Optional sort (`lastRun` | `name`, used with `view=summary`)
     pub sort: Option<String>,
 }
 
@@ -279,7 +268,6 @@ pub async fn create_workflow_handler(
             crate::types::requested_memory_mb(request.memory_mb, request.memory_tier),
             &user_id,
             request.slug,
-            request.path,
             resolved_space,
             resolved_tags,
             request.lisp_source,
@@ -1027,6 +1015,22 @@ pub async fn list_workflows_handler(
 
     let handler_start = std::time::Instant::now();
 
+    let space_service = crate::api::services::spaces::SpaceService::new(
+        crate::api::repositories::spaces::SpaceRepository::new(pool.clone()),
+    );
+    let scoped_ids = match space_service
+        .matching_workflow_ids(
+            &tenant_id,
+            query.space_id.as_deref(),
+            query.cut.as_deref(),
+            query.deep,
+        )
+        .await
+    {
+        Ok(ids) => ids,
+        Err(err) => return err.into_http_response(),
+    };
+
     // Create repository and service
     let repository = Arc::new(WorkflowRepository::new(pool.clone()));
     let service = WorkflowService::new(repository, engine.clone(), agent_catalog.clone());
@@ -1043,8 +1047,7 @@ pub async fn list_workflows_handler(
             &tenant_id,
             page,
             page_size,
-            query.path.as_deref(),
-            query.recursive,
+            scoped_ids.as_deref(),
             search,
         )
         .await
@@ -1333,6 +1336,21 @@ pub async fn clone_workflow_handler(
     Path(workflow_id): Path<String>,
     Json(request): Json<CloneWorkflowRequest>,
 ) -> (StatusCode, Json<Value>) {
+    let validated_space_id = if request.space_id.is_some() {
+        let space_service = crate::api::services::spaces::SpaceService::new(
+            crate::api::repositories::spaces::SpaceRepository::new(pool.clone()),
+        );
+        match space_service
+            .validate_space_and_tags(&tenant_id, request.space_id.as_deref(), None, false)
+            .await
+        {
+            Ok((sid, _)) => sid,
+            Err(err) => return err.into_http_response(),
+        }
+    } else {
+        None
+    };
+
     // Create repository and service
     let repository = Arc::new(WorkflowRepository::new(pool.clone()));
     let service = WorkflowService::new(repository, engine.clone(), agent_catalog.clone());
@@ -1343,7 +1361,7 @@ pub async fn clone_workflow_handler(
             &tenant_id,
             &workflow_id,
             &request.name,
-            request.space_id.as_deref(),
+            validated_space_id.as_deref(),
             &user_id,
         )
         .await
@@ -3455,72 +3473,14 @@ pub async fn get_version_schemas_handler(
 }
 
 // ============================================================================
-// Folder Management Handlers
+// Placement Management Handlers
 // ============================================================================
-
-/// Move a workflow to a different folder.
-///
-/// Authorization: gated by `workflow:update` (see `permission_for`). For Member that is
-/// tenant-wide `Allow` (collaborative editing — workflows are versioned), so no per-resource
-/// ownership check is needed here; move is consistently permitted for anyone who may update.
-/// If `workflow:update` is ever narrowed back to `Own` for Member, this handler must extract the
-/// caller and call `require_ownership` (as `update`/`delete` do) — otherwise it fails open.
-#[utoipa::path(
-    put,
-    path = "/api/runtime/workflows/{id}/move",
-    request_body = MoveWorkflowRequest,
-    params(
-        ("id" = String, Path, description = "Workflow identifier")
-    ),
-    responses(
-        (status = 200, description = "Workflow moved successfully", body = ApiResponse<MoveWorkflowResponse>),
-        (status = 400, description = "Invalid path format", body = Value),
-        (status = 404, description = "Workflow not found", body = Value),
-        (status = 500, description = "Internal server error", body = Value)
-    ),
-    tag = "workflow-controller"
-)]
-pub async fn move_workflow_handler(
-    crate::middleware::tenant_auth::OrgId(tenant_id): crate::middleware::tenant_auth::OrgId,
-    State(pool): State<PgPool>,
-    State(engine): State<Arc<dyn Engine>>,
-    State(agent_catalog): State<Arc<runtara_dsl::agent_meta::AgentCatalog>>,
-    State(live_bus): State<Arc<LiveEventBus>>,
-    Path(id): Path<String>,
-    Json(request): Json<MoveWorkflowRequest>,
-) -> (StatusCode, Json<Value>) {
-    // Create repository and service
-    let repository = Arc::new(WorkflowRepository::new(pool.clone()));
-    let service = WorkflowService::new(repository, engine.clone(), agent_catalog.clone());
-
-    match service.move_workflow(&tenant_id, &id, &request.path).await {
-        Ok(response) => {
-            live_events::publish_workflow_changed(
-                &pool,
-                engine.as_ref(),
-                live_bus.as_ref(),
-                &tenant_id,
-                &id,
-                None,
-                &[],
-            )
-            .await;
-            let api_response =
-                ApiResponse::success_with_message("Workflow moved successfully", response);
-            (
-                StatusCode::OK,
-                Json(serde_json::to_value(api_response).unwrap()),
-            )
-        }
-        Err(e) => map_service_error_to_response(e),
-    }
-}
 
 /// Change a workflow's space and/or tags, validated as creating one validates them. Answers the
 /// workflow's summary, and publishes `workflow.changed` to the spaces it left and joined.
 ///
-/// Authorization: gated by `workflow:update`, as moving a workflow between folders is (see
-/// `move_workflow_handler` on why no ownership check applies).
+/// Authorization: gated by `workflow:update` (tenant-wide `Allow` for Member, so no per-resource
+/// ownership check applies).
 #[utoipa::path(
     patch,
     path = "/api/runtime/workflows/{id}/placement",
@@ -3531,7 +3491,8 @@ pub async fn move_workflow_handler(
     responses(
         (status = 200, description = "Placement changed; the workflow's summary", body = Value),
         (status = 400, description = "Neither spaceId nor tags given", body = Value),
-        (status = 404, description = "No such workflow, space or tag space", body = Value)
+        (status = 404, description = "No such workflow, space or tag space", body = Value),
+        (status = 422, description = "Invalid spaceId (e.g. secondary dimension used as home space)", body = Value)
     ),
     tag = "workflow-controller"
 )]
@@ -3627,110 +3588,16 @@ pub async fn update_workflow_placement_handler(
     }
 }
 
-/// List all folders (distinct paths) for a tenant
-#[utoipa::path(
-    get,
-    path = "/api/runtime/workflows/folders",
-    responses(
-        (status = 200, description = "Folders retrieved successfully", body = FoldersResponse),
-        (status = 500, description = "Internal server error", body = Value)
-    ),
-    tag = "workflow-controller"
-)]
-pub async fn list_folders_handler(
-    crate::middleware::tenant_auth::OrgId(tenant_id): crate::middleware::tenant_auth::OrgId,
-    State(pool): State<PgPool>,
-    State(engine): State<Arc<dyn Engine>>,
-    State(agent_catalog): State<Arc<runtara_dsl::agent_meta::AgentCatalog>>,
-) -> (StatusCode, Json<Value>) {
-    // Create repository and service
-    let repository = Arc::new(WorkflowRepository::new(pool.clone()));
-    let service = WorkflowService::new(repository, engine.clone(), agent_catalog.clone());
-
-    match service.list_folders(&tenant_id).await {
-        Ok(response) => (
-            StatusCode::OK,
-            Json(serde_json::to_value(response).unwrap()),
-        ),
-        Err(e) => map_service_error_to_response(e),
-    }
-}
-
-/// Rename a folder (updates all workflows with matching path prefix).
-///
-/// Authorization: gated by `workflow:folder_rename` (see `permission_for`), which is Owner/Admin
-/// only. This is a tenant-wide bulk op — it rewrites the `path` of every workflow under the
-/// prefix, other members' included — so it is deliberately kept off the Member-`Allow`
-/// `workflow:update` permission. The route gate is the whole control; no per-resource ownership
-/// check applies (the op spans many resources with different owners by design).
-#[utoipa::path(
-    put,
-    path = "/api/runtime/workflows/folders/rename",
-    request_body = RenameFolderRequest,
-    responses(
-        (status = 200, description = "Folder renamed successfully", body = ApiResponse<RenameFolderResponse>),
-        (status = 400, description = "Invalid path format or cannot rename root", body = Value),
-        (status = 500, description = "Internal server error", body = Value)
-    ),
-    tag = "workflow-controller"
-)]
-pub async fn rename_folder_handler(
-    crate::middleware::tenant_auth::OrgId(tenant_id): crate::middleware::tenant_auth::OrgId,
-    State(pool): State<PgPool>,
-    State(engine): State<Arc<dyn Engine>>,
-    State(agent_catalog): State<Arc<runtara_dsl::agent_meta::AgentCatalog>>,
-    State(live_bus): State<Arc<LiveEventBus>>,
-    Json(request): Json<RenameFolderRequest>,
-) -> (StatusCode, Json<Value>) {
-    // Create repository and service
-    let repository = Arc::new(WorkflowRepository::new(pool.clone()));
-    let service = WorkflowService::new(repository, engine.clone(), agent_catalog.clone());
-
-    match service
-        .rename_folder(&tenant_id, &request.old_path, &request.new_path)
-        .await
-    {
-        Ok(response) => {
-            if let Ok(records) =
-                crate::api::repositories::spaces::SpaceRepository::new(pool.clone())
-                    .list_workflow_records(&tenant_id)
-                    .await
-            {
-                for wf in records {
-                    live_events::publish_workflow_changed(
-                        &pool,
-                        engine.as_ref(),
-                        live_bus.as_ref(),
-                        &tenant_id,
-                        &wf.workflow_id,
-                        None,
-                        &[],
-                    )
-                    .await;
-                }
-            }
-            let api_response =
-                ApiResponse::success_with_message("Folder renamed successfully", response);
-            (
-                StatusCode::OK,
-                Json(serde_json::to_value(api_response).unwrap()),
-            )
-        }
-        Err(e) => map_service_error_to_response(e),
-    }
-}
-
 #[cfg(test)]
 mod create_request_wire_tests {
     use super::CreateWorkflowRequest;
 
-    // Clients that predate the `path` field (MCP tool, older UIs) send bodies
-    // without it — those must keep deserializing, with the path defaulting off.
     #[test]
-    fn create_request_without_path_deserializes_to_none() {
+    fn create_request_without_space_deserializes_to_none() {
         let request: CreateWorkflowRequest =
             serde_json::from_str(r#"{"name": "wf", "description": ""}"#).expect("deserialize");
-        assert_eq!(request.path, None);
+        assert_eq!(request.space_id, None);
+        assert_eq!(request.tags, None);
     }
 
     #[test]
@@ -3740,11 +3607,13 @@ mod create_request_wire_tests {
     }
 
     #[test]
-    fn create_request_with_path_deserializes() {
-        let request: CreateWorkflowRequest =
-            serde_json::from_str(r#"{"name": "wf", "description": "", "path": "/Sales/Q3/"}"#)
-                .expect("deserialize");
-        assert_eq!(request.path.as_deref(), Some("/Sales/Q3/"));
+    fn create_request_with_space_and_tags_deserializes() {
+        let request: CreateWorkflowRequest = serde_json::from_str(
+            r#"{"name": "wf", "description": "", "spaceId": "sp_gtm", "tags": ["sp_eu"]}"#,
+        )
+        .expect("deserialize");
+        assert_eq!(request.space_id.as_deref(), Some("sp_gtm"));
+        assert_eq!(request.tags, Some(vec!["sp_eu".to_string()]));
     }
 }
 

@@ -86,6 +86,32 @@ impl ConnectionHostHooks for ServerConnectionHostHooks {
         })
     }
 
+    fn filter_connections_by_space<'a>(
+        &'a self,
+        tenant_id: &'a str,
+        space_id: Option<&'a str>,
+        cut: Option<&'a str>,
+        deep: Option<bool>,
+        items: Vec<(String, Option<String>, Vec<String>)>,
+    ) -> HostHookFuture<'a, Option<std::collections::HashSet<String>>> {
+        Box::pin(async move {
+            let Some(matcher) = self
+                .spaces
+                .load_space_matcher(tenant_id, space_id, cut, deep)
+                .await
+                .map_err(map_space_error)?
+            else {
+                return Ok(None);
+            };
+            let allowed = items
+                .into_iter()
+                .filter(|(_, sid, tags)| matcher.matches(sid.as_deref(), tags))
+                .map(|(id, _, _)| id)
+                .collect();
+            Ok(Some(allowed))
+        })
+    }
+
     fn connection_used_by<'a>(
         &'a self,
         tenant_id: &'a str,

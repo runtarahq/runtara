@@ -295,7 +295,6 @@ async fn item1_published_agent_dto_and_slug_mutation_guard() {
             None,
             "u_owner",
             Some(slug.to_string()),
-            None,
             Some(ws.top_space_id.clone()),
             Vec::new(),
             None,

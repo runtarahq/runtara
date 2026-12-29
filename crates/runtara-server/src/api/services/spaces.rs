@@ -91,6 +91,24 @@ pub struct SpaceScopeFilter {
     pub cut_space_ids: Option<HashSet<String>>,
 }
 
+/// Reusable matcher for filtering tenant resources by `(space_id, cut, deep)` consistently
+/// across both summary and default REST views.
+#[derive(Debug, Clone)]
+pub(crate) struct SpaceScopeMatcher {
+    tree: SpaceTree,
+    scope: Scope,
+    deep: bool,
+}
+
+impl SpaceScopeMatcher {
+    pub(crate) fn matches(&self, raw_space_id: Option<&str>, tags: &[String]) -> bool {
+        let effective = raw_space_id
+            .filter(|s| self.tree.get(s).is_some())
+            .unwrap_or(&self.tree.top.id);
+        item_matches_scope(&self.tree, effective, tags, &self.scope, self.deep)
+    }
+}
+
 /// Lightweight per-workflow space/tag metadata for execution scoping and enrichment.
 #[derive(Debug, Clone)]
 pub struct RunScopeWorkflow {
@@ -1861,6 +1879,72 @@ impl SpaceService {
         Ok(GroupsResponse { dimension, rows })
     }
 
+    /// Build a reusable Space scope matcher when either `space_id` or `cut` is supplied.
+    /// Returns `Ok(None)` when neither filter is requested.
+    pub(crate) async fn load_space_matcher(
+        &self,
+        tenant_id: &str,
+        space_id: Option<&str>,
+        cut: Option<&str>,
+        deep: Option<bool>,
+    ) -> Result<Option<SpaceScopeMatcher>, SpaceError> {
+        let clean_space = space_id.map(str::trim).filter(|s| !s.is_empty());
+        let clean_cut = cut.map(str::trim).filter(|s| !s.is_empty());
+        if clean_space.is_none() && clean_cut.is_none() {
+            return Ok(None);
+        }
+        let tree = self.load_tree(tenant_id).await?;
+        let resolved_space = match clean_space {
+            Some(sid) => {
+                if tree.get(sid).is_none() {
+                    return Err(SpaceError::NotFound(format!("Space '{sid}' not found.")));
+                }
+                sid.to_string()
+            }
+            None => tree.top.id.clone(),
+        };
+        if let Some(cid) = clean_cut
+            && tree.get(cid).is_none()
+        {
+            return Err(SpaceError::NotFound(format!(
+                "Cut space '{cid}' not found."
+            )));
+        }
+        let deep_flag = deep.unwrap_or(clean_space.is_none());
+        Ok(Some(SpaceScopeMatcher {
+            tree,
+            scope: Scope {
+                space_id: resolved_space,
+                cut: clean_cut.map(str::to_owned),
+            },
+            deep: deep_flag,
+        }))
+    }
+
+    /// Return the IDs of all workflows matching the optional `(space_id, cut, deep)` filter.
+    /// Returns `Ok(None)` when neither `space_id` nor `cut` is specified.
+    pub(crate) async fn matching_workflow_ids(
+        &self,
+        tenant_id: &str,
+        space_id: Option<&str>,
+        cut: Option<&str>,
+        deep: Option<bool>,
+    ) -> Result<Option<Vec<String>>, SpaceError> {
+        let Some(matcher) = self
+            .load_space_matcher(tenant_id, space_id, cut, deep)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let records = self.repo.list_workflow_records(tenant_id).await?;
+        let ids = records
+            .into_iter()
+            .filter(|w| matcher.matches(w.space_id.as_deref(), &w.tags))
+            .map(|w| w.workflow_id)
+            .collect();
+        Ok(Some(ids))
+    }
+
     pub(crate) async fn validate_space_and_tags(
         &self,
         tenant_id: &str,
@@ -1869,11 +1953,24 @@ impl SpaceService {
         default_to_top: bool,
     ) -> Result<(Option<String>, Vec<String>), SpaceError> {
         let tree = self.load_tree(tenant_id).await?;
+        let dim0_id = tree.first_dimension().map(|d| d.id.as_str());
         let resolved_space = match space_id {
             Some(sid) => {
                 let trimmed = sid.trim();
-                if trimmed.is_empty() || tree.get(trimmed).is_none() {
+                let Some(space) = tree.get(trimmed) else {
                     return Err(SpaceError::NotFound(format!("Space '{sid}' not found.")));
+                };
+                // Home space must be the top space or belong to the primary dimension (position 0).
+                if space.parent_id.is_some()
+                    && let Some(d0) = dim0_id
+                    && space.dimension_id.as_deref() != Some(d0)
+                {
+                    return Err(SpaceError::Validation {
+                        code: "invalid_space",
+                        message: format!(
+                            "Space '{sid}' belongs to a secondary dimension and can only be used as a tag, not a home spaceId."
+                        ),
+                    });
                 }
                 Some(trimmed.to_string())
             }
@@ -1881,7 +1978,6 @@ impl SpaceService {
             None => None,
         };
 
-        let dim0_id = tree.first_dimension().map(|d| d.id.as_str());
         let mut seen = HashSet::new();
         let mut resolved_tags = Vec::new();
         if let Some(raw_tags) = tags {

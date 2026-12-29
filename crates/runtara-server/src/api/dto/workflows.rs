@@ -1046,17 +1046,8 @@ fn empty_schema() -> Value {
 }
 
 // ============================================================================
-// Folder/Path DTOs
+// Placement DTOs
 // ============================================================================
-
-/// Request to move a workflow to a different folder
-#[derive(Debug, Deserialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct MoveWorkflowRequest {
-    /// Target folder path (e.g., "/Sales/Shopify/")
-    /// Must start and end with "/"
-    pub path: String,
-}
 
 /// Request to change where a workflow sits: its space, and its tags (spaces of the other
 /// dimensions). An absent field is left as it is; `tags` replaces the whole set.
@@ -1067,63 +1058,6 @@ pub struct UpdateWorkflowPlacementRequest {
     pub space_id: Option<String>,
     #[serde(default)]
     pub tags: Option<Vec<String>>,
-}
-
-/// Request to rename a folder (updates all workflows in that folder and subfolders)
-#[derive(Debug, Deserialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct RenameFolderRequest {
-    /// Current folder path (e.g., "/Sales/")
-    pub old_path: String,
-    /// New folder path (e.g., "/Revenue/")
-    pub new_path: String,
-}
-
-/// Workflows held directly at one folder path
-#[derive(Debug, Serialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct FolderWorkflowCount {
-    /// Folder path (e.g., "/Sales/")
-    pub path: String,
-    /// Workflows whose `path` is exactly this folder — not including subfolders.
-    /// Callers wanting a recursive total sum every entry whose path starts with
-    /// this one.
-    pub workflow_count: i64,
-}
-
-/// Response for listing folders
-#[derive(Debug, Serialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct FoldersResponse {
-    /// List of distinct folder paths
-    pub folders: Vec<String>,
-    /// Per-path workflow counts, so callers do not have to page the whole
-    /// tenant (or issue a request per folder) just to show how full a folder is
-    pub counts: Vec<FolderWorkflowCount>,
-}
-
-/// Response for move workflow operation
-#[derive(Debug, Serialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct MoveWorkflowResponse {
-    pub success: bool,
-    #[serde(rename = "workflowId")]
-    pub workflow_id: String,
-    pub path: String,
-}
-
-/// Response for rename folder operation
-#[derive(Debug, Serialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct RenameFolderResponse {
-    pub success: bool,
-    #[serde(rename = "oldPath")]
-    pub old_path: String,
-    #[serde(rename = "newPath")]
-    pub new_path: String,
-    /// Number of workflows updated
-    #[serde(rename = "workflowsUpdated")]
-    pub workflows_updated: u64,
 }
 
 // ============================================================================

@@ -147,6 +147,19 @@ pub trait ConnectionHostHooks: Send + Sync {
         })
     }
 
+    /// Optional Space/cut filter for the non-summary `GET /connections` list view.
+    /// Returns `Ok(None)` when no filtering is requested or the host has no Spaces layer.
+    fn filter_connections_by_space<'a>(
+        &'a self,
+        _tenant_id: &'a str,
+        _space_id: Option<&'a str>,
+        _cut: Option<&'a str>,
+        _deep: Option<bool>,
+        _items: Vec<(String, Option<String>, Vec<String>)>,
+    ) -> HostHookFuture<'a, Option<std::collections::HashSet<String>>> {
+        Box::pin(async { Ok(None) })
+    }
+
     /// Notified after a connection mutation commits to PostgreSQL.
     fn on_connection_changed<'a>(
         &'a self,

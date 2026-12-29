@@ -837,34 +837,17 @@ impl WorkflowRepository {
     /// # Arguments
     /// * `page` - 0-based page number; page 0 is the first page.
     /// * `path` - Optional folder path filter. If None, returns all workflows (backward compatible).
-    ///   If Some, filters by exact path match (recursive=false) or prefix match (recursive=true).
-    /// * `recursive` - If true and path is provided, includes workflows in subfolders.
+    /// List workflows for a tenant with pagination and optional workflow ID / search filters.
     #[allow(clippy::type_complexity)]
     pub async fn list(
         &self,
         tenant_id: &str,
         page: i32,
         page_size: i32,
-        path: Option<&str>,
-        recursive: bool,
+        workflow_ids: Option<&[String]>,
         search: Option<&str>,
     ) -> Result<(Vec<WorkflowDto>, i64), sqlx::Error> {
         let offset = page * page_size;
-
-        // Build path filter value
-        let (_, _, path_value) = match (path, recursive) {
-            (None, _) => ("".to_string(), "".to_string(), None),
-            (Some(p), false) => (
-                " AND s.path = $2".to_string(),
-                " AND s.path = $4".to_string(),
-                Some(p.to_string()),
-            ),
-            (Some(p), true) => (
-                " AND s.path LIKE $2".to_string(),
-                " AND s.path LIKE $4".to_string(),
-                Some(format!("{}%", p)),
-            ),
-        };
 
         // Build search filter — searches workflow name in the definition JSON
         let search_value = search
@@ -888,18 +871,10 @@ impl WorkflowRepository {
             String::new()
         };
 
-        if path_value.is_some() {
-            count_conditions.push_str(&format!(
-                " AND s.path {} ${}",
-                if recursive { "LIKE" } else { "=" },
-                count_bind_idx
-            ));
+        if workflow_ids.is_some() {
+            count_conditions.push_str(&format!(" AND s.workflow_id = ANY(${count_bind_idx})"));
             count_bind_idx += 1;
-            main_conditions.push_str(&format!(
-                " AND s.path {} ${}",
-                if recursive { "LIKE" } else { "=" },
-                main_bind_idx
-            ));
+            main_conditions.push_str(&format!(" AND s.workflow_id = ANY(${main_bind_idx})"));
             main_bind_idx += 1;
         }
         if search_value.is_some() {
@@ -907,12 +882,10 @@ impl WorkflowRepository {
                 " AND LOWER(sd.definition->>'name') LIKE ${}",
                 count_bind_idx
             ));
-            // count_bind_idx += 1; // last param
             main_conditions.push_str(&format!(
                 " AND LOWER(sd.definition->>'name') LIKE ${}",
                 main_bind_idx
             ));
-            // main_bind_idx += 1; // last param
         }
 
         // Get total count
@@ -929,8 +902,8 @@ impl WorkflowRepository {
         );
 
         let mut count_q = sqlx::query_scalar(&count_query).bind(tenant_id);
-        if let Some(ref pv) = path_value {
-            count_q = count_q.bind(pv);
+        if let Some(ids) = workflow_ids {
+            count_q = count_q.bind(ids);
         }
         if let Some(ref sv) = search_value {
             count_q = count_q.bind(sv);
@@ -969,8 +942,8 @@ impl WorkflowRepository {
             .bind(tenant_id)
             .bind(page_size as i64)
             .bind(offset as i64);
-        if let Some(ref pv) = path_value {
-            main_q = main_q.bind(pv);
+        if let Some(ids) = workflow_ids {
+            main_q = main_q.bind(ids);
         }
         if let Some(ref sv) = search_value {
             main_q = main_q.bind(sv);
@@ -1368,10 +1341,9 @@ impl WorkflowRepository {
     }
 
     // ============================================================================
-    // Folder Operations
+    // Placement Operations
     // ============================================================================
 
-    /// Update the path (folder) of a workflow
     /// Set a workflow's space and/or tags; `None` leaves each as it is. `false` when there is
     /// no such workflow.
     pub async fn update_placement(
@@ -1394,83 +1366,6 @@ impl WorkflowRepository {
         .execute(&self.pool)
         .await?;
         Ok(updated.rows_affected() > 0)
-    }
-
-    pub async fn update_path(
-        &self,
-        tenant_id: &str,
-        workflow_id: &str,
-        path: &str,
-    ) -> Result<(), sqlx::Error> {
-        sqlx::query!(
-            r#"
-            UPDATE workflows
-            SET path = $3, updated_at = NOW()
-            WHERE tenant_id = $1 AND workflow_id = $2 AND deleted_at IS NULL
-            "#,
-            tenant_id,
-            workflow_id,
-            path
-        )
-        .execute(&self.pool)
-        .await?;
-
-        Ok(())
-    }
-
-    /// List every distinct folder path for a tenant with the number of
-    /// workflows sitting directly at each, in alphabetical order.
-    ///
-    /// The count rides along with the path because callers invariably want
-    /// both, and this is already a full scan of the tenant's workflows —
-    /// grouping is free next to fetching the workflows themselves.
-    pub async fn list_folders(&self, tenant_id: &str) -> Result<Vec<(String, i64)>, sqlx::Error> {
-        let rows = sqlx::query!(
-            r#"
-            SELECT path, COUNT(*) AS "workflow_count!"
-            FROM workflows
-            WHERE tenant_id = $1 AND deleted_at IS NULL
-            GROUP BY path
-            ORDER BY path
-            "#,
-            tenant_id
-        )
-        .fetch_all(&self.pool)
-        .await?;
-
-        Ok(rows
-            .into_iter()
-            .map(|r| (r.path, r.workflow_count))
-            .collect())
-    }
-
-    /// Rename a folder by updating all workflow paths that start with the old path
-    /// Returns the number of workflows updated
-    pub async fn rename_folder(
-        &self,
-        tenant_id: &str,
-        old_path: &str,
-        new_path: &str,
-    ) -> Result<u64, sqlx::Error> {
-        // Update all paths that start with old_path
-        // For example: renaming /Sales/ to /Revenue/ will update:
-        // - /Sales/ -> /Revenue/
-        // - /Sales/Shopify/ -> /Revenue/Shopify/
-        let result = sqlx::query!(
-            r#"
-            UPDATE workflows
-            SET path = $3 || SUBSTRING(path FROM LENGTH($2) + 1),
-                updated_at = NOW()
-            WHERE tenant_id = $1 AND path LIKE $2 || '%' AND deleted_at IS NULL
-            "#,
-            tenant_id,
-            old_path,
-            new_path
-        )
-        .execute(&self.pool)
-        .await?;
-
-        Ok(result.rows_affected())
     }
 
     // ============================================================================
@@ -2068,16 +1963,13 @@ impl WorkflowRepository {
 
     /// The tenant's workflow sources that contain `pattern` (literal, or a
     /// Postgres regular expression with `regex`), in the latest or current
-    /// version of each, optionally only the workflows named or those in a
-    /// folder (`path` prefix). The statement's time is bounded.
-    #[allow(clippy::too_many_arguments)]
+    /// version of each, optionally restricted to `workflow_ids`. The statement's time is bounded.
     pub async fn search_lisp_sources(
         &self,
         tenant_id: &str,
         pattern: &str,
         regex: bool,
         workflow_ids: Option<&[String]>,
-        folder: Option<&str>,
         current: bool,
         limit: i64,
     ) -> Result<Vec<(String, String, i32, String)>, sqlx::Error> {
@@ -2100,8 +1992,7 @@ impl WorkflowRepository {
              WHERE w.tenant_id = $1 AND w.deleted_at IS NULL AND d.lisp_source IS NOT NULL \
                AND {matcher} \
                AND ($3::TEXT[] IS NULL OR w.workflow_id = ANY($3)) \
-               AND ($4::TEXT IS NULL OR w.path = $4 OR w.path LIKE $4 || '/%') \
-             ORDER BY w.workflow_id LIMIT $5"
+             ORDER BY w.workflow_id LIMIT $4"
         );
         let mut tx = self.pool.begin().await?;
         sqlx::query("SET LOCAL statement_timeout = '5s'")
@@ -2111,7 +2002,6 @@ impl WorkflowRepository {
             .bind(tenant_id)
             .bind(pattern)
             .bind(workflow_ids)
-            .bind(folder)
             .bind(limit)
             .fetch_all(&mut *tx)
             .await?;

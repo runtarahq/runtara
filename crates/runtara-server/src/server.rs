@@ -98,11 +98,8 @@ use runtime_client::RuntimeClient;
         api::handlers::workflows::get_workflow_dependencies_handler,
         api::handlers::workflows::get_workflow_dependents_handler,
         api::handlers::workflows::get_version_schemas_handler,
-        // Folder management endpoints
-        api::handlers::workflows::move_workflow_handler,
+        // Placement endpoint
         api::handlers::workflows::update_workflow_placement_handler,
-        api::handlers::workflows::list_folders_handler,
-        api::handlers::workflows::rename_folder_handler,
         api::handlers::step_events::get_step_events,
         api::handlers::step_events::get_scope_ancestors,
         api::handlers::step_events::get_pending_input,
@@ -1265,19 +1262,7 @@ fn api_app(parts: ApiParts) -> Router {
             "/api/runtime/workflows/{id}/versions/{version}/schemas",
             get(api::handlers::workflows::get_version_schemas_handler),
         )
-        // Folder management endpoints
-        .route(
-            "/api/runtime/workflows/folders",
-            get(api::handlers::workflows::list_folders_handler),
-        )
-        .route(
-            "/api/runtime/workflows/folders/rename",
-            put(api::handlers::workflows::rename_folder_handler),
-        )
-        .route(
-            "/api/runtime/workflows/{id}/move",
-            put(api::handlers::workflows::move_workflow_handler),
-        )
+        // Placement endpoint
         .route(
             "/api/runtime/workflows/{id}/placement",
             patch(api::handlers::workflows::update_workflow_placement_handler),

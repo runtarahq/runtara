@@ -227,8 +227,12 @@ pub struct SearchSourceQuery {
     pub regex: bool,
     /// Comma-separated workflow ids to search (default: all).
     pub workflow_ids: Option<String>,
-    /// Only workflows in this folder (or below it).
-    pub folder: Option<String>,
+    /// Only workflows in this Space (and descendants if `deep` is true).
+    pub space_id: Option<String>,
+    /// Only workflows matching this secondary-dimension cut Space.
+    pub cut: Option<String>,
+    /// Include descendant Spaces when `spaceId` is set (defaults to true when `spaceId` is omitted).
+    pub deep: Option<bool>,
     /// `latest` (default) or `current`.
     pub version: Option<String>,
     /// Lines of context before and after each match (default 0, at most 10).
@@ -290,13 +294,43 @@ pub async fn search_workflow_source_handler(
             ));
         }
     };
-    let workflow_ids: Option<Vec<String>> = query.workflow_ids.as_deref().map(|ids| {
+    let explicit_ids: Option<Vec<String>> = query.workflow_ids.as_deref().map(|ids| {
         ids.split(',')
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(String::from)
             .collect()
     });
+    let space_service = crate::api::services::spaces::SpaceService::new(
+        crate::api::repositories::spaces::SpaceRepository::new(pool.clone()),
+    );
+    let space_ids = match space_service
+        .matching_workflow_ids(
+            &tenant_id,
+            query.space_id.as_deref(),
+            query.cut.as_deref(),
+            query.deep,
+        )
+        .await
+    {
+        Ok(ids) => ids,
+        Err(err) => return err.into_http_response(),
+    };
+    let workflow_ids: Option<Vec<String>> = match (explicit_ids, space_ids) {
+        (Some(explicit), Some(scoped)) => {
+            let scoped_set: std::collections::HashSet<&str> =
+                scoped.iter().map(String::as_str).collect();
+            Some(
+                explicit
+                    .into_iter()
+                    .filter(|id| scoped_set.contains(id.as_str()))
+                    .collect(),
+            )
+        }
+        (Some(explicit), None) => Some(explicit),
+        (None, Some(scoped)) => Some(scoped),
+        (None, None) => None,
+    };
     let context = query.context.unwrap_or(0).min(10);
     let limit = query.limit.unwrap_or(100).clamp(1, MAX_SEARCH_MATCHES);
 
@@ -307,7 +341,6 @@ pub async fn search_workflow_source_handler(
             &query.pattern,
             query.regex,
             workflow_ids.as_deref(),
-            query.folder.as_deref(),
             current,
             200,
         )
