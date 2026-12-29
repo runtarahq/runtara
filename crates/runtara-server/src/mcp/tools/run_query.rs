@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::super::server::SmoMcpServer;
-use super::internal_api::{api_get, api_post};
+use super::internal_api::{api_get, api_post, normalize_json_arg};
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -95,13 +95,25 @@ pub async fn query_runs(
             query.insert(key.to_owned(), value);
         }
     };
+    let condition = params
+        .condition
+        .map(|v| normalize_json_arg(v, "condition"))
+        .transpose()?;
+    let aggregates = params
+        .aggregates
+        .map(|v| normalize_json_arg(v, "aggregates"))
+        .transpose()?;
+    let order_by = params
+        .order_by
+        .map(|v| normalize_json_arg(v, "order_by"))
+        .transpose()?;
     put("latestPerLabel", params.latest_per_label.map(Value::Bool));
-    put("condition", params.condition);
+    put("condition", condition);
     put("unnest", params.unnest.map(Value::String));
     put("select", params.select.map(|v| json!(v)));
     put("groupBy", params.group_by.map(|v| json!(v)));
-    put("aggregates", params.aggregates);
-    put("orderBy", params.order_by);
+    put("aggregates", aggregates);
+    put("orderBy", order_by);
     put("limit", params.limit.map(|v| json!(v)));
     put("offset", params.offset.map(|v| json!(v)));
     put("count", params.count.map(Value::Bool));

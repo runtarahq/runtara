@@ -475,6 +475,56 @@ impl SmoMcpServer {
         tools::workflows::delete_workflow(self, params.0).await
     }
 
+    #[tool(
+        description = "Clone a workflow (all versions) under a new name, optionally placing the clone into a different Space (space_id from list_spaces)."
+    )]
+    async fn clone_workflow(
+        &self,
+        params: Parameters<tools::workflows::CloneWorkflowParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        tools::workflows::clone_workflow(self, params.0).await
+    }
+
+    #[tool(
+        description = "List all versions of a workflow with active flag, compile status, wasmSize, and packageSize."
+    )]
+    async fn list_workflow_versions(
+        &self,
+        params: Parameters<tools::workflows::ListWorkflowVersionsParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        tools::workflows::list_workflow_versions(self, params.0).await
+    }
+
+    #[tool(
+        description = "Get a workflow's rich Space overview: spacePath, owner, start triggers, attention items, bound connections, handsWorkTo, and startedFrom."
+    )]
+    async fn get_workflow_overview(
+        &self,
+        params: Parameters<tools::workflows::GetWorkflowOverviewParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        tools::workflows::get_workflow_overview(self, params.0).await
+    }
+
+    #[tool(
+        description = "List child workflows embedded by this workflow (impact analysis)."
+    )]
+    async fn get_workflow_dependencies(
+        &self,
+        params: Parameters<tools::workflows::GetWorkflowDependenciesParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        tools::workflows::get_workflow_dependencies(self, params.0).await
+    }
+
+    #[tool(
+        description = "List parent workflows that embed this workflow (impact analysis before editing or deleting)."
+    )]
+    async fn get_workflow_dependents(
+        &self,
+        params: Parameters<tools::workflows::GetWorkflowDependentsParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        tools::workflows::get_workflow_dependents(self, params.0).await
+    }
+
     // ===== Execution Monitoring Tools =====
 
     #[tool(
@@ -568,13 +618,125 @@ impl SmoMcpServer {
     }
 
     #[tool(
-        description = "Resume a paused execution instance (suspensionReason paused). data.outcome is applied (relaunched) or unchanged (already running). A run suspended for another reason (waiting_signal, waiting_instances, sleeping, shutdown) wakes on its own; resuming it only relaunches it early and it parks again. Failed, cancelled and completed runs are not resumable (400 Instance not resumable); replay them instead."
+        description = "Resume a paused execution instance (suspensionReason paused). data.outcome is applied (relaunched) or unchanged (already running). A run suspended for another reason (waiting_signal, waiting_instances, sleeping, shutdown) wakes on its own; resuming it only relaunches it early and it parks again. Failed, cancelled and completed runs are not resumable (400 Instance not resumable); use replay_execution or retry_execution instead."
     )]
     async fn resume_execution(
         &self,
         params: Parameters<tools::executions::ResumeExecutionParams>,
     ) -> Result<CallToolResult, rmcp::ErrorData> {
         tools::executions::resume_execution(self, params.0).await
+    }
+
+    #[tool(
+        description = "Replay an execution instance from scratch with the same inputs, starting a new execution."
+    )]
+    async fn replay_execution(
+        &self,
+        params: Parameters<tools::executions::ReplayExecutionParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        tools::executions::replay_execution(self, params.0).await
+    }
+
+    #[tool(
+        description = "Retry a failed or cancelled execution from a specific 1-based step number (from get_step_summaries)."
+    )]
+    async fn retry_execution(
+        &self,
+        params: Parameters<tools::executions::RetryExecutionParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        tools::executions::retry_execution(self, params.0).await
+    }
+
+    #[tool(
+        description = "List durable checkpoints saved by an execution instance."
+    )]
+    async fn list_checkpoints(
+        &self,
+        params: Parameters<tools::executions::ListCheckpointsParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        tools::executions::list_checkpoints(self, params.0).await
+    }
+
+    #[tool(
+        description = "Get status-bucket counts (8-way byDisplayStatus + total) for executions matching Space, cut, range, workflow, search, or handoff filters."
+    )]
+    async fn get_execution_summary(
+        &self,
+        params: Parameters<tools::executions::GetExecutionSummaryParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        tools::executions::get_execution_summary(self, params.0).await
+    }
+
+    // ===== Parked-Run Upgrade Tools =====
+
+    #[tool(
+        description = "Check whether a parked (suspended/paused) run can be upgraded onto a newer workflow version. Returns a fingerprint and any steps needing decisions."
+    )]
+    async fn check_run_upgrade(
+        &self,
+        params: Parameters<tools::upgrades::CheckRunUpgradeParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        tools::upgrades::check_run_upgrade(self, params.0).await
+    }
+
+    #[tool(
+        description = "Apply a checked upgrade to a parked run using the fingerprint returned by check_run_upgrade."
+    )]
+    async fn apply_run_upgrade(
+        &self,
+        params: Parameters<tools::upgrades::ApplyRunUpgradeParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        tools::upgrades::apply_run_upgrade(self, params.0).await
+    }
+
+    #[tool(
+        description = "List parked runs of a workflow that are eligible to be upgraded to a target version."
+    )]
+    async fn list_upgradable_runs(
+        &self,
+        params: Parameters<tools::upgrades::ListUpgradableRunsParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        tools::upgrades::list_upgradable_runs(self, params.0).await
+    }
+
+    #[tool(
+        description = "Start a background bulk upgrade job moving a workflow's parked runs onto a target version."
+    )]
+    async fn start_run_upgrades(
+        &self,
+        params: Parameters<tools::upgrades::StartRunUpgradesParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        tools::upgrades::start_run_upgrades(self, params.0).await
+    }
+
+    #[tool(
+        description = "List bulk upgrade jobs for a workflow."
+    )]
+    async fn list_run_upgrades(
+        &self,
+        params: Parameters<tools::upgrades::ListRunUpgradesParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        tools::upgrades::list_run_upgrades(self, params.0).await
+    }
+
+    #[tool(
+        description = "Get status and per-run results of a bulk upgrade job."
+    )]
+    async fn get_run_upgrade(
+        &self,
+        params: Parameters<tools::upgrades::GetRunUpgradeParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        tools::upgrades::get_run_upgrade(self, params.0).await
+    }
+
+    #[tool(
+        description = "Cancel an in-progress bulk upgrade job."
+    )]
+    async fn cancel_run_upgrade(
+        &self,
+        params: Parameters<tools::upgrades::CancelRunUpgradeParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        tools::upgrades::cancel_run_upgrade(self, params.0).await
     }
 
     #[tool(
@@ -661,11 +823,57 @@ impl SmoMcpServer {
         tools::agents::test_capability(self, params.0).await
     }
 
-    // ===== Graph Mutation Tools =====
-    // Each mutation: fetches latest graph → mutates → saves in-place via PUT .../versions/{v}/graph.
-    // First mutation on a workflow creates a new version; subsequent mutations update that same version.
+    // ===== Signal, Action & Operations Inbox Tools =====
 
-    // ===== Signal / Human-in-the-Loop Tools =====
+    #[tool(
+        description = "List open decision queues across the workspace (pass for_whom='me'|'team'|'all' for the decision inbox grouped by workflow/question)."
+    )]
+    async fn list_operation_queues(
+        &self,
+        params: Parameters<tools::operations::ListOperationQueuesParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        tools::operations::list_operation_queues(self, params.0).await
+    }
+
+    #[tool(
+        description = "Query tenant-wide pending or answered decision requests across all workflows (filter by for_whom='me'|'team'|'all', status, question, filters, sort)."
+    )]
+    async fn query_operation_requests(
+        &self,
+        params: Parameters<tools::operations::QueryOperationRequestsParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        tools::operations::query_operation_requests(self, params.0).await
+    }
+
+    #[tool(
+        description = "Get full detail for a single decision / operation request by request_id."
+    )]
+    async fn get_operation_request(
+        &self,
+        params: Parameters<tools::operations::GetOperationRequestParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        tools::operations::get_operation_request(self, params.0).await
+    }
+
+    #[tool(
+        description = "Submit answers to one or more open decision requests in a single batch call."
+    )]
+    async fn submit_operation_requests_batch(
+        &self,
+        params: Parameters<tools::operations::SubmitOperationRequestsBatchParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        tools::operations::submit_operation_requests_batch(self, params.0).await
+    }
+
+    #[tool(
+        description = "List open managed workflow actions for a workflow (or for one execution instance when instance_id is provided). Use before submit_action_response."
+    )]
+    async fn list_workflow_actions(
+        &self,
+        params: Parameters<tools::operations::ListWorkflowActionsParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        tools::operations::list_workflow_actions(self, params.0).await
+    }
 
     #[tool(
         description = "List pending signals (WaitForSignal / human-in-the-loop requests) for an eligible running or suspended execution. Returns opaque request IDs, messages, and response schemas for each pending input."
@@ -710,13 +918,63 @@ impl SmoMcpServer {
     // ===== Reference Tools =====
 
     #[tool(
-        description = "List configured connections for the tenant. Credentials are never exposed. Filter with `integration_id` to find connections compatible with a given agent — valid values come from each agent's `integrationIds` field (see list_agents). Use the returned `id` (UUID) as a step's `connectionId`; do NOT use `title` (human label) or `integrationId` (type)."
+        description = "List configured connections for the tenant. Credentials are never exposed. Filter by `integration_id`, `space_id`, `cut`, `deep`, `status`, `q`, `flag`, or `sort`. Use the returned `id` (UUID) as a step's `:connection`; do NOT use `title` or `integrationId`."
     )]
     async fn list_connections(
         &self,
         params: Parameters<tools::connections::ListConnectionsParams>,
     ) -> Result<CallToolResult, rmcp::ErrorData> {
         tools::connections::list_connections(self, params.0).await
+    }
+
+    #[tool(
+        description = "Get non-secret details for a connection including title, spaceId, tags, defaultFor, validUntil, rateLimitConfig, and editProjection.version (needed for update_connection)."
+    )]
+    async fn get_connection(
+        &self,
+        params: Parameters<tools::connections::GetConnectionParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        tools::connections::get_connection(self, params.0).await
+    }
+
+    #[tool(
+        description = "Get a connection's Space overview including health summary and which workflows use it (`usedBy`)."
+    )]
+    async fn get_connection_overview(
+        &self,
+        params: Parameters<tools::connections::GetConnectionOverviewParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        tools::connections::get_connection_overview(self, params.0).await
+    }
+
+    #[tool(
+        description = "Update a connection's non-secret metadata and/or Space placement (title, space_id, tags, default_for, valid_until, rate_limit_config). Pass `version` from get_connection's `connection.editProjection.version`."
+    )]
+    async fn update_connection(
+        &self,
+        params: Parameters<tools::connections::UpdateConnectionParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        tools::connections::update_connection(self, params.0).await
+    }
+
+    #[tool(
+        description = "Delete a connection by UUID."
+    )]
+    async fn delete_connection(
+        &self,
+        params: Parameters<tools::connections::DeleteConnectionParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        tools::connections::delete_connection(self, params.0).await
+    }
+
+    #[tool(
+        description = "Test a saved connection's live connectivity and refresh its status."
+    )]
+    async fn test_connection(
+        &self,
+        params: Parameters<tools::connections::TestConnectionParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        tools::connections::test_connection(self, params.0).await
     }
 
     #[tool(
@@ -1012,13 +1270,14 @@ impl ServerHandler for SmoMcpServer {
                 ## Tool Groups\n\n\
                 **Spaces**: list_spaces, get_workspace, get_space_overview, create_space, update_space, delete_space, create_dimension — discover Spaces and secondary-dimension tag IDs before creating or moving workflows/connections/triggers\n\
                 **Source**: read_source, edit_source, write_source, search_source (filter by space_id/cut; find which workflows call an agent, embed a child, use a connection), diff_versions, restore_version (save an old version's source as the latest)\n\
-                **Workflows**: get_workflow_authoring_schema, list_workflows, get_workflow, create_workflow (accepts space_id, tags, memory_mb, source), compile_workflow, deploy_latest, preflight_compile, set_current_version, set_workflow_slug, move_workflow (change space_id and/or tags), delete_workflow, publish_workflow_agent, unpublish_workflow_agent\n\
+                **Workflows**: get_workflow_authoring_schema, list_workflows, get_workflow, get_workflow_overview, list_workflow_versions, get_workflow_dependencies, get_workflow_dependents, create_workflow (accepts space_id, tags, memory_mb, source), clone_workflow, compile_workflow, deploy_latest, preflight_compile, set_current_version, set_workflow_slug, move_workflow (change space_id and/or tags), delete_workflow, publish_workflow_agent, unpublish_workflow_agent\n\
                 **Trying**: eval_repl (an expression or a helper, evaluated on a runner), dry_run_prepare, dry_run\n\
-                **Execution**: execute_workflow, execute_workflow_sync, execute_workflow_wait, list_executions, get_execution, query_runs (runs as records: filter, group, aggregate by state paths; describe_run_state first), remove_records (forget records by run label; their runs run on), get_step_summaries (supports compact mode), get_step_events, stop_execution, pause_execution, resume_execution\n\
+                **Execution**: execute_workflow, execute_workflow_sync, execute_workflow_wait, list_executions (supports space_id/cut/show/range), get_execution (full=true skips truncation), get_execution_summary, list_checkpoints, query_runs (runs as records: filter, group, aggregate by state paths; describe_run_state first), remove_records (forget records by run label; their runs run on), get_step_summaries (supports compact mode), get_step_events, stop_execution, pause_execution, resume_execution, replay_execution, retry_execution\n\
+                **Upgrades**: check_run_upgrade, apply_run_upgrade, list_upgradable_runs, start_run_upgrades, list_run_upgrades, get_run_upgrade, cancel_run_upgrade\n\
                 **Debugging**: why_execution_failed (one-call failure diagnosis), inspect_step (one-call step debugger)\n\
                 **Agents**: list_agents (paged summaries; `q` filters), search_capabilities (find a capability across agents, grouped by agent), get_agent, get_capability (one capability's schema), test_capability\n\
-                **Signals & Actions**: list_pending_signals, get_signal_schema, submit_signal_response, submit_action_response — answer `wf/wait-for-signal` and open workflow actions in running executions\n\
-                **Connections**: list_connections, list_integrations, get_integration, describe_connection, resolve_connection_resource, start_connection_authorization (an OAuth link a member must then confirm in the console). To use a connection in an agent call:\n\
+                **Signals, Actions & Operations Inbox**: list_operation_queues, query_operation_requests, get_operation_request, submit_operation_requests_batch, list_workflow_actions, list_pending_signals, get_signal_schema, submit_signal_response, submit_action_response\n\
+                **Connections**: list_connections (supports space_id/cut/integration_id), get_connection, get_connection_overview, update_connection (metadata & Space placement), delete_connection, test_connection, list_integrations, get_integration, describe_connection, resolve_connection_resource, start_connection_authorization (an OAuth link a member must then confirm in the console). To use a connection in an agent call:\n\
                   1. `list_agents` — each entry carries `supportsConnections` and `integrationIds`. Skip agents where `supportsConnections=false`.\n\
                   2. For an agent that needs credentials, call `list_connections(integration_id=<one of the agent's integrationIds>)` to find tenant connections of the right type.\n\
                   3. Put the returned connection's **`id` (UUID)** — NOT its `title` or `integrationId` — in the agent call's `:connection` option in source (`^{:connection \"<id>\"} (alias/capability {...})`), or declare an input of `{:type :connection}` and pass `(:that-input data)`. Saving checks every literal connection id.\n\

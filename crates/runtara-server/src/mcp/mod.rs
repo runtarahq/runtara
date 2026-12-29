@@ -1,7 +1,7 @@
 //! MCP (Model Context Protocol) server for Runtara Runtime.
 //!
-//! Exposes workflow management, execution monitoring, object model,
-//! and agent discovery capabilities via Streamable HTTP transport.
+//! Exposes workflow authoring, Spaces organization, execution monitoring,
+//! operations inbox, connections, and agent discovery via Streamable HTTP transport.
 
 mod per_call;
 pub mod server;

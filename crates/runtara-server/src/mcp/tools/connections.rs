@@ -3,7 +3,9 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use super::super::server::SmoMcpServer;
-use super::internal_api::{api_get, api_post, validate_path_param};
+use super::internal_api::{
+    api_delete, api_get, api_post, api_put, normalize_json_arg, validate_path_param,
+};
 
 fn json_result(value: serde_json::Value) -> Result<CallToolResult, rmcp::ErrorData> {
     Ok(CallToolResult::success(vec![ContentBlock::text(
@@ -64,6 +66,64 @@ pub struct GetIntegrationParams {
 #[serde(deny_unknown_fields)]
 pub struct DescribeConnectionParams {
     #[schemars(description = "Connection UUID returned by list_connections")]
+    pub connection_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GetConnectionParams {
+    #[schemars(description = "Connection UUID returned by list_connections")]
+    pub connection_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GetConnectionOverviewParams {
+    #[schemars(description = "Connection UUID returned by list_connections")]
+    pub connection_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateConnectionParams {
+    #[schemars(description = "Connection UUID returned by list_connections")]
+    pub connection_id: String,
+    #[schemars(
+        description = "Optimistic concurrency token from get_connection (`connection.editProjection.version`). Required on every update."
+    )]
+    pub version: String,
+    #[schemars(description = "Optional new human-readable title")]
+    pub title: Option<String>,
+    #[schemars(
+        description = "Optional target home Space ID (from list_spaces). Must be the top space or a primary-dimension space."
+    )]
+    pub space_id: Option<String>,
+    #[schemars(
+        description = "Optional replacement list of secondary-dimension tag Space IDs (from list_spaces). Pass [] to clear tags."
+    )]
+    pub tags: Option<Vec<String>>,
+    #[schemars(description = "Optional list of agent IDs this connection is the default for")]
+    pub default_for: Option<Vec<String>>,
+    #[schemars(description = "Optional expiry timestamp in RFC 3339 format (pass empty string to clear)")]
+    pub valid_until: Option<String>,
+    #[schemars(
+        description = "Optional rate limit config JSON object ({requestsPerSecond, burstSize, retryOnLimit, maxRetries, maxWaitMs})"
+    )]
+    #[schemars(schema_with = "crate::mcp::tools::internal_api::optional_json_object_schema")]
+    pub rate_limit_config: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DeleteConnectionParams {
+    #[schemars(description = "Connection UUID to delete")]
+    pub connection_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TestConnectionParams {
+    #[schemars(description = "Connection UUID to test connectivity against")]
     pub connection_id: String,
 }
 
@@ -203,6 +263,96 @@ pub async fn describe_connection(
     let result = api_get(
         server,
         &format!("/api/runtime/connections/{}/metadata", params.connection_id),
+    )
+    .await?;
+    json_result(result)
+}
+
+pub async fn get_connection(
+    server: &SmoMcpServer,
+    params: GetConnectionParams,
+) -> Result<CallToolResult, rmcp::ErrorData> {
+    validate_path_param("connection_id", &params.connection_id)?;
+    let result = api_get(
+        server,
+        &format!("/api/runtime/connections/{}", params.connection_id),
+    )
+    .await?;
+    json_result(result)
+}
+
+pub async fn get_connection_overview(
+    server: &SmoMcpServer,
+    params: GetConnectionOverviewParams,
+) -> Result<CallToolResult, rmcp::ErrorData> {
+    validate_path_param("connection_id", &params.connection_id)?;
+    let result = api_get(
+        server,
+        &format!("/api/runtime/connections/{}/overview", params.connection_id),
+    )
+    .await?;
+    json_result(result)
+}
+
+pub async fn update_connection(
+    server: &SmoMcpServer,
+    params: UpdateConnectionParams,
+) -> Result<CallToolResult, rmcp::ErrorData> {
+    validate_path_param("connection_id", &params.connection_id)?;
+    let mut body = serde_json::Map::new();
+    body.insert("version".into(), serde_json::json!(params.version));
+    if let Some(title) = params.title {
+        body.insert("title".into(), serde_json::json!(title));
+    }
+    if let Some(space_id) = params.space_id {
+        body.insert("spaceId".into(), serde_json::json!(space_id));
+    }
+    if let Some(tags) = params.tags {
+        body.insert("tags".into(), serde_json::json!(tags));
+    }
+    if let Some(default_for) = params.default_for {
+        body.insert("defaultFor".into(), serde_json::json!(default_for));
+    }
+    if let Some(valid_until) = params.valid_until {
+        body.insert("validUntil".into(), serde_json::json!(valid_until));
+    }
+    if let Some(rl) = params.rate_limit_config {
+        body.insert(
+            "rateLimitConfig".into(),
+            normalize_json_arg(rl, "rate_limit_config")?,
+        );
+    }
+    let result = api_put(
+        server,
+        &format!("/api/runtime/connections/{}", params.connection_id),
+        Some(serde_json::Value::Object(body)),
+    )
+    .await?;
+    json_result(result)
+}
+
+pub async fn delete_connection(
+    server: &SmoMcpServer,
+    params: DeleteConnectionParams,
+) -> Result<CallToolResult, rmcp::ErrorData> {
+    validate_path_param("connection_id", &params.connection_id)?;
+    let result = api_delete(
+        server,
+        &format!("/api/runtime/connections/{}", params.connection_id),
+    )
+    .await?;
+    json_result(result)
+}
+
+pub async fn test_connection(
+    server: &SmoMcpServer,
+    params: TestConnectionParams,
+) -> Result<CallToolResult, rmcp::ErrorData> {
+    validate_path_param("connection_id", &params.connection_id)?;
+    let result = api_post(
+        server,
+        &format!("/api/runtime/connections/{}/test", params.connection_id),
+        None,
     )
     .await?;
     json_result(result)

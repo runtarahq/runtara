@@ -441,6 +441,47 @@ pub struct DeleteWorkflowParams {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct CloneWorkflowParams {
+    #[schemars(description = "Source workflow ID to clone")]
+    pub workflow_id: String,
+    #[schemars(description = "Name for the cloned workflow")]
+    pub name: String,
+    #[schemars(
+        description = "Optional target home Space ID (from list_spaces). Defaults to the source workflow's Space when omitted."
+    )]
+    pub space_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ListWorkflowVersionsParams {
+    #[schemars(description = "Workflow ID")]
+    pub workflow_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GetWorkflowOverviewParams {
+    #[schemars(description = "Workflow ID")]
+    pub workflow_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GetWorkflowDependenciesParams {
+    #[schemars(description = "Workflow ID")]
+    pub workflow_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GetWorkflowDependentsParams {
+    #[schemars(description = "Workflow ID")]
+    pub workflow_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct DeployLatestParams {
     #[schemars(description = "Workflow ID")]
     pub workflow_id: String,
@@ -1015,6 +1056,76 @@ pub async fn delete_workflow(
         server,
         &format!("/api/runtime/workflows/{}/delete", params.workflow_id),
         None,
+    )
+    .await?;
+    json_result(result)
+}
+
+pub async fn clone_workflow(
+    server: &SmoMcpServer,
+    params: CloneWorkflowParams,
+) -> Result<CallToolResult, rmcp::ErrorData> {
+    validate_path_param("workflow_id", &params.workflow_id)?;
+    let mut body = serde_json::json!({ "name": params.name });
+    if let Some(space_id) = params.space_id {
+        body["spaceId"] = serde_json::json!(space_id);
+    }
+    let result = api_post(
+        server,
+        &format!("/api/runtime/workflows/{}/clone", params.workflow_id),
+        Some(body),
+    )
+    .await?;
+    json_result(result)
+}
+
+pub async fn list_workflow_versions(
+    server: &SmoMcpServer,
+    params: ListWorkflowVersionsParams,
+) -> Result<CallToolResult, rmcp::ErrorData> {
+    validate_path_param("workflow_id", &params.workflow_id)?;
+    let result = api_get(
+        server,
+        &format!("/api/runtime/workflows/{}/versions", params.workflow_id),
+    )
+    .await?;
+    json_result(result)
+}
+
+pub async fn get_workflow_overview(
+    server: &SmoMcpServer,
+    params: GetWorkflowOverviewParams,
+) -> Result<CallToolResult, rmcp::ErrorData> {
+    validate_path_param("workflow_id", &params.workflow_id)?;
+    let result = api_get(
+        server,
+        &format!("/api/runtime/workflows/{}/overview", params.workflow_id),
+    )
+    .await?;
+    json_result(result)
+}
+
+pub async fn get_workflow_dependencies(
+    server: &SmoMcpServer,
+    params: GetWorkflowDependenciesParams,
+) -> Result<CallToolResult, rmcp::ErrorData> {
+    validate_path_param("workflow_id", &params.workflow_id)?;
+    let result = api_get(
+        server,
+        &format!("/api/runtime/workflows/{}/dependencies", params.workflow_id),
+    )
+    .await?;
+    json_result(result)
+}
+
+pub async fn get_workflow_dependents(
+    server: &SmoMcpServer,
+    params: GetWorkflowDependentsParams,
+) -> Result<CallToolResult, rmcp::ErrorData> {
+    validate_path_param("workflow_id", &params.workflow_id)?;
+    let result = api_get(
+        server,
+        &format!("/api/runtime/workflows/{}/dependents", params.workflow_id),
     )
     .await?;
     json_result(result)
