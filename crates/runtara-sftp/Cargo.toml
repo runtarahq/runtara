@@ -11,7 +11,7 @@ async-trait = "0.1"
 base64.workspace = true
 chrono = { version = "0.4", features = ["serde"] }
 runtara-sftp-contract = { path = "../runtara-sftp-contract" }
-seal-format = { git = "https://github.com/runtarahq/seal", rev = "1b2402b5effa8664db62cc56bb35d614abf1ac3e" }
+seal-format = { git = "https://github.com/runtarahq/seal", rev = "c43faf18df4ebe85f7edcc1dfec7e93cb1ea0687" }
 sha2 = "0.10"
 tokio = { version = "1", features = ["io-util", "net", "sync", "time"] }
 tracing = "0.1"

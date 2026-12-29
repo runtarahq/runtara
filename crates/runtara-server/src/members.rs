@@ -62,10 +62,11 @@ pub async fn role_of(
 }
 
 /// A tenant the caller belongs to, as the tenant picker shows it.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 pub struct MyTenant {
     pub id: String,
     pub name: Option<String>,
+    #[schema(value_type = crate::api::dto::people::MemberRole)]
     pub role: Role,
 }
 

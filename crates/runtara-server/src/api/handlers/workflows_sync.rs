@@ -22,6 +22,92 @@ use crate::workers::execution_engine::{SyncExecution, SyncRequest};
 // HTTP Handlers
 // ============================================================================
 
+/// OpenAPI documentation stub for `GET /api/runtime/events/http-sync/{workflow_id}`.
+#[utoipa::path(
+    get,
+    path = "/api/runtime/events/http-sync/{workflow_id}",
+    params(
+        ("workflow_id" = String, Path, description = "Workflow identifier"),
+        crate::api::dto::workflows::RunLabelQuery,
+    ),
+    responses(
+        (status = 200, description = "Execution completed (may be success or failure)", body = Value),
+        (status = 400, description = "Invalid run label or workflow input validation error", body = Value),
+        (status = 401, description = "Authentication required", body = Value),
+        (status = 403, description = "Insufficient permissions (requires workflow:execute)", body = Value),
+        (status = 404, description = "Workflow not found or not compiled", body = Value),
+        (status = 500, description = "Internal server error", body = Value)
+    ),
+    tag = "workflow-controller"
+)]
+#[allow(dead_code)]
+pub async fn run_workflow_sync_for_caller_get() {}
+
+/// OpenAPI documentation stub for `PUT /api/runtime/events/http-sync/{workflow_id}`.
+#[utoipa::path(
+    put,
+    path = "/api/runtime/events/http-sync/{workflow_id}",
+    params(
+        ("workflow_id" = String, Path, description = "Workflow identifier"),
+        crate::api::dto::workflows::RunLabelQuery,
+    ),
+    request_body(content = String, description = "Optional raw HTTP request body (accepts any content type or no body)", content_type = "application/octet-stream"),
+    responses(
+        (status = 200, description = "Execution completed (may be success or failure)", body = Value),
+        (status = 400, description = "Invalid run label or workflow input validation error", body = Value),
+        (status = 401, description = "Authentication required", body = Value),
+        (status = 403, description = "Insufficient permissions (requires workflow:execute)", body = Value),
+        (status = 404, description = "Workflow not found or not compiled", body = Value),
+        (status = 500, description = "Internal server error", body = Value)
+    ),
+    tag = "workflow-controller"
+)]
+#[allow(dead_code)]
+pub async fn run_workflow_sync_for_caller_put() {}
+
+/// OpenAPI documentation stub for `PATCH /api/runtime/events/http-sync/{workflow_id}`.
+#[utoipa::path(
+    patch,
+    path = "/api/runtime/events/http-sync/{workflow_id}",
+    params(
+        ("workflow_id" = String, Path, description = "Workflow identifier"),
+        crate::api::dto::workflows::RunLabelQuery,
+    ),
+    request_body(content = String, description = "Optional raw HTTP request body (accepts any content type or no body)", content_type = "application/octet-stream"),
+    responses(
+        (status = 200, description = "Execution completed (may be success or failure)", body = Value),
+        (status = 400, description = "Invalid run label or workflow input validation error", body = Value),
+        (status = 401, description = "Authentication required", body = Value),
+        (status = 403, description = "Insufficient permissions (requires workflow:execute)", body = Value),
+        (status = 404, description = "Workflow not found or not compiled", body = Value),
+        (status = 500, description = "Internal server error", body = Value)
+    ),
+    tag = "workflow-controller"
+)]
+#[allow(dead_code)]
+pub async fn run_workflow_sync_for_caller_patch() {}
+
+/// OpenAPI documentation stub for `DELETE /api/runtime/events/http-sync/{workflow_id}`.
+#[utoipa::path(
+    delete,
+    path = "/api/runtime/events/http-sync/{workflow_id}",
+    params(
+        ("workflow_id" = String, Path, description = "Workflow identifier"),
+        crate::api::dto::workflows::RunLabelQuery,
+    ),
+    responses(
+        (status = 200, description = "Execution completed (may be success or failure)", body = Value),
+        (status = 400, description = "Invalid run label or workflow input validation error", body = Value),
+        (status = 401, description = "Authentication required", body = Value),
+        (status = 403, description = "Insufficient permissions (requires workflow:execute)", body = Value),
+        (status = 404, description = "Workflow not found or not compiled", body = Value),
+        (status = 500, description = "Internal server error", body = Value)
+    ),
+    tag = "workflow-controller"
+)]
+#[allow(dead_code)]
+pub async fn run_workflow_sync_for_caller_delete() {}
+
 /// Execute a workflow synchronously and return its result in the HTTP response.
 ///
 /// Requires authentication and `workflow:execute` authorization (enforced by

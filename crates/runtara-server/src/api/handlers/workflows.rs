@@ -211,7 +211,8 @@ pub struct ExecuteWorkflowQuery {
     pub version: Option<String>,
 }
 
-#[derive(Debug, Deserialize, ToSchema)]
+#[derive(Debug, Deserialize, ToSchema, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct CompileWorkflowQuery {
     /// Force deleting any existing compiled artifact before compiling.
     #[serde(default, rename = "forceRecompile")]
@@ -961,9 +962,17 @@ pub async fn unpublish_workflow_agent_handler(
     params(
         ("page" = Option<i32>, Query, description = "Page number (0-based, default: 0)"),
         ("pageSize" = Option<i32>, Query, description = "Page size (default: 20, max: 100)"),
+        ("size" = Option<i32>, Query, description = "Alias for pageSize (clamped 1..=200)"),
         ("path" = Option<String>, Query, description = "Filter by folder path (e.g., '/Sales/'). If not provided, returns all workflows."),
-        ("recursive" = bool, Query, description = "If true and path is provided, includes workflows in subfolders (default: false)"),
-        ("search" = Option<String>, Query, description = "Search workflows by name (case-insensitive substring match)")
+        ("recursive" = Option<bool>, Query, description = "If true and path is provided, includes workflows in subfolders (default: false)"),
+        ("search" = Option<String>, Query, description = "Search workflows by name (case-insensitive substring match)"),
+        ("q" = Option<String>, Query, description = "Alias for search"),
+        ("view" = Option<String>, Query, description = "Optional view mode (`summary` returns `Page<WorkflowSummary>`)"),
+        ("spaceId" = Option<String>, Query, description = "Space filter when `view=summary`"),
+        ("cut" = Option<String>, Query, description = "Cut filter when `view=summary`"),
+        ("deep" = Option<bool>, Query, description = "Include descendant spaces when `spaceId` is set"),
+        ("flag" = Option<String>, Query, description = "Optional flag filter (`attention`)"),
+        ("sort" = Option<String>, Query, description = "Optional sort (`lastRun` | `name`)")
     ),
     responses(
         (status = 200, description = "List of workflows retrieved successfully", body = ApiResponse<PageWorkflowDto>),
@@ -1385,8 +1394,9 @@ pub async fn clone_workflow_handler(
     post,
     path = "/api/runtime/workflows/{id}/versions/{version}/compile",
     params(
-        ("workflow_id" = String, Path, description = "Workflow identifier"),
-        ("version" = String, Path, description = "Version number (positive integer)")
+        ("id" = String, Path, description = "Workflow identifier"),
+        ("version" = String, Path, description = "Version number (positive integer)"),
+        CompileWorkflowQuery
     ),
     responses(
         (status = 200, description = "Workflow compiled successfully", body = CompileWorkflowResponse),
@@ -2113,7 +2123,8 @@ pub async fn execute_workflow_handler(
 /// input/output payload (including inlined base64 file uploads); omitted or any
 /// other value elides large strings for a lean default fetch — the full value
 /// stays retrievable via `?full=true` (used by copy-to-clipboard / MCP trace).
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct InstanceDetailQuery {
     #[serde(default)]
     pub full: Option<String>,
@@ -2160,7 +2171,8 @@ fn enrich_and_serialize_run_detail(
     get,
     path = "/api/runtime/workflows/instances/{instance_id}",
     params(
-        ("instance_id" = String, Path, description = "Instance identifier (UUID)")
+        ("instance_id" = String, Path, description = "Instance identifier (UUID)"),
+        InstanceDetailQuery
     ),
     responses(
         (status = 200, description = "Execution results retrieved successfully", body = ApiResponse<WorkflowInstanceDto>),
@@ -2176,7 +2188,7 @@ pub async fn get_execution_metrics_handler(
     State(engine): State<Arc<dyn Engine>>,
     State(pool): State<sqlx::PgPool>,
     Path(instance_id): Path<String>,
-    Query(_query): Query<InstanceDetailQuery>,
+    Query(query): Query<InstanceDetailQuery>,
 ) -> (StatusCode, Json<Value>) {
     if uuid::Uuid::parse_str(&instance_id).is_err() {
         return (
@@ -2190,7 +2202,10 @@ pub async fn get_execution_metrics_handler(
         );
     }
     match engine.get_execution(&tenant_id, &instance_id).await {
-        Ok(instance) => {
+        Ok(mut instance) => {
+            if !query.want_full() {
+                crate::workers::runtara_dto::elide_instance_io(&mut instance);
+            }
             let spaces = crate::api::services::spaces::SpaceService::new(
                 crate::api::repositories::spaces::SpaceRepository::new(pool),
             );
@@ -2208,7 +2223,8 @@ pub async fn get_execution_metrics_handler(
     path = "/api/runtime/workflows/{workflow_id}/instances/{instance_id}",
     params(
         ("workflow_id" = String, Path, description = "Workflow identifier"),
-        ("instance_id" = String, Path, description = "Instance identifier (UUID)")
+        ("instance_id" = String, Path, description = "Instance identifier (UUID)"),
+        InstanceDetailQuery
     ),
     responses(
         (status = 200, description = "Workflow instance retrieved successfully", body = crate::api::dto::workflows::LegacyWorkflowInstanceDto),
@@ -3988,5 +4004,828 @@ mod lisp_only_tests {
         assert_eq!(body.0["error"], "WORKFLOW_AGENT_PUBLISHED");
         assert_eq!(body.0["code"], "WORKFLOW_AGENT_PUBLISHED");
         assert!(body.0["message"].as_str().unwrap().contains("my-agent"));
+    }
+}
+
+#[cfg(test)]
+mod execution_metrics_full_query_tests {
+    use super::*;
+    use crate::api::dto::executions::{ExecutionFilters, ExecutionSummary};
+    use crate::api::dto::operations::{
+        AnswerManyResultDto, DecisionDto, DecisionQuestionsResponseDto, DecisionsResponseDto,
+        OperationQueue, QueryOperationRequests, SubmitBatchRequestDto,
+    };
+    use crate::api::dto::repl::{ReplEvalError, ReplEvalRequest, ReplEvalResponse};
+    use crate::api::dto::trigger_event::TriggerEvent;
+    use crate::api::dto::workflows::PageWorkflowInstanceHistoryDto;
+    use crate::api::services::agent_testing::{ServiceError as AgentTestError, TestResult};
+    use crate::api::services::compilation::{
+        CompilationResultDto, ServiceError as CompilationError,
+    };
+    use crate::api::services::operators::{AgentListing, ComponentsStatus};
+    use crate::api::services::pending_inputs::PendingInputPage;
+    use crate::api::services::workflow_runtime::{
+        WorkflowActionReceipt, WorkflowRuntimeAction, WorkflowRuntimeActionPage,
+        WorkflowRuntimeError,
+    };
+    use crate::api::utils::connection_validation::ConnectionRef;
+    use crate::engine::{BlobUploadWritten, HandedBack, Served, SpaceConnectionInfo, SpaceVacated};
+    use crate::middleware::tenant_auth::OrgId;
+    use crate::runtime_client::{InstanceInfo, RuntimeError};
+    use crate::runtime_types::{
+        ImageSummary, ListCheckpointsResult, ListEventsOptions, ListEventsResult,
+        ListInstancesOptions, ListStepSummariesOptions, ListStepSummariesResult, ScopeInfo,
+    };
+    use crate::valkey::compilation_progress::CompilationProgress;
+    use crate::valkey::compilation_queue::CompilationQueueError;
+    use crate::workers::execution_engine::{
+        ExecutionError, PauseOutcome, QueueRequest, QueuedExecution, ResumeOutcome, StopOutcome,
+        SyncExecution, SyncRequest,
+    };
+    use crate::workers::execution_outbox::{EnqueuedExecution, InstanceRequest};
+    use crate::workers::runtara_dto::{
+        ELIDE_THRESHOLD_BYTES, ExecutionWithMetadata, request_instance_dto,
+    };
+    use async_trait::async_trait;
+    use runtara_core::persistence::inputs::{InputReceipt, InputResult};
+
+    struct TestGetExecutionEngine {
+        big_payload: String,
+        instance_id: String,
+        tenant_id: String,
+    }
+
+    #[async_trait]
+    impl Engine for TestGetExecutionEngine {
+        fn available(&self) -> bool {
+            true
+        }
+        async fn queue(&self, _: QueueRequest<'_>) -> Result<QueuedExecution, ExecutionError> {
+            unreachable!()
+        }
+        async fn run_sync(&self, _: SyncRequest<'_>) -> Result<SyncExecution, ExecutionError> {
+            unreachable!()
+        }
+        async fn enqueue_trigger_event(
+            &self,
+            _: &str,
+            _: TriggerEvent,
+            _: String,
+        ) -> Result<EnqueuedExecution, ExecutionError> {
+            unreachable!()
+        }
+        async fn replay(&self, _: &str, _: &str) -> Result<QueuedExecution, ExecutionError> {
+            unreachable!()
+        }
+        async fn stop(&self, _: &str, _: &str) -> Result<StopOutcome, ExecutionError> {
+            unreachable!()
+        }
+        async fn pause(&self, _: &str, _: &str) -> Result<PauseOutcome, ExecutionError> {
+            unreachable!()
+        }
+        async fn resume(&self, _: &str, _: &str) -> Result<ResumeOutcome, ExecutionError> {
+            unreachable!()
+        }
+        async fn retry_instance(
+            &self,
+            _: &str,
+            _: &str,
+            _: i32,
+        ) -> Result<WorkflowInstanceDto, ExecutionError> {
+            unreachable!()
+        }
+        async fn check_upgrade(
+            &self,
+            _: &str,
+            _: &str,
+            _: crate::engine::run_upgrades::UpgradeCheckRequest,
+        ) -> Result<runtara_environment::run_upgrade::UpgradeCheck, ExecutionError> {
+            unreachable!()
+        }
+        async fn apply_upgrade(
+            &self,
+            _: &str,
+            _: &str,
+            _: crate::engine::run_upgrades::UpgradeApplyRequest,
+        ) -> Result<runtara_environment::run_upgrade::UpgradeApplied, ExecutionError> {
+            unreachable!()
+        }
+        async fn start_run_upgrades(
+            &self,
+            _: &str,
+            _: &str,
+            _: crate::engine::run_upgrades::UpgradeRunsRequest,
+        ) -> Result<runtara_environment::run_upgrade_jobs::UpgradeJob, ExecutionError> {
+            unreachable!()
+        }
+        async fn list_run_upgrades(
+            &self,
+            _: &str,
+            _: &str,
+        ) -> Result<Vec<runtara_environment::run_upgrade_jobs::UpgradeJob>, ExecutionError>
+        {
+            unreachable!()
+        }
+        async fn upgradable_runs(
+            &self,
+            _: &str,
+            _: &str,
+            _: crate::engine::run_upgrades::UpgradableRunsQuery,
+        ) -> Result<crate::engine::run_upgrades::UpgradableRunsPage, ExecutionError> {
+            unreachable!()
+        }
+        async fn get_run_upgrades(
+            &self,
+            _: &str,
+            _: &str,
+            _: uuid::Uuid,
+            _: crate::engine::run_upgrades::UpgradeJobRunsQuery,
+        ) -> Result<runtara_environment::run_upgrade_jobs::UpgradeJobView, ExecutionError> {
+            unreachable!()
+        }
+        async fn cancel_run_upgrades(
+            &self,
+            _: &str,
+            _: &str,
+            _: uuid::Uuid,
+        ) -> Result<runtara_environment::run_upgrade_jobs::UpgradeJobView, ExecutionError> {
+            unreachable!()
+        }
+        async fn get_execution(
+            &self,
+            tenant_id: &str,
+            instance_id: &str,
+        ) -> Result<WorkflowInstanceDto, ExecutionError> {
+            assert_eq!(tenant_id, self.tenant_id);
+            assert_eq!(instance_id, self.instance_id);
+            let now = chrono::Utc::now();
+            let mut dto = request_instance_dto(
+                instance_id,
+                InstanceRequest {
+                    workflow_id: "wf-1".into(),
+                    workflow_version: Some(1),
+                    run_label: None,
+                    parent_instance_id: None,
+                    state: "queued".into(),
+                    terminal_reason: None,
+                    last_error: None,
+                    trigger_event: json!({
+                        "inputs": {
+                            "data": { "blob": self.big_payload },
+                            "variables": { "note": self.big_payload }
+                        }
+                    }),
+                    created_at: now,
+                    updated_at: now,
+                },
+            )
+            .expect("queued request maps");
+            dto.outputs = Some(json!({ "result": self.big_payload }));
+            Ok(dto)
+        }
+        async fn get_execution_with_metadata(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<ExecutionWithMetadata, ExecutionError> {
+            unreachable!()
+        }
+        async fn list_executions(
+            &self,
+            _: &str,
+            _: &str,
+            _: Option<i32>,
+            _: Option<i32>,
+        ) -> Result<PageWorkflowInstanceHistoryDto, ExecutionError> {
+            unreachable!()
+        }
+        async fn list_all_executions(
+            &self,
+            _: &str,
+            _: Option<i32>,
+            _: Option<i32>,
+            _: ExecutionFilters,
+        ) -> Result<PageWorkflowInstanceHistoryDto, ExecutionError> {
+            unreachable!()
+        }
+        async fn execution_summary(
+            &self,
+            _: &str,
+            _: ExecutionFilters,
+        ) -> Result<ExecutionSummary, ExecutionError> {
+            unreachable!()
+        }
+        async fn execution_listing_options(
+            &self,
+            _: &str,
+            _: i32,
+            _: i32,
+            _: &ExecutionFilters,
+        ) -> Result<ListInstancesOptions, ExecutionError> {
+            unreachable!()
+        }
+        async fn authorize_execution(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<InstanceInfo, ExecutionError> {
+            unreachable!()
+        }
+        async fn get_instance_info(&self, _: &str, _: &str) -> Result<InstanceInfo, RuntimeError> {
+            unreachable!()
+        }
+        async fn list_events(
+            &self,
+            _: &str,
+            _: &str,
+            _: Option<ListEventsOptions>,
+        ) -> Result<ListEventsResult, RuntimeError> {
+            unreachable!()
+        }
+        async fn list_step_summaries(
+            &self,
+            _: &str,
+            _: &str,
+            _: Option<ListStepSummariesOptions>,
+        ) -> Result<ListStepSummariesResult, RuntimeError> {
+            unreachable!()
+        }
+        async fn list_step_attempts(
+            &self,
+            _: &str,
+            _: &str,
+        ) -> Result<Vec<runtara_core::persistence::StepAttemptRecord>, ExecutionError> {
+            unreachable!()
+        }
+        async fn get_scope_ancestors(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<Vec<ScopeInfo>, RuntimeError> {
+            unreachable!()
+        }
+        async fn lisp_module_steps(
+            &self,
+            _: &str,
+            _: &str,
+        ) -> Result<
+            Option<Vec<crate::api::services::lisp_module_steps::LispModuleStep>>,
+            RuntimeError,
+        > {
+            unreachable!()
+        }
+        async fn run_upgrade_history(
+            &self,
+            _: &str,
+            _: &str,
+        ) -> Result<Vec<runtara_environment::run_upgrade::RunUpgradeRecord>, RuntimeError> {
+            unreachable!()
+        }
+        async fn list_checkpoints(
+            &self,
+            _: &str,
+            _: &str,
+            _: Option<u32>,
+            _: Option<u32>,
+        ) -> Result<ListCheckpointsResult, RuntimeError> {
+            unreachable!()
+        }
+        async fn operation_requests(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &ListInstancesOptions,
+            _: &[String],
+        ) -> Result<runtara_environment::operations::RequestPage, RuntimeError> {
+            unreachable!()
+        }
+        async fn query_runs(
+            &self,
+            _: &str,
+            _: &str,
+            _: runtara_environment::run_query::RunQuery,
+        ) -> Result<runtara_environment::run_query::RunQueryResult, RuntimeError> {
+            unreachable!()
+        }
+        async fn workflow_record_summaries(
+            &self,
+            _: &str,
+        ) -> Result<Vec<runtara_environment::run_query::WorkflowRecordSummary>, RuntimeError>
+        {
+            unreachable!()
+        }
+        async fn remove_records(
+            &self,
+            _: &str,
+            _: &str,
+            _: Vec<String>,
+            _: bool,
+        ) -> Result<runtara_environment::record_removal::RemoveRecordsResult, RuntimeError>
+        {
+            unreachable!()
+        }
+        async fn submit_input_response(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &Value,
+        ) -> InputResult<InputReceipt> {
+            unreachable!()
+        }
+        async fn submit_authenticated_input_response(
+            &self,
+            _: &AuthContext,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &Value,
+        ) -> InputResult<InputReceipt> {
+            unreachable!()
+        }
+        async fn pending_input_page(&self, _: &str, _: &str) -> InputResult<PendingInputPage> {
+            unreachable!()
+        }
+        async fn list_instance_actions(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<Vec<WorkflowRuntimeAction>, WorkflowRuntimeError> {
+            unreachable!()
+        }
+        async fn list_workflow_actions(
+            &self,
+            _: &str,
+            _: &str,
+            _: Option<i32>,
+            _: Option<i32>,
+        ) -> Result<WorkflowRuntimeActionPage, WorkflowRuntimeError> {
+            unreachable!()
+        }
+        async fn submit_workflow_action(
+            &self,
+            _: &AuthContext,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &Value,
+            _: Option<&str>,
+        ) -> Result<WorkflowActionReceipt, WorkflowRuntimeError> {
+            unreachable!()
+        }
+        async fn submit_authenticated_input(
+            &self,
+            _: &AuthContext,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &Value,
+            _: Option<&str>,
+        ) -> Result<WorkflowActionReceipt, WorkflowRuntimeError> {
+            unreachable!()
+        }
+        async fn operation_queues(
+            &self,
+            _: &str,
+        ) -> Result<Vec<OperationQueue>, WorkflowRuntimeError> {
+            unreachable!()
+        }
+        async fn operation_decision_queues(
+            &self,
+            _: &AuthContext,
+            _: &str,
+        ) -> Result<DecisionQuestionsResponseDto, WorkflowRuntimeError> {
+            unreachable!()
+        }
+        async fn query_operation_decisions(
+            &self,
+            _: &AuthContext,
+            _: &QueryOperationRequests,
+        ) -> Result<DecisionsResponseDto, WorkflowRuntimeError> {
+            unreachable!()
+        }
+        async fn get_operation_decision(
+            &self,
+            _: &AuthContext,
+            _: &str,
+        ) -> Result<DecisionDto, WorkflowRuntimeError> {
+            unreachable!()
+        }
+        async fn submit_operation_decisions_batch(
+            &self,
+            _: &AuthContext,
+            _: &SubmitBatchRequestDto,
+        ) -> Result<AnswerManyResultDto, WorkflowRuntimeError> {
+            unreachable!()
+        }
+        async fn compile_workflow(
+            &self,
+            _: &str,
+            _: &str,
+            _: i32,
+            _: bool,
+        ) -> Result<CompilationResultDto, CompilationError> {
+            unreachable!()
+        }
+        async fn publish_workflow_agent(
+            &self,
+            _: &str,
+            _: &str,
+            _: i32,
+            _: String,
+        ) -> Result<Value, CompilationError> {
+            unreachable!()
+        }
+        async fn get_image(&self, _: &str, _: &str) -> Result<Option<ImageSummary>, RuntimeError> {
+            unreachable!()
+        }
+        async fn validate_closure(
+            &self,
+            _: &str,
+            _: &str,
+            _: runtara_workflows::LispClosureValidationInput,
+        ) -> Result<runtara_workflows::ClosureValidationReport, String> {
+            unreachable!()
+        }
+        async fn workflow_agents(&self, _: &str) -> Vec<runtara_dsl::agent_meta::AgentInfo> {
+            unreachable!()
+        }
+        async fn list_agents(&self, _: &str) -> Result<AgentListing, String> {
+            unreachable!()
+        }
+        async fn agent(
+            &self,
+            _: &str,
+            _: &str,
+            _: bool,
+        ) -> Result<Option<runtara_dsl::agent_meta::AgentInfo>, String> {
+            unreachable!()
+        }
+        async fn agent_catalog(
+            &self,
+            _: &str,
+        ) -> Result<crate::api::services::agent_catalog::CatalogSnapshot, String> {
+            unreachable!()
+        }
+        async fn components_status(&self, _: &str) -> Result<ComponentsStatus, String> {
+            unreachable!()
+        }
+        async fn unstage_workflow_agent(&self, _: &str, _: &str) -> Result<(), String> {
+            unreachable!()
+        }
+        async fn api_key_by_hash(
+            &self,
+            _: &str,
+        ) -> Result<crate::api::handlers::api_keys::ApiKey, String> {
+            unreachable!()
+        }
+        async fn invite_people(
+            &self,
+            _: AuthContext,
+            _: crate::api::dto::people::InviteRequest,
+        ) -> Result<crate::api::dto::people::InviteResponse, crate::members::MembersError> {
+            unreachable!()
+        }
+        async fn revoke_invitation(
+            &self,
+            _: AuthContext,
+            _: &str,
+        ) -> Result<(), crate::members::MembersError> {
+            unreachable!()
+        }
+        async fn renew_invitation(
+            &self,
+            _: AuthContext,
+            _: &str,
+        ) -> Result<crate::api::dto::people::Invitation, crate::members::MembersError> {
+            unreachable!()
+        }
+        async fn set_member_role(
+            &self,
+            _: AuthContext,
+            _: &str,
+            _: &str,
+        ) -> Result<(), crate::members::MembersError> {
+            unreachable!()
+        }
+        async fn remove_member(
+            &self,
+            _: AuthContext,
+            _: &str,
+        ) -> Result<(), crate::members::MembersError> {
+            unreachable!()
+        }
+        async fn leave_workspace(
+            &self,
+            _: AuthContext,
+        ) -> Result<(), crate::members::MembersError> {
+            unreachable!()
+        }
+        async fn accept_invitation(
+            &self,
+            _: AuthContext,
+            _: &str,
+        ) -> Result<crate::api::dto::people::AcceptedInvitation, crate::members::MembersError>
+        {
+            unreachable!()
+        }
+        async fn my_tenants(
+            &self,
+            _: AuthContext,
+        ) -> Result<Vec<crate::members::MyTenant>, String> {
+            unreachable!()
+        }
+        async fn set_current_version(&self, _: &str, _: &str, _: i32) -> Result<bool, String> {
+            unreachable!()
+        }
+        async fn invalidate_compilation(&self, _: &str, _: &str, _: i32) -> Result<(), String> {
+            unreachable!()
+        }
+        async fn tenant_connections(&self, _: &str) -> Result<Vec<ConnectionRef>, String> {
+            unreachable!()
+        }
+        async fn space_connections(&self, _: &str) -> Result<Vec<SpaceConnectionInfo>, String> {
+            unreachable!()
+        }
+        async fn space_runtime_telemetry(
+            &self,
+            _: &str,
+            _: chrono::DateTime<chrono::Utc>,
+            _: Vec<chrono::DateTime<chrono::Utc>>,
+        ) -> Result<runtara_environment::operations::SpaceRuntimeTelemetry, String> {
+            unreachable!()
+        }
+        async fn ai_usage_rollup(
+            &self,
+            _: &str,
+            _: Option<Vec<String>>,
+            _: chrono::DateTime<chrono::Utc>,
+            _: chrono::DateTime<chrono::Utc>,
+        ) -> Result<runtara_environment::ai_usage::AiUsageRollup, String> {
+            unreachable!()
+        }
+        async fn vacate_space(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+            _: bool,
+        ) -> Result<SpaceVacated, String> {
+            unreachable!()
+        }
+        async fn active_execution_count(&self, _: &str) -> Result<u64, String> {
+            unreachable!()
+        }
+        async fn list_platform_oauth_apps(
+            &self,
+            _: &str,
+        ) -> Result<Vec<runtara_connections::oauth_apps::OAuthAppSummary>, String> {
+            unreachable!()
+        }
+        async fn run_step_decisions(
+            &self,
+            _: &str,
+            _: &str,
+        ) -> Result<Vec<crate::api::handlers::step_summaries::RunStepDecision>, String> {
+            unreachable!()
+        }
+        fn queues_compilations(&self) -> bool {
+            false
+        }
+        async fn enqueue_compilation(
+            &self,
+            _: &str,
+            _: &str,
+            _: i32,
+            _: bool,
+            _: Option<ProductEvent>,
+        ) -> Result<bool, CompilationQueueError> {
+            unreachable!()
+        }
+        async fn wait_for_compilation(
+            &self,
+            _: &str,
+            _: &str,
+            _: i32,
+            _: std::time::Duration,
+        ) -> Result<bool, CompilationQueueError> {
+            unreachable!()
+        }
+        async fn is_compilation_pending(
+            &self,
+            _: &str,
+            _: &str,
+            _: i32,
+        ) -> Result<bool, CompilationQueueError> {
+            unreachable!()
+        }
+        async fn mark_compilation_queued(&self, _: &str, _: &str, _: i32) {
+            unreachable!()
+        }
+        async fn compilation_progress(
+            &self,
+            _: &str,
+            _: &str,
+            _: i32,
+        ) -> Option<CompilationProgress> {
+            unreachable!()
+        }
+        fn tests_agents(&self) -> bool {
+            false
+        }
+        async fn test_agent(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: Value,
+            _: Option<String>,
+            _: Option<runtara_dsl::run_permissions::RunPermissions>,
+        ) -> Result<TestResult, AgentTestError> {
+            unreachable!()
+        }
+        async fn eval_lisp_repl(
+            &self,
+            _: &str,
+            _: ReplEvalRequest,
+        ) -> Result<ReplEvalResponse, ReplEvalError> {
+            unreachable!()
+        }
+        async fn dry_run(
+            &self,
+            _: &str,
+            _: crate::api::dto::dry_run::DryRunRequest,
+        ) -> Result<crate::api::dto::dry_run::DryRunResponse, ReplEvalError> {
+            unreachable!()
+        }
+        async fn serve(&self, _: Served, _: axum::extract::Request) -> axum::response::Response {
+            unreachable!()
+        }
+        async fn finish_oauth_redirect(
+            &self,
+            _: String,
+            _: Option<String>,
+        ) -> Result<HandedBack, String> {
+            unreachable!()
+        }
+        async fn record_pending_trigger_sample(
+            &self,
+            _: &str,
+            _: &str,
+            _: Value,
+        ) -> Result<bool, String> {
+            unreachable!()
+        }
+        async fn init_blob_upload(
+            &self,
+            _: &str,
+            _: crate::api::services::blob_host::BlobUploadInitRequest,
+        ) -> Result<
+            crate::api::services::blob_host::BlobUploadInitResponse,
+            crate::api::services::blob_host::BlobServiceError,
+        > {
+            unreachable!()
+        }
+        async fn stream_blob_upload(
+            &self,
+            _: &str,
+            _: &str,
+            _: axum::body::Body,
+        ) -> Result<BlobUploadWritten, crate::api::services::blob_host::BlobServiceError> {
+            unreachable!()
+        }
+        async fn commit_blob_upload(
+            &self,
+            _: &str,
+            _: &str,
+        ) -> Result<runtara_dsl::BlobRef, crate::api::services::blob_host::BlobServiceError>
+        {
+            unreachable!()
+        }
+        async fn get_blob_meta(
+            &self,
+            _: &str,
+            _: &str,
+        ) -> Result<runtara_dsl::BlobRef, crate::api::services::blob_host::BlobServiceError>
+        {
+            unreachable!()
+        }
+        async fn create_blob_preview_token(
+            &self,
+            _: &str,
+            _: &str,
+        ) -> Result<
+            crate::api::services::blob_host::BlobPreviewUrlResponse,
+            crate::api::services::blob_host::BlobServiceError,
+        > {
+            unreachable!()
+        }
+        async fn open_blob_preview(
+            &self,
+            _: &str,
+        ) -> Result<axum::response::Response, crate::api::services::blob_host::BlobServiceError>
+        {
+            unreachable!()
+        }
+        async fn offload_intake_blob(
+            &self,
+            _: crate::api::services::blob_host::OffloadIntakeBlobRequest,
+        ) -> Result<runtara_dsl::BlobRef, crate::api::services::blob_host::BlobServiceError>
+        {
+            unreachable!()
+        }
+        async fn get_tenant_blob_config(
+            &self,
+            _: &str,
+        ) -> Result<
+            crate::api::services::blob_host::TenantBlobConfigDto,
+            crate::api::services::blob_host::BlobServiceError,
+        > {
+            unreachable!()
+        }
+        async fn put_tenant_blob_config(
+            &self,
+            _: &str,
+            _: crate::api::services::blob_host::TenantBlobConfigDto,
+        ) -> Result<
+            crate::api::services::blob_host::TenantBlobConfigDto,
+            crate::api::services::blob_host::BlobServiceError,
+        > {
+            unreachable!()
+        }
+    }
+
+    fn lazy_pool() -> PgPool {
+        sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(5))
+            .connect_lazy("postgresql://localhost:1/unused")
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn get_execution_metrics_elides_by_default_and_returns_full_when_requested() {
+        let instance_id = "22222222-2222-4222-8222-222222222222";
+        let tenant_id = "tenant-1";
+        let big_payload = "B".repeat(ELIDE_THRESHOLD_BYTES + 128);
+
+        let engine: Arc<dyn Engine> = Arc::new(TestGetExecutionEngine {
+            big_payload: big_payload.clone(),
+            instance_id: instance_id.to_string(),
+            tenant_id: tenant_id.to_string(),
+        });
+
+        let (default_status, Json(default_body)) = get_execution_metrics_handler(
+            OrgId(tenant_id.to_string()),
+            State(Arc::clone(&engine)),
+            State(lazy_pool()),
+            Path(instance_id.to_string()),
+            Query(InstanceDetailQuery { full: None }),
+        )
+        .await;
+        assert_eq!(default_status, StatusCode::OK);
+        let elided_blob = &default_body["data"]["inputs"]["data"]["blob"];
+        assert_eq!(elided_blob["_elided"], json!(true));
+        assert_eq!(elided_blob["_truncated"], json!(true));
+        assert_eq!(
+            elided_blob["_original_size"],
+            json!(ELIDE_THRESHOLD_BYTES + 128)
+        );
+        assert_eq!(
+            default_body["data"]["inputs"]["variables"]["note"]["_elided"],
+            json!(true)
+        );
+        assert_eq!(
+            default_body["data"]["outputs"]["result"]["_elided"],
+            json!(true)
+        );
+
+        let (full_status, Json(full_body)) = get_execution_metrics_handler(
+            OrgId(tenant_id.to_string()),
+            State(engine),
+            State(lazy_pool()),
+            Path(instance_id.to_string()),
+            Query(InstanceDetailQuery {
+                full: Some("true".to_string()),
+            }),
+        )
+        .await;
+        assert_eq!(full_status, StatusCode::OK);
+        assert_eq!(
+            full_body["data"]["inputs"]["data"]["blob"],
+            json!(big_payload)
+        );
+        assert_eq!(
+            full_body["data"]["inputs"]["variables"]["note"],
+            json!(big_payload)
+        );
+        assert_eq!(full_body["data"]["outputs"]["result"], json!(big_payload));
     }
 }

@@ -123,7 +123,7 @@ impl Default for TenantBlobConfigDto {
 }
 
 /// Request payload for `POST /api/runtime/blobs/upload-init`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BlobUploadInitRequest {
     #[serde(default)]
@@ -141,7 +141,7 @@ fn default_octet_stream() -> String {
 }
 
 /// Response payload for `POST /api/runtime/blobs/upload-init`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BlobUploadInitResponse {
     pub blob_id: String,
@@ -158,7 +158,7 @@ pub struct BlobUploadInitResponse {
 }
 
 /// Response payload for `GET /api/runtime/blobs/{blobId}/preview-url`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BlobPreviewUrlResponse {
     pub url: String,
