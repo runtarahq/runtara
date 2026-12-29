@@ -33,6 +33,8 @@ async fn seed(
         single_instance: true,
         name: Some("Orders".to_string()),
         app: None,
+        space_id: None,
+        tags: None,
     };
     repo.create(&request, Some(tenant), Some("u-1"))
         .await

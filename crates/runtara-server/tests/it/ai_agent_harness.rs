@@ -807,6 +807,8 @@ async fn item4_email_and_application_trigger_permissions_outbox() {
                     single_instance: false,
                     name: Some("perm test".to_string()),
                     app: None,
+                    space_id: None,
+                    tags: None,
                 },
                 Some(tenant),
                 Some("u_owner"),

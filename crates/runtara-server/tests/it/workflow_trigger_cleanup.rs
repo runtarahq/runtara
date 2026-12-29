@@ -64,6 +64,8 @@ async fn seed_trigger(pool: &PgPool, tenant: Option<&str>, workflow_id: &str) ->
         single_instance: false,
         name: None,
         app: None,
+        space_id: None,
+        tags: None,
     };
     TriggerRepository::new(pool.clone())
         .create(&request, tenant, None)
