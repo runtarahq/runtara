@@ -27,9 +27,31 @@ fn push_query_param(query: &mut Vec<String>, key: &str, value: &str) {
 
 // ===== Parameter Structs =====
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ListExecutionsParams {
+    /// Filter by Space ID (from list_spaces).
+    pub space_id: Option<String>,
+    /// Filter by secondary-dimension cut/tag Space ID (from list_spaces).
+    pub cut: Option<String>,
+    /// Only runs handed off from workflows in this Space to another Space.
+    pub handoff_from_space_id: Option<String>,
+    /// Optional secondary-dimension cut within `handoff_from_space_id`.
+    pub handoff_cut: Option<String>,
+    /// Optional view mode: 'summary' returns RunSummary items.
+    pub view: Option<String>,
+    /// Display status bucket filter when view='summary': all, failed, turned_away, suspended, running, completed, cancelled.
+    pub show: Option<String>,
+    /// Time range preset when view='summary': today, yesterday, 7d, custom.
+    pub range: Option<String>,
+    /// Filter by created date (inclusive, ISO 8601).
+    pub created_from: Option<String>,
+    /// Filter by created date upper bound (inclusive, ISO 8601).
+    pub created_to: Option<String>,
+    /// Filter by completed date (inclusive, ISO 8601).
+    pub completed_from: Option<String>,
+    /// Filter by completed date upper bound (inclusive, ISO 8601).
+    pub completed_to: Option<String>,
     /// Case-insensitive literal substring search across run labels, workflow names/IDs,
     /// execution IDs, and statuses. Applied before pagination and total counting;
     /// punctuation is literal, not a wildcard pattern.
@@ -69,6 +91,10 @@ pub struct ListExecutionsParams {
 pub struct GetExecutionParams {
     #[schemars(description = "Execution instance UUID")]
     pub instance_id: String,
+    #[schemars(
+        description = "When true, fetch full untrimmed inputs/outputs (?full=true) without the 4000-byte preview truncation (default false)"
+    )]
+    pub full: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -82,10 +108,24 @@ pub struct GetStepEventsParams {
         description = "Filter by event subtype (e.g., 'step_debug_start', 'step_debug_end', 'workflow_log')"
     )]
     pub subtype: Option<String>,
+    #[schemars(description = "Filter by event type")]
+    pub event_type: Option<String>,
     #[schemars(description = "Max results (default 100)")]
     pub limit: Option<i64>,
+    #[schemars(description = "Pagination offset")]
+    pub offset: Option<i64>,
     #[schemars(description = "Only return root-level events")]
     pub root_scopes_only: Option<bool>,
+    #[schemars(description = "Filter to a specific scope ID")]
+    pub scope_id: Option<String>,
+    #[schemars(description = "Filter to events under a parent scope ID")]
+    pub parent_scope_id: Option<String>,
+    #[schemars(description = "Only events created after this ISO 8601 timestamp")]
+    pub created_after: Option<String>,
+    #[schemars(description = "Only events created before this ISO 8601 timestamp")]
+    pub created_before: Option<String>,
+    #[schemars(description = "Substring filter on serialized event payload")]
+    pub payload_contains: Option<String>,
     #[schemars(description = "Sort order: 'asc' or 'desc'")]
     pub sort_order: Option<String>,
 }
@@ -101,10 +141,24 @@ pub struct GetStepSummariesParams {
         description = "Filter by status (running, suspended, completed, failed). An unfinished step reads suspended while its run is suspended."
     )]
     pub status: Option<String>,
+    #[schemars(description = "Filter by step type")]
+    pub step_type: Option<String>,
     #[schemars(description = "Max results (default 100)")]
     pub limit: Option<i64>,
+    #[schemars(description = "Pagination offset")]
+    pub offset: Option<i64>,
+    #[schemars(description = "Sort order: 'asc' or 'desc'")]
+    pub sort_order: Option<String>,
     #[schemars(description = "Only return root-level steps")]
     pub root_scopes_only: Option<bool>,
+    #[schemars(description = "Filter to a specific scope ID")]
+    pub scope_id: Option<String>,
+    #[schemars(description = "Filter to steps under a parent scope ID")]
+    pub parent_scope_id: Option<String>,
+    #[schemars(description = "Comma-separated step IDs to include")]
+    pub step_ids: Option<String>,
+    #[schemars(description = "Expand loop/split iterations inline")]
+    pub expand_iterations: Option<bool>,
     #[schemars(
         description = "If false, include full inputs/outputs per step (default: true = compact, omits inputs/outputs)"
     )]
@@ -167,11 +221,19 @@ pub async fn list_executions(
                 server,
                 "/api/runtime/executions/query",
                 Some(json!({
+                    "spaceId": params.space_id,
+                    "cut": params.cut,
+                    "handoffFromSpaceId": params.handoff_from_space_id,
+                    "handoffCut": params.handoff_cut,
                     "search": params.search,
                     "runLabel": params.run_label,
                     "parentInstanceId": params.parent_instance_id,
                     "workflowId": params.workflow_id,
                     "status": params.status,
+                    "createdFrom": params.created_from,
+                    "createdTo": params.created_to,
+                    "completedFrom": params.completed_from,
+                    "completedTo": params.completed_to,
                     "page": params.page,
                     "size": params.size,
                     "sortBy": params.sort_by,
@@ -207,6 +269,46 @@ pub async fn list_executions(
 
 fn list_executions_query_string(params: &ListExecutionsParams) -> String {
     let mut query = Vec::new();
+    if let Some(space_id) = &params.space_id {
+        push_query_param(&mut query, "spaceId", space_id);
+    }
+    if let Some(cut) = &params.cut {
+        push_query_param(&mut query, "cut", cut);
+    }
+    if let Some(hf) = &params.handoff_from_space_id {
+        push_query_param(&mut query, "handoffFromSpaceId", hf);
+    }
+    if let Some(hc) = &params.handoff_cut {
+        push_query_param(&mut query, "handoffCut", hc);
+    }
+    let effective_view = params.view.as_deref().or_else(|| {
+        if params.show.is_some() || params.range.is_some() {
+            Some("summary")
+        } else {
+            None
+        }
+    });
+    if let Some(view) = effective_view {
+        push_query_param(&mut query, "view", view);
+    }
+    if let Some(show) = &params.show {
+        push_query_param(&mut query, "show", show);
+    }
+    if let Some(range) = &params.range {
+        push_query_param(&mut query, "range", range);
+    }
+    if let Some(cf) = &params.created_from {
+        push_query_param(&mut query, "createdFrom", cf);
+    }
+    if let Some(ct) = &params.created_to {
+        push_query_param(&mut query, "createdTo", ct);
+    }
+    if let Some(cpf) = &params.completed_from {
+        push_query_param(&mut query, "completedFrom", cpf);
+    }
+    if let Some(cpt) = &params.completed_to {
+        push_query_param(&mut query, "completedTo", cpt);
+    }
     if let Some(search) = &params.search {
         push_query_param(&mut query, "search", search);
     }
@@ -246,32 +348,39 @@ pub async fn get_execution(
     params: GetExecutionParams,
 ) -> Result<CallToolResult, rmcp::ErrorData> {
     validate_path_param("instance_id", &params.instance_id)?;
+    let full = params.full.unwrap_or(false);
+    let qs = if full { "?full=true" } else { "" };
     let mut result = api_get(
         server,
-        &format!("/api/runtime/workflows/instances/{}", params.instance_id),
+        &format!(
+            "/api/runtime/workflows/instances/{}{}",
+            params.instance_id, qs
+        ),
     )
     .await?;
 
     // Strip steps array — use get_step_summaries for step-level detail.
     if let Some(data) = result.pointer_mut("/data").and_then(|v| v.as_object_mut()) {
         data.remove("steps");
-        // Truncate large inputs/outputs to keep response manageable
-        for key in &["inputs", "outputs"] {
-            if let Some(val) = data.get(key.to_owned()) {
-                let s = serde_json::to_string(val).unwrap_or_default();
-                if s.len() > 4000 {
-                    let mut cut = 2000;
-                    while cut > 0 && !s.is_char_boundary(cut) {
-                        cut -= 1;
+        // Truncate large inputs/outputs to keep response manageable unless `full: true`
+        if !full {
+            for key in &["inputs", "outputs"] {
+                if let Some(val) = data.get(key.to_owned()) {
+                    let s = serde_json::to_string(val).unwrap_or_default();
+                    if s.len() > 4000 {
+                        let mut cut = 2000;
+                        while cut > 0 && !s.is_char_boundary(cut) {
+                            cut -= 1;
+                        }
+                        data.insert(
+                            key.to_string(),
+                            serde_json::json!({
+                                "_truncated": true,
+                                "_originalSize": s.len(),
+                                "_preview": &s[..cut]
+                            }),
+                        );
                     }
-                    data.insert(
-                        key.to_string(),
-                        serde_json::json!({
-                            "_truncated": true,
-                            "_originalSize": s.len(),
-                            "_preview": &s[..cut]
-                        }),
-                    );
                 }
             }
         }
@@ -298,16 +407,37 @@ async fn get_step_events_records(
     validate_path_param("instance_id", &params.instance_id)?;
     let mut query = Vec::new();
     if let Some(subtype) = &params.subtype {
-        query.push(format!("subtype={}", subtype));
+        push_query_param(&mut query, "subtype", subtype);
+    }
+    if let Some(event_type) = &params.event_type {
+        push_query_param(&mut query, "eventType", event_type);
     }
     if let Some(limit) = params.limit {
         query.push(format!("limit={}", limit));
     }
+    if let Some(offset) = params.offset {
+        query.push(format!("offset={}", offset));
+    }
     if let Some(rso) = params.root_scopes_only {
         query.push(format!("rootScopesOnly={}", rso));
     }
+    if let Some(scope_id) = &params.scope_id {
+        push_query_param(&mut query, "scopeId", scope_id);
+    }
+    if let Some(parent_scope_id) = &params.parent_scope_id {
+        push_query_param(&mut query, "parentScopeId", parent_scope_id);
+    }
+    if let Some(created_after) = &params.created_after {
+        push_query_param(&mut query, "createdAfter", created_after);
+    }
+    if let Some(created_before) = &params.created_before {
+        push_query_param(&mut query, "createdBefore", created_before);
+    }
+    if let Some(payload_contains) = &params.payload_contains {
+        push_query_param(&mut query, "payloadContains", payload_contains);
+    }
     if let Some(so) = &params.sort_order {
-        query.push(format!("sortOrder={}", so));
+        push_query_param(&mut query, "sortOrder", so);
     }
     let qs = if query.is_empty() {
         String::new()
@@ -343,13 +473,34 @@ async fn get_step_summaries_records(
     validate_path_param("instance_id", &params.instance_id)?;
     let mut query = Vec::new();
     if let Some(status) = &params.status {
-        query.push(format!("status={}", status));
+        push_query_param(&mut query, "status", status);
+    }
+    if let Some(step_type) = &params.step_type {
+        push_query_param(&mut query, "stepType", step_type);
     }
     if let Some(limit) = params.limit {
         query.push(format!("limit={}", limit));
     }
+    if let Some(offset) = params.offset {
+        query.push(format!("offset={}", offset));
+    }
+    if let Some(sort_order) = &params.sort_order {
+        push_query_param(&mut query, "sortOrder", sort_order);
+    }
     if let Some(rso) = params.root_scopes_only {
         query.push(format!("rootScopesOnly={}", rso));
+    }
+    if let Some(scope_id) = &params.scope_id {
+        push_query_param(&mut query, "scopeId", scope_id);
+    }
+    if let Some(parent_scope_id) = &params.parent_scope_id {
+        push_query_param(&mut query, "parentScopeId", parent_scope_id);
+    }
+    if let Some(step_ids) = &params.step_ids {
+        push_query_param(&mut query, "stepIds", step_ids);
+    }
+    if let Some(expand) = params.expand_iterations {
+        query.push(format!("expandIterations={}", expand));
     }
     let qs = if query.is_empty() {
         String::new()
@@ -443,6 +594,186 @@ pub async fn resume_execution(
             params.instance_id
         ),
         None,
+    )
+    .await?;
+    json_result(result)
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReplayExecutionParams {
+    #[schemars(
+        description = "Execution instance UUID to replay from scratch with the same inputs"
+    )]
+    pub instance_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RetryExecutionParams {
+    #[schemars(description = "Failed or cancelled execution instance UUID to retry")]
+    pub instance_id: String,
+    #[schemars(
+        description = "1-based step number (from get_step_summaries) to resume execution from"
+    )]
+    pub from_step: i32,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ListCheckpointsParams {
+    #[schemars(description = "Workflow ID")]
+    pub workflow_id: String,
+    #[schemars(description = "Execution instance UUID")]
+    pub instance_id: String,
+    #[schemars(description = "Max checkpoints to return")]
+    pub limit: Option<i64>,
+    #[schemars(description = "Pagination offset")]
+    pub offset: Option<i64>,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GetExecutionSummaryParams {
+    #[schemars(description = "Filter by Space ID (from list_spaces)")]
+    pub space_id: Option<String>,
+    #[schemars(description = "Filter by secondary-dimension cut/tag Space ID")]
+    pub cut: Option<String>,
+    #[schemars(description = "Time range preset: 'today', 'yesterday', '7d', or 'custom'")]
+    pub range: Option<String>,
+    #[schemars(description = "Filter by workflow ID")]
+    pub workflow_id: Option<String>,
+    #[schemars(description = "Case-insensitive search across labels and metadata")]
+    pub search: Option<String>,
+    #[schemars(description = "Exact case-sensitive runLabel filter")]
+    pub run_label: Option<String>,
+    #[schemars(description = "Filter to children of this parent execution UUID")]
+    pub parent_instance_id: Option<String>,
+    #[schemars(description = "Only runs handed off from workflows in this Space")]
+    pub handoff_from_space_id: Option<String>,
+    #[schemars(description = "Optional secondary-dimension cut within handoff_from_space_id")]
+    pub handoff_cut: Option<String>,
+    #[schemars(description = "Created date lower bound (ISO 8601)")]
+    pub created_from: Option<String>,
+    #[schemars(description = "Created date upper bound (ISO 8601)")]
+    pub created_to: Option<String>,
+    #[schemars(description = "Completed date lower bound (ISO 8601)")]
+    pub completed_from: Option<String>,
+    #[schemars(description = "Completed date upper bound (ISO 8601)")]
+    pub completed_to: Option<String>,
+}
+
+pub async fn replay_execution(
+    server: &SmoMcpServer,
+    params: ReplayExecutionParams,
+) -> Result<CallToolResult, rmcp::ErrorData> {
+    validate_path_param("instance_id", &params.instance_id)?;
+    let result = api_post(
+        server,
+        &format!(
+            "/api/runtime/workflows/instances/{}/replay",
+            params.instance_id
+        ),
+        None,
+    )
+    .await?;
+    json_result(result)
+}
+
+pub async fn retry_execution(
+    server: &SmoMcpServer,
+    params: RetryExecutionParams,
+) -> Result<CallToolResult, rmcp::ErrorData> {
+    validate_path_param("instance_id", &params.instance_id)?;
+    let result = api_post(
+        server,
+        &format!(
+            "/api/runtime/workflows/instances/{}/retry",
+            params.instance_id
+        ),
+        Some(json!({ "fromStep": params.from_step })),
+    )
+    .await?;
+    json_result(result)
+}
+
+pub async fn list_checkpoints(
+    server: &SmoMcpServer,
+    params: ListCheckpointsParams,
+) -> Result<CallToolResult, rmcp::ErrorData> {
+    validate_path_param("workflow_id", &params.workflow_id)?;
+    validate_path_param("instance_id", &params.instance_id)?;
+    let mut query = Vec::new();
+    if let Some(limit) = params.limit {
+        query.push(format!("limit={limit}"));
+    }
+    if let Some(offset) = params.offset {
+        query.push(format!("offset={offset}"));
+    }
+    let qs = if query.is_empty() {
+        String::new()
+    } else {
+        format!("?{}", query.join("&"))
+    };
+    let result = api_get(
+        server,
+        &format!(
+            "/api/runtime/workflows/{}/instances/{}/checkpoints{}",
+            params.workflow_id, params.instance_id, qs
+        ),
+    )
+    .await?;
+    json_result(result)
+}
+
+pub async fn get_execution_summary(
+    server: &SmoMcpServer,
+    params: GetExecutionSummaryParams,
+) -> Result<CallToolResult, rmcp::ErrorData> {
+    let mut body = serde_json::Map::new();
+    if let Some(v) = params.space_id {
+        body.insert("spaceId".into(), json!(v));
+    }
+    if let Some(v) = params.cut {
+        body.insert("cut".into(), json!(v));
+    }
+    if let Some(v) = params.range {
+        body.insert("range".into(), json!(v));
+    }
+    if let Some(v) = params.workflow_id {
+        body.insert("workflowId".into(), json!(v));
+    }
+    if let Some(v) = params.search {
+        body.insert("search".into(), json!(v));
+    }
+    if let Some(v) = params.run_label {
+        body.insert("runLabel".into(), json!(v));
+    }
+    if let Some(v) = params.parent_instance_id {
+        body.insert("parentInstanceId".into(), json!(v));
+    }
+    if let Some(v) = params.handoff_from_space_id {
+        body.insert("handoffFromSpaceId".into(), json!(v));
+    }
+    if let Some(v) = params.handoff_cut {
+        body.insert("handoffCut".into(), json!(v));
+    }
+    if let Some(v) = params.created_from {
+        body.insert("createdFrom".into(), json!(v));
+    }
+    if let Some(v) = params.created_to {
+        body.insert("createdTo".into(), json!(v));
+    }
+    if let Some(v) = params.completed_from {
+        body.insert("completedFrom".into(), json!(v));
+    }
+    if let Some(v) = params.completed_to {
+        body.insert("completedTo".into(), json!(v));
+    }
+    let result = api_post(
+        server,
+        "/api/runtime/executions/summary",
+        Some(serde_json::Value::Object(body)),
     )
     .await?;
     json_result(result)
@@ -2581,8 +2912,8 @@ mod tests {
     #[test]
     fn list_executions_query_uses_api_parameter_names() {
         let query = list_executions_query_string(&ListExecutionsParams {
-            search: None,
-            run_label: None,
+            space_id: Some("sp_gtm".to_string()),
+            cut: Some("sp_eu".to_string()),
             parent_instance_id: Some("parent 1".to_string()),
             workflow_id: Some("workflow/needs encoding".to_string()),
             status: Some("running,queued".to_string()),
@@ -2590,9 +2921,11 @@ mod tests {
             size: Some(50),
             sort_by: Some("createdAt".to_string()),
             sort_order: Some("desc".to_string()),
-            state: None,
+            ..Default::default()
         });
 
+        assert!(query.contains("spaceId=sp_gtm"));
+        assert!(query.contains("cut=sp_eu"));
         assert!(query.contains("workflowId=workflow%2Fneeds%20encoding"));
         assert!(query.contains("parentInstanceId=parent%201"));
         assert!(!query.contains("parent_instance_id="));

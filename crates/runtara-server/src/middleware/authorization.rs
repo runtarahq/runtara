@@ -286,7 +286,6 @@ pub fn permission_for(method: &Method, path: &str) -> Option<Permission> {
         ("GET", "/api/runtime/workflows/{id}/versions/{version}/schemas") => WorkflowRead,
         ("GET", "/api/runtime/workflows/{id}/dependencies") => WorkflowRead,
         ("GET", "/api/runtime/workflows/{id}/dependents") => WorkflowRead,
-        ("GET", "/api/runtime/workflows/folders") => WorkflowRead,
         ("GET", "/api/runtime/search") => WorkflowRead,
         ("POST", "/api/runtime/workflows/graph/validate") => WorkflowRead,
         // ── Workflows: create ────────────────────────────────────────────
@@ -299,11 +298,7 @@ pub fn permission_for(method: &Method, path: &str) -> Option<Permission> {
         ("POST", "/api/runtime/workflows/{id}/versions/{versionNumber}/set-current") => {
             WorkflowUpdate
         }
-        // Folder rename is a tenant-wide bulk op (rewrites the path prefix of every workflow
-        // under the folder, other members' included) → Owner/Admin only, not Member-`update`.
-        ("PUT", "/api/runtime/workflows/folders/rename") => WorkflowFolderRename,
-        // Move is single-workflow authoring → gated like update (tenant-wide Allow for Member).
-        ("PUT", "/api/runtime/workflows/{id}/move") => WorkflowUpdate,
+        // Placement is single-workflow authoring → gated like update (tenant-wide Allow for Member).
         ("PATCH", "/api/runtime/workflows/{id}/placement") => WorkflowUpdate,
         // A workflow's slug and its publication as an agent are authoring too; their
         // handlers check ownership against WorkflowUpdate. Unmapped, a scoped key was
@@ -981,18 +976,13 @@ mod tests {
                 Permission::WorkflowDelete,
             ),
             (
-                Method::PUT,
-                "/api/runtime/workflows/{id}/move",
-                Permission::WorkflowUpdate,
-            ),
-            (
                 Method::PATCH,
                 "/api/runtime/workflows/{id}/placement",
                 Permission::WorkflowUpdate,
             ),
             (
-                Method::PUT,
-                "/api/runtime/workflows/folders/rename",
+                Method::POST,
+                "/api/runtime/spaces",
                 Permission::WorkflowFolderRename,
             ),
             (
@@ -1510,26 +1500,26 @@ mod tests {
         assert_eq!(body["scope"], "unknown");
     }
 
-    /// Build an app exposing the real folder-rename route under the `authorize` layer.
-    fn folder_rename_app(role: Option<Role>) -> Router {
+    /// Build an app exposing a Space-management route under the `authorize` layer.
+    fn space_manage_app(role: Option<Role>) -> Router {
         Router::new()
             .route(
-                "/api/runtime/workflows/folders/rename",
-                axum::routing::put(|| async { "ok" }),
+                "/api/runtime/spaces",
+                axum::routing::post(|| async { "ok" }),
             )
             .route_layer(from_fn(authorize()))
             .route_layer(from_fn(inject(role)))
     }
 
     #[tokio::test]
-    async fn authorize_denies_member_on_folder_rename_route() {
-        // The collaboration change makes workflow:update tenant-wide for Member, but folder
-        // rename is gated by the Owner/Admin-only workflow:folder_rename — a Member is rejected
-        // at the route gate, before any handler runs.
-        let app = folder_rename_app(Some(Role::Member));
+    async fn authorize_denies_member_on_space_manage_route() {
+        // The collaboration change makes workflow:update tenant-wide for Member, but Space
+        // management is gated by the Owner/Admin-only workflow:folder_rename — a Member is
+        // rejected at the route gate, before any handler runs.
+        let app = space_manage_app(Some(Role::Member));
         let resp = app
             .oneshot(
-                HttpRequest::put("/api/runtime/workflows/folders/rename")
+                HttpRequest::post("/api/runtime/spaces")
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -1542,11 +1532,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn authorize_allows_admin_on_folder_rename_route() {
-        let app = folder_rename_app(Some(Role::Admin));
+    async fn authorize_allows_admin_on_space_manage_route() {
+        let app = space_manage_app(Some(Role::Admin));
         let resp = app
             .oneshot(
-                HttpRequest::put("/api/runtime/workflows/folders/rename")
+                HttpRequest::post("/api/runtime/spaces")
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -1751,9 +1741,7 @@ mod tests {
             ),
             (Method::POST, "/api/runtime/workflows/{id}/delete"),
             (Method::POST, "/api/runtime/workflows/{id}/unpublish-agent"),
-            (Method::PUT, "/api/runtime/workflows/{id}/move"),
             (Method::PATCH, "/api/runtime/workflows/{id}/placement"),
-            (Method::PUT, "/api/runtime/workflows/folders/rename"),
             (Method::POST, "/api/runtime/workflows/{id}/execute"),
             (Method::POST, "/api/runtime/events/http-sync/{workflow_id}"),
             (Method::GET, "/api/runtime/events/http-sync/{workflow_id}"),

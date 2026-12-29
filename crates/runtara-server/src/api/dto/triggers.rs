@@ -157,6 +157,14 @@ pub struct CreateInvocationTriggerRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(example = "Shopify")]
     pub app: Option<String>,
+
+    /// Optional Space ID for this trigger (inherits the target workflow's Space when omitted).
+    #[serde(default, alias = "spaceId", skip_serializing_if = "Option::is_none")]
+    pub space_id: Option<String>,
+
+    /// Optional secondary-dimension tag Space IDs (inherits the target workflow's tags when omitted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tags: Option<Vec<String>>,
 }
 
 /// Request payload for updating an invocation trigger
@@ -199,6 +207,14 @@ pub struct UpdateInvocationTriggerRequest {
     #[serde(default)]
     #[schema(example = "Shopify")]
     pub app: Option<String>,
+
+    /// Optional Space ID to move this trigger to.
+    #[serde(default, alias = "spaceId")]
+    pub space_id: Option<String>,
+
+    /// Optional replacement set of secondary-dimension tag Space IDs.
+    #[serde(default)]
+    pub tags: Option<Vec<String>>,
 }
 
 /// R2/R3 request to issue a pending start before a workflow exists (`POST /api/runtime/triggers`).

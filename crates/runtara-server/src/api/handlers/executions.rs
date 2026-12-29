@@ -511,20 +511,36 @@ pub async fn query_executions_handler(
             return api_error(StatusCode::BAD_REQUEST, "invalid_query", e);
         }
     };
-    if request.handoff_from_space_id.is_some() {
+    if request.space_id.is_some()
+        || request.cut.is_some()
+        || request.handoff_from_space_id.is_some()
+    {
         let spaces = SpaceService::new(SpaceRepository::new(pool.clone()));
         let scope_data = match spaces.load_run_scope_data(&tenant_id).await {
             Ok(data) => data,
             Err(e) => return space_error_response(e),
         };
-        filters.handoff = match resolve_handoff(
-            &scope_data,
-            request.handoff_from_space_id.as_deref(),
-            request.handoff_cut.as_deref(),
-        ) {
-            Ok(v) => v,
-            Err(resp) => return resp,
-        };
+        if request.space_id.is_some() || request.cut.is_some() {
+            let (_, wf_ids) = match resolve_scoped_workflows(
+                &scope_data,
+                request.space_id.as_deref(),
+                request.cut.as_deref(),
+            ) {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            filters.workflow_ids = wf_ids;
+        }
+        if request.handoff_from_space_id.is_some() {
+            filters.handoff = match resolve_handoff(
+                &scope_data,
+                request.handoff_from_space_id.as_deref(),
+                request.handoff_cut.as_deref(),
+            ) {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+        }
     }
     match engine
         .list_all_executions(&tenant_id, listing.page, listing.size, filters)

@@ -350,6 +350,8 @@ mod tests {
                         single_instance: false,
                         name: None,
                         app: None,
+                        space_id: None,
+                        tags: None,
                     },
                     Some(&tenant),
                     "user-1",
@@ -369,6 +371,8 @@ mod tests {
                         single_instance: None,
                         name: None,
                         app: None,
+                        space_id: None,
+                        tags: None,
                     },
                     Some(&tenant),
                 )
@@ -387,6 +391,8 @@ mod tests {
                         single_instance: None,
                         name: None,
                         app: None,
+                        space_id: None,
+                        tags: None,
                     },
                     Some(&tenant),
                 )
@@ -410,6 +416,8 @@ mod tests {
                         single_instance: None,
                         name: None,
                         app: None,
+                        space_id: None,
+                        tags: None,
                     },
                     Some(&tenant),
                 )

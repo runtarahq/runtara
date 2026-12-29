@@ -257,6 +257,7 @@ pub async fn read_source(
         "currentVersion": d["currentVersion"],
         "checksum": stored.checksum,
         "compiled": d["compiled"],
+        "memoryMb": d["memoryMb"],
         "layoutSidecar": d["layoutSidecar"],
         "totalLines": total,
         "truncated": truncated,
@@ -281,6 +282,10 @@ pub struct EditSourceParams {
     #[schemars(description = "Return the full new source (default false)")]
     #[serde(default)]
     pub return_text: bool,
+    #[schemars(
+        description = "Optional linear memory limit in MiB for runs of this version (keeps existing when omitted)"
+    )]
+    pub memory_mb: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -297,6 +302,10 @@ pub struct WriteSourceParams {
     #[schemars(description = "Validate without saving (default false)")]
     #[serde(default)]
     pub check_only: bool,
+    #[schemars(
+        description = "Optional linear memory limit in MiB for runs of this version (keeps existing when omitted)"
+    )]
+    pub memory_mb: Option<u32>,
 }
 
 /// A conflict's answer: the current version, checksum and source, so the
@@ -318,6 +327,7 @@ fn conflict_answer(current: &Value) -> Value {
 }
 
 /// Save `source` through the source route and shape the answer.
+#[allow(clippy::too_many_arguments)]
 async fn save(
     server: &SmoMcpServer,
     workflow_id: &str,
@@ -325,11 +335,15 @@ async fn save(
     source: &str,
     check_only: bool,
     return_text: bool,
+    memory_mb: Option<u32>,
 ) -> Result<CallToolResult, rmcp::ErrorData> {
     validate_path_param("workflow_id", workflow_id)?;
     let mut body = json!({ "source": source, "checkOnly": check_only });
     if let Some(base) = base {
         body["base"] = json!({ "version": base.version, "checksum": base.checksum });
+    }
+    if let Some(mb) = memory_mb {
+        body["memoryMb"] = json!(mb);
     }
     let (status, answer) = api_request_raw(
         server,
@@ -419,6 +433,7 @@ pub async fn edit_source(
         &edited,
         params.check_only,
         params.return_text,
+        params.memory_mb,
     )
     .await
 }
@@ -485,6 +500,7 @@ pub async fn write_source(
         &params.source,
         params.check_only,
         false,
+        params.memory_mb,
     )
     .await
 }
@@ -499,8 +515,14 @@ pub struct SearchSourceParams {
     pub regex: bool,
     #[schemars(description = "Only these workflows (default: all of the tenant's)")]
     pub workflow_ids: Option<Vec<String>>,
-    #[schemars(description = "Only workflows in this folder or below it")]
-    pub folder: Option<String>,
+    #[schemars(description = "Only workflows in this Space ID (from list_spaces)")]
+    pub space_id: Option<String>,
+    #[schemars(description = "Only workflows tagged with this secondary-dimension Space ID")]
+    pub cut: Option<String>,
+    #[schemars(
+        description = "Include descendant spaces when space_id is set (default false when space_id is set, true when omitted)"
+    )]
+    pub deep: Option<bool>,
     #[schemars(description = "'latest' (default) or 'current'")]
     pub version: Option<String>,
     #[schemars(
@@ -528,8 +550,14 @@ pub async fn search_source(
             urlencoding::encode(&ids.join(","))
         ));
     }
-    if let Some(folder) = &params.folder {
-        query.push(format!("folder={}", urlencoding::encode(folder)));
+    if let Some(space_id) = &params.space_id {
+        query.push(format!("spaceId={}", urlencoding::encode(space_id)));
+    }
+    if let Some(cut) = &params.cut {
+        query.push(format!("cut={}", urlencoding::encode(cut)));
+    }
+    if let Some(deep) = params.deep {
+        query.push(format!("deep={deep}"));
     }
     if let Some(version) = &params.version {
         query.push(format!("version={}", urlencoding::encode(version)));

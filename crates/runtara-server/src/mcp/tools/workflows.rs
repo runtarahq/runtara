@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use super::super::server::SmoMcpServer;
 use super::internal_api::{
-    answer_result, api_get, api_post, api_put, normalize_json_arg, validate_path_param,
+    answer_result, api_get, api_patch, api_post, api_put, caller_auth, normalize_json_arg,
+    translate_api_error_response, validate_path_param,
 };
 use crate::api::repositories::workflows::WorkflowRepository;
 
@@ -42,6 +43,30 @@ async fn compile_workflow_for_mcp(
     force_recompile: bool,
 ) -> Result<McpCompileResult, rmcp::ErrorData> {
     validate_path_param("workflow_id", workflow_id)?;
+
+    // Enforce `workflow:execute` even when compilations go directly through the engine queue
+    // instead of `POST /api/runtime/workflows/{id}/versions/{version}/compile`.
+    if let Some(auth) = caller_auth() {
+        if let Err(denial) = crate::middleware::authorization::scope_decision_for(
+            auth.api_key_scope,
+            Some(crate::authz::Permission::WorkflowExecute),
+            &axum::http::Method::POST,
+        ) {
+            return Err(translate_api_error_response(
+                axum::http::StatusCode::FORBIDDEN,
+                denial.json_body(),
+            ));
+        }
+        if let Err(denial) = crate::middleware::authorization::require_permission(
+            auth.role,
+            crate::authz::Permission::WorkflowExecute,
+        ) {
+            return Err(translate_api_error_response(
+                axum::http::StatusCode::FORBIDDEN,
+                denial.json_body(),
+            ));
+        }
+    }
 
     let repository = WorkflowRepository::new(server.pool.clone());
 
@@ -251,10 +276,28 @@ pub struct ListWorkflowsParams {
     pub page: Option<i64>,
     #[schemars(description = "Items per page")]
     pub page_size: Option<i64>,
-    #[schemars(description = "Filter by folder path (e.g., '/Sales/')")]
-    pub path: Option<String>,
-    #[schemars(description = "Include subfolders when filtering by path")]
-    pub recursive: Option<bool>,
+    #[schemars(description = "Filter by Space ID (discover valid IDs via list_spaces)")]
+    pub space_id: Option<String>,
+    #[schemars(description = "Filter by secondary-dimension cut/tag Space ID (from list_spaces)")]
+    pub cut: Option<String>,
+    #[schemars(
+        description = "Include descendant spaces when space_id is set (default false when space_id is set, true when omitted)"
+    )]
+    pub deep: Option<bool>,
+    #[schemars(description = "Case-insensitive substring search across workflow names")]
+    pub search: Option<String>,
+    #[schemars(
+        description = "Optional view mode: 'summary' returns rich Space summaries (spacePath, health, lastRun, needsAttention)"
+    )]
+    pub view: Option<String>,
+    #[schemars(
+        description = "Optional flag filter: 'attention' (automatically selects summary view)"
+    )]
+    pub flag: Option<String>,
+    #[schemars(
+        description = "Optional sort: 'lastRun' or 'name' (automatically selects summary view)"
+    )]
+    pub sort: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -279,6 +322,16 @@ pub struct CreateWorkflowParams {
                        workflow-as-agent exports as runtara:agent-<slug>."
     )]
     pub slug: Option<String>,
+    #[schemars(
+        description = "Home Space ID (from list_spaces). Must be the top space or a primary-dimension space; defaults to the workspace's top space when omitted."
+    )]
+    pub space_id: Option<String>,
+    #[schemars(description = "Optional secondary-dimension tag Space IDs (from list_spaces).")]
+    pub tags: Option<Vec<String>>,
+    #[schemars(
+        description = "Optional linear memory limit in MiB for runs of this workflow (default 256)."
+    )]
+    pub memory_mb: Option<u32>,
     #[schemars(
         description = "The workflow's Lisp source, saved as version 1 through the same validation as write_source. A source that does not validate creates no workflow, and its diagnostics are returned. Omitted, version 1 is empty, and the first write_source needs no base."
     )]
@@ -310,7 +363,7 @@ pub struct CompileWorkflowParams {
     pub version: i32,
     #[serde(default)]
     #[schemars(
-        description = "Force a rebuild even if the version appears compiled. Use after in-place graph mutations or when a runtime image may be stale."
+        description = "Force a rebuild even if the version appears compiled (e.g. when a runtime image may be stale)."
     )]
     pub force: bool,
 }
@@ -334,6 +387,8 @@ pub struct ExecuteWorkflowParams {
     )]
     #[schemars(schema_with = "crate::mcp::tools::internal_api::optional_json_object_schema")]
     pub permissions: Option<serde_json::Value>,
+    #[schemars(description = "Enable debug step events for this execution (default false)")]
+    pub debug: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -374,9 +429,13 @@ pub struct MoveWorkflowParams {
     #[schemars(description = "Workflow ID")]
     pub workflow_id: String,
     #[schemars(
-        description = "Target folder path. Must start and end with '/' (e.g. '/Sales/Shopify/'). Use '/' for the root folder."
+        description = "Target home Space ID (from list_spaces). Must be the top space or a primary-dimension space. Omit to keep the current Space unchanged."
     )]
-    pub path: String,
+    pub space_id: Option<String>,
+    #[schemars(
+        description = "Replacement list of secondary-dimension tag Space IDs (from list_spaces). Pass [] to clear all tags, or omit to keep existing tags unchanged."
+    )]
+    pub tags: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -386,9 +445,46 @@ pub struct DeleteWorkflowParams {
     pub workflow_id: String,
 }
 
-#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ListWorkflowFoldersParams {}
+pub struct CloneWorkflowParams {
+    #[schemars(description = "Source workflow ID to clone")]
+    pub workflow_id: String,
+    #[schemars(description = "Name for the cloned workflow")]
+    pub name: String,
+    #[schemars(
+        description = "Optional target home Space ID (from list_spaces). Defaults to the source workflow's Space when omitted."
+    )]
+    pub space_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ListWorkflowVersionsParams {
+    #[schemars(description = "Workflow ID")]
+    pub workflow_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GetWorkflowOverviewParams {
+    #[schemars(description = "Workflow ID")]
+    pub workflow_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GetWorkflowDependenciesParams {
+    #[schemars(description = "Workflow ID")]
+    pub workflow_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GetWorkflowDependentsParams {
+    #[schemars(description = "Workflow ID")]
+    pub workflow_id: String,
+}
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -552,16 +648,38 @@ pub async fn list_workflows(
 ) -> Result<CallToolResult, rmcp::ErrorData> {
     let mut query = Vec::new();
     if let Some(p) = params.page {
-        query.push(format!("page={}", p));
+        query.push(format!("page={p}"));
     }
     if let Some(ps) = params.page_size {
-        query.push(format!("pageSize={}", ps));
+        query.push(format!("pageSize={ps}"));
     }
-    if let Some(path) = &params.path {
-        query.push(format!("path={}", path));
+    if let Some(space_id) = &params.space_id {
+        query.push(format!("spaceId={}", urlencoding::encode(space_id)));
     }
-    if let Some(recursive) = params.recursive {
-        query.push(format!("recursive={}", recursive));
+    if let Some(cut) = &params.cut {
+        query.push(format!("cut={}", urlencoding::encode(cut)));
+    }
+    if let Some(deep) = params.deep {
+        query.push(format!("deep={deep}"));
+    }
+    if let Some(search) = &params.search {
+        query.push(format!("search={}", urlencoding::encode(search)));
+    }
+    let effective_view = params.view.as_deref().or_else(|| {
+        if params.flag.is_some() || params.sort.is_some() {
+            Some("summary")
+        } else {
+            None
+        }
+    });
+    if let Some(view) = effective_view {
+        query.push(format!("view={}", urlencoding::encode(view)));
+    }
+    if let Some(flag) = &params.flag {
+        query.push(format!("flag={}", urlencoding::encode(flag)));
+    }
+    if let Some(sort) = &params.sort {
+        query.push(format!("sort={}", urlencoding::encode(sort)));
     }
     let qs = if query.is_empty() {
         String::new()
@@ -652,6 +770,15 @@ pub async fn create_workflow(
         && let Some(obj) = body.as_object_mut()
     {
         obj.insert("slug".to_string(), serde_json::json!(slug));
+    }
+    if let Some(space_id) = params.space_id {
+        body["spaceId"] = serde_json::json!(space_id);
+    }
+    if let Some(tags) = params.tags {
+        body["tags"] = serde_json::json!(tags);
+    }
+    if let Some(memory_mb) = params.memory_mb {
+        body["memoryMb"] = serde_json::json!(memory_mb);
     }
     // The source goes with the create, through the gate a save's goes
     // through: a source that does not validate creates no workflow.
@@ -782,6 +909,9 @@ pub async fn execute_workflow(
     if let Some(permissions) = params.permissions {
         body["permissions"] = normalize_json_arg(permissions, "permissions")?;
     }
+    if let Some(debug) = params.debug {
+        body["debug"] = serde_json::json!(debug);
+    }
     let result = api_post(
         server,
         &format!(
@@ -900,11 +1030,24 @@ pub async fn move_workflow(
     params: MoveWorkflowParams,
 ) -> Result<CallToolResult, rmcp::ErrorData> {
     validate_path_param("workflow_id", &params.workflow_id)?;
-    let body = serde_json::json!({ "path": params.path });
-    let result = api_put(
+    if params.space_id.is_none() && params.tags.is_none() {
+        return answer_result(serde_json::json!({
+            "success": false,
+            "error": "validation_error",
+            "message": "Provide space_id, tags, or both.",
+        }));
+    }
+    let mut body = serde_json::Map::new();
+    if let Some(space_id) = params.space_id {
+        body.insert("spaceId".into(), serde_json::json!(space_id));
+    }
+    if let Some(tags) = params.tags {
+        body.insert("tags".into(), serde_json::json!(tags));
+    }
+    let result = api_patch(
         server,
-        &format!("/api/runtime/workflows/{}/move", params.workflow_id),
-        Some(body),
+        &format!("/api/runtime/workflows/{}/placement", params.workflow_id),
+        Some(serde_json::Value::Object(body)),
     )
     .await?;
     json_result(result)
@@ -924,16 +1067,76 @@ pub async fn delete_workflow(
     json_result(result)
 }
 
-pub async fn list_workflow_folders(
+pub async fn clone_workflow(
     server: &SmoMcpServer,
-    _params: ListWorkflowFoldersParams,
+    params: CloneWorkflowParams,
 ) -> Result<CallToolResult, rmcp::ErrorData> {
-    let result = api_get(server, "/api/runtime/workflows/folders").await?;
+    validate_path_param("workflow_id", &params.workflow_id)?;
+    let mut body = serde_json::json!({ "name": params.name });
+    if let Some(space_id) = params.space_id {
+        body["spaceId"] = serde_json::json!(space_id);
+    }
+    let result = api_post(
+        server,
+        &format!("/api/runtime/workflows/{}/clone", params.workflow_id),
+        Some(body),
+    )
+    .await?;
     json_result(result)
 }
 
-/// Extract EmbedWorkflow step references from an execution graph JSON,
-/// including those nested inside subgraphs (Split, While, etc.).
+pub async fn list_workflow_versions(
+    server: &SmoMcpServer,
+    params: ListWorkflowVersionsParams,
+) -> Result<CallToolResult, rmcp::ErrorData> {
+    validate_path_param("workflow_id", &params.workflow_id)?;
+    let result = api_get(
+        server,
+        &format!("/api/runtime/workflows/{}/versions", params.workflow_id),
+    )
+    .await?;
+    json_result(result)
+}
+
+pub async fn get_workflow_overview(
+    server: &SmoMcpServer,
+    params: GetWorkflowOverviewParams,
+) -> Result<CallToolResult, rmcp::ErrorData> {
+    validate_path_param("workflow_id", &params.workflow_id)?;
+    let result = api_get(
+        server,
+        &format!("/api/runtime/workflows/{}/overview", params.workflow_id),
+    )
+    .await?;
+    json_result(result)
+}
+
+pub async fn get_workflow_dependencies(
+    server: &SmoMcpServer,
+    params: GetWorkflowDependenciesParams,
+) -> Result<CallToolResult, rmcp::ErrorData> {
+    validate_path_param("workflow_id", &params.workflow_id)?;
+    let result = api_get(
+        server,
+        &format!("/api/runtime/workflows/{}/dependencies", params.workflow_id),
+    )
+    .await?;
+    json_result(result)
+}
+
+pub async fn get_workflow_dependents(
+    server: &SmoMcpServer,
+    params: GetWorkflowDependentsParams,
+) -> Result<CallToolResult, rmcp::ErrorData> {
+    validate_path_param("workflow_id", &params.workflow_id)?;
+    let result = api_get(
+        server,
+        &format!("/api/runtime/workflows/{}/dependents", params.workflow_id),
+    )
+    .await?;
+    json_result(result)
+}
+
 /// The version a deploy or preflight works on (the requested one, else the
 /// latest) and its source, through the source route.
 async fn fetch_target_source(
@@ -978,13 +1181,16 @@ async fn check_source(
             .cloned()
             .unwrap_or(serde_json::json!([]))));
     }
-    if let Some(errors) = body.get("validationErrors") {
-        return Ok(Err(errors.clone()));
+    if status == axum::http::StatusCode::BAD_REQUEST {
+        if let Some(errors) = body.get("validationErrors") {
+            return Ok(Err(errors.clone()));
+        }
+        return Ok(Err(serde_json::json!([{
+            "code": body.get("code").cloned().unwrap_or(serde_json::json!("validation_error")),
+            "message": body.get("message").cloned().unwrap_or(body.clone()),
+        }])));
     }
-    Ok(Err(serde_json::json!([{
-        "code": body.get("code").cloned().unwrap_or(serde_json::json!("validation_error")),
-        "message": body.get("message").cloned().unwrap_or(body.clone()),
-    }])))
+    Err(translate_api_error_response(status, body))
 }
 
 pub async fn deploy_latest(
@@ -1274,15 +1480,24 @@ mod tests {
     }
 
     #[test]
-    fn move_workflow_params_schema_requires_id_and_path() {
+    fn move_workflow_params_schema_accepts_space_id_and_tags() {
         let schema = serde_json::to_value(schemars::schema_for!(MoveWorkflowParams)).unwrap();
         // deny_unknown_fields → additionalProperties: false
         assert_eq!(schema["additionalProperties"], serde_json::json!(false));
         let required = schema["required"].as_array().expect("required array");
-        assert!(required.contains(&serde_json::json!("workflow_id")));
-        assert!(required.contains(&serde_json::json!("path")));
-        assert_eq!(schema["properties"]["workflow_id"]["type"], "string");
-        assert_eq!(schema["properties"]["path"]["type"], "string");
+        assert_eq!(required, &vec![serde_json::json!("workflow_id")]);
+        assert!(schema["properties"].get("space_id").is_some());
+        assert!(schema["properties"].get("tags").is_some());
+        assert!(schema["properties"].get("path").is_none());
+    }
+
+    #[test]
+    fn create_workflow_params_schema_accepts_space_tags_and_memory() {
+        let schema = serde_json::to_value(schemars::schema_for!(CreateWorkflowParams)).unwrap();
+        assert_eq!(schema["additionalProperties"], serde_json::json!(false));
+        assert!(schema["properties"].get("space_id").is_some());
+        assert!(schema["properties"].get("tags").is_some());
+        assert!(schema["properties"].get("memory_mb").is_some());
     }
 
     #[test]
@@ -1293,22 +1508,6 @@ mod tests {
             schema["required"],
             serde_json::json!(["workflow_id"]),
             "delete takes exactly one required field: {schema:#}"
-        );
-    }
-
-    #[test]
-    fn list_workflow_folders_params_schema_takes_no_inputs() {
-        let schema =
-            serde_json::to_value(schemars::schema_for!(ListWorkflowFoldersParams)).unwrap();
-        assert_eq!(schema["additionalProperties"], serde_json::json!(false));
-        let has_no_required = schema
-            .get("required")
-            .and_then(|r| r.as_array())
-            .map(|r| r.is_empty())
-            .unwrap_or(true);
-        assert!(
-            has_no_required,
-            "folder listing takes no inputs: {schema:#}"
         );
     }
 }

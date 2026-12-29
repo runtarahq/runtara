@@ -112,49 +112,6 @@ pub struct WorkflowService {
 
 /// Validate a folder path for workflows.
 /// Valid paths must:
-/// - Start with '/'
-/// - End with '/'
-/// - Not contain empty segments ('//')
-/// - Not contain '.' or '..' segments
-/// - Be at most 512 characters
-fn validate_path(path: &str) -> Result<(), ServiceError> {
-    if path.len() > 512 {
-        return Err(ServiceError::ValidationError(
-            "Path must be at most 512 characters".to_string(),
-        ));
-    }
-
-    if !path.starts_with('/') {
-        return Err(ServiceError::ValidationError(
-            "Path must start with '/'".to_string(),
-        ));
-    }
-
-    if !path.ends_with('/') {
-        return Err(ServiceError::ValidationError(
-            "Path must end with '/'".to_string(),
-        ));
-    }
-
-    // Check for empty segments (consecutive slashes)
-    if path.contains("//") {
-        return Err(ServiceError::ValidationError(
-            "Path cannot contain empty segments ('//')".to_string(),
-        ));
-    }
-
-    // Check for '.' or '..' segments
-    for segment in path.split('/') {
-        if segment == "." || segment == ".." {
-            return Err(ServiceError::ValidationError(
-                "Path cannot contain '.' or '..' segments".to_string(),
-            ));
-        }
-    }
-
-    Ok(())
-}
-
 /// Validate that `definition` is a JSON object with a non-empty, ≤255-char `name`.
 /// Returns specific errors so callers see what's actually wrong instead of the
 /// historical catch-all "non-empty 'name' field" message.
@@ -315,7 +272,6 @@ impl WorkflowService {
         memory_mb: Option<u32>,
         created_by: &str,
         requested_slug: Option<String>,
-        path: Option<String>,
         space_id: Option<String>,
         tags: Vec<String>,
         lisp_source: Option<String>,
@@ -344,9 +300,7 @@ impl WorkflowService {
             ));
         }
 
-        // Folder to create in; same rules as move_workflow.
-        let path = path.unwrap_or_else(|| "/".to_string());
-        validate_path(&path)?;
+        let path = "/".to_string();
 
         // Count-before-create against the tenant's `max_workflows`.
         self.check_workflow_count(tenant_id).await?;
@@ -654,22 +608,15 @@ impl WorkflowService {
     ///
     /// # Arguments
     /// * `page` - 0-based page number; page 0 is the first page.
-    /// * `path` - Optional folder path to filter by. If None, returns all workflows (backward compatible).
-    /// * `recursive` - If true and path is provided, includes workflows in subfolders.
+    /// * `workflow_ids` - Optional Space-resolved workflow ID allowlist.
     pub async fn list_workflows(
         &self,
         tenant_id: &str,
         page: i32,
         page_size: i32,
-        path: Option<&str>,
-        recursive: bool,
+        workflow_ids: Option<&[String]>,
         search: Option<&str>,
     ) -> Result<(Vec<WorkflowDto>, i64, i32, i32), ServiceError> {
-        // Validate path if provided
-        if let Some(p) = path {
-            validate_path(p)?;
-        }
-
         // Normalize page/page_size (allow 1..=200 per R2 list spec)
         let normalized_page = normalize_page(Some(page));
         let normalized_page_size = page_size.clamp(1, 200);
@@ -681,8 +628,7 @@ impl WorkflowService {
                 tenant_id,
                 normalized_page,
                 normalized_page_size,
-                path,
-                recursive,
+                workflow_ids,
                 search,
             )
             .await
@@ -1486,92 +1432,6 @@ impl WorkflowService {
 
         Ok(schemas)
     }
-
-    /// Move a workflow to a different folder
-    pub async fn move_workflow(
-        &self,
-        tenant_id: &str,
-        workflow_id: &str,
-        path: &str,
-    ) -> Result<MoveWorkflowResponse, ServiceError> {
-        // Validate path format
-        validate_path(path)?;
-
-        // Verify workflow exists
-        let _workflow = self
-            .repository
-            .get_by_id(tenant_id, workflow_id, None)
-            .await
-            .map_err(|e| ServiceError::DatabaseError(e.to_string()))?
-            .ok_or_else(|| {
-                ServiceError::NotFound(format!("Workflow '{}' not found", workflow_id))
-            })?;
-
-        // Update the path
-        self.repository
-            .update_path(tenant_id, workflow_id, path)
-            .await
-            .map_err(|e| ServiceError::DatabaseError(e.to_string()))?;
-
-        Ok(MoveWorkflowResponse {
-            success: true,
-            workflow_id: workflow_id.to_string(),
-            path: path.to_string(),
-        })
-    }
-
-    /// List all distinct folders for a tenant
-    pub async fn list_folders(&self, tenant_id: &str) -> Result<FoldersResponse, ServiceError> {
-        let rows = self
-            .repository
-            .list_folders(tenant_id)
-            .await
-            .map_err(|e| ServiceError::DatabaseError(e.to_string()))?;
-
-        let folders = rows.iter().map(|(path, _)| path.clone()).collect();
-        let counts = rows
-            .into_iter()
-            .map(|(path, workflow_count)| FolderWorkflowCount {
-                path,
-                workflow_count,
-            })
-            .collect();
-
-        Ok(FoldersResponse { folders, counts })
-    }
-
-    /// Rename a folder (updates all workflows with paths starting with old_path)
-    pub async fn rename_folder(
-        &self,
-        tenant_id: &str,
-        old_path: &str,
-        new_path: &str,
-    ) -> Result<RenameFolderResponse, ServiceError> {
-        // Validate both paths
-        validate_path(old_path)?;
-        validate_path(new_path)?;
-
-        // Don't allow renaming root
-        if old_path == "/" {
-            return Err(ServiceError::ValidationError(
-                "Cannot rename the root folder".to_string(),
-            ));
-        }
-
-        // Perform the rename
-        let workflows_updated = self
-            .repository
-            .rename_folder(tenant_id, old_path, new_path)
-            .await
-            .map_err(|e| ServiceError::DatabaseError(e.to_string()))?;
-
-        Ok(RenameFolderResponse {
-            success: true,
-            old_path: old_path.to_string(),
-            new_path: new_path.to_string(),
-            workflows_updated,
-        })
-    }
 }
 
 use crate::api::dto::workflows::ValidationErrorDto;
@@ -1996,101 +1856,6 @@ mod tests {
         assert!(err.contains("3600000 ms"), "{err}");
         assert!(err.contains(":max-lifetime"), "{err}");
         assert!(!err.contains("executionTimeoutSeconds"), "{err}");
-    }
-
-    // =========================================================================
-    // validate_path() tests
-    // =========================================================================
-
-    #[test]
-    fn test_validate_path_accepts_root() {
-        assert!(validate_path("/").is_ok());
-    }
-
-    #[test]
-    fn test_validate_path_accepts_simple_folder() {
-        assert!(validate_path("/Sales/").is_ok());
-    }
-
-    #[test]
-    fn test_validate_path_accepts_nested_folder() {
-        assert!(validate_path("/Sales/Shopify/").is_ok());
-    }
-
-    #[test]
-    fn test_validate_path_accepts_deeply_nested() {
-        assert!(validate_path("/Level1/Level2/Level3/Level4/").is_ok());
-    }
-
-    #[test]
-    fn test_validate_path_accepts_folder_with_spaces() {
-        assert!(validate_path("/My Folder/Sub Folder/").is_ok());
-    }
-
-    #[test]
-    fn test_validate_path_accepts_folder_with_numbers() {
-        assert!(validate_path("/2024/Q1/Reports/").is_ok());
-    }
-
-    #[test]
-    fn test_validate_path_accepts_folder_with_special_chars() {
-        assert!(validate_path("/My-Folder_123/").is_ok());
-    }
-
-    #[test]
-    fn test_validate_path_rejects_missing_leading_slash() {
-        let result = validate_path("Sales/");
-        assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("start with '/'"));
-    }
-
-    #[test]
-    fn test_validate_path_rejects_missing_trailing_slash() {
-        let result = validate_path("/Sales");
-        assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("end with '/'"));
-    }
-
-    #[test]
-    fn test_validate_path_rejects_empty_segments() {
-        let result = validate_path("/Sales//Shopify/");
-        assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("empty segments"));
-    }
-
-    #[test]
-    fn test_validate_path_rejects_dot_segment() {
-        let result = validate_path("/Sales/./Shopify/");
-        assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("'.' or '..'"));
-    }
-
-    #[test]
-    fn test_validate_path_rejects_double_dot_segment() {
-        let result = validate_path("/Sales/../Shopify/");
-        assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("'.' or '..'"));
-    }
-
-    #[test]
-    fn test_validate_path_rejects_too_long() {
-        let long_path = format!("/{}/", "a".repeat(512));
-        let result = validate_path(&long_path);
-        assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("512 characters"));
-    }
-
-    #[test]
-    fn test_validate_path_accepts_max_length() {
-        // 512 chars total: '/' + 510 chars + '/'
-        let max_path = format!("/{}/", "a".repeat(510));
-        assert!(validate_path(&max_path).is_ok());
-    }
-
-    #[test]
-    fn test_validate_path_rejects_empty_string() {
-        let result = validate_path("");
-        assert!(result.is_err());
     }
 
     #[test]

@@ -103,6 +103,10 @@ pub struct StateFilterDto {
 #[derive(Debug, Default, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct QueryExecutionsRequest {
+    #[serde(default)]
+    pub space_id: Option<String>,
+    #[serde(default)]
+    pub cut: Option<String>,
     pub search: Option<String>,
     pub run_label: Option<String>,
     pub parent_instance_id: Option<String>,
@@ -140,6 +144,8 @@ impl QueryExecutionsRequest {
     /// The listing part, as the GET query.
     pub fn listing(&self) -> ListAllExecutionsQuery {
         ListAllExecutionsQuery {
+            space_id: self.space_id.clone(),
+            cut: self.cut.clone(),
             search: self.search.clone(),
             run_label: self.run_label.clone(),
             parent_instance_id: self.parent_instance_id.clone(),
@@ -381,6 +387,8 @@ pub struct ExecutionSummaryRequest {
 impl ExecutionSummaryRequest {
     pub fn listing(self) -> QueryExecutionsRequest {
         QueryExecutionsRequest {
+            space_id: self.space_id,
+            cut: self.cut,
             search: self.search,
             run_label: self.run_label,
             parent_instance_id: self.parent_instance_id,

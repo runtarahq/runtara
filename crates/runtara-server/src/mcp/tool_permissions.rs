@@ -50,23 +50,31 @@ pub(crate) fn tool_authz(tool: &str) -> ToolAuthz {
         | "get_agent"
         | "get_capability" => ToolAuthz::Metadata,
 
+        // ── Spaces & Workspace ──────────────────────────────────────────────────────────
+        "list_spaces" | "get_workspace" | "get_space_overview" => ToolAuthz::Needs(WorkflowRead),
+        "create_space" | "update_space" | "delete_space" | "create_dimension" => {
+            ToolAuthz::Needs(WorkflowFolderRename)
+        }
+
         // ── Workflow reads ──────────────────────────────────────────────────────────────
         "list_workflows"
         | "get_workflow"
+        | "get_workflow_overview"
+        | "list_workflow_versions"
+        | "get_workflow_dependencies"
+        | "get_workflow_dependents"
         | "read_source"
         | "search_source"
         | "diff_versions"
-        | "list_workflow_folders"
-        | "get_signal_schema"
-        | "preflight_compile" => ToolAuthz::Needs(WorkflowRead),
+        | "dry_run_prepare" => ToolAuthz::Needs(WorkflowRead),
 
         // ── Workflow create ─────────────────────────────────────────────────────────────
-        "create_workflow" => ToolAuthz::Needs(WorkflowCreate),
+        "create_workflow" | "clone_workflow" => ToolAuthz::Needs(WorkflowCreate),
 
-        // ── Workflow update: graph mutations, metadata, versioning, deploy ──────────────
+        // ── Workflow update: source edits, metadata, placement, versioning, deploy ──────
         "edit_source"
         | "write_source"
-        | "compile_workflow"
+        | "preflight_compile"
         | "deploy_latest"
         | "set_current_version"
         | "restore_version"
@@ -78,33 +86,48 @@ pub(crate) fn tool_authz(tool: &str) -> ToolAuthz {
         // ── Workflow delete ─────────────────────────────────────────────────────────────
         "delete_workflow" => ToolAuthz::Needs(WorkflowDelete),
 
-        // ── Workflow execute: runs + lifecycle + answering a running run's waits ─────────
-        "execute_workflow"
+        // ── Workflow execute: compile + runs + lifecycle + upgrades + answering waits ───
+        "compile_workflow"
+        | "execute_workflow"
         | "execute_workflow_sync"
         | "execute_workflow_wait"
         | "stop_execution"
         | "pause_execution"
         | "resume_execution"
+        | "replay_execution"
+        | "retry_execution"
+        | "apply_run_upgrade"
+        | "start_run_upgrades"
+        | "cancel_run_upgrade"
         | "submit_signal_response"
         | "submit_action_response"
+        | "submit_operation_requests_batch"
         | "eval_repl"
-        | "dry_run_prepare"
         | "dry_run"
         | "test_capability" => ToolAuthz::Needs(WorkflowExecute),
 
-        // ── Invocation history reads (executions, steps, pending signals) ───────────────
+        // ── Invocation history reads (executions, steps, signals, operations, upgrades) ─
         "list_executions"
         | "get_execution"
+        | "get_execution_summary"
+        | "list_checkpoints"
         | "get_step_events"
         | "get_step_summaries"
         | "inspect_step"
         | "why_execution_failed"
         | "list_pending_signals"
+        | "get_signal_schema"
+        | "list_workflow_actions"
+        | "list_operation_queues"
+        | "query_operation_requests"
+        | "get_operation_request"
+        | "check_run_upgrade"
+        | "list_upgradable_runs"
+        | "list_run_upgrades"
+        | "get_run_upgrade"
         | "query_runs"
         | "describe_run_state" => ToolAuthz::Needs(InvocationHistoryRead),
         "remove_records" => ToolAuthz::Needs(InvocationHistoryDelete),
-
-        // ── Object model / database ─────────────────────────────────────────────────────
 
         // ── Triggers ────────────────────────────────────────────────────────────────────
         "list_triggers" | "get_trigger" => ToolAuthz::Needs(TriggerRead),
@@ -114,13 +137,18 @@ pub(crate) fn tool_authz(tool: &str) -> ToolAuthz {
 
         // ── Connections ─────────────────────────────────────────────────────────────────
         "list_connections"
+        | "get_connection"
+        | "get_connection_overview"
         | "describe_connection"
         | "resolve_connection_resource"
         | "get_integration"
         | "list_integrations" => ToolAuthz::Needs(ConnectionRead),
-        // Starting an OAuth authorization mutates connection state (mirrors the REST
-        // `connection:update`-gated authorize route).
-        "start_connection_authorization" => ToolAuthz::Needs(ConnectionUpdate),
+        // Starting an OAuth authorization, testing, or updating metadata/placement mutates
+        // connection state (mirrors REST `connection:update`-gated routes).
+        "start_connection_authorization"
+        | "update_connection"
+        | "test_connection" => ToolAuthz::Needs(ConnectionUpdate),
+        "delete_connection" => ToolAuthz::Needs(ConnectionDelete),
 
         _ => ToolAuthz::Unknown,
     }
@@ -209,27 +237,46 @@ mod tests {
     /// route gate alone and showing up for every scoped session). Keep this list in sync with
     /// the `#[tool]` functions in `mcp::server`.
     const ALL_TOOLS: &[&str] = &[
+        "apply_run_upgrade",
+        "cancel_run_upgrade",
+        "check_run_upgrade",
+        "clone_workflow",
         "compile_workflow",
+        "create_dimension",
+        "create_space",
         "create_trigger",
         "create_workflow",
+        "delete_connection",
+        "delete_space",
         "delete_trigger",
         "delete_workflow",
         "deploy_latest",
         "describe_connection",
         "describe_run_state",
+        "eval_repl",
         "execute_workflow",
         "execute_workflow_sync",
         "execute_workflow_wait",
         "get_agent",
         "get_capability",
+        "get_connection",
+        "get_connection_overview",
         "get_execution",
+        "get_execution_summary",
         "get_integration",
+        "get_operation_request",
+        "get_run_upgrade",
         "get_signal_schema",
+        "get_space_overview",
         "get_step_events",
         "get_step_summaries",
         "get_trigger",
         "get_workflow",
         "get_workflow_authoring_schema",
+        "get_workflow_dependencies",
+        "get_workflow_dependents",
+        "get_workflow_overview",
+        "get_workspace",
         "read_source",
         "edit_source",
         "write_source",
@@ -240,31 +287,45 @@ mod tests {
         "dry_run",
         "inspect_step",
         "list_agents",
+        "list_checkpoints",
         "list_connections",
         "list_executions",
         "list_integrations",
+        "list_operation_queues",
         "list_pending_signals",
+        "list_run_upgrades",
+        "list_spaces",
         "list_triggers",
-        "list_workflow_folders",
+        "list_upgradable_runs",
+        "list_workflow_actions",
+        "list_workflow_versions",
         "list_workflows",
         "list_workspaces",
         "move_workflow",
         "pause_execution",
         "preflight_compile",
         "publish_workflow_agent",
+        "query_operation_requests",
         "query_runs",
         "remove_records",
+        "replay_execution",
         "resolve_connection_resource",
         "restore_version",
         "resume_execution",
+        "retry_execution",
         "set_current_version",
         "set_workflow_slug",
         "start_connection_authorization",
+        "start_run_upgrades",
         "stop_execution",
         "submit_action_response",
+        "submit_operation_requests_batch",
         "submit_signal_response",
         "test_capability",
+        "test_connection",
         "unpublish_workflow_agent",
+        "update_connection",
+        "update_space",
         "update_trigger",
         "why_execution_failed",
     ];

@@ -493,6 +493,25 @@ pub async fn list_connections_handler(
         .await
     {
         Ok(mut connections) => {
+            if params.space_id.is_some() || params.cut.is_some() {
+                let items: Vec<(String, Option<String>, Vec<String>)> = connections
+                    .iter()
+                    .map(|c| (c.id.clone(), c.space_id.clone(), c.tags.clone()))
+                    .collect();
+                if let Some(allowed) = host_hooks
+                    .filter_connections_by_space(
+                        &tenant_id,
+                        params.space_id.as_deref(),
+                        params.cut.as_deref(),
+                        params.deep,
+                        items,
+                    )
+                    .await
+                    .map_err(host_hook_error_response)?
+                {
+                    connections.retain(|c| allowed.contains(&c.id));
+                }
+            }
             // Optionally fetch rate limit stats
             if params.include_rate_limit_stats && !connections.is_empty() {
                 let interval = if params.interval.is_empty() {
