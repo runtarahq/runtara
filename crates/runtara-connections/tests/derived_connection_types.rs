@@ -332,3 +332,43 @@ async fn a_declared_type_inherits_its_bases_rate_limit_default() {
     );
     runtara_connections::derived::register(vec![]).unwrap();
 }
+
+#[tokio::test]
+async fn a_derived_query_api_key_seals_with_query_inject_and_no_headers() {
+    use runtara_connections::sealed::{Allowances, policy};
+
+    let _serial = SERIAL.lock().await;
+    let weather: DerivedConnectionType = serde_json::from_value(json!({
+        "integrationId": "example_weather",
+        "displayName": "Example Weather",
+        "basedOn": "http_api_key",
+        "baseUrl": "https://api.weather.example/data/2.5",
+        "fixed": {"query_param": "appid"}
+    }))
+    .unwrap();
+    runtara_connections::derived::register(vec![("example-weather".into(), weather)]).unwrap();
+
+    let entered = json!({"api_key": "k-weather"});
+    let policies = policy::policies("example_weather", &entered, &Allowances::default())
+        .expect("derived query preset is sealed");
+    assert_eq!(policies.keys().collect::<Vec<_>>(), ["api_key"]);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&policies["api_key"].canonical_json().unwrap())
+            .unwrap(),
+        json!({"rules": [{
+            "destination": {
+                "scheme": "https",
+                "host": "api.weather.example",
+                "path_prefix": "/data/2.5"
+            },
+            "inject": {"query": {"name": "appid"}}
+        }]})
+    );
+    assert!(policy::injected_headers("example_weather", &entered).is_empty());
+    assert_eq!(
+        policy::request_fields("example_weather", &entered),
+        ["api_key"]
+    );
+
+    runtara_connections::derived::register(vec![]).unwrap();
+}

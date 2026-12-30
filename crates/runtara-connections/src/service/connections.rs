@@ -76,10 +76,13 @@ fn validate_connection_parameters(
     // its pattern, so the base URL it renders stays on the vendor's host.
     if let Some(derived) = crate::derived::find(integration_id) {
         let empty = serde_json::Value::Object(Default::default());
-        derived
+        let base_params = derived
             .declaration
-            .render_base_url(params.unwrap_or(&empty))
+            .to_base_parameters(params.unwrap_or(&empty))
             .map_err(ServiceError::ValidationError)?;
+        if derived.base.integration_id == "http_api_key" {
+            validate_http_api_key_parameters(Some(&base_params))?;
+        }
     }
     // A type declared whole: each value a given field computes must compute,
     // so what it renders stays where the declaration says.
@@ -94,6 +97,9 @@ fn validate_connection_parameters(
     if integration_id == "http_mtls" {
         validate_http_mtls_parameters(params)?;
     }
+    if integration_id == "http_api_key" {
+        validate_http_api_key_parameters(params)?;
+    }
     for field in meta.fields {
         if !(field.is_required || field.is_url) {
             continue;
@@ -103,6 +109,45 @@ fn validate_connection_parameters(
             .and_then(|v| v.as_str());
         let display = field.display_name.unwrap_or(field.name);
         validate_url_field(display, raw, field.is_required, field.is_url)?;
+    }
+    Ok(())
+}
+
+/// Validate `http_api_key` placement (`send_in`) and the active mode's
+/// companion field (`value_format` for `"header"`, `query_param` for `"query"`).
+fn validate_http_api_key_parameters(
+    params: Option<&serde_json::Value>,
+) -> Result<(), ServiceError> {
+    use runtara_dsl::derived_connection::{
+        ApiKeySendIn, QUERY_PARAM_FIELD, SEND_IN_FIELD, VALUE_FORMAT_FIELD, api_key_send_in,
+        header_value_format, query_param_name,
+    };
+    let empty = serde_json::Value::Object(Default::default());
+    let params = params.unwrap_or(&empty);
+    let send_in = api_key_send_in(params)
+        .map_err(|problem| ServiceError::ValidationError(format!("`{SEND_IN_FIELD}` {problem}")))?;
+    match send_in {
+        ApiKeySendIn::Header => {
+            header_value_format(params).map_err(|problem| {
+                ServiceError::ValidationError(format!("`{VALUE_FORMAT_FIELD}` {problem}"))
+            })?;
+        }
+        ApiKeySendIn::Query => {
+            let missing = match params.get(QUERY_PARAM_FIELD) {
+                None | Some(serde_json::Value::Null) => true,
+                Some(serde_json::Value::String(s)) => s.trim().is_empty(),
+                Some(_) => false,
+            };
+            if missing {
+                return Err(ServiceError::MissingField(
+                    "Query Parameter is required when sending API key in a query parameter"
+                        .to_string(),
+                ));
+            }
+            query_param_name(params).map_err(|problem| {
+                ServiceError::ValidationError(format!("`{QUERY_PARAM_FIELD}` {problem}"))
+            })?;
+        }
     }
     Ok(())
 }
@@ -287,6 +332,23 @@ fn build_edit_projection(
             .and_then(crate::sealed::policy::postgres_target)
     {
         values.extend(postgres_parts_of(&target));
+    }
+
+    // A legacy `http_api_key` connection stored before `send_in` existed sends
+    // its key in a header; project the default explicitly so the Edit dialog
+    // shows Header with no spurious diff.
+    if integration_id == "http_api_key" {
+        let needs_default = match values.get(runtara_dsl::derived_connection::SEND_IN_FIELD) {
+            None | Some(serde_json::Value::Null) => true,
+            Some(serde_json::Value::String(s)) => s.trim().is_empty(),
+            Some(_) => false,
+        };
+        if needs_default {
+            values.insert(
+                runtara_dsl::derived_connection::SEND_IN_FIELD.to_string(),
+                serde_json::Value::String("header".to_string()),
+            );
+        }
     }
 
     // A connection on a platform OAuth app names it, for the console to say
@@ -3064,5 +3126,165 @@ mod tests {
         };
         let prepared_60 = svc.prepare_create(req_60, "acme").await.unwrap();
         assert_eq!(prepared_60.request.title.len(), 60);
+    }
+
+    #[test]
+    fn http_api_key_create_validation_edit_projection_and_mode_switching() {
+        // Legacy header payload (send_in omitted) passes create validation.
+        assert!(
+            validate_create_connection_parameters(
+                "http_api_key",
+                Some(&json!({
+                    "api_key": "secret",
+                    "base_url": "https://api.example.com"
+                }))
+            )
+            .is_ok()
+        );
+
+        // Explicit header mode passes.
+        assert!(
+            validate_create_connection_parameters(
+                "http_api_key",
+                Some(&json!({
+                    "api_key": "secret",
+                    "send_in": "header",
+                    "header_name": "X-Custom",
+                    "base_url": "https://api.example.com"
+                }))
+            )
+            .is_ok()
+        );
+
+        // Query mode with valid query_param passes.
+        assert!(
+            validate_create_connection_parameters(
+                "http_api_key",
+                Some(&json!({
+                    "api_key": "secret",
+                    "send_in": "query",
+                    "query_param": "api_key",
+                    "base_url": "https://api.example.com"
+                }))
+            )
+            .is_ok()
+        );
+
+        // Query mode missing query_param returns MissingField.
+        let missing = validate_create_connection_parameters(
+            "http_api_key",
+            Some(&json!({
+                "api_key": "secret",
+                "send_in": "query",
+                "base_url": "https://api.example.com"
+            })),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(missing, ServiceError::MissingField(_)),
+            "expected MissingField, got {missing:?}"
+        );
+
+        // Direct validate_connection_parameters also returns MissingField for missing query_param.
+        let missing_direct = validate_connection_parameters(
+            "http_api_key",
+            Some(&json!({
+                "api_key": "secret",
+                "send_in": "query",
+                "base_url": "https://api.example.com"
+            })),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(missing_direct, ServiceError::MissingField(_)),
+            "expected MissingField, got {missing_direct:?}"
+        );
+
+        // Query mode invalid query_param returns ValidationError.
+        let invalid_param = validate_create_connection_parameters(
+            "http_api_key",
+            Some(&json!({
+                "api_key": "secret",
+                "send_in": "query",
+                "query_param": "bad=name",
+                "base_url": "https://api.example.com"
+            })),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(invalid_param, ServiceError::ValidationError(_)),
+            "expected ValidationError, got {invalid_param:?}"
+        );
+
+        // Legacy row without send_in projects send_in: "header".
+        let legacy_projection = build_edit_projection(
+            "http_api_key",
+            Some(&json!({
+                "api_key": "secret",
+                "header_name": "X-API-Key",
+                "base_url": "https://api.example.com"
+            })),
+            "v1".to_string(),
+        );
+        assert_eq!(legacy_projection.values["send_in"], "header");
+        assert_eq!(legacy_projection.values["header_name"], "X-API-Key");
+
+        // Query row preserves send_in: "query" and query_param.
+        let query_projection = build_edit_projection(
+            "http_api_key",
+            Some(&json!({
+                "api_key": "secret",
+                "send_in": "query",
+                "query_param": "appid",
+                "base_url": "https://api.example.com"
+            })),
+            "v2".to_string(),
+        );
+        assert_eq!(query_projection.values["send_in"], "query");
+        assert_eq!(query_projection.values["query_param"], "appid");
+
+        // Switching header -> query via parameter patch succeeds even with
+        // leftover header_name / value_format in the stored row.
+        let existing_header = json!({
+            "api_key": "secret",
+            "header_name": "X-API-Key",
+            "value_format": "Token {}",
+            "base_url": "https://api.example.com"
+        });
+        let patch_to_query = ConnectionParameterPatch {
+            set: [
+                ("send_in".to_string(), json!("query")),
+                ("query_param".to_string(), json!("token")),
+            ]
+            .into_iter()
+            .collect(),
+            write: [("api_key".to_string(), json!("new-secret"))]
+                .into_iter()
+                .collect(),
+            clear: Vec::new(),
+        };
+        let patched_query =
+            apply_connection_parameter_patch("http_api_key", &existing_header, &patch_to_query)
+                .expect("header -> query patch succeeds");
+        assert_eq!(patched_query["send_in"], "query");
+        assert_eq!(patched_query["query_param"], "token");
+        validate_connection_parameters("http_api_key", Some(&patched_query)).unwrap();
+
+        // Switching query -> header via parameter patch succeeds even with
+        // leftover query_param in the stored row.
+        let patch_to_header = ConnectionParameterPatch {
+            set: [("send_in".to_string(), json!("header"))]
+                .into_iter()
+                .collect(),
+            write: [("api_key".to_string(), json!("newer-secret"))]
+                .into_iter()
+                .collect(),
+            clear: Vec::new(),
+        };
+        let patched_header =
+            apply_connection_parameter_patch("http_api_key", &patched_query, &patch_to_header)
+                .expect("query -> header patch succeeds");
+        assert_eq!(patched_header["send_in"], "header");
+        validate_connection_parameters("http_api_key", Some(&patched_header)).unwrap();
     }
 }

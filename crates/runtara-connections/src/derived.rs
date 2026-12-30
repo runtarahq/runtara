@@ -16,6 +16,7 @@ use std::sync::{Arc, RwLock};
 
 use runtara_dsl::agent_meta::{ConnectionCategory, ConnectionFieldMeta, ConnectionTypeMeta};
 use runtara_dsl::derived_connection::{BASE_URL_FIELD, DerivedConnectionType};
+use runtara_dsl::{ConditionArgument, ConditionExpression, MappingValue};
 use serde_json::Value;
 
 /// A registered derived connection type.
@@ -127,6 +128,45 @@ fn leak_opt(text: &Option<String>) -> Option<&'static str> {
     text.as_deref().map(leak)
 }
 
+fn collect_referenced_fields(expr: &ConditionExpression, out: &mut Vec<String>) {
+    match expr {
+        ConditionExpression::Operation(op) => {
+            for arg in &op.arguments {
+                match arg {
+                    ConditionArgument::Expression(nested) => {
+                        collect_referenced_fields(nested, out);
+                    }
+                    ConditionArgument::Value(val) => collect_mapping_value_refs(val, out),
+                }
+            }
+        }
+        ConditionExpression::Value(val) => collect_mapping_value_refs(val, out),
+    }
+}
+
+fn collect_mapping_value_refs(val: &MappingValue, out: &mut Vec<String>) {
+    if let MappingValue::Reference(reference) = val {
+        let root = reference.value.split('.').next().unwrap_or("");
+        if !root.is_empty() {
+            out.push(root.to_owned());
+        }
+    }
+}
+
+fn evaluate_fixed_condition(
+    factory: fn() -> ConditionExpression,
+    fixed: &std::collections::BTreeMap<String, String>,
+    fixed_ctx: &Value,
+) -> Option<bool> {
+    let expr = factory();
+    let mut refs = Vec::new();
+    collect_referenced_fields(&expr, &mut refs);
+    if refs.is_empty() || !refs.iter().all(|name| fixed.contains_key(name)) {
+        return None;
+    }
+    runtara_dsl::condition_eval::evaluate_condition(&expr, fixed_ctx).ok()
+}
+
 /// The descriptor of `declaration`: its params first, then the base's user
 /// fields (minus `base_url` and the fixed ones) with their new labels.
 /// Leaked once per registration: descriptors are `&'static` throughout.
@@ -134,6 +174,13 @@ fn materialize(
     declaration: &DerivedConnectionType,
     base: &'static ConnectionTypeMeta,
 ) -> &'static ConnectionTypeMeta {
+    let fixed = declaration.effective_fixed();
+    let fixed_ctx = Value::Object(
+        fixed
+            .iter()
+            .map(|(k, v)| (k.clone(), Value::String(v.clone())))
+            .collect(),
+    );
     let mut fields: Vec<ConnectionFieldMeta> = declaration
         .params
         .iter()
@@ -162,10 +209,34 @@ fn materialize(
         .collect();
     let offset = fields.len() as i32;
     for field in base.fields {
-        if field.name == BASE_URL_FIELD || declaration.fixed.contains_key(field.name) {
+        if field.name == BASE_URL_FIELD || fixed.contains_key(field.name) {
             continue;
         }
         let mut field = field.clone();
+        if let Some(factory) = field.conditions.visible
+            && let Some(visible) = evaluate_fixed_condition(factory, &fixed, &fixed_ctx)
+        {
+            if !visible {
+                continue;
+            }
+            field.conditions.visible = None;
+        }
+        if let Some(factory) = field.conditions.required
+            && let Some(required) = evaluate_fixed_condition(factory, &fixed, &fixed_ctx)
+        {
+            if required {
+                field.is_optional = false;
+            }
+            field.conditions.required = None;
+        }
+        if let Some(factory) = field.conditions.enabled
+            && matches!(
+                evaluate_fixed_condition(factory, &fixed, &fixed_ctx),
+                Some(true)
+            )
+        {
+            field.conditions.enabled = None;
+        }
         field.order += offset;
         if let Some(label) = declaration.fields.iter().find(|l| l.name == field.name) {
             if let Some(display_name) = &label.display_name {

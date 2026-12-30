@@ -1063,9 +1063,11 @@ fn map_sealed_send_error(
                     403,
                     "Caller is not authorized to use the connection's credentials",
                 ),
-                SealErrorCode::BadRequest | SealErrorCode::Conflict => {
-                    (400, "Outbound request was rejected before sending")
-                }
+                SealErrorCode::BadRequest => (400, "Outbound request was rejected before sending"),
+                SealErrorCode::Conflict => (
+                    400,
+                    "Outbound request conflicts with a header, query parameter, or field managed by the connection's credentials",
+                ),
                 SealErrorCode::Transport | SealErrorCode::Internal | _ => {
                     (502, "Credential proxy failed to send the request")
                 }
@@ -1989,7 +1991,7 @@ mod tests {
                 SealErrorCode::Conflict,
                 400,
                 "SEAL_CONFLICT",
-                "Outbound request was rejected before sending",
+                "Outbound request conflicts with a header, query parameter, or field managed by the connection's credentials",
             ),
             (
                 SealErrorCode::Transport,

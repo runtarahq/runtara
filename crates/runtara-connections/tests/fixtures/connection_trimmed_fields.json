@@ -41,7 +41,9 @@
   },
   {
     "integrationId": "http_api_key",
-    "trimmedByTheServer": [],
+    "trimmedByTheServer": [
+      "query_param"
+    ],
     "trimmedFields": [
       "api_key"
     ]

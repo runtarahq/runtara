@@ -88,6 +88,64 @@ pub const DEFAULT_VALUE_FORMAT: &str = "{}";
 /// Longest [`VALUE_FORMAT_FIELD`] accepted.
 pub const MAX_VALUE_FORMAT_LEN: usize = 256;
 
+/// The `http_api_key` field that chooses whether the key is sent in a header
+/// (`"header"`, the default) or a URL query parameter (`"query"`).
+pub const SEND_IN_FIELD: &str = "send_in";
+
+/// The `http_api_key` field that names the URL query parameter when
+/// [`SEND_IN_FIELD`] is `"query"`.
+pub const QUERY_PARAM_FIELD: &str = "query_param";
+
+/// Longest [`QUERY_PARAM_FIELD`] accepted (matches `seal-format`'s `MAX_NAME_BYTES`).
+pub const MAX_QUERY_PARAM_NAME_LEN: usize = 256;
+
+/// Where an `http_api_key` connection sends its API key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApiKeySendIn {
+    Header,
+    Query,
+}
+
+/// Check a URL query parameter name: non-empty, at most
+/// [`MAX_QUERY_PARAM_NAME_LEN`] bytes, with no control characters,
+/// whitespace, or query/URI delimiters (`=`, `&`, `?`, `#`).
+pub fn check_query_param_name(name: &str) -> Result<(), String> {
+    if name.is_empty() {
+        return Err("must not be empty".into());
+    }
+    if name.len() > MAX_QUERY_PARAM_NAME_LEN {
+        return Err(format!("is longer than {MAX_QUERY_PARAM_NAME_LEN} bytes"));
+    }
+    if name.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("must not contain whitespace or control characters".into());
+    }
+    if name.contains(['=', '&', '?', '#']) {
+        return Err("must not contain `=`, `&`, `?`, or `#`".into());
+    }
+    Ok(())
+}
+
+/// Where `http_api_key` parameters send the key: `"header"` when absent,
+/// null, empty, or `"header"`, or `"query"` when `"query"`.
+pub fn api_key_send_in(params: &Value) -> Result<ApiKeySendIn, String> {
+    match params.get(SEND_IN_FIELD) {
+        None | Some(Value::Null) => Ok(ApiKeySendIn::Header),
+        Some(Value::String(s)) if s.trim().is_empty() || s == "header" => Ok(ApiKeySendIn::Header),
+        Some(Value::String(s)) if s == "query" => Ok(ApiKeySendIn::Query),
+        Some(_) => Err("must be \"header\" or \"query\"".into()),
+    }
+}
+
+/// The query parameter name of `http_api_key` parameters, checked with
+/// [`check_query_param_name`].
+pub fn query_param_name(params: &Value) -> Result<&str, String> {
+    match params.get(QUERY_PARAM_FIELD) {
+        None | Some(Value::Null) => Err("is required when `send_in` is \"query\"".into()),
+        Some(Value::String(name)) => check_query_param_name(name).map(|()| name.as_str()),
+        Some(_) => Err("must be text".into()),
+    }
+}
+
 /// Check a header value format: printable ASCII with `{}`, where the secret
 /// goes, exactly once and no other brace.
 pub fn check_header_value_format(format: &str) -> Result<(), String> {
@@ -240,13 +298,47 @@ impl DerivedConnectionType {
                 .map_err(|e| format!("connection type `{id}`: param `{}`: {e}", param.name))?;
         }
         self.check_template()?;
-        // A format the base would refuse fails the declaration, not every
-        // connection made with it.
-        if self.based_on == "http_api_key"
-            && let Some(format) = self.fixed.get(VALUE_FORMAT_FIELD)
-            && let Err(problem) = check_header_value_format(format)
-        {
-            return fail(format!("fixed `{VALUE_FORMAT_FIELD}` {problem}"));
+        // A format or query-param configuration the base would refuse fails the
+        // declaration, not every connection made with it.
+        if self.based_on == "http_api_key" {
+            if let Some(send_in) = self.fixed.get(SEND_IN_FIELD)
+                && send_in != "header"
+                && send_in != "query"
+            {
+                return fail(format!(
+                    "fixed `{SEND_IN_FIELD}` must be \"header\" or \"query\""
+                ));
+            }
+            if let Some(query_param) = self.fixed.get(QUERY_PARAM_FIELD) {
+                if let Err(problem) = check_query_param_name(query_param) {
+                    return fail(format!("fixed `{QUERY_PARAM_FIELD}` {problem}"));
+                }
+                if self.fixed.get(SEND_IN_FIELD).map(String::as_str) == Some("header") {
+                    return fail(format!(
+                        "fixes `{QUERY_PARAM_FIELD}` while fixing `{SEND_IN_FIELD}` to \"header\""
+                    ));
+                }
+                if self.fixed.contains_key("header_name")
+                    || self.fixed.contains_key(VALUE_FORMAT_FIELD)
+                {
+                    return fail(format!(
+                        "fixes `{QUERY_PARAM_FIELD}` together with header fields"
+                    ));
+                }
+            }
+            if (self.fixed.contains_key("header_name")
+                || self.fixed.contains_key(VALUE_FORMAT_FIELD))
+                && self.fixed.get(SEND_IN_FIELD).map(String::as_str) == Some("query")
+            {
+                return fail(format!(
+                    "fixes header fields while fixing `{SEND_IN_FIELD}` to \"query\""
+                ));
+            }
+            if let Some(format) = self.fixed.get(VALUE_FORMAT_FIELD)
+                && let Err(problem) = check_header_value_format(format)
+            {
+                return fail(format!("fixed `{VALUE_FORMAT_FIELD}` {problem}"));
+            }
         }
 
         // The client secret is sent to the token endpoint: the declaration
@@ -332,6 +424,21 @@ impl DerivedConnectionType {
         Ok(())
     }
 
+    /// Effective fixed values, including inferred `http_api_key` `send_in`
+    /// when `header_name` / `value_format` or `query_param` is fixed without
+    /// explicitly fixing `send_in`.
+    pub fn effective_fixed(&self) -> BTreeMap<String, String> {
+        let mut out = self.fixed.clone();
+        if self.based_on == "http_api_key" && !out.contains_key(SEND_IN_FIELD) {
+            if out.contains_key("header_name") || out.contains_key(VALUE_FORMAT_FIELD) {
+                out.insert(SEND_IN_FIELD.into(), "header".into());
+            } else if out.contains_key(QUERY_PARAM_FIELD) {
+                out.insert(SEND_IN_FIELD.into(), "query".into());
+            }
+        }
+        out
+    }
+
     /// Check the declaration against the base type's field names: relabelled
     /// and fixed fields exist, the base has a `base_url`, and no param shadows
     /// a base field.
@@ -344,11 +451,30 @@ impl DerivedConnectionType {
                 self.based_on
             ));
         }
+        let effective_fixed = self.effective_fixed();
+        let fixed_send_in = if self.based_on == "http_api_key" {
+            effective_fixed.get(SEND_IN_FIELD).map(String::as_str)
+        } else {
+            None
+        };
         for label in &self.fields {
             if !base_fields.contains(&label.name.as_str()) || label.name == BASE_URL_FIELD {
                 return fail(format!(
                     "relabels `{}`, which is not a user field of `{}`",
                     label.name, self.based_on
+                ));
+            }
+            if fixed_send_in == Some("query")
+                && (label.name == "header_name" || label.name == VALUE_FORMAT_FIELD)
+            {
+                return fail(format!(
+                    "relabels `{}`, which is unused when `{SEND_IN_FIELD}` is fixed to \"query\"",
+                    label.name
+                ));
+            }
+            if fixed_send_in == Some("header") && label.name == QUERY_PARAM_FIELD {
+                return fail(format!(
+                    "relabels `{QUERY_PARAM_FIELD}`, which is unused when `{SEND_IN_FIELD}` is fixed to \"header\""
                 ));
             }
         }
@@ -359,6 +485,8 @@ impl DerivedConnectionType {
                     self.based_on
                 ));
             }
+        }
+        for name in effective_fixed.keys() {
             if self.fields.iter().any(|label| &label.name == name) {
                 return fail(format!("both fixes and relabels `{name}`"));
             }
@@ -418,8 +546,8 @@ impl DerivedConnectionType {
             .into_iter()
             .filter(|(key, _)| !self.params.iter().any(|p| &p.name == key))
             .collect();
-        for (name, value) in &self.fixed {
-            base.insert(name.clone(), Value::String(value.clone()));
+        for (name, value) in self.effective_fixed() {
+            base.insert(name, Value::String(value));
         }
         base.insert(BASE_URL_FIELD.into(), Value::String(base_url));
         Ok(Value::Object(base))
@@ -842,5 +970,165 @@ mod tests {
         );
         // A bad declaration fails the build.
         assert!(agent_meta_document(&info, &[with(|d| d.based_on = "x".into())]).is_err());
+    }
+
+    #[test]
+    fn query_param_name_and_send_in_helpers_validate_inputs() {
+        for valid in ["api_key", "key", "auth.token", "x-api-key", "k1_v2.3"] {
+            assert_eq!(check_query_param_name(valid), Ok(()), "{valid}");
+        }
+        for invalid in [
+            "",
+            "bad=name",
+            "a&b",
+            "a?b",
+            "a#b",
+            "has space",
+            "tab\tname",
+            "ctrl\x00name",
+            "line\nbreak",
+        ] {
+            assert!(check_query_param_name(invalid).is_err(), "{invalid:?}");
+        }
+        let max_len = "a".repeat(MAX_QUERY_PARAM_NAME_LEN);
+        assert_eq!(check_query_param_name(&max_len), Ok(()));
+        let too_long = "a".repeat(MAX_QUERY_PARAM_NAME_LEN + 1);
+        assert!(check_query_param_name(&too_long).is_err());
+
+        assert_eq!(api_key_send_in(&json!({})), Ok(ApiKeySendIn::Header));
+        assert_eq!(
+            api_key_send_in(&json!({"send_in": null})),
+            Ok(ApiKeySendIn::Header)
+        );
+        assert_eq!(
+            api_key_send_in(&json!({"send_in": ""})),
+            Ok(ApiKeySendIn::Header)
+        );
+        assert_eq!(
+            api_key_send_in(&json!({"send_in": "  "})),
+            Ok(ApiKeySendIn::Header)
+        );
+        assert_eq!(
+            api_key_send_in(&json!({"send_in": "header"})),
+            Ok(ApiKeySendIn::Header)
+        );
+        assert_eq!(
+            api_key_send_in(&json!({"send_in": "query"})),
+            Ok(ApiKeySendIn::Query)
+        );
+        assert!(api_key_send_in(&json!({"send_in": "body"})).is_err());
+        assert!(api_key_send_in(&json!({"send_in": "Header"})).is_err());
+        assert!(api_key_send_in(&json!({"send_in": 42})).is_err());
+
+        assert_eq!(
+            query_param_name(&json!({"query_param": "api_key"})),
+            Ok("api_key")
+        );
+        assert!(query_param_name(&json!({})).is_err());
+        assert!(query_param_name(&json!({"query_param": null})).is_err());
+        assert!(query_param_name(&json!({"query_param": ""})).is_err());
+        assert!(query_param_name(&json!({"query_param": "a=b"})).is_err());
+        assert!(query_param_name(&json!({"query_param": 123})).is_err());
+    }
+
+    #[test]
+    fn derived_http_api_key_query_presets_and_contradictions() {
+        let base_fields = [
+            "api_key",
+            "send_in",
+            "header_name",
+            "value_format",
+            "query_param",
+            "base_url",
+        ];
+        let api_key_derived = |fixed: &[(&str, &str)], relabels: &[&str]| {
+            with(|d| {
+                d.based_on = "http_api_key".into();
+                d.base_url = "https://api.vendor.example".into();
+                d.params.clear();
+                d.fields = relabels
+                    .iter()
+                    .map(|name| DerivedFieldLabel {
+                        name: (*name).into(),
+                        display_name: Some("Label".into()),
+                        description: None,
+                        placeholder: None,
+                    })
+                    .collect();
+                d.fixed = fixed
+                    .iter()
+                    .map(|(k, v)| ((*k).into(), (*v).into()))
+                    .collect();
+            })
+        };
+
+        // Explicit send_in + query_param preset.
+        let explicit = api_key_derived(&[("send_in", "query"), ("query_param", "api_key")], &[]);
+        explicit.validate_shape().unwrap();
+        explicit.check_against_base(&base_fields).unwrap();
+        assert_eq!(explicit.effective_fixed()["send_in"], "query");
+        let base = explicit
+            .to_base_parameters(&json!({"api_key": "k"}))
+            .unwrap();
+        assert_eq!(base["send_in"], "query");
+        assert_eq!(base["query_param"], "api_key");
+
+        // query_param-only preset infers send_in = "query".
+        let implicit_query = api_key_derived(&[("query_param", "appid")], &[]);
+        implicit_query.validate_shape().unwrap();
+        implicit_query.check_against_base(&base_fields).unwrap();
+        assert_eq!(implicit_query.effective_fixed()["send_in"], "query");
+        let base = implicit_query
+            .to_base_parameters(&json!({"api_key": "k"}))
+            .unwrap();
+        assert_eq!(base["send_in"], "query");
+        assert_eq!(base["query_param"], "appid");
+
+        // header_name-only preset infers send_in = "header".
+        let implicit_header = api_key_derived(&[("header_name", "X-Key")], &[]);
+        implicit_header.validate_shape().unwrap();
+        implicit_header.check_against_base(&base_fields).unwrap();
+        assert_eq!(implicit_header.effective_fixed()["send_in"], "header");
+
+        // Partial query preset (send_in fixed to query, user supplies query_param).
+        let partial_query = api_key_derived(&[("send_in", "query")], &["query_param"]);
+        partial_query.validate_shape().unwrap();
+        partial_query.check_against_base(&base_fields).unwrap();
+
+        // Invalid send_in.
+        let err = shape_error(api_key_derived(&[("send_in", "cookie")], &[]));
+        assert!(err.contains("send_in"), "{err}");
+
+        // Invalid query_param.
+        let err = shape_error(api_key_derived(&[("query_param", "bad=param")], &[]));
+        assert!(err.contains("query_param"), "{err}");
+
+        // Contradictory fixed combinations.
+        for bad_fixed in [
+            vec![("send_in", "header"), ("query_param", "api_key")],
+            vec![("header_name", "X-Key"), ("query_param", "api_key")],
+            vec![("value_format", "Token {}"), ("query_param", "api_key")],
+            vec![("send_in", "query"), ("header_name", "X-Key")],
+            vec![("send_in", "query"), ("value_format", "Token {}")],
+        ] {
+            let err = shape_error(api_key_derived(&bad_fixed, &[]));
+            assert!(!err.is_empty(), "{bad_fixed:?}");
+        }
+
+        // Incompatible relabelling rejected by check_against_base.
+        for (fixed, relabel) in [
+            (vec![("send_in", "query")], "header_name"),
+            (vec![("send_in", "query")], "value_format"),
+            (vec![("query_param", "key")], "header_name"),
+            (vec![("query_param", "key")], "send_in"),
+            (vec![("send_in", "header")], "query_param"),
+            (vec![("header_name", "X-Key")], "query_param"),
+            (vec![("header_name", "X-Key")], "send_in"),
+        ] {
+            let err = api_key_derived(&fixed, &[relabel])
+                .check_against_base(&base_fields)
+                .unwrap_err();
+            assert!(err.contains(relabel), "{fixed:?} relabel {relabel}: {err}");
+        }
     }
 }

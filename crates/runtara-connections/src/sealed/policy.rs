@@ -1652,6 +1652,7 @@ fn declared_secrets(
             InjectSpec::Path { prefix } => Inject::Path {
                 prefix: prefix.clone(),
             },
+            InjectSpec::Query { name } => Inject::Query { name: name.clone() },
             InjectSpec::AzureSharedKey {
                 account,
                 service,
@@ -1907,15 +1908,22 @@ fn secrets_for(
             }
             one("password", filled(params, "base_url")?, basic(username))
         }
-        "http_api_key" => one(
-            "api_key",
-            filled(params, "base_url")?,
-            header(
-                filled(params, "header_name").unwrap_or("X-API-Key"),
-                // A format that is not one names no header to seal the key for.
-                runtara_dsl::derived_connection::header_value_format(params).ok()?,
-            ),
-        ),
+        "http_api_key" => {
+            use runtara_dsl::derived_connection::{
+                ApiKeySendIn, api_key_send_in, header_value_format, query_param_name,
+            };
+            let inject = match api_key_send_in(params).ok()? {
+                ApiKeySendIn::Header => header(
+                    filled(params, "header_name").unwrap_or("X-API-Key"),
+                    // A format that is not one names no header to seal the key for.
+                    header_value_format(params).ok()?,
+                ),
+                ApiKeySendIn::Query => Inject::Query {
+                    name: query_param_name(params).ok()?.to_owned(),
+                },
+            };
+            one("api_key", filled(params, "base_url")?, inject)
+        }
         _ => None,
     }
 }
@@ -2258,13 +2266,24 @@ pub fn why_unsealable(integration_id: &str, params: &Value, allowances: &Allowan
     {
         return problem;
     }
-    if integration_id == "http_api_key"
-        && let Err(problem) = runtara_dsl::derived_connection::header_value_format(params)
-    {
-        return format!(
-            "`{}` {problem}",
-            runtara_dsl::derived_connection::VALUE_FORMAT_FIELD
-        );
+    if integration_id == "http_api_key" {
+        use runtara_dsl::derived_connection::{
+            ApiKeySendIn, QUERY_PARAM_FIELD, SEND_IN_FIELD, VALUE_FORMAT_FIELD, api_key_send_in,
+            header_value_format, query_param_name,
+        };
+        match api_key_send_in(params) {
+            Err(problem) => return format!("`{SEND_IN_FIELD}` {problem}"),
+            Ok(ApiKeySendIn::Header) => {
+                if let Err(problem) = header_value_format(params) {
+                    return format!("`{VALUE_FORMAT_FIELD}` {problem}");
+                }
+            }
+            Ok(ApiKeySendIn::Query) => {
+                if let Err(problem) = query_param_name(params) {
+                    return format!("`{QUERY_PARAM_FIELD}` {problem}");
+                }
+            }
+        }
     }
     if let Some(fields) = params.as_object() {
         for (name, value) in fields {
@@ -4362,5 +4381,155 @@ mod tests {
         });
         let local_policies = policies("sftp", &local, &allowances).expect("local policy");
         assert!(local_policies["private_key"].rules[0].allow_private_destination);
+    }
+
+    #[test]
+    fn http_api_key_query_and_header_policies_and_diagnostics() {
+        let allowances = Allowances::default();
+
+        // Explicit `send_in: "header"` produces byte-identical canonical policy
+        // to omitting `send_in` (legacy connections keep their fingerprint).
+        let legacy = json!({"api_key": "s", "base_url": "https://api.example.com"});
+        let explicit_header =
+            json!({"api_key": "s", "send_in": "header", "base_url": "https://api.example.com"});
+        let legacy_bytes = policies("http_api_key", &legacy, &allowances).unwrap()["api_key"]
+            .canonical_json()
+            .unwrap();
+        let explicit_bytes =
+            policies("http_api_key", &explicit_header, &allowances).unwrap()["api_key"]
+                .canonical_json()
+                .unwrap();
+        assert_eq!(legacy_bytes, explicit_bytes);
+
+        // Query mode produces Inject::Query, injects no headers, and still
+        // presents `api_key` to seal.
+        let query_params = json!({
+            "api_key": "s",
+            "send_in": "query",
+            "query_param": "api_key",
+            "base_url": "https://api.example.com/v1"
+        });
+        let (field, policy) = only("http_api_key", query_params.clone());
+        assert_eq!(field, "api_key");
+        assert_eq!(
+            policy,
+            json!({"rules": [{
+                "destination": {
+                    "scheme": "https",
+                    "host": "api.example.com",
+                    "path_prefix": "/v1"
+                },
+                "inject": {"query": {"name": "api_key"}}
+            }]})
+        );
+        assert!(injected_headers("http_api_key", &query_params).is_empty());
+        assert_eq!(request_fields("http_api_key", &query_params), ["api_key"]);
+
+        // Leftover inactive fields from a previous mode do not block sealing.
+        let query_with_bad_header_format = json!({
+            "api_key": "s",
+            "send_in": "query",
+            "query_param": "key",
+            "header_name": "X-API-Key",
+            "value_format": "Token",
+            "base_url": "https://api.example.com"
+        });
+        let (_, policy) = only("http_api_key", query_with_bad_header_format);
+        assert_eq!(
+            policy["rules"][0]["inject"],
+            json!({"query": {"name": "key"}})
+        );
+
+        let header_with_bad_query_param = json!({
+            "api_key": "s",
+            "send_in": "header",
+            "query_param": "bad=name",
+            "base_url": "https://api.example.com"
+        });
+        let (_, policy) = only("http_api_key", header_with_bad_query_param);
+        assert_eq!(
+            policy["rules"][0]["inject"],
+            json!({"header": {"name": "X-API-Key", "format": "{}"}})
+        );
+
+        // Unsealable diagnostics for invalid send_in and missing/invalid query_param.
+        let bad_send_in = json!({
+            "api_key": "s",
+            "send_in": "cookie",
+            "base_url": "https://api.example.com"
+        });
+        assert_eq!(policies("http_api_key", &bad_send_in, &allowances), None);
+        let why = why_unsealable("http_api_key", &bad_send_in, &allowances);
+        assert!(why.starts_with("`send_in`"), "{why}");
+
+        let missing_query_param = json!({
+            "api_key": "s",
+            "send_in": "query",
+            "base_url": "https://api.example.com"
+        });
+        assert_eq!(
+            policies("http_api_key", &missing_query_param, &allowances),
+            None
+        );
+        let why = why_unsealable("http_api_key", &missing_query_param, &allowances);
+        assert!(why.starts_with("`query_param`"), "{why}");
+
+        let bad_query_param = json!({
+            "api_key": "s",
+            "send_in": "query",
+            "query_param": "bad=name",
+            "base_url": "https://api.example.com"
+        });
+        assert_eq!(
+            policies("http_api_key", &bad_query_param, &allowances),
+            None
+        );
+        let why = why_unsealable("http_api_key", &bad_query_param, &allowances);
+        assert!(why.starts_with("`query_param`"), "{why}");
+    }
+
+    #[test]
+    fn declared_query_param_connection_builds_policies_and_conformance() {
+        let id = "example_query_boards";
+        let declared: runtara_dsl::declared_connection::DeclaredConnectionType =
+            serde_json::from_value(json!({
+                "integrationId": id,
+                "displayName": "Example Query Boards",
+                "rateLimitOptOut": "test type",
+                "fields": [
+                    {"name": "api_key", "displayName": "API Key", "secret": true, "trim": true, "access": "write"},
+                    {"name": "api_token", "displayName": "API Token", "secret": true, "trim": true, "access": "write"}
+                ],
+                "baseUrl": "https://api.boards.example/1",
+                "secrets": [
+                    {"field": "api_key", "send": {"inject": {"query": {"name": "key"}}}},
+                    {"field": "api_token", "send": {"inject": {"query": {"name": "token"}}}}
+                ]
+            }))
+            .unwrap();
+        crate::conformance::add_declared(declared).unwrap();
+
+        let sample = json!({"api_key": "k", "api_token": "t"});
+        let built = policies(id, &sample, &Allowances::default()).expect("policies build");
+        assert_eq!(
+            canonical(&built["api_key"])["rules"][0]["inject"],
+            json!({"query": {"name": "key"}})
+        );
+        assert_eq!(
+            canonical(&built["api_token"])["rules"][0]["inject"],
+            json!({"query": {"name": "token"}})
+        );
+        assert!(injected_headers(id, &sample).is_empty());
+        assert_eq!(request_fields(id, &sample), ["api_key", "api_token"]);
+
+        let doc = crate::conformance::describe(id, &[sample], &[]);
+        assert_eq!(
+            doc["samples"][0]["policies"]["api_key"]["rules"][0]["inject"],
+            json!({"query": {"name": "key"}})
+        );
+        assert_eq!(
+            doc["samples"][0]["policies"]["api_token"]["rules"][0]["inject"],
+            json!({"query": {"name": "token"}})
+        );
     }
 }

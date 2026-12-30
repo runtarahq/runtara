@@ -162,3 +162,67 @@ fn test_mistral_and_openai_compatible_connection_types_are_registered() {
         assert_eq!(meta.fields.len(), fields, "{id}");
     }
 }
+
+#[test]
+fn http_api_key_form_conditions_toggle_header_and_query_fields() {
+    use serde_json::json;
+
+    let meta =
+        crate::registry::find_connection_type("http_api_key").expect("http_api_key is registered");
+    let form = runtara_dsl::form::connection_form_definition(meta);
+
+    // Omitted send_in (legacy payloads) behaves like header mode.
+    let omitted = runtara_dsl::form::analyze_form(
+        &form,
+        &json!({"api_key": "k", "base_url": "https://api.example.com"}),
+    );
+    assert!(omitted.valid, "{:?}", omitted.issues);
+    assert!(omitted.fields["header_name"].visible);
+    assert!(omitted.fields["value_format"].visible);
+    assert!(!omitted.fields["query_param"].visible);
+    assert!(!omitted.fields["query_param"].required);
+
+    // Explicit header mode.
+    let header = runtara_dsl::form::analyze_form(
+        &form,
+        &json!({"api_key": "k", "send_in": "header", "base_url": "https://api.example.com"}),
+    );
+    assert!(header.valid, "{:?}", header.issues);
+    assert!(header.fields["header_name"].visible);
+    assert!(header.fields["value_format"].visible);
+    assert!(!header.fields["query_param"].visible);
+    assert!(!header.fields["query_param"].required);
+
+    // Query mode hides header fields and requires query_param.
+    let query_missing = runtara_dsl::form::analyze_form(
+        &form,
+        &json!({"api_key": "k", "send_in": "query", "base_url": "https://api.example.com"}),
+    );
+    assert!(!query_missing.valid);
+    assert!(!query_missing.fields["header_name"].visible);
+    assert!(!query_missing.fields["value_format"].visible);
+    assert!(query_missing.fields["query_param"].visible);
+    assert!(query_missing.fields["query_param"].required);
+    assert!(
+        query_missing
+            .issues
+            .iter()
+            .any(|i| i.path == "data.query_param" && i.code == "REQUIRED_FORM_FIELD_MISSING"),
+        "{:?}",
+        query_missing.issues
+    );
+
+    // Query mode with query_param filled passes.
+    let query_ok = runtara_dsl::form::analyze_form(
+        &form,
+        &json!({
+            "api_key": "k",
+            "send_in": "query",
+            "query_param": "api_key",
+            "base_url": "https://api.example.com"
+        }),
+    );
+    assert!(query_ok.valid, "{:?}", query_ok.issues);
+    assert!(query_ok.fields["query_param"].visible);
+    assert!(query_ok.fields["query_param"].required);
+}

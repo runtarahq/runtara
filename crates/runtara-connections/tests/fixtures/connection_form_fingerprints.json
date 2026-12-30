@@ -31,9 +31,9 @@
   },
   {
     "integrationId": "http_api_key",
-    "fieldCount": 4,
-    "serializedBytes": 1354,
-    "fnv1a64": "634e01c8f3b50799"
+    "fieldCount": 6,
+    "serializedBytes": 2945,
+    "fnv1a64": "8accae008ab0bbcd"
   },
   {
     "integrationId": "http_basic",
