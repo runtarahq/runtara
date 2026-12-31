@@ -27,10 +27,46 @@ permissions:
 
 jobs:
   # Build the validation WASM from this exact commit so frontend checks test
-  # against the in-tree validator rather than a stale dev release.
+  # against the in-tree validator rather than a stale dev release (and keeps
+  # this PR workflow strictly contents: read).
   validator:
     name: Build validation WASM
-    uses: ./.github/workflows/frontend-inputs.yml
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TERM_COLOR: always
+      WASM_PACK_VERSION: "0.13.1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          target: wasm32-unknown-unknown
+          cache: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: frontend-inputs
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack@${{ env.WASM_PACK_VERSION }}
+      - name: Build validation WASM package
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/validation-wasm-pack
+        run: |
+          out="${GITHUB_WORKSPACE}/target/frontend-inputs"
+          mkdir -p "$out"
+          wasm-pack build crates/runtara-validation-wasm \
+              --target web --release \
+              --out-dir "$out/pkg" --out-name runtara_validation
+          rm -f "$out/pkg/.gitignore"
+          cargo build --profile lisp-module --target wasm32-unknown-unknown -p runtara-rt-plain
+          cp "$CARGO_TARGET_DIR/wasm32-unknown-unknown/lisp-module/runtara_rt_plain.wasm" "$out/pkg/"
+          (cd "$out/pkg" && npm pkg set 'files[]=runtara_rt_plain.wasm' && npm pkg set version="0.0.0-build-${GITHUB_SHA::12}" && npm pack --pack-destination "$out")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frontend-inputs
+          path: target/frontend-inputs/runtara-validation-wasm-*.tgz
+          if-no-files-found: error
+          retention-days: 1
 
   checks:
     name: Frontend (${{ matrix.check.name }})

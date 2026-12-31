@@ -21,28 +21,28 @@ set_option maxRecDepth 2048
 namespace runtara_durable_keys
 
 /-- [runtara_durable_keys::codec::RawFrame]
-    Source: 'src/codec.rs', lines 16:0-19:1
+    Source: 'crates/runtara-durable-keys/src/codec.rs', lines 16:0-19:1
     Visibility: public -/
 structure codec.RawFrame where
   step_id : alloc.vec.Vec Std.U8
   passes : alloc.vec.Vec Std.U32
 
 /-- [runtara_durable_keys::codec::RawRecord]
-    Source: 'src/codec.rs', lines 22:0-25:1
+    Source: 'crates/runtara-durable-keys/src/codec.rs', lines 22:0-25:1
     Visibility: public -/
 structure codec.RawRecord where
   letters : alloc.vec.Vec Std.U8
   number : Option Std.U32
 
 /-- [runtara_durable_keys::codec::RawKey]
-    Source: 'src/codec.rs', lines 28:0-31:1
+    Source: 'crates/runtara-durable-keys/src/codec.rs', lines 28:0-31:1
     Visibility: public -/
 structure codec.RawKey where
   frames : alloc.vec.Vec codec.RawFrame
   record : Option codec.RawRecord
 
 /-- [runtara_durable_keys::codec::Expected]
-    Source: 'src/codec.rs', lines 34:0-45:1
+    Source: 'crates/runtara-durable-keys/src/codec.rs', lines 34:0-45:1
     Visibility: public -/
 @[discriminant isize]
 inductive codec.Expected where
@@ -53,14 +53,14 @@ inductive codec.Expected where
 | Something : codec.Expected
 
 /-- [runtara_durable_keys::codec::DecodeError]
-    Source: 'src/codec.rs', lines 48:0-51:1
+    Source: 'crates/runtara-durable-keys/src/codec.rs', lines 48:0-51:1
     Visibility: public -/
 structure codec.DecodeError where
   «at» : Std.Usize
   expected : codec.Expected
 
 /-- [runtara_durable_keys::places::RawEntry]
-    Source: 'src/places.rs', lines 23:0-28:1
+    Source: 'crates/runtara-durable-keys/src/places.rs', lines 23:0-28:1
     Visibility: public -/
 @[discriminant isize]
 inductive places.RawEntry where
@@ -68,7 +68,7 @@ inductive places.RawEntry where
 | Branch : places.RawEntry
 
 /-- [runtara_durable_keys::places::RawGroup]
-    Source: 'src/places.rs', lines 30:0-34:1
+    Source: 'crates/runtara-durable-keys/src/places.rs', lines 30:0-34:1
     Visibility: public -/
 structure places.RawGroup where
   step_id : alloc.vec.Vec Std.U8
@@ -76,7 +76,7 @@ structure places.RawGroup where
   path : alloc.vec.Vec places.RawEntry
 
 /-- [runtara_durable_keys::places::RawSite]
-    Source: 'src/places.rs', lines 36:0-40:1
+    Source: 'crates/runtara-durable-keys/src/places.rs', lines 36:0-40:1
     Visibility: public -/
 structure places.RawSite where
   group : Option Std.U32
@@ -84,14 +84,14 @@ structure places.RawSite where
   path : alloc.vec.Vec places.RawEntry
 
 /-- [runtara_durable_keys::places::RawTables]
-    Source: 'src/places.rs', lines 43:0-46:1
+    Source: 'crates/runtara-durable-keys/src/places.rs', lines 43:0-46:1
     Visibility: public -/
 structure places.RawTables where
   groups : alloc.vec.Vec places.RawGroup
   sites : alloc.vec.Vec places.RawSite
 
 /-- [runtara_durable_keys::places::PlaceError]
-    Source: 'src/places.rs', lines 49:0-62:1
+    Source: 'crates/runtara-durable-keys/src/places.rs', lines 49:0-62:1
     Visibility: public -/
 @[discriminant isize]
 inductive places.PlaceError where

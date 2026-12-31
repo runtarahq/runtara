@@ -22,12 +22,12 @@ set_option maxRecDepth 2048
 namespace runtara_durable_keys
 
 /-- [runtara_durable_keys::codec::MAX_STEP_ID]
-    Source: 'src/codec.rs', lines 54:0-54:34
+    Source: 'crates/runtara-durable-keys/src/codec.rs', lines 54:0-54:34
     Visibility: public -/
 @[global_simps, irreducible] def codec.MAX_STEP_ID : Std.Usize := 64#usize
 
 /-- [runtara_durable_keys::codec::is_digit]:
-    Source: 'src/codec.rs', lines 56:0-58:1
+    Source: 'crates/runtara-durable-keys/src/codec.rs', lines 56:0-58:1
     Visibility: public -/
 def codec.is_digit (b : Std.U8) : Result Bool := do
   if b >= 48#u8
@@ -35,7 +35,7 @@ def codec.is_digit (b : Std.U8) : Result Bool := do
   else ok false
 
 /-- [runtara_durable_keys::codec::is_lower]:
-    Source: 'src/codec.rs', lines 60:0-62:1
+    Source: 'crates/runtara-durable-keys/src/codec.rs', lines 60:0-62:1
     Visibility: public -/
 def codec.is_lower (b : Std.U8) : Result Bool := do
   if b >= 97#u8
@@ -43,7 +43,7 @@ def codec.is_lower (b : Std.U8) : Result Bool := do
   else ok false
 
 /-- [runtara_durable_keys::codec::is_id_byte]:
-    Source: 'src/codec.rs', lines 64:0-66:1
+    Source: 'crates/runtara-durable-keys/src/codec.rs', lines 64:0-66:1
     Visibility: public -/
 def codec.is_id_byte (b : Std.U8) : Result Bool := do
   let b1 ← codec.is_lower b
@@ -55,7 +55,7 @@ def codec.is_id_byte (b : Std.U8) : Result Bool := do
        else ok (b = 45#u8)
 
 /-- [runtara_durable_keys::codec::encode_u32]: loop 0:
-    Source: 'src/codec.rs', lines 74:4-77:5
+    Source: 'crates/runtara-durable-keys/src/codec.rs', lines 74:4-77:5
     Visibility: public -/
 @[rust_loop]
 def codec.encode_u32_loop0
@@ -74,7 +74,7 @@ def codec.encode_u32_loop0
 partial_fixpoint
 
 /-- [runtara_durable_keys::codec::encode_u32]: loop 1:
-    Source: 'src/codec.rs', lines 79:4-82:5
+    Source: 'crates/runtara-durable-keys/src/codec.rs', lines 79:4-82:5
     Visibility: public -/
 @[rust_loop]
 def codec.encode_u32_loop1
@@ -94,7 +94,7 @@ def codec.encode_u32_loop1
 partial_fixpoint
 
 /-- [runtara_durable_keys::codec::encode_u32]:
-    Source: 'src/codec.rs', lines 69:0-83:1
+    Source: 'crates/runtara-durable-keys/src/codec.rs', lines 69:0-83:1
     Visibility: public -/
 def codec.encode_u32
   (n : Std.U32) (out : alloc.vec.Vec Std.U8) :
@@ -110,7 +110,7 @@ def codec.encode_u32
   codec.encode_u32_loop1 out digits1 i3
 
 /-- [runtara_durable_keys::codec::decode_u32]: loop 0:
-    Source: 'src/codec.rs', lines 95:4-102:5
+    Source: 'crates/runtara-durable-keys/src/codec.rs', lines 95:4-102:5
     Visibility: public -/
 @[rust_loop]
 def codec.decode_u32_loop
@@ -142,7 +142,7 @@ def codec.decode_u32_loop
 partial_fixpoint
 
 /-- [runtara_durable_keys::codec::decode_u32]:
-    Source: 'src/codec.rs', lines 87:0-108:1
+    Source: 'crates/runtara-durable-keys/src/codec.rs', lines 87:0-108:1
     Visibility: public -/
 def codec.decode_u32
   (bytes : Slice Std.U8) (start : Std.Usize) :
@@ -181,7 +181,7 @@ def codec.decode_u32
         { «at» := start, expected := codec.Expected.Number })
 
 /-- [runtara_durable_keys::codec::push_all]: loop 0:
-    Source: 'src/codec.rs', lines 113:4-116:5
+    Source: 'crates/runtara-durable-keys/src/codec.rs', lines 113:4-116:5
     Visibility: public -/
 @[rust_loop]
 def codec.push_all_loop
@@ -199,7 +199,7 @@ def codec.push_all_loop
 partial_fixpoint
 
 /-- [runtara_durable_keys::codec::push_all]:
-    Source: 'src/codec.rs', lines 111:0-117:1
+    Source: 'crates/runtara-durable-keys/src/codec.rs', lines 111:0-117:1
     Visibility: public -/
 @[reducible]
 def codec.push_all
@@ -209,7 +209,7 @@ def codec.push_all
   codec.push_all_loop src out 0#usize
 
 /-- [runtara_durable_keys::codec::in_run]:
-    Source: 'src/codec.rs', lines 120:0-122:1
+    Source: 'crates/runtara-durable-keys/src/codec.rs', lines 120:0-122:1
     Visibility: public -/
 def codec.in_run (letters : Bool) (b : Std.U8) : Result Bool := do
   if letters
@@ -217,7 +217,7 @@ def codec.in_run (letters : Bool) (b : Std.U8) : Result Bool := do
   else codec.is_id_byte b
 
 /-- [runtara_durable_keys::codec::read_run]: loop 0:
-    Source: 'src/codec.rs', lines 128:4-131:5
+    Source: 'crates/runtara-durable-keys/src/codec.rs', lines 128:4-131:5
     Visibility: public -/
 @[rust_loop]
 def codec.read_run_loop
@@ -240,7 +240,7 @@ def codec.read_run_loop
 partial_fixpoint
 
 /-- [runtara_durable_keys::codec::read_run]:
-    Source: 'src/codec.rs', lines 125:0-133:1
+    Source: 'crates/runtara-durable-keys/src/codec.rs', lines 125:0-133:1
     Visibility: public -/
 @[reducible]
 def codec.read_run
@@ -250,7 +250,7 @@ def codec.read_run
   codec.read_run_loop bytes letters start (alloc.vec.Vec.new Std.U8)
 
 /-- [runtara_durable_keys::codec::encode_frame]: loop 0:
-    Source: 'src/codec.rs', lines 138:4-142:5
+    Source: 'crates/runtara-durable-keys/src/codec.rs', lines 138:4-142:5
     Visibility: public -/
 @[rust_loop]
 def codec.encode_frame_loop
@@ -270,7 +270,7 @@ def codec.encode_frame_loop
 partial_fixpoint
 
 /-- [runtara_durable_keys::codec::encode_frame]:
-    Source: 'src/codec.rs', lines 135:0-143:1
+    Source: 'crates/runtara-durable-keys/src/codec.rs', lines 135:0-143:1
     Visibility: public -/
 def codec.encode_frame
   (frame : codec.RawFrame) (out : alloc.vec.Vec Std.U8) :
@@ -281,7 +281,7 @@ def codec.encode_frame
   codec.encode_frame_loop frame.passes out1 0#usize
 
 /-- [runtara_durable_keys::codec::decode_frame]: loop 0:
-    Source: 'src/codec.rs', lines 157:4-168:5
+    Source: 'crates/runtara-durable-keys/src/codec.rs', lines 157:4-168:5
     Visibility: public -/
 @[rust_loop]
 def codec.decode_frame_loop
@@ -312,7 +312,7 @@ def codec.decode_frame_loop
 partial_fixpoint
 
 /-- [runtara_durable_keys::codec::decode_frame]:
-    Source: 'src/codec.rs', lines 146:0-177:1
+    Source: 'crates/runtara-durable-keys/src/codec.rs', lines 146:0-177:1
     Visibility: public -/
 def codec.decode_frame
   (bytes : Slice Std.U8) (start : Std.Usize) :
@@ -341,7 +341,7 @@ def codec.decode_frame
       else ok (core.result.Result.Ok ({ step_id, passes }, i3))
 
 /-- [runtara_durable_keys::codec::encode_record]:
-    Source: 'src/codec.rs', lines 179:0-184:1
+    Source: 'crates/runtara-durable-keys/src/codec.rs', lines 179:0-184:1
     Visibility: public -/
 def codec.encode_record
   (record : codec.RawRecord) (out : alloc.vec.Vec Std.U8) :
@@ -354,7 +354,7 @@ def codec.encode_record
   | some n => codec.encode_u32 n out1
 
 /-- [runtara_durable_keys::codec::decode_record]:
-    Source: 'src/codec.rs', lines 187:0-215:1
+    Source: 'crates/runtara-durable-keys/src/codec.rs', lines 187:0-215:1
     Visibility: public -/
 def codec.decode_record
   (bytes : Slice Std.U8) (start : Std.Usize) :
@@ -384,7 +384,7 @@ def codec.decode_record
     else ok (core.result.Result.Ok ({ letters, number := none }, i))
 
 /-- [runtara_durable_keys::codec::encode_path]: loop 0:
-    Source: 'src/codec.rs', lines 220:4-226:5
+    Source: 'crates/runtara-durable-keys/src/codec.rs', lines 220:4-226:5
     Visibility: public -/
 @[rust_loop]
 def codec.encode_path_loop
@@ -406,7 +406,7 @@ def codec.encode_path_loop
 partial_fixpoint
 
 /-- [runtara_durable_keys::codec::encode_path]:
-    Source: 'src/codec.rs', lines 218:0-227:1
+    Source: 'crates/runtara-durable-keys/src/codec.rs', lines 218:0-227:1
     Visibility: public -/
 @[reducible]
 def codec.encode_path
@@ -416,7 +416,7 @@ def codec.encode_path
   codec.encode_path_loop frames out 0#usize
 
 /-- [runtara_durable_keys::codec::encode]:
-    Source: 'src/codec.rs', lines 230:0-238:1
+    Source: 'crates/runtara-durable-keys/src/codec.rs', lines 230:0-238:1
     Visibility: public -/
 def codec.encode (key : codec.RawKey) : Result (alloc.vec.Vec Std.U8) := do
   let s := alloc.vec.Vec.deref key.frames
@@ -428,7 +428,7 @@ def codec.encode (key : codec.RawKey) : Result (alloc.vec.Vec Std.U8) := do
     codec.encode_record record out1
 
 /-- [runtara_durable_keys::codec::decode]: loop 0:
-    Source: 'src/codec.rs', lines 251:8-267:9
+    Source: 'crates/runtara-durable-keys/src/codec.rs', lines 251:8-267:9
     Visibility: public -/
 @[rust_loop]
 def codec.decode_loop
@@ -464,7 +464,7 @@ def codec.decode_loop
 partial_fixpoint
 
 /-- [runtara_durable_keys::codec::decode]:
-    Source: 'src/codec.rs', lines 241:0-297:1
+    Source: 'crates/runtara-durable-keys/src/codec.rs', lines 241:0-297:1
     Visibility: public -/
 def codec.decode
   (bytes : Slice Std.U8) :
@@ -659,7 +659,7 @@ def codec.decode
             { frames := (alloc.vec.Vec.new codec.RawFrame), record := none })
 
 /-- [runtara_durable_keys::codec::prefix_with]:
-    Source: 'src/codec.rs', lines 300:0-305:1
+    Source: 'crates/runtara-durable-keys/src/codec.rs', lines 300:0-305:1
     Visibility: public -/
 def codec.prefix_with
   (path : Slice Std.U8) (sep : Std.U8) : Result (alloc.vec.Vec Std.U8) := do
@@ -667,7 +667,7 @@ def codec.prefix_with
   alloc.vec.Vec.push out sep
 
 /-- [runtara_durable_keys::codec::pass_prefix]:
-    Source: 'src/codec.rs', lines 308:0-315:1
+    Source: 'crates/runtara-durable-keys/src/codec.rs', lines 308:0-315:1
     Visibility: public -/
 def codec.pass_prefix
   (path : Slice Std.U8) (pass : Std.U32) (sep : Std.U8) :
@@ -679,7 +679,7 @@ def codec.pass_prefix
   alloc.vec.Vec.push out2 sep
 
 /-- [runtara_durable_keys::codec::starts_with]: loop 0:
-    Source: 'src/codec.rs', lines 324:4-327:5
+    Source: 'crates/runtara-durable-keys/src/codec.rs', lines 324:4-327:5
     Visibility: public -/
 @[rust_loop]
 def codec.starts_with_loop
@@ -701,7 +701,7 @@ def codec.starts_with_loop
 partial_fixpoint
 
 /-- [runtara_durable_keys::codec::starts_with]:
-    Source: 'src/codec.rs', lines 318:0-329:1
+    Source: 'crates/runtara-durable-keys/src/codec.rs', lines 318:0-329:1
     Visibility: public -/
 def codec.starts_with
   (text : Slice Std.U8) («prefix» : Slice Std.U8) : Result Bool := do
@@ -712,7 +712,7 @@ def codec.starts_with
   else codec.starts_with_loop text «prefix» true 0#usize
 
 /-- [runtara_durable_keys::codec::prefix_end]: loop 0:
-    Source: 'src/codec.rs', lines 336:4-339:5
+    Source: 'crates/runtara-durable-keys/src/codec.rs', lines 336:4-339:5
     Visibility: public -/
 @[rust_loop]
 def codec.prefix_end_loop
@@ -730,7 +730,7 @@ def codec.prefix_end_loop
 partial_fixpoint
 
 /-- [runtara_durable_keys::codec::prefix_end]:
-    Source: 'src/codec.rs', lines 333:0-342:1
+    Source: 'crates/runtara-durable-keys/src/codec.rs', lines 333:0-342:1
     Visibility: public -/
 def codec.prefix_end
   («prefix» : Slice Std.U8) : Result (alloc.vec.Vec Std.U8) := do
@@ -743,7 +743,7 @@ def codec.prefix_end
   alloc.vec.Vec.push out i3
 
 /-- [runtara_durable_keys::places::chain]: loop 0:
-    Source: 'src/places.rs', lines 72:4-86:5
+    Source: 'crates/runtara-durable-keys/src/places.rs', lines 72:4-86:5
     Visibility: public -/
 @[rust_loop]
 def places.chain_loop0
@@ -774,7 +774,7 @@ def places.chain_loop0
 partial_fixpoint
 
 /-- [runtara_durable_keys::places::chain]: loop 1:
-    Source: 'src/places.rs', lines 95:4-98:5
+    Source: 'crates/runtara-durable-keys/src/places.rs', lines 95:4-98:5
     Visibility: public -/
 @[rust_loop]
 def places.chain_loop1
@@ -792,7 +792,7 @@ def places.chain_loop1
 partial_fixpoint
 
 /-- [runtara_durable_keys::places::chain]:
-    Source: 'src/places.rs', lines 65:0-100:1
+    Source: 'crates/runtara-durable-keys/src/places.rs', lines 65:0-100:1
     Visibility: public -/
 def places.chain
   (tables : places.RawTables) (innermost : Option Std.U32) :
@@ -813,7 +813,7 @@ def places.chain
       ok (core.result.Result.Ok down)
 
 /-- [runtara_durable_keys::places::same_entry]:
-    Source: 'src/places.rs', lines 102:0-113:1
+    Source: 'crates/runtara-durable-keys/src/places.rs', lines 102:0-113:1
     Visibility: public -/
 def places.same_entry
   (a : places.RawEntry) (b : places.RawEntry) : Result Bool := do
@@ -828,7 +828,7 @@ def places.same_entry
     | places.RawEntry.Branch => ok true
 
 /-- [runtara_durable_keys::places::is_pass_of]:
-    Source: 'src/places.rs', lines 175:0-180:1
+    Source: 'crates/runtara-durable-keys/src/places.rs', lines 175:0-180:1
     Visibility: public -/
 def places.is_pass_of
   (entry : places.RawEntry) (group : Std.U32) : Result Bool := do
@@ -837,7 +837,7 @@ def places.is_pass_of
   | places.RawEntry.Branch => ok false
 
 /-- [runtara_durable_keys::places::is_pass_of_owner]:
-    Source: 'src/places.rs', lines 168:0-173:1
+    Source: 'crates/runtara-durable-keys/src/places.rs', lines 168:0-173:1
     Visibility: public -/
 def places.is_pass_of_owner
   (entry : places.RawEntry) (owner : Option Std.U32) : Result Bool := do
@@ -846,7 +846,7 @@ def places.is_pass_of_owner
   | some w => places.is_pass_of entry w
 
 /-- [runtara_durable_keys::places::is_branch]:
-    Source: 'src/places.rs', lines 160:0-165:1
+    Source: 'crates/runtara-durable-keys/src/places.rs', lines 160:0-165:1
     Visibility: public -/
 def places.is_branch (entry : places.RawEntry) : Result Bool := do
   match entry with
@@ -854,7 +854,7 @@ def places.is_branch (entry : places.RawEntry) : Result Bool := do
   | places.RawEntry.Branch => ok true
 
 /-- [runtara_durable_keys::places::extends]: loop 0:
-    Source: 'src/places.rs', lines 123:4-132:5
+    Source: 'crates/runtara-durable-keys/src/places.rs', lines 123:4-132:5
     Visibility: public -/
 @[rust_loop]
 def places.extends_loop
@@ -895,7 +895,7 @@ def places.extends_loop
 partial_fixpoint
 
 /-- [runtara_durable_keys::places::extends]:
-    Source: 'src/places.rs', lines 117:0-134:1
+    Source: 'crates/runtara-durable-keys/src/places.rs', lines 117:0-134:1
     Visibility: public -/
 def places.extends
   (entries : Slice places.RawEntry) (base : Slice places.RawEntry)
@@ -909,7 +909,7 @@ def places.extends
   else places.extends_loop entries base owner branch true 0#usize
 
 /-- [runtara_durable_keys::places::nests]: loop 0:
-    Source: 'src/places.rs', lines 142:4-156:5
+    Source: 'crates/runtara-durable-keys/src/places.rs', lines 142:4-156:5
     Visibility: public -/
 @[rust_loop]
 def places.nests_loop
@@ -951,7 +951,7 @@ def places.nests_loop
 partial_fixpoint
 
 /-- [runtara_durable_keys::places::nests]:
-    Source: 'src/places.rs', lines 138:0-158:1
+    Source: 'crates/runtara-durable-keys/src/places.rs', lines 138:0-158:1
     Visibility: public -/
 @[reducible]
 def places.nests
@@ -960,7 +960,7 @@ def places.nests
     0#usize
 
 /-- [runtara_durable_keys::places::frames]: loop 1:
-    Source: 'src/places.rs', lines 196:8-201:9
+    Source: 'crates/runtara-durable-keys/src/places.rs', lines 196:8-201:9
     Visibility: public -/
 @[rust_loop]
 def places.frames_loop0_loop0
@@ -985,7 +985,7 @@ def places.frames_loop0_loop0
 partial_fixpoint
 
 /-- [runtara_durable_keys::places::frames]: loop 0:
-    Source: 'src/places.rs', lines 192:4-207:5
+    Source: 'crates/runtara-durable-keys/src/places.rs', lines 192:4-207:5
     Visibility: public -/
 @[rust_loop]
 def places.frames_loop0
@@ -1014,7 +1014,7 @@ def places.frames_loop0
 partial_fixpoint
 
 /-- [runtara_durable_keys::places::frames]:
-    Source: 'src/places.rs', lines 184:0-209:1
+    Source: 'crates/runtara-durable-keys/src/places.rs', lines 184:0-209:1
     Visibility: public -/
 @[reducible]
 def places.frames
@@ -1026,7 +1026,7 @@ def places.frames
     codec.RawFrame) 0#usize
 
 /-- [runtara_durable_keys::places::frames_with_item]: loop 1:
-    Source: 'src/places.rs', lines 225:8-230:9
+    Source: 'crates/runtara-durable-keys/src/places.rs', lines 225:8-230:9
     Visibility: public -/
 @[rust_loop]
 def places.frames_with_item_loop0_loop0
@@ -1051,7 +1051,7 @@ def places.frames_with_item_loop0_loop0
 partial_fixpoint
 
 /-- [runtara_durable_keys::places::frames_with_item]: loop 0:
-    Source: 'src/places.rs', lines 221:4-239:5
+    Source: 'crates/runtara-durable-keys/src/places.rs', lines 221:4-239:5
     Visibility: public -/
 @[rust_loop]
 def places.frames_with_item_loop0
@@ -1086,7 +1086,7 @@ def places.frames_with_item_loop0
 partial_fixpoint
 
 /-- [runtara_durable_keys::places::frames_with_item]:
-    Source: 'src/places.rs', lines 212:0-241:1
+    Source: 'crates/runtara-durable-keys/src/places.rs', lines 212:0-241:1
     Visibility: public -/
 @[reducible]
 def places.frames_with_item
@@ -1098,7 +1098,7 @@ def places.frames_with_item
     (alloc.vec.Vec.new codec.RawFrame) 0#usize
 
 /-- [runtara_durable_keys::places::is_effect]:
-    Source: 'src/places.rs', lines 244:0-249:1
+    Source: 'crates/runtara-durable-keys/src/places.rs', lines 244:0-249:1
     Visibility: public -/
 def places.is_effect (record : Option codec.RawRecord) : Result Bool := do
   match record with
@@ -1114,7 +1114,7 @@ def places.is_effect (record : Option codec.RawRecord) : Result Bool := do
     else ok false
 
 /-- [runtara_durable_keys::places::group_key]:
-    Source: 'src/places.rs', lines 252:0-276:1
+    Source: 'crates/runtara-durable-keys/src/places.rs', lines 252:0-276:1
     Visibility: public -/
 def places.group_key
   (tables : places.RawTables) (group : Std.U32) (path : Slice Std.U32)
@@ -1149,7 +1149,7 @@ def places.group_key
     | core.result.Result.Err e => ok (core.result.Result.Err e)
 
 /-- [runtara_durable_keys::places::run_key]:
-    Source: 'src/places.rs', lines 280:0-289:1
+    Source: 'crates/runtara-durable-keys/src/places.rs', lines 280:0-289:1
     Visibility: public -/
 def places.run_key
   (record : codec.RawRecord) :
@@ -1163,7 +1163,7 @@ def places.run_key
       { frames := (alloc.vec.Vec.new codec.RawFrame), record := (some record) })
 
 /-- [runtara_durable_keys::places::pair_key]:
-    Source: 'src/places.rs', lines 293:0-346:1
+    Source: 'crates/runtara-durable-keys/src/places.rs', lines 293:0-346:1
     Visibility: public -/
 def places.pair_key
   (tables : places.RawTables) (group : Option Std.U32) (path : Slice Std.U32)
@@ -1219,7 +1219,7 @@ def places.pair_key
     | core.result.Result.Err e => ok (core.result.Result.Err e)
 
 /-- [runtara_durable_keys::places::site_key]:
-    Source: 'src/places.rs', lines 349:0-381:1
+    Source: 'crates/runtara-durable-keys/src/places.rs', lines 349:0-381:1
     Visibility: public -/
 def places.site_key
   (tables : places.RawTables) (site : Std.U32) (path : Slice Std.U32) :
@@ -1278,7 +1278,7 @@ def places.site_key
     | core.result.Result.Err e => ok (core.result.Result.Err e)
 
 /-- [runtara_durable_keys::places::valid_step_id]: loop 0:
-    Source: 'src/places.rs', lines 390:4-393:5
+    Source: 'crates/runtara-durable-keys/src/places.rs', lines 390:4-393:5
     Visibility: public -/
 @[rust_loop]
 def places.valid_step_id_loop
@@ -1297,7 +1297,7 @@ def places.valid_step_id_loop
 partial_fixpoint
 
 /-- [runtara_durable_keys::places::valid_step_id]:
-    Source: 'src/places.rs', lines 384:0-395:1
+    Source: 'crates/runtara-durable-keys/src/places.rs', lines 384:0-395:1
     Visibility: public -/
 def places.valid_step_id (id : Slice Std.U8) : Result Bool := do
   let i := Slice.len id
@@ -1310,7 +1310,7 @@ def places.valid_step_id (id : Slice Std.U8) : Result Bool := do
     else places.valid_step_id_loop id true 0#usize
 
 /-- [runtara_durable_keys::places::same_bytes]: loop 0:
-    Source: 'src/places.rs', lines 403:4-406:5
+    Source: 'crates/runtara-durable-keys/src/places.rs', lines 403:4-406:5
     Visibility: public -/
 @[rust_loop]
 def places.same_bytes_loop
@@ -1331,7 +1331,7 @@ def places.same_bytes_loop
 partial_fixpoint
 
 /-- [runtara_durable_keys::places::same_bytes]:
-    Source: 'src/places.rs', lines 397:0-408:1
+    Source: 'crates/runtara-durable-keys/src/places.rs', lines 397:0-408:1
     Visibility: public -/
 def places.same_bytes (a : Slice Std.U8) (b : Slice Std.U8) : Result Bool := do
   let i := Slice.len a
@@ -1341,7 +1341,7 @@ def places.same_bytes (a : Slice Std.U8) (b : Slice Std.U8) : Result Bool := do
   else places.same_bytes_loop a b true 0#usize
 
 /-- [runtara_durable_keys::places::same_parent]:
-    Source: 'src/places.rs', lines 410:0-421:1
+    Source: 'crates/runtara-durable-keys/src/places.rs', lines 410:0-421:1
     Visibility: public -/
 def places.same_parent
   (a : Option Std.U32) (b : Option Std.U32) : Result Bool := do
@@ -1354,7 +1354,7 @@ def places.same_parent
               | some y => ok (x = y)
 
 /-- [runtara_durable_keys::places::group_ok]:
-    Source: 'src/places.rs', lines 424:0-429:1
+    Source: 'crates/runtara-durable-keys/src/places.rs', lines 424:0-429:1
     Visibility: public -/
 def places.group_ok
   (tables : places.RawTables) (g : Std.U32) : Result Bool := do
@@ -1375,7 +1375,7 @@ def places.group_ok
   | core.result.Result.Err _ => ok false
 
 /-- [runtara_durable_keys::places::site_ok]:
-    Source: 'src/places.rs', lines 433:0-451:1
+    Source: 'crates/runtara-durable-keys/src/places.rs', lines 433:0-451:1
     Visibility: public -/
 def places.site_ok
   (tables : places.RawTables) (s : Std.U32) : Result Bool := do
@@ -1407,7 +1407,7 @@ def places.site_ok
   | core.result.Result.Err _ => ok false
 
 /-- [runtara_durable_keys::places::check_tables]: loop 1:
-    Source: 'src/places.rs', lines 467:8-471:9
+    Source: 'crates/runtara-durable-keys/src/places.rs', lines 467:8-471:9
     Visibility: public -/
 @[rust_loop]
 def places.check_tables_loop0_loop0
@@ -1440,7 +1440,7 @@ def places.check_tables_loop0_loop0
 partial_fixpoint
 
 /-- [runtara_durable_keys::places::check_tables]: loop 0:
-    Source: 'src/places.rs', lines 464:4-473:5
+    Source: 'crates/runtara-durable-keys/src/places.rs', lines 464:4-473:5
     Visibility: public -/
 @[rust_loop]
 def places.check_tables_loop0
@@ -1462,7 +1462,7 @@ def places.check_tables_loop0
 partial_fixpoint
 
 /-- [runtara_durable_keys::places::check_tables]: loop 3:
-    Source: 'src/places.rs', lines 478:8-482:9
+    Source: 'crates/runtara-durable-keys/src/places.rs', lines 478:8-482:9
     Visibility: public -/
 @[rust_loop]
 def places.check_tables_loop1_loop0
@@ -1491,7 +1491,7 @@ def places.check_tables_loop1_loop0
 partial_fixpoint
 
 /-- [runtara_durable_keys::places::check_tables]: loop 2:
-    Source: 'src/places.rs', lines 475:4-484:5
+    Source: 'crates/runtara-durable-keys/src/places.rs', lines 475:4-484:5
     Visibility: public -/
 @[rust_loop]
 def places.check_tables_loop1
@@ -1513,7 +1513,7 @@ def places.check_tables_loop1
 partial_fixpoint
 
 /-- [runtara_durable_keys::places::check_tables]:
-    Source: 'src/places.rs', lines 456:0-486:1
+    Source: 'crates/runtara-durable-keys/src/places.rs', lines 456:0-486:1
     Visibility: public -/
 def places.check_tables (tables : places.RawTables) : Result Bool := do
   let n := alloc.vec.Vec.len tables.groups
