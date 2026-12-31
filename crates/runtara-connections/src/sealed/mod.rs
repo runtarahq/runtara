@@ -1839,10 +1839,14 @@ impl KeySource for MemoryKeySource {
     }
 
     async fn store(&self, key: &seal_keys::WrappedKey) -> Result<(), seal_keys::KeyError> {
-        self.keys
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(key.clone());
+        let mut keys = self.keys.lock().unwrap_or_else(|e| e.into_inner());
+        if keys
+            .iter()
+            .any(|existing| existing.keyset == key.keyset && existing.kid == key.kid)
+        {
+            return Err(seal_keys::KeyError::AlreadyExists);
+        }
+        keys.push(key.clone());
         Ok(())
     }
 
