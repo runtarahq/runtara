@@ -111,15 +111,10 @@ async fn deployment_grouped(
     let executor_tls = dir.path().join("executor-tls");
     runtara_executor::pki::init(&server_tls, &executor_tls, None, false).unwrap();
 
-    // A port for the run channel: taken, read and given back.
-    let run_channel = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
     let prepared = runtara_runner_executor::prepare(runtara_runner_executor::Config {
         tls_dir: server_tls,
-        run_channel_listen: run_channel,
-        run_channel_endpoint: format!("https://{run_channel}"),
+        run_channel_listen: "127.0.0.1:0".parse().unwrap(),
+        run_channel_endpoint: String::new(),
         runner_limit: 4,
         warm_compilers: None,
         prewarm: false,
@@ -128,6 +123,7 @@ async fn deployment_grouped(
     })
     .await
     .unwrap();
+    let run_channel = prepared.run_channel_addr;
 
     let persistence: Arc<dyn Persistence> = Arc::new(InMemoryPersistence::new());
     let artifacts = Arc::new(FilesystemArtifactStore::new(dir.path().join("artifacts")));
@@ -1173,14 +1169,10 @@ async fn hot_reloads_symlinked_mtls_certs_and_keeps_running_real_guests() {
     std::fs::write(executor_tls.join(CERTIFICATE_FILE), &executor_cert_a).unwrap();
     std::fs::write(executor_tls.join(KEY_FILE), executor_key.serialize_pem()).unwrap();
 
-    let run_channel = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
     let prepared = runtara_runner_executor::prepare(runtara_runner_executor::Config {
         tls_dir: server_tls.clone(),
-        run_channel_listen: run_channel,
-        run_channel_endpoint: format!("https://{run_channel}"),
+        run_channel_listen: "127.0.0.1:0".parse().unwrap(),
+        run_channel_endpoint: String::new(),
         runner_limit: 4,
         warm_compilers: None,
         prewarm: false,
@@ -1189,6 +1181,7 @@ async fn hot_reloads_symlinked_mtls_certs_and_keeps_running_real_guests() {
     })
     .await
     .unwrap();
+    let run_channel = prepared.run_channel_addr;
 
     let persistence: Arc<dyn Persistence> = Arc::new(InMemoryPersistence::new());
     let artifacts = Arc::new(FilesystemArtifactStore::new(dir.path().join("artifacts")));

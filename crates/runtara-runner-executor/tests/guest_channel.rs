@@ -12,13 +12,6 @@ use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-fn free_port() -> SocketAddr {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-}
-
 /// The status line's code of `request` sent to `address` over TLS with no
 /// client certificate, or `None` when the connection is refused or closed.
 async fn status_of(address: SocketAddr, ca_pem: &str, request: &str) -> Option<u16> {
@@ -59,22 +52,23 @@ async fn runs_reach_the_guest_listener_without_a_certificate_and_only_by_credent
     runtara_executor::pki::init(&server_tls, &dir.path().join("executor-tls"), None, false)
         .unwrap();
     let ca_pem = std::fs::read_to_string(server_tls.join("ca.pem")).unwrap();
-    let (run_channel, guest) = (free_port(), free_port());
     let prepared = runtara_runner_executor::prepare(runtara_runner_executor::Config {
         tls_dir: server_tls,
-        run_channel_listen: run_channel,
-        run_channel_endpoint: format!("https://{run_channel}"),
+        run_channel_listen: "127.0.0.1:0".parse().unwrap(),
+        run_channel_endpoint: String::new(),
         runner_limit: 4,
         warm_compilers: None,
         prewarm: false,
         placement_groups: Vec::new(),
         guest: Some(runtara_runner_executor::GuestChannel {
-            listen: guest,
-            endpoint: format!("https://{guest}"),
+            listen: "127.0.0.1:0".parse().unwrap(),
+            endpoint: String::new(),
         }),
     })
     .await
     .unwrap();
+    let run_channel = prepared.run_channel_addr;
+    let guest = prepared.guest_addr.unwrap();
 
     let digest = "0a".repeat(32);
     // A workflow's fetch with no credential: the listener answers, and refuses.
