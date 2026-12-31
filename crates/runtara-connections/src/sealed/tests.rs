@@ -2077,3 +2077,164 @@ async fn a_declared_api_key_is_sent_as_basic_username_only_to_allowed_requests()
     }
     assert_eq!(server.received_requests().await.unwrap().len(), 2);
 }
+
+#[tokio::test]
+async fn http_api_key_in_query_injects_encodes_and_fails_closed_on_conflict() {
+    let server = MockServer::start().await;
+    let special_secret = "sk+test&a=b/c";
+    Mock::given(method("GET"))
+        .and(path("/api/items"))
+        .and(wiremock::matchers::query_param("limit", "10"))
+        .and(wiremock::matchers::query_param("api_key", special_secret))
+        .respond_with(ResponseTemplate::new(200).set_body_string("ok"))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let sealed = sealed_for(&server);
+    let params = json!({
+        "api_key": special_secret,
+        "send_in": "query",
+        "query_param": "api_key",
+        "base_url": format!("{}/api", server.uri()),
+    });
+    let stored = sealed
+        .seal_parameters(TENANT, CONNECTION, "http_api_key", &params, None)
+        .await
+        .unwrap()
+        .expect("http_api_key query mode is sealed");
+    assert!(is_sealed(&stored["api_key"]));
+    assert!(!without_sealed(&stored).to_string().contains(special_secret));
+
+    // Caller query parameters are preserved alongside the percent-encoded secret.
+    let response = sealed
+        .send(
+            TENANT,
+            CONNECTION,
+            "http_api_key",
+            &stored,
+            get(format!("{}/api/items?limit=10", server.uri())),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(text(response).await, "ok");
+
+    let received = server.received_requests().await.unwrap();
+    assert_eq!(received.len(), 1);
+    assert!(received[0].headers.get("x-api-key").is_none());
+    let raw_query = received[0].url.query().unwrap_or("");
+    assert!(
+        raw_query.contains("api_key=sk%2Btest%26a%3Db%2Fc"),
+        "expected percent-encoded secret, got: {raw_query}"
+    );
+
+    // Caller supplying the same query parameter fails closed with Conflict.
+    let conflict = sealed
+        .send(
+            TENANT,
+            CONNECTION,
+            "http_api_key",
+            &stored,
+            get(format!(
+                "{}/api/items?limit=10&api_key=caller-override",
+                server.uri()
+            )),
+        )
+        .await
+        .expect_err("duplicate query parameter must conflict");
+    assert_eq!(conflict.code, SealErrorCode::Conflict);
+    assert!(!conflict.detail.contains(special_secret));
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+
+    // Switching send_in back to header or renaming query_param without
+    // re-entering api_key requires re-entry (policy fingerprint changed).
+    let mut switched = stored.clone();
+    switched["send_in"] = json!("header");
+    assert!(matches!(
+        sealed
+            .seal_parameters(TENANT, CONNECTION, "http_api_key", &switched, Some(&stored))
+            .await,
+        Err(SealingError::SecretRequired { .. })
+    ));
+
+    let mut renamed = stored.clone();
+    renamed["query_param"] = json!("token");
+    assert!(matches!(
+        sealed
+            .seal_parameters(TENANT, CONNECTION, "http_api_key", &renamed, Some(&stored))
+            .await,
+        Err(SealingError::SecretRequired { .. })
+    ));
+}
+
+#[tokio::test]
+async fn declared_multi_secret_query_injection_delivers_all_params() {
+    let id = "example_multi_query_delivery";
+    let declared: runtara_dsl::declared_connection::DeclaredConnectionType =
+        serde_json::from_value(json!({
+            "integrationId": id,
+            "displayName": "Example Multi Query Delivery",
+            "rateLimitOptOut": "test type",
+            "fields": [
+                {"name": "api_key", "displayName": "API Key", "secret": true, "trim": true, "access": "write"},
+                {"name": "api_token", "displayName": "API Token", "secret": true, "trim": true, "access": "write"}
+            ],
+            "baseUrl": "https://api.boards.example/1",
+            "secrets": [
+                {"field": "api_key", "send": {"inject": {"query": {"name": "key"}}}},
+                {"field": "api_token", "send": {"inject": {"query": {"name": "token"}}}}
+            ]
+        }))
+        .unwrap();
+    crate::conformance::add_declared(declared).unwrap();
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/boards"))
+        .and(wiremock::matchers::query_param("filter", "open"))
+        .and(wiremock::matchers::query_param("key", "k+1"))
+        .and(wiremock::matchers::query_param("token", "t&2=3"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("boards"))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let standing_in = SealedCredentials::in_process(
+        Arc::new(MemoryKeySource::default()),
+        &[7_u8; 32],
+        Allowances {
+            private_hosts: vec![server.address().to_string()],
+            plain_http_hosts: vec![server.address().ip().to_string()],
+            api_bases: [(id.to_owned(), server.uri())].into_iter().collect(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let stored = standing_in
+        .seal_parameters(
+            TENANT,
+            CONNECTION,
+            id,
+            &json!({"api_key": "k+1", "api_token": "t&2=3"}),
+            None,
+        )
+        .await
+        .unwrap()
+        .expect("multi-secret query connection is sealed");
+    assert!(is_sealed(&stored["api_key"]));
+    assert!(is_sealed(&stored["api_token"]));
+
+    let response = standing_in
+        .send(
+            TENANT,
+            CONNECTION,
+            id,
+            &stored,
+            get(format!("{}/boards?filter=open", server.uri())),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(text(response).await, "boards");
+}

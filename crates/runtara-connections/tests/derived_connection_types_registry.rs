@@ -178,3 +178,73 @@ fn agents_may_share_an_identical_declaration() {
     );
     register(vec![]).unwrap();
 }
+
+#[test]
+fn derived_query_api_key_presets_prune_fixed_field_conditions() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+
+    // Full query preset (query_param only, inferring send_in = "query").
+    let full_preset: DerivedConnectionType = serde_json::from_value(json!({
+        "integrationId": "example_weather_preset",
+        "displayName": "Example Weather",
+        "basedOn": "http_api_key",
+        "baseUrl": "https://api.weather.example",
+        "fixed": {"query_param": "appid"}
+    }))
+    .unwrap();
+
+    // Partial query preset (send_in = "query", user supplies query_param).
+    let partial_preset: DerivedConnectionType = serde_json::from_value(json!({
+        "integrationId": "example_custom_query",
+        "displayName": "Example Custom Query",
+        "basedOn": "http_api_key",
+        "baseUrl": "https://api.custom.example",
+        "fixed": {"send_in": "query"}
+    }))
+    .unwrap();
+
+    register(vec![
+        ("weather-agent".into(), full_preset),
+        ("custom-agent".into(), partial_preset),
+    ])
+    .unwrap();
+
+    // Full preset exposes only api_key; to_base sets send_in + query_param.
+    let full_meta =
+        runtara_connections::registry::find_connection_type("example_weather_preset").unwrap();
+    let full_fields: Vec<&str> = full_meta.fields.iter().map(|f| f.name).collect();
+    assert_eq!(full_fields, vec!["api_key"]);
+    let (base, params) = to_base("example_weather_preset", &json!({"api_key": "k"}))
+        .unwrap()
+        .unwrap();
+    assert_eq!(base, "http_api_key");
+    assert_eq!(params["send_in"], "query");
+    assert_eq!(params["query_param"], "appid");
+
+    // Partial preset drops header_name & value_format and keeps query_param
+    // unconditionally required without dangling conditions or is_required=true.
+    let partial_meta =
+        runtara_connections::registry::find_connection_type("example_custom_query").unwrap();
+    let partial_fields: Vec<&str> = partial_meta.fields.iter().map(|f| f.name).collect();
+    assert_eq!(partial_fields, vec!["api_key", "query_param"]);
+    let qp = partial_meta
+        .fields
+        .iter()
+        .find(|f| f.name == "query_param")
+        .unwrap();
+    assert!(!qp.is_optional);
+    assert!(!qp.is_required);
+    assert!(qp.conditions.visible.is_none());
+    assert!(qp.conditions.required.is_none());
+
+    let form = runtara_dsl::form::connection_form_definition(partial_meta);
+    let missing = runtara_dsl::form::analyze_form(&form, &json!({"api_key": "k"}));
+    assert!(!missing.valid);
+    assert!(missing.fields["query_param"].visible);
+    assert!(missing.fields["query_param"].required);
+    let ok =
+        runtara_dsl::form::analyze_form(&form, &json!({"api_key": "k", "query_param": "api_key"}));
+    assert!(ok.valid, "{:?}", ok.issues);
+
+    register(vec![]).unwrap();
+}

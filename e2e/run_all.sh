@@ -65,6 +65,10 @@ run_test "Wake scheduler drains a backlog in batches (regression)" "${SCRIPT_DIR
 # docker + python3 + jq. Nothing egresses — every case fail-closes at the proxy.
 run_test "Connection named endpoints (QuickBooks Online)" "${SCRIPT_DIR}/test_connection_named_endpoint.sh"
 
+# Query-parameter API keys (`http_api_key` with `send_in = "query"`). Self-contained
+# (own server + Valkey + local mock HTTP provider + optional standalone seal).
+run_test "Query-parameter API keys (http_api_key send_in=query)" "${SCRIPT_DIR}/test_http_api_key_query.sh"
+
 # The instance protocol used to be covered here by two scripts driving the
 # standalone runtara-core binary. Core is a library now — runtara-server owns
 # that listener — so the coverage moved into Rust: the status-code mapping into

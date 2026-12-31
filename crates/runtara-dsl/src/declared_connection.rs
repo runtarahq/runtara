@@ -439,6 +439,8 @@ pub enum InjectSpec {
     Companion,
     /// In the path: `prefix` with the secret for `{}`, before the request's.
     Path { prefix: String },
+    /// In a URL query parameter (`?name=<secret>`).
+    Query { name: String },
     /// An Azure Storage account key: seal signs each request with it
     /// (Shared Key). `account` is a template; `service` is one of
     /// [`AZURE_SERVICES`]. With `presign`, a blob's URL may also be given a
@@ -1376,6 +1378,11 @@ impl DeclaredConnectionType {
                             ))
                         }
                     }
+                    InjectSpec::Query { name } => {
+                        crate::derived_connection::check_query_param_name(name).map_err(|e| {
+                            format!("connection type `{id}`: query parameter `{name}` {e}")
+                        })
+                    }
                     InjectSpec::AzureSharedKey {
                         account, service, ..
                     } => {
@@ -2107,5 +2114,71 @@ mod tests {
                 .unwrap_err()
                 .contains("defaultTokenTtlSeconds")
         );
+    }
+
+    #[test]
+    fn query_param_inject_spec_validates_in_send_targets_and_multi_secret() {
+        // Single secret under `send`.
+        let send_query: DeclaredConnectionType = serde_json::from_value(json!({
+            "integrationId": "example_weather",
+            "displayName": "Example Weather",
+            "rateLimitOptOut": "a test type",
+            "fields": [{"name": "api_key", "secret": true, "trim": true}],
+            "baseUrl": "https://api.weather.example/v1",
+            "secrets": [{"field": "api_key", "send": {"inject": {"query": {"name": "appid"}}}}]
+        }))
+        .unwrap();
+        send_query.validate().unwrap();
+
+        // Single secret under `targets`.
+        let targets_query: DeclaredConnectionType = serde_json::from_value(json!({
+            "integrationId": "example_maps",
+            "displayName": "Example Maps",
+            "rateLimitOptOut": "a test type",
+            "fields": [{"name": "api_key", "secret": true, "trim": true}],
+            "baseUrl": "https://maps.example.com",
+            "secrets": [{
+                "field": "api_key",
+                "targets": [
+                    {"paths": ["/geocode"], "inject": {"query": {"name": "key"}}},
+                    {"paths": ["/places"], "inject": {"query": {"name": "api_key"}}}
+                ]
+            }]
+        }))
+        .unwrap();
+        targets_query.validate().unwrap();
+
+        // Multi-secret query injection (e.g., Trello key + token).
+        let multi_query: DeclaredConnectionType = serde_json::from_value(json!({
+            "integrationId": "example_boards",
+            "displayName": "Example Boards",
+            "rateLimitOptOut": "a test type",
+            "fields": [
+                {"name": "api_key", "secret": true, "trim": true},
+                {"name": "api_token", "secret": true, "trim": true}
+            ],
+            "baseUrl": "https://api.boards.example/1",
+            "secrets": [
+                {"field": "api_key", "send": {"inject": {"query": {"name": "key"}}}},
+                {"field": "api_token", "send": {"inject": {"query": {"name": "token"}}}}
+            ]
+        }))
+        .unwrap();
+        multi_query.validate().unwrap();
+
+        // Invalid query parameter names fail validation.
+        for bad_name in ["", "bad=name", "a&b", "a?b", "a#b", "with space"] {
+            let bad: DeclaredConnectionType = serde_json::from_value(json!({
+                "integrationId": "example_bad_query",
+                "displayName": "Example Bad Query",
+                "rateLimitOptOut": "a test type",
+                "fields": [{"name": "api_key", "secret": true}],
+                "baseUrl": "https://api.example.com",
+                "secrets": [{"field": "api_key", "send": {"inject": {"query": {"name": bad_name}}}}]
+            }))
+            .unwrap();
+            let err = bad.validate().unwrap_err();
+            assert!(err.contains("query parameter"));
+        }
     }
 }
