@@ -2178,10 +2178,7 @@ mod tests {
             }))
             .unwrap();
             let err = bad.validate().unwrap_err();
-            assert!(
-                err.contains("query parameter"),
-                "bad_name={bad_name:?}: {err}"
-            );
+            assert!(err.contains("query parameter"));
         }
     }
 }

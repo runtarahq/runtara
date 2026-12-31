@@ -1041,7 +1041,7 @@ mod tests {
             "query_param",
             "base_url",
         ];
-        let api_key_derived = |fixed: &[(&str, &str)], relabels: &[&str]| {
+        let derived_preset = |fixed: &[(&str, &str)], relabels: &[&str]| {
             with(|d| {
                 d.based_on = "http_api_key".into();
                 d.base_url = "https://api.vendor.example".into();
@@ -1063,7 +1063,7 @@ mod tests {
         };
 
         // Explicit send_in + query_param preset.
-        let explicit = api_key_derived(&[("send_in", "query"), ("query_param", "api_key")], &[]);
+        let explicit = derived_preset(&[("send_in", "query"), ("query_param", "api_key")], &[]);
         explicit.validate_shape().unwrap();
         explicit.check_against_base(&base_fields).unwrap();
         assert_eq!(explicit.effective_fixed()["send_in"], "query");
@@ -1074,7 +1074,7 @@ mod tests {
         assert_eq!(base["query_param"], "api_key");
 
         // query_param-only preset infers send_in = "query".
-        let implicit_query = api_key_derived(&[("query_param", "appid")], &[]);
+        let implicit_query = derived_preset(&[("query_param", "appid")], &[]);
         implicit_query.validate_shape().unwrap();
         implicit_query.check_against_base(&base_fields).unwrap();
         assert_eq!(implicit_query.effective_fixed()["send_in"], "query");
@@ -1085,23 +1085,23 @@ mod tests {
         assert_eq!(base["query_param"], "appid");
 
         // header_name-only preset infers send_in = "header".
-        let implicit_header = api_key_derived(&[("header_name", "X-Key")], &[]);
+        let implicit_header = derived_preset(&[("header_name", "X-Key")], &[]);
         implicit_header.validate_shape().unwrap();
         implicit_header.check_against_base(&base_fields).unwrap();
         assert_eq!(implicit_header.effective_fixed()["send_in"], "header");
 
         // Partial query preset (send_in fixed to query, user supplies query_param).
-        let partial_query = api_key_derived(&[("send_in", "query")], &["query_param"]);
+        let partial_query = derived_preset(&[("send_in", "query")], &["query_param"]);
         partial_query.validate_shape().unwrap();
         partial_query.check_against_base(&base_fields).unwrap();
 
         // Invalid send_in.
-        let err = shape_error(api_key_derived(&[("send_in", "cookie")], &[]));
-        assert!(err.contains("send_in"), "{err}");
+        let err = shape_error(derived_preset(&[("send_in", "cookie")], &[]));
+        assert!(err.contains("send_in"));
 
         // Invalid query_param.
-        let err = shape_error(api_key_derived(&[("query_param", "bad=param")], &[]));
-        assert!(err.contains("query_param"), "{err}");
+        let err = shape_error(derived_preset(&[("query_param", "bad=param")], &[]));
+        assert!(err.contains("query_param"));
 
         // Contradictory fixed combinations.
         for bad_fixed in [
@@ -1111,8 +1111,8 @@ mod tests {
             vec![("send_in", "query"), ("header_name", "X-Key")],
             vec![("send_in", "query"), ("value_format", "Token {}")],
         ] {
-            let err = shape_error(api_key_derived(&bad_fixed, &[]));
-            assert!(!err.is_empty(), "{bad_fixed:?}");
+            let err = shape_error(derived_preset(&bad_fixed, &[]));
+            assert!(!err.is_empty());
         }
 
         // Incompatible relabelling rejected by check_against_base.
@@ -1125,10 +1125,10 @@ mod tests {
             (vec![("header_name", "X-Key")], "query_param"),
             (vec![("header_name", "X-Key")], "send_in"),
         ] {
-            let err = api_key_derived(&fixed, &[relabel])
+            let err = derived_preset(&fixed, &[relabel])
                 .check_against_base(&base_fields)
                 .unwrap_err();
-            assert!(err.contains(relabel), "{fixed:?} relabel {relabel}: {err}");
+            assert!(err.contains(relabel));
         }
     }
 }
