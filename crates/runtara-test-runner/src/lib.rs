@@ -91,14 +91,12 @@ impl TestRunner {
         let executor_tls = dir.path().join("executor-tls");
         runtara_executor::pki::init(&server_tls, &executor_tls, None, false)
             .expect("the deployment's certificates");
-        // A port for the run channel: taken, read and given back.
-        let run_channel = std::net::TcpListener::bind("127.0.0.1:0")
-            .and_then(|listener| listener.local_addr())
-            .expect("a port");
+        // Bind port 0 inside `prepare` so the kernel picks an unused port
+        // atomically without a bind/drop/rebind TOCTOU race under parallel tests.
         let prepared = runtara_runner_executor::prepare(runtara_runner_executor::Config {
             tls_dir: server_tls,
-            run_channel_listen: run_channel,
-            run_channel_endpoint: format!("https://{run_channel}"),
+            run_channel_listen: "127.0.0.1:0".parse().expect("an address"),
+            run_channel_endpoint: String::new(),
             runner_limit: settings.max_runs.max(1),
             warm_compilers: None,
             prewarm: false,
@@ -107,6 +105,7 @@ impl TestRunner {
         })
         .await
         .expect("the server's side of the executor");
+        let run_channel = prepared.run_channel_addr;
         let persistence = persistence
             .unwrap_or_else(|| Arc::new(InMemoryPersistence::new()) as Arc<dyn Persistence>);
         let artifacts = Arc::new(FilesystemArtifactStore::new(dir.path().join("artifacts")));

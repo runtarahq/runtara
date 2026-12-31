@@ -770,11 +770,16 @@ fn in_platform_scope(router: Router) -> Router {
     ))
 }
 
-/// What [`prepare`] made: the runner's factory, and the executors that have
-/// said they are here.
+/// What [`prepare`] made: the runner's factory, the executors that have said
+/// they are here, and the bound listener addresses.
 pub struct Prepared {
     pub factory: RunnerFactory,
     pub executors: Arc<Registry>,
+    /// The actual bound address of the run channel listener (useful when
+    /// `run_channel_listen` uses port `0`).
+    pub run_channel_addr: SocketAddr,
+    /// The actual bound address of the guest listener, if configured.
+    pub guest_addr: Option<SocketAddr>,
 }
 
 /// Serves the run channel, where executors also say they are here and fetch
@@ -785,9 +790,17 @@ pub async fn prepare(config: Config) -> Result<Prepared, String> {
     let launches = Arc::new(ApiLaunches::default());
     let workflows = Arc::new(LaunchWorkflows::default());
     let listener = tls::bind(config.run_channel_listen).await?;
+    let run_channel_addr = listener
+        .local_addr()
+        .map_err(|e| format!("{}: {e}", config.run_channel_listen))?;
+    let run_channel_endpoint = if config.run_channel_endpoint.is_empty() {
+        format!("https://{run_channel_addr}")
+    } else {
+        config.run_channel_endpoint
+    };
     tracing::info!(
-        listen = %config.run_channel_listen,
-        endpoint = %config.run_channel_endpoint,
+        listen = %run_channel_addr,
+        endpoint = %run_channel_endpoint,
         "workflows run on the executors that register here; run channel listening"
     );
     let server_config = identity.server_config()?;
@@ -800,24 +813,35 @@ pub async fn prepare(config: Config) -> Result<Prepared, String> {
         .credentialed_router()
         .merge(workflow_router(launches.clone(), workflows.clone()));
     let guest_bound = match &config.guest {
-        Some(guest) => Some((
-            guest.listen,
-            guest.endpoint.clone(),
-            tls::bind(guest.listen).await?,
-            identity.server_only_config()?,
-        )),
+        Some(guest) => {
+            let guest_listener = tls::bind(guest.listen).await?;
+            let guest_addr = guest_listener
+                .local_addr()
+                .map_err(|e| format!("{}: {e}", guest.listen))?;
+            let guest_endpoint = if guest.endpoint.is_empty() {
+                format!("https://{guest_addr}")
+            } else {
+                guest.endpoint.clone()
+            };
+            Some((
+                guest_addr,
+                guest_endpoint,
+                guest_listener,
+                identity.server_only_config()?,
+            ))
+        }
         None => None,
     };
+    let guest_addr = guest_bound.as_ref().map(|(addr, _, _, _)| *addr);
     let executors = Arc::new(Registry::with_groups(identity, groups));
     report_groups(&executors);
     report_tls(&executors);
     // Runs reach the guest listener when there is one, else this one.
     let ca_source = Arc::clone(&executors);
     let channel = RunChannel {
-        endpoint: config
-            .guest
+        endpoint: guest_bound
             .as_ref()
-            .map_or(config.run_channel_endpoint, |guest| guest.endpoint.clone()),
+            .map_or(run_channel_endpoint, |(_, endpoint, _, _)| endpoint.clone()),
         ca_pem: RunChannelCa::Dynamic(Arc::new(move || ca_source.identity().ca_pem())),
         pin: None,
         server_name: Some(SERVER_NAME.to_owned()),
@@ -855,7 +879,12 @@ pub async fn prepare(config: Config) -> Result<Prepared, String> {
         };
         Ok(Arc::new(runner) as Arc<dyn Runner>)
     });
-    Ok(Prepared { factory, executors })
+    Ok(Prepared {
+        factory,
+        executors,
+        run_channel_addr,
+        guest_addr,
+    })
 }
 
 /// [`prepare`] from the environment ([`Config::from_env`]).
