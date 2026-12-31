@@ -1,0 +1,64 @@
+; Largest-remainder allocation: a whole number shared out in proportion to
+; weights, in whole numbers that add up to it exactly. Here, a discount in
+; cents over the lines of an order by their amounts.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/07_largest_remainder_allocation.rt \
+;     --data '{"total": 1000,
+;              "weights": [{"id": "line-1", "weight": 4999},
+;                          {"id": "line-2", "weight": 4999},
+;                          {"id": "line-3", "weight": 2500},
+;                          {"id": "line-4", "weight": 0}]}'
+;
+; gives
+;
+;   {"total": 1000,
+;    "shares": [{"id": "line-1", "share": 400}, {"id": "line-2", "share": 400},
+;               {"id": "line-3", "share": 200}, {"id": "line-4", "share": 0}]}
+;
+; The exact shares are 399.98..., 399.98... and 200.03.... Shares rounded
+; each on its own need not add up to the total: three equal shares of 100
+; round to 33 each, and 1 is lost. So each share is first rounded down,
+; which leaves 2 of the 1000 over here, and those go one each to the shares
+; that lost the most by it: the first two.
+; Between shares that lost the same, the one earlier in the input is first.
+;
+; `total` and the weights are whole numbers and not negative. The share
+; rounded down and what it lost are a quotient and a remainder of whole
+; numbers, so nothing here is a decimal and no rounding error can come in.
+; Weights that are all 0 leave nothing to share by, and the workflow fails.
+(ns plain.largest-remainder-allocation)
+
+(def config
+  {:name "Largest-remainder allocation"
+   :inputs {:total {:type :integer :required true}
+            :weights {:type :array :required true}}})
+
+(defn- sum [numbers]
+  (reduce + 0 numbers))
+
+; Each weight with its share rounded down, what that lost, and its place in
+; the input.
+(defn- rounded-down [total weights whole]
+  (map-indexed (fn [place {:keys [id weight]}]
+                 {:id id
+                  :place place
+                  :share (quot (* total weight) whole)
+                  :lost (rem (* total weight) whole)})
+               weights))
+
+(defn run [data]
+  (let [total (:total data)
+        weights (:weights data)
+        whole (sum (mapv :weight weights))
+        _ (when (zero? whole)
+            (fail {:code "NO_WEIGHT" :message "the weights are all 0"}))
+        shares (rounded-down total weights whole)
+        left (- total (sum (mapv :share shares)))
+        ; Those that lost the most first, and of two that lost the same, the earlier.
+        most-lost (sort-by (fn [{:keys [lost place]}] [(- lost) place]) shares)
+        topped-up (set (mapv :place (take left most-lost)))
+        final (mapv (fn [{:keys [id place share]}]
+                      {:id id :share (if (contains? topped-up place) (inc share) share)})
+                    shares)]
+    {:total (sum (mapv :share final))
+     :shares final}))

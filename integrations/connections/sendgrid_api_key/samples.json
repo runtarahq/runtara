@@ -1,0 +1,46 @@
+{
+  "samples": [
+    {
+      "api_key": "SG.x"
+    },
+    {
+      "api_key": "SG.x",
+      "region": "global"
+    },
+    {
+      "region": "eu"
+    },
+    {
+      "region": " EU "
+    },
+    {
+      "region": ""
+    },
+    {
+      "region": "  "
+    },
+    {
+      "region": null
+    },
+    {
+      "region": "us"
+    },
+    {
+      "region": 5
+    },
+    {
+      "default_from": "a@b.com",
+      "default_from_name": "A"
+    }
+  ],
+  "probes": [
+    {
+      "method": "POST",
+      "path": "/v3/mail/send"
+    },
+    {
+      "method": "POST",
+      "path": "/v3/api_keys"
+    }
+  ]
+}

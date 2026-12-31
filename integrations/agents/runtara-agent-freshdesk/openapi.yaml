@@ -1,0 +1,2048 @@
+# Freshworks publishes no official OpenAPI document for Freshdesk API v2; its
+# reference (https://developers.freshdesk.com/api/) describes each resource in
+# prose. This document is ours, written from that reference for the core
+# helpdesk resources covered by the Freshdesk agent.
+#
+# - Every path starts with `/api/v2/`; the `freshdesk_api_key` connection pins
+#   the helpdesk origin (`https://<subdomain>.freshdesk.com`).
+# - List endpoints return bare JSON arrays; search endpoints return
+#   `{"results": [...], "total": N}` and cap results at 10 pages x 30 items.
+# - Polymorphic or instance-dependent fields (such as `custom_fields`,
+#   `choices`, `association_type`, `other_companies`, and `unassigned_for`) are
+#   left untyped or free-form so answers never fail to decode across plans or
+#   custom helpdesk configurations.
+# - Response examples use synthetic IDs and `example.com` addresses.
+openapi: 3.0.3
+info:
+  title: Freshdesk Support API v2
+  version: "2.0.0"
+  description: >-
+    Freshdesk helpdesk tickets, conversations, contacts, companies, groups,
+    ticket fields, and current agent metadata.
+servers:
+  - url: https://example.freshdesk.com
+tags:
+  - name: Tickets
+  - name: Conversations
+  - name: Contacts
+  - name: Companies
+  - name: Groups
+  - name: Ticket Fields
+  - name: Agents
+paths:
+  /api/v2/tickets:
+    get:
+      operationId: listTickets
+      tags: [Tickets]
+      summary: List Tickets
+      description: >-
+        Lists tickets on the helpdesk. By default Freshdesk returns tickets
+        created or updated in the last 30 days; pass `updated_since` to fetch
+        older tickets.
+      parameters:
+        - name: filter
+          in: query
+          description: >-
+            Predefined Freshdesk ticket view filter (`new_and_my_open`,
+            `watching`, `spam`, or `deleted`).
+          schema:
+            type: string
+            enum: [new_and_my_open, watching, spam, deleted]
+        - name: requester_id
+          in: query
+          description: Filter tickets by requester contact ID.
+          schema:
+            type: integer
+            format: int64
+        - name: email
+          in: query
+          description: Filter tickets by requester email address.
+          schema:
+            type: string
+            format: email
+        - name: unique_external_id
+          in: query
+          description: Filter tickets by requester unique external ID.
+          schema:
+            type: string
+        - name: company_id
+          in: query
+          description: Filter tickets by company ID.
+          schema:
+            type: integer
+            format: int64
+        - name: updated_since
+          in: query
+          description: >-
+            ISO-8601 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`). Returns tickets
+            updated on or after this time.
+          schema:
+            type: string
+            example: "2026-01-01T00:00:00Z"
+        - name: order_by
+          in: query
+          description: Field used to sort returned tickets.
+          schema:
+            type: string
+            enum: [created_at, due_by, updated_at, status]
+        - name: order_type
+          in: query
+          description: Sort direction (`asc` or `desc`).
+          schema:
+            type: string
+            enum: [asc, desc]
+        - name: include
+          in: query
+          description: >-
+            Comma-separated related fields to embed (`description`,
+            `requester`, `stats`, `company`).
+          schema:
+            type: string
+            example: "description,requester"
+        - $ref: "#/components/parameters/page"
+        - $ref: "#/components/parameters/per_page"
+      responses:
+        "200":
+          description: A page of tickets.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Ticket"
+              example:
+                - id: 101
+                  subject: "Unable to sign in"
+                  description: "<div>Getting 500 on login.</div>"
+                  description_text: "Getting 500 on login."
+                  status: 2
+                  priority: 3
+                  source: 2
+                  type: "Incident"
+                  requester_id: 2001
+                  responder_id: 3001
+                  group_id: 4001
+                  company_id: 5001
+                  product_id: null
+                  email_config_id: null
+                  support_email: "support@example.com"
+                  cc_emails: []
+                  fwd_emails: []
+                  reply_cc_emails: []
+                  ticket_cc_emails: []
+                  tags: ["auth", "urgent"]
+                  spam: false
+                  fr_escalated: false
+                  is_escalated: false
+                  due_by: "2026-06-10T18:00:00Z"
+                  fr_due_by: "2026-06-08T12:00:00Z"
+                  custom_fields:
+                    cf_tier: "Standard"
+                  created_at: "2026-06-07T10:30:00Z"
+                  updated_at: "2026-06-07T11:15:00Z"
+    post:
+      operationId: createTicket
+      tags: [Tickets]
+      summary: Create Ticket
+      description: >-
+        Creates a new Freshdesk ticket. Supply `subject`, `description`,
+        `status`, `priority`, and at least one requester identifier (`email`,
+        `requester_id`, `phone`, or `unique_external_id`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateTicketRequest"
+      responses:
+        "201":
+          description: The created ticket.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Ticket"
+              example:
+                id: 102
+                subject: "Billing question"
+                description: "<div>Need invoice copy for May.</div>"
+                description_text: "Need invoice copy for May."
+                status: 2
+                priority: 1
+                source: 2
+                type: "Question"
+                requester_id: 2001
+                responder_id: null
+                group_id: 4001
+                company_id: 5001
+                product_id: null
+                email_config_id: null
+                support_email: "support@example.com"
+                cc_emails: []
+                fwd_emails: []
+                reply_cc_emails: []
+                ticket_cc_emails: []
+                tags: ["billing"]
+                spam: false
+                fr_escalated: false
+                is_escalated: false
+                due_by: "2026-06-12T18:00:00Z"
+                fr_due_by: "2026-06-09T12:00:00Z"
+                custom_fields: {}
+                attachments: []
+                created_at: "2026-06-08T09:00:00Z"
+                updated_at: "2026-06-08T09:00:00Z"
+
+  /api/v2/tickets/{id}:
+    parameters:
+      - $ref: "#/components/parameters/id"
+    get:
+      operationId: getTicket
+      tags: [Tickets]
+      summary: Get Ticket
+      description: >-
+        Fetches a single ticket by ID. Pass `include` to embed `conversations`,
+        `requester`, `company`, or `stats`.
+      parameters:
+        - name: include
+          in: query
+          description: >-
+            Comma-separated related fields to embed (`conversations`,
+            `requester`, `company`, `stats`).
+          schema:
+            type: string
+            example: "requester,company,stats"
+      responses:
+        "200":
+          description: The ticket.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Ticket"
+              example:
+                id: 101
+                subject: "Unable to sign in"
+                description: "<div>Getting 500 on login.</div>"
+                description_text: "Getting 500 on login."
+                status: 2
+                priority: 3
+                source: 2
+                type: "Incident"
+                requester_id: 2001
+                responder_id: 3001
+                group_id: 4001
+                company_id: 5001
+                product_id: null
+                email_config_id: null
+                support_email: "support@example.com"
+                cc_emails: []
+                fwd_emails: []
+                reply_cc_emails: []
+                ticket_cc_emails: []
+                tags: ["auth"]
+                spam: false
+                fr_escalated: false
+                is_escalated: false
+                due_by: "2026-06-10T18:00:00Z"
+                fr_due_by: "2026-06-08T12:00:00Z"
+                custom_fields: {}
+                attachments: []
+                requester:
+                  id: 2001
+                  name: "Alice Example"
+                  email: "alice@example.com"
+                company:
+                  id: 5001
+                  name: "Acme Corp"
+                stats:
+                  agent_responded_at: null
+                  requester_responded_at: null
+                  first_responded_at: null
+                  status_updated_at: "2026-06-07T10:30:00Z"
+                  reopened_at: null
+                  resolved_at: null
+                  closed_at: null
+                  pending_since: null
+                created_at: "2026-06-07T10:30:00Z"
+                updated_at: "2026-06-07T11:15:00Z"
+    put:
+      operationId: updateTicket
+      tags: [Tickets]
+      summary: Update Ticket
+      description: Updates fields of an existing Freshdesk ticket.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateTicketRequest"
+      responses:
+        "200":
+          description: The updated ticket.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Ticket"
+              example:
+                id: 101
+                subject: "Unable to sign in"
+                description: "<div>Getting 500 on login.</div>"
+                description_text: "Getting 500 on login."
+                status: 4
+                priority: 2
+                source: 2
+                type: "Incident"
+                requester_id: 2001
+                responder_id: 3001
+                group_id: 4001
+                company_id: 5001
+                product_id: null
+                email_config_id: null
+                support_email: "support@example.com"
+                cc_emails: []
+                fwd_emails: []
+                reply_cc_emails: []
+                ticket_cc_emails: []
+                tags: ["auth", "resolved"]
+                spam: false
+                fr_escalated: false
+                is_escalated: false
+                due_by: "2026-06-10T18:00:00Z"
+                fr_due_by: "2026-06-08T12:00:00Z"
+                custom_fields: {}
+                attachments: []
+                created_at: "2026-06-07T10:30:00Z"
+                updated_at: "2026-06-08T10:00:00Z"
+    delete:
+      operationId: deleteTicket
+      tags: [Tickets]
+      summary: Delete Ticket
+      description: Soft-deletes a Freshdesk ticket (moves it to Trash).
+      responses:
+        "204":
+          description: Ticket moved to Trash.
+
+  /api/v2/search/tickets:
+    get:
+      operationId: searchTickets
+      tags: [Tickets]
+      summary: Search Tickets
+      description: >-
+        Searches tickets using Freshdesk's filter syntax (e.g.
+        `status:2 AND priority:3` or `tag:'billing'`). Returns up to 30 results
+        per page and at most 10 pages (300 records).
+      parameters:
+        - $ref: "#/components/parameters/ticket_search_query"
+        - $ref: "#/components/parameters/search_page"
+      responses:
+        "200":
+          description: Matching tickets and global match count.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TicketSearchResponse"
+              example:
+                total: 1
+                results:
+                  - id: 101
+                    subject: "Unable to sign in"
+                    status: 2
+                    priority: 3
+                    source: 2
+                    requester_id: 2001
+                    responder_id: 3001
+                    group_id: 4001
+                    company_id: 5001
+                    tags: ["auth"]
+                    created_at: "2026-06-07T10:30:00Z"
+                    updated_at: "2026-06-07T11:15:00Z"
+
+  /api/v2/tickets/{id}/conversations:
+    parameters:
+      - $ref: "#/components/parameters/id"
+    get:
+      operationId: listTicketConversations
+      tags: [Conversations]
+      summary: List Ticket Conversations
+      description: Lists replies and notes on a ticket.
+      parameters:
+        - $ref: "#/components/parameters/page"
+        - $ref: "#/components/parameters/per_page"
+      responses:
+        "200":
+          description: A page of ticket conversations.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Conversation"
+              example:
+                - id: 7001
+                  ticket_id: 101
+                  user_id: 3001
+                  body: "<div>Internal triage note.</div>"
+                  body_text: "Internal triage note."
+                  incoming: false
+                  private: true
+                  source: 2
+                  category: 2
+                  support_email: null
+                  from_email: null
+                  to_emails: []
+                  cc_emails: []
+                  bcc_emails: []
+                  attachments: []
+                  created_at: "2026-06-08T09:10:00Z"
+                  updated_at: "2026-06-08T09:10:00Z"
+
+  /api/v2/tickets/{id}/reply:
+    parameters:
+      - $ref: "#/components/parameters/id"
+    post:
+      operationId: replyToTicket
+      tags: [Conversations]
+      summary: Reply to Ticket
+      description: >-
+        Sends a public reply on a ticket. Freshdesk emails the reply to the
+        ticket requester (and any CC/BCC recipients).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReplyToTicketRequest"
+      responses:
+        "201":
+          description: The created reply conversation.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Conversation"
+              example:
+                id: 7002
+                ticket_id: 101
+                user_id: 3001
+                body: "<div>We have reset your session; please try again.</div>"
+                body_text: "We have reset your session; please try again."
+                incoming: false
+                private: false
+                source: 0
+                category: 3
+                support_email: "support@example.com"
+                from_email: "support@example.com"
+                to_emails: ["alice@example.com"]
+                cc_emails: []
+                bcc_emails: []
+                attachments: []
+                created_at: "2026-06-08T09:20:00Z"
+                updated_at: "2026-06-08T09:20:00Z"
+
+  /api/v2/tickets/{id}/notes:
+    parameters:
+      - $ref: "#/components/parameters/id"
+    post:
+      operationId: addTicketNote
+      tags: [Conversations]
+      summary: Add Ticket Note
+      description: >-
+        Adds a note to a ticket. Notes are private (internal to agents) by
+        default; set `private` to `false` to make a public note.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AddTicketNoteRequest"
+      responses:
+        "201":
+          description: The created note conversation.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Conversation"
+              example:
+                id: 7003
+                ticket_id: 101
+                user_id: 3001
+                body: "<div>Checked logs — root cause identified.</div>"
+                body_text: "Checked logs — root cause identified."
+                incoming: false
+                private: true
+                source: 2
+                category: 2
+                support_email: null
+                from_email: null
+                to_emails: []
+                cc_emails: []
+                bcc_emails: []
+                attachments: []
+                created_at: "2026-06-08T09:25:00Z"
+                updated_at: "2026-06-08T09:25:00Z"
+
+  /api/v2/contacts:
+    get:
+      operationId: listContacts
+      tags: [Contacts]
+      summary: List Contacts
+      description: Lists customer contacts with optional attribute filters.
+      parameters:
+        - name: email
+          in: query
+          description: Filter contacts by email address.
+          schema:
+            type: string
+            format: email
+        - name: mobile
+          in: query
+          description: Filter contacts by mobile phone number.
+          schema:
+            type: string
+        - name: phone
+          in: query
+          description: Filter contacts by work phone number.
+          schema:
+            type: string
+        - name: company_id
+          in: query
+          description: Filter contacts associated with this company ID.
+          schema:
+            type: integer
+            format: int64
+        - name: state
+          in: query
+          description: Filter contacts by state (`blocked`, `deleted`, `unverified`, or `verified`).
+          schema:
+            type: string
+            enum: [blocked, deleted, unverified, verified]
+        - name: updated_since
+          in: query
+          description: ISO-8601 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`).
+          schema:
+            type: string
+            example: "2026-01-01T00:00:00Z"
+        - $ref: "#/components/parameters/page"
+        - $ref: "#/components/parameters/per_page"
+      responses:
+        "200":
+          description: A page of contacts.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Contact"
+              example:
+                - id: 2001
+                  name: "Alice Example"
+                  email: "alice@example.com"
+                  phone: "+15550100"
+                  mobile: null
+                  active: true
+                  deleted: false
+                  company_id: 5001
+                  view_all_tickets: false
+                  address: "100 Main St"
+                  description: "Primary technical contact"
+                  job_title: "Operations Manager"
+                  language: "en"
+                  time_zone: "UTC"
+                  twitter_id: null
+                  unique_external_id: "EXT-2001"
+                  other_emails: []
+                  other_companies: []
+                  tags: ["vip"]
+                  custom_fields: {}
+                  created_at: "2026-01-10T10:00:00Z"
+                  updated_at: "2026-06-01T12:30:00Z"
+    post:
+      operationId: createContact
+      tags: [Contacts]
+      summary: Create Contact
+      description: >-
+        Creates a Freshdesk contact. Supply `name` and at least one unique
+        identifier (`email`, `phone`, `mobile`, `twitter_id`, or
+        `unique_external_id`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateContactRequest"
+      responses:
+        "201":
+          description: The created contact.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Contact"
+              example:
+                id: 2002
+                name: "Bob Example"
+                email: "bob@example.com"
+                phone: null
+                mobile: null
+                active: false
+                deleted: false
+                company_id: 5001
+                view_all_tickets: false
+                address: null
+                description: null
+                job_title: "Engineer"
+                language: "en"
+                time_zone: "UTC"
+                twitter_id: null
+                unique_external_id: null
+                other_emails: []
+                other_companies: []
+                tags: []
+                custom_fields: {}
+                created_at: "2026-06-08T09:30:00Z"
+                updated_at: "2026-06-08T09:30:00Z"
+
+  /api/v2/contacts/{id}:
+    parameters:
+      - $ref: "#/components/parameters/id"
+    get:
+      operationId: getContact
+      tags: [Contacts]
+      summary: Get Contact
+      description: Fetches a single Freshdesk contact by ID.
+      responses:
+        "200":
+          description: The contact.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Contact"
+              example:
+                id: 2001
+                name: "Alice Example"
+                email: "alice@example.com"
+                phone: "+15550100"
+                mobile: null
+                active: true
+                deleted: false
+                company_id: 5001
+                view_all_tickets: false
+                address: "100 Main St"
+                description: "Primary technical contact"
+                job_title: "Operations Manager"
+                language: "en"
+                time_zone: "UTC"
+                twitter_id: null
+                unique_external_id: "EXT-2001"
+                other_emails: []
+                other_companies: []
+                tags: ["vip"]
+                custom_fields: {}
+                created_at: "2026-01-10T10:00:00Z"
+                updated_at: "2026-06-01T12:30:00Z"
+    put:
+      operationId: updateContact
+      tags: [Contacts]
+      summary: Update Contact
+      description: Updates fields of an existing Freshdesk contact.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateContactRequest"
+      responses:
+        "200":
+          description: The updated contact.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Contact"
+              example:
+                id: 2001
+                name: "Alice Example"
+                email: "alice@example.com"
+                phone: "+15550100"
+                mobile: null
+                active: true
+                deleted: false
+                company_id: 5001
+                view_all_tickets: true
+                address: "100 Main St"
+                description: "Primary technical contact"
+                job_title: "VP Operations"
+                language: "en"
+                time_zone: "UTC"
+                twitter_id: null
+                unique_external_id: "EXT-2001"
+                other_emails: []
+                other_companies: []
+                tags: ["vip"]
+                custom_fields: {}
+                created_at: "2026-01-10T10:00:00Z"
+                updated_at: "2026-06-08T10:00:00Z"
+    delete:
+      operationId: deleteContact
+      tags: [Contacts]
+      summary: Delete Contact
+      description: Soft-deletes a Freshdesk contact.
+      responses:
+        "204":
+          description: Contact soft-deleted.
+
+  /api/v2/search/contacts:
+    get:
+      operationId: searchContacts
+      tags: [Contacts]
+      summary: Search Contacts
+      description: >-
+        Searches contacts using Freshdesk's filter syntax (e.g.
+        `company_id:5001` or `name:'Alice'`). Returns up to 30 results per page
+        and at most 10 pages (300 records).
+      parameters:
+        - $ref: "#/components/parameters/contact_search_query"
+        - $ref: "#/components/parameters/search_page"
+      responses:
+        "200":
+          description: Matching contacts and global match count.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ContactSearchResponse"
+              example:
+                total: 1
+                results:
+                  - id: 2001
+                    name: "Alice Example"
+                    email: "alice@example.com"
+                    active: true
+                    deleted: false
+                    company_id: 5001
+                    created_at: "2026-01-10T10:00:00Z"
+                    updated_at: "2026-06-01T12:30:00Z"
+
+  /api/v2/companies:
+    get:
+      operationId: listCompanies
+      tags: [Companies]
+      summary: List Companies
+      description: Lists customer companies on the helpdesk.
+      parameters:
+        - $ref: "#/components/parameters/page"
+        - $ref: "#/components/parameters/per_page"
+      responses:
+        "200":
+          description: A page of companies.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Company"
+              example:
+                - id: 5001
+                  name: "Acme Corp"
+                  description: "Cloud software provider"
+                  domains: ["example.com"]
+                  note: "Key customer"
+                  health_score: "Happy"
+                  account_tier: "Enterprise"
+                  renewal_date: "2026-12-31T00:00:00Z"
+                  industry: "Technology"
+                  custom_fields: {}
+                  created_at: "2025-11-15T08:30:00Z"
+                  updated_at: "2026-05-10T14:20:00Z"
+    post:
+      operationId: createCompany
+      tags: [Companies]
+      summary: Create Company
+      description: Creates a new customer company in Freshdesk.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateCompanyRequest"
+      responses:
+        "201":
+          description: The created company.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Company"
+              example:
+                id: 5002
+                name: "Beta Logistics"
+                description: "Regional freight carrier"
+                domains: ["beta.example.com"]
+                note: null
+                health_score: null
+                account_tier: null
+                renewal_date: null
+                industry: "Logistics"
+                custom_fields: {}
+                created_at: "2026-06-08T09:40:00Z"
+                updated_at: "2026-06-08T09:40:00Z"
+
+  /api/v2/companies/{id}:
+    parameters:
+      - $ref: "#/components/parameters/id"
+    get:
+      operationId: getCompany
+      tags: [Companies]
+      summary: Get Company
+      description: Fetches a single Freshdesk company by ID.
+      responses:
+        "200":
+          description: The company.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Company"
+              example:
+                id: 5001
+                name: "Acme Corp"
+                description: "Cloud software provider"
+                domains: ["example.com"]
+                note: "Key customer"
+                health_score: "Happy"
+                account_tier: "Enterprise"
+                renewal_date: "2026-12-31T00:00:00Z"
+                industry: "Technology"
+                custom_fields: {}
+                created_at: "2025-11-15T08:30:00Z"
+                updated_at: "2026-05-10T14:20:00Z"
+    put:
+      operationId: updateCompany
+      tags: [Companies]
+      summary: Update Company
+      description: Updates fields of an existing Freshdesk company.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateCompanyRequest"
+      responses:
+        "200":
+          description: The updated company.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Company"
+              example:
+                id: 5001
+                name: "Acme Corp"
+                description: "Enterprise cloud software provider"
+                domains: ["example.com"]
+                note: "Renewed"
+                health_score: "Happy"
+                account_tier: "Enterprise"
+                renewal_date: "2027-12-31T00:00:00Z"
+                industry: "Technology"
+                custom_fields: {}
+                created_at: "2025-11-15T08:30:00Z"
+                updated_at: "2026-06-08T10:05:00Z"
+    delete:
+      operationId: deleteCompany
+      tags: [Companies]
+      summary: Delete Company
+      description: Deletes a Freshdesk company by ID.
+      responses:
+        "204":
+          description: Company deleted.
+
+  /api/v2/search/companies:
+    get:
+      operationId: searchCompanies
+      tags: [Companies]
+      summary: Search Companies
+      description: >-
+        Searches companies using Freshdesk's filter syntax (e.g.
+        `domain:'example.com'` or `name:'Acme'`). Returns up to 30 results per
+        page and at most 10 pages (300 records).
+      parameters:
+        - $ref: "#/components/parameters/company_search_query"
+        - $ref: "#/components/parameters/search_page"
+      responses:
+        "200":
+          description: Matching companies and global match count.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CompanySearchResponse"
+              example:
+                total: 1
+                results:
+                  - id: 5001
+                    name: "Acme Corp"
+                    domains: ["example.com"]
+                    created_at: "2025-11-15T08:30:00Z"
+                    updated_at: "2026-05-10T14:20:00Z"
+
+  /api/v2/groups:
+    get:
+      operationId: listGroups
+      tags: [Groups]
+      summary: List Groups
+      description: Lists support agent groups configured on the helpdesk.
+      parameters:
+        - $ref: "#/components/parameters/page"
+        - $ref: "#/components/parameters/per_page"
+      responses:
+        "200":
+          description: A page of groups.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Group"
+              example:
+                - id: 4001
+                  name: "Tier 1 Support"
+                  description: "Frontline customer support queue"
+                  business_hours_id: 6001
+                  escalate_to: null
+                  unassigned_for: "30m"
+                  group_type: "support_agent_group"
+                  created_at: "2024-01-10T08:00:00Z"
+                  updated_at: "2026-02-15T10:30:00Z"
+
+  /api/v2/ticket_fields:
+    get:
+      operationId: listTicketFields
+      tags: [Ticket Fields]
+      summary: List Ticket Fields
+      description: >-
+        Lists default and custom ticket fields configured on the helpdesk,
+        including `cf_*` API names and choice mappings.
+      parameters:
+        - name: type
+          in: query
+          x-runtara-input-name: field_type
+          description: Optional field type filter (e.g. `default_status`, `custom_dropdown`).
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Ticket fields configured on the helpdesk.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/TicketField"
+              example:
+                - id: 8001
+                  name: "status"
+                  label: "Status"
+                  label_for_customers: "Status"
+                  description: "Ticket status"
+                  position: 1
+                  type: "default_status"
+                  default: true
+                  required_for_closure: false
+                  required_for_agents: true
+                  required_for_customers: false
+                  displayed_to_customers: true
+                  customers_can_edit: false
+                  portal_cc: false
+                  choices:
+                    "2": ["Open", "Being Processed"]
+                    "3": ["Pending", "Awaiting your Reply"]
+                    "4": ["Resolved", "This ticket has been Resolved"]
+                    "5": ["Closed", "This ticket has been Closed"]
+                  created_at: "2024-01-01T00:00:00Z"
+                  updated_at: "2024-01-01T00:00:00Z"
+
+  /api/v2/agents/me:
+    get:
+      operationId: getCurrentAgent
+      tags: [Agents]
+      summary: Get Current Agent
+      description: >-
+        Returns the agent profile owning the API key configured on the
+        Freshdesk connection.
+      responses:
+        "200":
+          description: The authenticated agent.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Agent"
+              example:
+                id: 3001
+                type: "support_agent"
+                ticket_scope: 1
+                available: true
+                occasional: false
+                signature: "<p>Support Team</p>"
+                group_ids: [4001]
+                role_ids: [9001]
+                skill_ids: []
+                focus_mode: false
+                contact:
+                  active: true
+                  email: "agent@example.com"
+                  name: "Support Agent"
+                  job_title: "Support Specialist"
+                  language: "en"
+                  time_zone: "UTC"
+                  phone: null
+                  mobile: null
+                  last_login_at: "2026-06-08T08:00:00Z"
+                  created_at: "2024-01-10T08:00:00Z"
+                  updated_at: "2026-06-08T08:00:00Z"
+                created_at: "2024-01-10T08:00:00Z"
+                updated_at: "2026-06-08T08:00:00Z"
+
+components:
+  parameters:
+    id:
+      name: id
+      in: path
+      required: true
+      description: Numeric Freshdesk record ID.
+      schema:
+        type: integer
+        format: int64
+    page:
+      name: page
+      in: query
+      description: Page number (1-indexed; up to 300 pages).
+      schema:
+        type: integer
+        format: int64
+        default: 1
+        minimum: 1
+    per_page:
+      name: per_page
+      in: query
+      description: Records per page (default 30, maximum 100).
+      schema:
+        type: integer
+        format: int64
+        default: 30
+        minimum: 1
+        maximum: 100
+    ticket_search_query:
+      name: query
+      in: query
+      required: true
+      description: >-
+        Freshdesk ticket search filter expression (e.g. `status:2 AND
+        priority:3` or `tag:'billing'`). Surrounding double quotes required by
+        Freshdesk are added automatically if omitted.
+      schema:
+        type: string
+        example: "status:2"
+    contact_search_query:
+      name: query
+      in: query
+      required: true
+      description: >-
+        Freshdesk contact search filter expression (e.g.
+        `email:'alice@example.com'`, `company_id:5001`, or `name:'Alice'`).
+        Surrounding double quotes required by Freshdesk are added automatically
+        if omitted.
+      schema:
+        type: string
+        example: "email:'alice@example.com'"
+    company_search_query:
+      name: query
+      in: query
+      required: true
+      description: >-
+        Freshdesk company search filter expression (e.g. `domain:'example.com'`
+        or `name:'Acme'`). Surrounding double quotes required by Freshdesk are
+        added automatically if omitted.
+      schema:
+        type: string
+        example: "domain:'example.com'"
+    search_page:
+      name: page
+      in: query
+      description: Search result page (1 to 10; fixed 30 results per page).
+      schema:
+        type: integer
+        format: int64
+        default: 1
+        minimum: 1
+        maximum: 10
+
+  schemas:
+    Attachment:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int64
+        content_type:
+          type: string
+          nullable: true
+        size:
+          type: integer
+          format: int64
+          nullable: true
+        name:
+          type: string
+          nullable: true
+        attachment_url:
+          type: string
+          nullable: true
+        created_at:
+          type: string
+          nullable: true
+        updated_at:
+          type: string
+          nullable: true
+
+    Ticket:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int64
+        subject:
+          type: string
+          nullable: true
+        description:
+          type: string
+          nullable: true
+        description_text:
+          type: string
+          nullable: true
+        status:
+          type: integer
+          format: int64
+          nullable: true
+        priority:
+          type: integer
+          format: int64
+          nullable: true
+        source:
+          type: integer
+          format: int64
+          nullable: true
+        type:
+          type: string
+          nullable: true
+        requester_id:
+          type: integer
+          format: int64
+          nullable: true
+        responder_id:
+          type: integer
+          format: int64
+          nullable: true
+        group_id:
+          type: integer
+          format: int64
+          nullable: true
+        company_id:
+          type: integer
+          format: int64
+          nullable: true
+        product_id:
+          type: integer
+          format: int64
+          nullable: true
+        email_config_id:
+          type: integer
+          format: int64
+          nullable: true
+        support_email:
+          type: string
+          nullable: true
+        cc_emails:
+          type: array
+          items:
+            type: string
+          nullable: true
+        fwd_emails:
+          type: array
+          items:
+            type: string
+          nullable: true
+        reply_cc_emails:
+          type: array
+          items:
+            type: string
+          nullable: true
+        ticket_cc_emails:
+          type: array
+          items:
+            type: string
+          nullable: true
+        tags:
+          type: array
+          items:
+            type: string
+          nullable: true
+        spam:
+          type: boolean
+          nullable: true
+        fr_escalated:
+          type: boolean
+          nullable: true
+        is_escalated:
+          type: boolean
+          nullable: true
+        due_by:
+          type: string
+          nullable: true
+        fr_due_by:
+          type: string
+          nullable: true
+        association_type:
+          nullable: true
+          description: Association classification when linked to a parent/child or tracker ticket.
+        custom_fields:
+          type: object
+          additionalProperties: true
+          nullable: true
+        attachments:
+          type: array
+          items:
+            $ref: "#/components/schemas/Attachment"
+          nullable: true
+        conversations:
+          type: array
+          items:
+            $ref: "#/components/schemas/Conversation"
+          nullable: true
+        requester:
+          type: object
+          additionalProperties: true
+          nullable: true
+        company:
+          type: object
+          additionalProperties: true
+          nullable: true
+        stats:
+          type: object
+          additionalProperties: true
+          nullable: true
+        created_at:
+          type: string
+          nullable: true
+        updated_at:
+          type: string
+          nullable: true
+
+    CreateTicketRequest:
+      type: object
+      required:
+        - subject
+        - description
+        - status
+        - priority
+      properties:
+        subject:
+          type: string
+          description: Short summary of the ticket.
+        description:
+          type: string
+          description: HTML or plain-text content of the ticket.
+        email:
+          type: string
+          format: email
+          description: >-
+            Requester email address. Freshdesk auto-creates a contact if none
+            matches. Provide at least one of `email`, `requester_id`, `phone`,
+            or `unique_external_id`.
+        requester_id:
+          type: integer
+          format: int64
+          description: Existing requester contact ID.
+        name:
+          type: string
+          description: Requester display name (used when auto-creating a contact).
+        phone:
+          type: string
+          description: Requester phone number.
+        unique_external_id:
+          type: string
+          description: Requester external ID.
+        status:
+          type: integer
+          format: int64
+          description: "Ticket status: 2 Open, 3 Pending, 4 Resolved, 5 Closed."
+        priority:
+          type: integer
+          format: int64
+          description: "Ticket priority: 1 Low, 2 Medium, 3 High, 4 Urgent."
+        source:
+          type: integer
+          format: int64
+          description: "Ticket source channel (e.g. 1 Email, 2 Portal, 3 Phone, 7 Chat, 9 Feedback Widget, 10 Outbound Email)."
+        type:
+          type: string
+          x-runtara-input-name: ticket_type
+          description: Ticket type configured in Freshdesk (e.g. Question, Incident, Problem, Feature Request).
+        responder_id:
+          type: integer
+          format: int64
+          description: ID of the agent assigned to the ticket.
+        group_id:
+          type: integer
+          format: int64
+          description: ID of the support group assigned to the ticket.
+        company_id:
+          type: integer
+          format: int64
+          description: ID of the company associated with the ticket.
+        product_id:
+          type: integer
+          format: int64
+          description: ID of the product associated with the ticket.
+        email_config_id:
+          type: integer
+          format: int64
+          description: ID of the support email config used for outbound replies.
+        cc_emails:
+          type: array
+          items:
+            type: string
+          description: Email addresses to add in CC.
+        tags:
+          type: array
+          items:
+            type: string
+          description: Tags attached to the ticket.
+        due_by:
+          type: string
+          description: Resolution SLA deadline (ISO-8601 UTC timestamp).
+        fr_due_by:
+          type: string
+          description: First-response SLA deadline (ISO-8601 UTC timestamp).
+        custom_fields:
+          type: object
+          additionalProperties: true
+          description: Custom ticket field values keyed by `cf_*` API name.
+
+    UpdateTicketRequest:
+      type: object
+      properties:
+        subject:
+          type: string
+          description: Updated ticket subject.
+        description:
+          type: string
+          description: Updated HTML or plain-text description.
+        status:
+          type: integer
+          format: int64
+          description: "Ticket status: 2 Open, 3 Pending, 4 Resolved, 5 Closed."
+        priority:
+          type: integer
+          format: int64
+          description: "Ticket priority: 1 Low, 2 Medium, 3 High, 4 Urgent."
+        source:
+          type: integer
+          format: int64
+          description: Ticket source channel integer.
+        type:
+          type: string
+          nullable: true
+          x-runtara-input-name: ticket_type
+          description: Ticket type (`null` clears the type).
+        responder_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: Assigned agent ID (`null` unassigns the agent).
+        group_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: Assigned group ID (`null` clears the group).
+        company_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: Associated company ID (`null` clears the company).
+        product_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: Associated product ID (`null` clears the product).
+        requester_id:
+          type: integer
+          format: int64
+          description: Requester contact ID.
+        email:
+          type: string
+          format: email
+          description: Requester email address.
+        phone:
+          type: string
+          description: Requester phone number.
+        tags:
+          type: array
+          items:
+            type: string
+          description: Replaces the ticket's tag list.
+        due_by:
+          type: string
+          description: Updated resolution SLA deadline (ISO-8601 UTC timestamp).
+        fr_due_by:
+          type: string
+          description: Updated first-response SLA deadline (ISO-8601 UTC timestamp).
+        custom_fields:
+          type: object
+          additionalProperties: true
+          description: Custom ticket field values keyed by `cf_*` API name.
+
+    TicketSearchResponse:
+      type: object
+      properties:
+        total:
+          type: integer
+          format: int64
+        results:
+          type: array
+          items:
+            $ref: "#/components/schemas/Ticket"
+
+    Conversation:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int64
+        ticket_id:
+          type: integer
+          format: int64
+          nullable: true
+        user_id:
+          type: integer
+          format: int64
+          nullable: true
+        body:
+          type: string
+          nullable: true
+        body_text:
+          type: string
+          nullable: true
+        incoming:
+          type: boolean
+          nullable: true
+        private:
+          type: boolean
+          nullable: true
+        source:
+          type: integer
+          format: int64
+          nullable: true
+        category:
+          type: integer
+          format: int64
+          nullable: true
+        support_email:
+          type: string
+          nullable: true
+        from_email:
+          type: string
+          nullable: true
+        to_emails:
+          type: array
+          items:
+            type: string
+          nullable: true
+        cc_emails:
+          type: array
+          items:
+            type: string
+          nullable: true
+        bcc_emails:
+          type: array
+          items:
+            type: string
+          nullable: true
+        attachments:
+          type: array
+          items:
+            $ref: "#/components/schemas/Attachment"
+          nullable: true
+        created_at:
+          type: string
+          nullable: true
+        updated_at:
+          type: string
+          nullable: true
+
+    ReplyToTicketRequest:
+      type: object
+      required:
+        - body
+      properties:
+        body:
+          type: string
+          description: HTML content of the public reply.
+        from_email:
+          type: string
+          format: email
+          description: Support email address used as the sender.
+        user_id:
+          type: integer
+          format: int64
+          description: Agent ID posting the reply (defaults to the API key owner).
+        cc_emails:
+          type: array
+          items:
+            type: string
+          description: Email addresses to CC on the reply.
+        bcc_emails:
+          type: array
+          items:
+            type: string
+          description: Email addresses to BCC on the reply.
+
+    AddTicketNoteRequest:
+      type: object
+      required:
+        - body
+      properties:
+        body:
+          type: string
+          description: HTML content of the note.
+        private:
+          type: boolean
+          default: true
+          description: Set `true` (default) for an internal agent-only note, or `false` for a public note.
+        incoming:
+          type: boolean
+          description: Set `true` if the note should appear as incoming from outside.
+        user_id:
+          type: integer
+          format: int64
+          description: ID of the agent or user authoring the note.
+        notify_emails:
+          type: array
+          items:
+            type: string
+          description: Agent email addresses to notify about this note.
+
+    Contact:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+          nullable: true
+        email:
+          type: string
+          nullable: true
+        phone:
+          type: string
+          nullable: true
+        mobile:
+          type: string
+          nullable: true
+        active:
+          type: boolean
+          nullable: true
+        deleted:
+          type: boolean
+          nullable: true
+        company_id:
+          type: integer
+          format: int64
+          nullable: true
+        view_all_tickets:
+          type: boolean
+          nullable: true
+        address:
+          type: string
+          nullable: true
+        description:
+          type: string
+          nullable: true
+        job_title:
+          type: string
+          nullable: true
+        language:
+          type: string
+          nullable: true
+        time_zone:
+          type: string
+          nullable: true
+        twitter_id:
+          type: string
+          nullable: true
+        unique_external_id:
+          type: string
+          nullable: true
+        other_emails:
+          type: array
+          items:
+            type: string
+          nullable: true
+        other_companies:
+          nullable: true
+          description: Additional companies linked to the contact (IDs or company link objects).
+        tags:
+          type: array
+          items:
+            type: string
+          nullable: true
+        custom_fields:
+          type: object
+          additionalProperties: true
+          nullable: true
+        created_at:
+          type: string
+          nullable: true
+        updated_at:
+          type: string
+          nullable: true
+
+    CreateContactRequest:
+      type: object
+      required:
+        - name
+      properties:
+        name:
+          type: string
+          description: Contact full name.
+        email:
+          type: string
+          format: email
+          description: >-
+            Primary email address. Provide at least one of `email`, `phone`,
+            `mobile`, `twitter_id`, or `unique_external_id`.
+        phone:
+          type: string
+          description: Work phone number.
+        mobile:
+          type: string
+          description: Mobile phone number.
+        twitter_id:
+          type: string
+          description: Twitter handle.
+        unique_external_id:
+          type: string
+          description: External identifier for syncing with another system.
+        other_emails:
+          type: array
+          items:
+            type: string
+          description: Secondary email addresses.
+        company_id:
+          type: integer
+          format: int64
+          description: Primary company ID.
+        view_all_tickets:
+          type: boolean
+          description: Whether the contact can view all tickets for their company.
+        address:
+          type: string
+          description: Mailing address.
+        description:
+          type: string
+          description: Short notes about the contact.
+        job_title:
+          type: string
+          description: Contact job title.
+        language:
+          type: string
+          description: Language code (e.g. `en`).
+        time_zone:
+          type: string
+          description: Freshdesk time zone name (e.g. `UTC`).
+        tags:
+          type: array
+          items:
+            type: string
+          description: Tags attached to the contact.
+        custom_fields:
+          type: object
+          additionalProperties: true
+          description: Custom contact field values keyed by `cf_*` API name.
+
+    UpdateContactRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          description: Updated full name.
+        email:
+          type: string
+          format: email
+          description: Updated primary email address.
+        phone:
+          type: string
+          nullable: true
+          description: Updated work phone number (`null` clears it).
+        mobile:
+          type: string
+          nullable: true
+          description: Updated mobile phone number (`null` clears it).
+        twitter_id:
+          type: string
+          nullable: true
+          description: Updated Twitter handle (`null` clears it).
+        unique_external_id:
+          type: string
+          nullable: true
+          description: Updated external ID (`null` clears it).
+        other_emails:
+          type: array
+          items:
+            type: string
+          description: Replaces secondary email addresses.
+        company_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: Primary company ID (`null` clears the primary company).
+        view_all_tickets:
+          type: boolean
+          description: Whether the contact can view all tickets for their company.
+        address:
+          type: string
+          nullable: true
+          description: Updated mailing address (`null` clears it).
+        description:
+          type: string
+          nullable: true
+          description: Updated notes about the contact (`null` clears them).
+        job_title:
+          type: string
+          nullable: true
+          description: Updated job title (`null` clears it).
+        language:
+          type: string
+          description: Updated language code.
+        time_zone:
+          type: string
+          description: Updated Freshdesk time zone name.
+        tags:
+          type: array
+          items:
+            type: string
+          description: Replaces the contact's tag list.
+        custom_fields:
+          type: object
+          additionalProperties: true
+          description: Custom contact field values keyed by `cf_*` API name.
+
+    ContactSearchResponse:
+      type: object
+      properties:
+        total:
+          type: integer
+          format: int64
+        results:
+          type: array
+          items:
+            $ref: "#/components/schemas/Contact"
+
+    Company:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+          nullable: true
+        description:
+          type: string
+          nullable: true
+        domains:
+          type: array
+          items:
+            type: string
+          nullable: true
+        note:
+          type: string
+          nullable: true
+        health_score:
+          type: string
+          nullable: true
+        account_tier:
+          type: string
+          nullable: true
+        renewal_date:
+          type: string
+          nullable: true
+        industry:
+          type: string
+          nullable: true
+        custom_fields:
+          type: object
+          additionalProperties: true
+          nullable: true
+        created_at:
+          type: string
+          nullable: true
+        updated_at:
+          type: string
+          nullable: true
+
+    CreateCompanyRequest:
+      type: object
+      required:
+        - name
+      properties:
+        name:
+          type: string
+          description: Unique company name.
+        description:
+          type: string
+          description: Description of the company.
+        domains:
+          type: array
+          items:
+            type: string
+          description: Email domains associated with the company (e.g. `["example.com"]`).
+        note:
+          type: string
+          description: Internal notes about the company.
+        health_score:
+          type: string
+          description: Customer health score label (e.g. `Happy`, `Doing okay`, `At risk`).
+        account_tier:
+          type: string
+          description: Account tier label (e.g. `Basic`, `Premium`, `Enterprise`).
+        renewal_date:
+          type: string
+          description: Contract renewal timestamp (ISO-8601 UTC).
+        industry:
+          type: string
+          description: Industry name.
+        custom_fields:
+          type: object
+          additionalProperties: true
+          description: Custom company field values keyed by `cf_*` API name.
+
+    UpdateCompanyRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          description: Updated company name.
+        description:
+          type: string
+          nullable: true
+          description: Updated description (`null` clears it).
+        domains:
+          type: array
+          items:
+            type: string
+          description: Replaces associated email domains.
+        note:
+          type: string
+          nullable: true
+          description: Updated internal note (`null` clears it).
+        health_score:
+          type: string
+          nullable: true
+          description: Updated health score (`null` clears it).
+        account_tier:
+          type: string
+          nullable: true
+          description: Updated account tier (`null` clears it).
+        renewal_date:
+          type: string
+          nullable: true
+          description: Updated renewal date (`null` clears it).
+        industry:
+          type: string
+          nullable: true
+          description: Updated industry (`null` clears it).
+        custom_fields:
+          type: object
+          additionalProperties: true
+          description: Custom company field values keyed by `cf_*` API name.
+
+    CompanySearchResponse:
+      type: object
+      properties:
+        total:
+          type: integer
+          format: int64
+        results:
+          type: array
+          items:
+            $ref: "#/components/schemas/Company"
+
+    Group:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+          nullable: true
+        description:
+          type: string
+          nullable: true
+        business_hours_id:
+          type: integer
+          format: int64
+          nullable: true
+        escalate_to:
+          type: integer
+          format: int64
+          nullable: true
+        unassigned_for:
+          nullable: true
+          description: Escalation wait duration for unassigned tickets.
+        group_type:
+          type: string
+          nullable: true
+        created_at:
+          type: string
+          nullable: true
+        updated_at:
+          type: string
+          nullable: true
+
+    TicketField:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+          nullable: true
+        label:
+          type: string
+          nullable: true
+        label_for_customers:
+          type: string
+          nullable: true
+        description:
+          type: string
+          nullable: true
+        position:
+          type: integer
+          format: int64
+          nullable: true
+        type:
+          type: string
+          nullable: true
+        default:
+          type: boolean
+          nullable: true
+        required_for_closure:
+          type: boolean
+          nullable: true
+        required_for_agents:
+          type: boolean
+          nullable: true
+        required_for_customers:
+          type: boolean
+          nullable: true
+        displayed_to_customers:
+          type: boolean
+          nullable: true
+        customers_can_edit:
+          type: boolean
+          nullable: true
+        portal_cc:
+          type: boolean
+          nullable: true
+        choices:
+          nullable: true
+          description: Option mapping or list for dropdown/status/priority fields.
+        created_at:
+          type: string
+          nullable: true
+        updated_at:
+          type: string
+          nullable: true
+
+    AgentContact:
+      type: object
+      properties:
+        active:
+          type: boolean
+          nullable: true
+        email:
+          type: string
+          nullable: true
+        name:
+          type: string
+          nullable: true
+        job_title:
+          type: string
+          nullable: true
+        language:
+          type: string
+          nullable: true
+        time_zone:
+          type: string
+          nullable: true
+        phone:
+          type: string
+          nullable: true
+        mobile:
+          type: string
+          nullable: true
+        last_login_at:
+          type: string
+          nullable: true
+        created_at:
+          type: string
+          nullable: true
+        updated_at:
+          type: string
+          nullable: true
+
+    Agent:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int64
+        type:
+          type: string
+          nullable: true
+        ticket_scope:
+          type: integer
+          format: int64
+          nullable: true
+        available:
+          type: boolean
+          nullable: true
+        occasional:
+          type: boolean
+          nullable: true
+        signature:
+          type: string
+          nullable: true
+        group_ids:
+          type: array
+          items:
+            type: integer
+            format: int64
+          nullable: true
+        role_ids:
+          type: array
+          items:
+            type: integer
+            format: int64
+          nullable: true
+        skill_ids:
+          type: array
+          items:
+            type: integer
+            format: int64
+          nullable: true
+        focus_mode:
+          type: boolean
+          nullable: true
+        contact:
+          $ref: "#/components/schemas/AgentContact"
+        created_at:
+          type: string
+          nullable: true
+        updated_at:
+          type: string
+          nullable: true

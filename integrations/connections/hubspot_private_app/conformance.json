@@ -1,0 +1,1199 @@
+{
+  "samples": [
+    {
+      "baseUrl": "https://api.hubapi.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.hubapi.com/account-info/v3/details",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": {
+        "authUrl": "https://app.hubspot.com/oauth/authorize",
+        "revocation": "",
+        "tokenUrl": "https://api.hubapi.com/oauth/v1/token"
+      },
+      "params": {
+        "client_id": "cid",
+        "client_secret": "secret",
+        "scopes": "oauth crm.objects.contacts.read"
+      },
+      "policies": {
+        "access_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.hubapi.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.hubapi.com",
+                    "path_prefix": "/account-info/v3/details",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.hubapi.com",
+                    "path": "/oauth/v1/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.hubapi.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.hubapi.com",
+                "path_prefix": "/account-info/v3/details",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        },
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.hubapi.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.hubapi.com",
+                    "path_prefix": "/account-info/v3/details",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.hubapi.com",
+                    "path": "/oauth/v1/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.hubapi.com",
+                "path": "/oauth/v1/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "form_field": {
+                  "name": "client_secret"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        },
+        "refresh_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.hubapi.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.hubapi.com",
+                    "path_prefix": "/account-info/v3/details",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.hubapi.com",
+                    "path": "/oauth/v1/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.hubapi.com",
+                "path": "/oauth/v1/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "form_field": {
+                  "name": "refresh_token"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://api.hubapi.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.hubapi.com/account-info/v3/details",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": {
+        "authUrl": "https://app.hubspot.com/oauth/authorize",
+        "revocation": "",
+        "tokenUrl": "https://api.hubapi.com/oauth/v1/token"
+      },
+      "params": {
+        "client_id": "cid",
+        "client_secret": "secret"
+      },
+      "policies": {
+        "access_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.hubapi.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.hubapi.com",
+                    "path_prefix": "/account-info/v3/details",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.hubapi.com",
+                    "path": "/oauth/v1/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.hubapi.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.hubapi.com",
+                "path_prefix": "/account-info/v3/details",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        },
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.hubapi.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.hubapi.com",
+                    "path_prefix": "/account-info/v3/details",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.hubapi.com",
+                    "path": "/oauth/v1/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.hubapi.com",
+                "path": "/oauth/v1/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "form_field": {
+                  "name": "client_secret"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        },
+        "refresh_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.hubapi.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.hubapi.com",
+                    "path_prefix": "/account-info/v3/details",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.hubapi.com",
+                    "path": "/oauth/v1/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.hubapi.com",
+                "path": "/oauth/v1/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "form_field": {
+                  "name": "refresh_token"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://api.hubapi.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.hubapi.com/account-info/v3/details",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": {
+        "authUrl": "https://app.hubspot.com/oauth/authorize",
+        "revocation": "",
+        "tokenUrl": "https://api.hubapi.com/oauth/v1/token"
+      },
+      "params": {
+        "oauth_app": "hubspot"
+      },
+      "policies": {
+        "access_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.hubapi.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.hubapi.com",
+                    "path_prefix": "/account-info/v3/details",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.hubapi.com",
+                    "path": "/oauth/v1/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.hubapi.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.hubapi.com",
+                "path_prefix": "/account-info/v3/details",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        },
+        "refresh_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.hubapi.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.hubapi.com",
+                    "path_prefix": "/account-info/v3/details",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.hubapi.com",
+                    "path": "/oauth/v1/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.hubapi.com",
+                "path": "/oauth/v1/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "form_field": {
+                  "name": "refresh_token"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://api.hubapi.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.hubapi.com/account-info/v3/details",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": {
+        "authUrl": "https://app.hubspot.com/oauth/authorize",
+        "revocation": "",
+        "tokenUrl": "https://api.hubapi.com/oauth/v1/token"
+      },
+      "params": {},
+      "policies": {
+        "access_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.hubapi.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.hubapi.com",
+                    "path_prefix": "/account-info/v3/details",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.hubapi.com",
+                    "path": "/oauth/v1/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.hubapi.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.hubapi.com",
+                "path_prefix": "/account-info/v3/details",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        },
+        "refresh_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.hubapi.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.hubapi.com",
+                    "path_prefix": "/account-info/v3/details",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.hubapi.com",
+                    "path": "/oauth/v1/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.hubapi.com",
+                "path": "/oauth/v1/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "form_field": {
+                  "name": "refresh_token"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [],
+      "readable": []
+    }
+  ],
+  "type": {
+    "clientSecretField": null,
+    "dto": {
+      "category": "crm",
+      "defaultRateLimitConfig": {
+        "burstSize": 15,
+        "maxRetries": 3,
+        "maxWaitMs": 60000,
+        "requestsPerSecond": 8,
+        "retryOnLimit": true
+      },
+      "description": "Connect to HubSpot CRM using OAuth2 authorization",
+      "displayName": "HubSpot",
+      "fieldBehaviors": {
+        "client_id": {
+          "clearable": false,
+          "requiresReauthorization": true
+        },
+        "client_secret": {
+          "clearable": false,
+          "requiresReauthorization": true
+        },
+        "scopes": {
+          "clearable": false,
+          "requiresReauthorization": true
+        }
+      },
+      "formDefinition": {
+        "allowUnknownFields": false,
+        "fields": {
+          "client_id": {
+            "access": "read_write",
+            "description": "Client ID from your HubSpot app settings",
+            "label": "Client ID",
+            "order": 0,
+            "placeholder": "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
+            "required": true,
+            "section": "configuration",
+            "type": "string"
+          },
+          "client_secret": {
+            "access": "write",
+            "control": {
+              "kind": "password"
+            },
+            "description": "Client Secret from your HubSpot app settings",
+            "label": "Client Secret",
+            "order": 1,
+            "placeholder": "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
+            "required": true,
+            "secret": true,
+            "section": "credentials",
+            "type": "string"
+          },
+          "scopes": {
+            "access": "read_write",
+            "default": "oauth crm.objects.contacts.read crm.objects.contacts.write crm.objects.companies.read crm.objects.companies.write crm.objects.deals.read crm.objects.deals.write crm.objects.quotes.read crm.objects.quotes.write crm.objects.line_items.read crm.objects.line_items.write crm.objects.owners.read",
+            "description": "Space-separated OAuth2 scopes (e.g. 'crm.objects.contacts.read crm.objects.deals.read')",
+            "label": "Scopes",
+            "order": 2,
+            "required": false,
+            "section": "configuration",
+            "type": "string"
+          }
+        },
+        "schemaVersion": 1,
+        "sections": [
+          {
+            "id": "configuration",
+            "label": "Connection details",
+            "order": 0
+          },
+          {
+            "id": "credentials",
+            "label": "Credentials",
+            "order": 100
+          }
+        ]
+      },
+      "integrationId": "{id}",
+      "oauthConfig": {
+        "authUrl": "https://app.hubspot.com/oauth/authorize",
+        "defaultScopes": "oauth crm.objects.contacts.read crm.objects.contacts.write crm.objects.companies.read crm.objects.companies.write crm.objects.deals.read crm.objects.deals.write crm.objects.quotes.read crm.objects.quotes.write crm.objects.line_items.read crm.objects.line_items.write crm.objects.owners.read",
+        "tokenUrl": "https://api.hubapi.com/oauth/v1/token"
+      },
+      "sealedFields": [
+        "client_secret"
+      ],
+      "summary": "Work with your HubSpot CRM through a private app.",
+      "testable": true,
+      "testableBeforeSave": false,
+      "trimmedFields": [
+        "client_secret"
+      ]
+    },
+    "form": {
+      "allowUnknownFields": false,
+      "fields": {
+        "client_id": {
+          "access": "read_write",
+          "description": "Client ID from your HubSpot app settings",
+          "label": "Client ID",
+          "order": 0,
+          "placeholder": "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
+          "required": true,
+          "section": "configuration",
+          "type": "string"
+        },
+        "client_secret": {
+          "access": "write",
+          "control": {
+            "kind": "password"
+          },
+          "description": "Client Secret from your HubSpot app settings",
+          "label": "Client Secret",
+          "order": 1,
+          "placeholder": "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
+          "required": true,
+          "secret": true,
+          "section": "credentials",
+          "type": "string"
+        },
+        "scopes": {
+          "access": "read_write",
+          "default": "oauth crm.objects.contacts.read crm.objects.contacts.write crm.objects.companies.read crm.objects.companies.write crm.objects.deals.read crm.objects.deals.write crm.objects.quotes.read crm.objects.quotes.write crm.objects.line_items.read crm.objects.line_items.write crm.objects.owners.read",
+          "description": "Space-separated OAuth2 scopes (e.g. 'crm.objects.contacts.read crm.objects.deals.read')",
+          "label": "Scopes",
+          "order": 2,
+          "required": false,
+          "section": "configuration",
+          "type": "string"
+        }
+      },
+      "schemaVersion": 1,
+      "sections": [
+        {
+          "id": "configuration",
+          "label": "Connection details",
+          "order": 0
+        },
+        {
+          "id": "credentials",
+          "label": "Credentials",
+          "order": 100
+        }
+      ]
+    },
+    "namedEndpoints": [
+      "test"
+    ],
+    "oauth": {
+      "authorizeParams": "",
+      "defaultScopes": "oauth crm.objects.contacts.read crm.objects.contacts.write crm.objects.companies.read crm.objects.companies.write crm.objects.deals.read crm.objects.deals.write crm.objects.quotes.read crm.objects.quotes.write crm.objects.line_items.read crm.objects.line_items.write crm.objects.owners.read",
+      "extraCallbackParams": [],
+      "pkceRequired": false,
+      "reauthOnErrorCodes": [],
+      "redirectUriParam": "",
+      "refreshTokenRotates": false,
+      "tokenEndpointAuth": "FormBody",
+      "tokenHeaderPrefix": ""
+    },
+    "rateLimit": {
+      "burstSize": 15,
+      "maxRetries": 3,
+      "maxWaitMs": 60000,
+      "requestsPerSecond": 8,
+      "retryOnLimit": true
+    },
+    "sealable": true,
+    "synthetic": [],
+    "webhook": null
+  }
+}

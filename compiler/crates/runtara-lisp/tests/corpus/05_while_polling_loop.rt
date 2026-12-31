@@ -1,0 +1,12 @@
+(ns corpus.poll-job
+  (:require [runtara.core :as wf]
+            [http :as http]))
+
+(def config
+  {:name "Poll Job"
+   :inputs {:jobUrl {:type :string :required true}}})
+
+(defn run [data]
+  (let [polled ^{:timeout-ms 60000} (loop [prev nil idx 0] (if (and (< idx 5) (and (< idx 5) (not= (:status prev) "done"))) (recur (do ^{:id "backoff"} (wf/delay 2000) ^{:id "check-job"} (http/http-request {:url (:jobUrl data)})) (inc idx)) prev))]
+    {:iterations (:iterations polled)
+     :final (:output polled)}))

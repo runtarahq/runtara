@@ -1,0 +1,3141 @@
+{
+  "samples": [
+    {
+      "baseUrl": "https://api.ebay.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.ebay.com/sell/account/v1/privilege",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": {
+        "authUrl": "https://auth.ebay.com/oauth2/authorize",
+        "revocation": "",
+        "tokenUrl": "https://api.ebay.com/identity/v1/oauth2/token"
+      },
+      "params": {
+        "client_id": "cid",
+        "client_secret": "secret",
+        "ru_name": "Acme-Acme-App-abcdefg"
+      },
+      "policies": {
+        "access_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "path_prefix": "/sell/account/v1/privilege",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "path": "/identity/v1/oauth2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.ebay.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.ebay.com",
+                "path_prefix": "/sell/account/v1/privilege",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        },
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "path_prefix": "/sell/account/v1/privilege",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "path": "/identity/v1/oauth2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.ebay.com",
+                "path": "/identity/v1/oauth2/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "cid"
+                  }
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        },
+        "refresh_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "path_prefix": "/sell/account/v1/privilege",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "path": "/identity/v1/oauth2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.ebay.com",
+                "path": "/identity/v1/oauth2/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "form_field": {
+                  "name": "refresh_token"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://api.ebay.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.ebay.com/sell/account/v1/privilege",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": {
+        "authUrl": "https://auth.ebay.com/oauth2/authorize",
+        "revocation": "",
+        "tokenUrl": "https://api.ebay.com/identity/v1/oauth2/token"
+      },
+      "params": {
+        "client_id": "cid",
+        "client_secret": "secret",
+        "environment": "production",
+        "ru_name": "Acme-Acme-App-abcdefg"
+      },
+      "policies": {
+        "access_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "path_prefix": "/sell/account/v1/privilege",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "path": "/identity/v1/oauth2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.ebay.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.ebay.com",
+                "path_prefix": "/sell/account/v1/privilege",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        },
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "path_prefix": "/sell/account/v1/privilege",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "path": "/identity/v1/oauth2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.ebay.com",
+                "path": "/identity/v1/oauth2/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "cid"
+                  }
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        },
+        "refresh_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "path_prefix": "/sell/account/v1/privilege",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "path": "/identity/v1/oauth2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.ebay.com",
+                "path": "/identity/v1/oauth2/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "form_field": {
+                  "name": "refresh_token"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://api.sandbox.ebay.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.sandbox.ebay.com/sell/account/v1/privilege",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": {
+        "authUrl": "https://auth.sandbox.ebay.com/oauth2/authorize",
+        "revocation": "",
+        "tokenUrl": "https://api.sandbox.ebay.com/identity/v1/oauth2/token"
+      },
+      "params": {
+        "client_id": "cid",
+        "client_secret": "secret",
+        "environment": "sandbox",
+        "ru_name": "Acme-Acme-App-abcdefg"
+      },
+      "policies": {
+        "access_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.sandbox.ebay.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.sandbox.ebay.com",
+                    "path_prefix": "/sell/account/v1/privilege",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.sandbox.ebay.com",
+                    "path": "/identity/v1/oauth2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.sandbox.ebay.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sandbox.ebay.com",
+                "path_prefix": "/sell/account/v1/privilege",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        },
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.sandbox.ebay.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.sandbox.ebay.com",
+                    "path_prefix": "/sell/account/v1/privilege",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.sandbox.ebay.com",
+                    "path": "/identity/v1/oauth2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.sandbox.ebay.com",
+                "path": "/identity/v1/oauth2/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "cid"
+                  }
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        },
+        "refresh_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.sandbox.ebay.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.sandbox.ebay.com",
+                    "path_prefix": "/sell/account/v1/privilege",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.sandbox.ebay.com",
+                    "path": "/identity/v1/oauth2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.sandbox.ebay.com",
+                "path": "/identity/v1/oauth2/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "form_field": {
+                  "name": "refresh_token"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": {
+        "authUrl": "",
+        "revocation": "",
+        "tokenUrl": ""
+      },
+      "params": {
+        "client_id": "cid",
+        "client_secret": "secret",
+        "environment": "staging",
+        "ru_name": "Acme-Acme-App-abcdefg"
+      },
+      "policies": null,
+      "probes": [],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": {
+        "authUrl": "",
+        "revocation": "",
+        "tokenUrl": ""
+      },
+      "params": {
+        "client_id": "cid",
+        "client_secret": "secret",
+        "environment": "",
+        "ru_name": "Acme-Acme-App-abcdefg"
+      },
+      "policies": null,
+      "probes": [],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": {
+        "authUrl": "",
+        "revocation": "",
+        "tokenUrl": ""
+      },
+      "params": {
+        "client_id": "cid",
+        "client_secret": "secret",
+        "environment": "Sandbox",
+        "ru_name": "Acme-Acme-App-abcdefg"
+      },
+      "policies": null,
+      "probes": [],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://api.ebay.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.ebay.com/sell/account/v1/privilege",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": {
+        "authUrl": "https://auth.ebay.com/oauth2/authorize",
+        "revocation": "",
+        "tokenUrl": "https://api.ebay.com/identity/v1/oauth2/token"
+      },
+      "params": {
+        "client_id": "cid",
+        "client_secret": "secret",
+        "environment": null,
+        "ru_name": "Acme-Acme-App-abcdefg"
+      },
+      "policies": {
+        "access_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "path_prefix": "/sell/account/v1/privilege",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "path": "/identity/v1/oauth2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.ebay.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.ebay.com",
+                "path_prefix": "/sell/account/v1/privilege",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        },
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "path_prefix": "/sell/account/v1/privilege",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "path": "/identity/v1/oauth2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.ebay.com",
+                "path": "/identity/v1/oauth2/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "cid"
+                  }
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        },
+        "refresh_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "path_prefix": "/sell/account/v1/privilege",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "path": "/identity/v1/oauth2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.ebay.com",
+                "path": "/identity/v1/oauth2/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "form_field": {
+                  "name": "refresh_token"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://api.sandbox.ebay.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.sandbox.ebay.com/sell/account/v1/privilege",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": {
+        "authUrl": "https://auth.sandbox.ebay.com/oauth2/authorize",
+        "revocation": "",
+        "tokenUrl": "https://api.sandbox.ebay.com/identity/v1/oauth2/token"
+      },
+      "params": {
+        "client_id": "cid",
+        "client_secret": "secret",
+        "environment": "sandbox",
+        "ru_name": "Acme-Acme-App-abcdefg",
+        "scopes": "https://api.ebay.com/oauth/api_scope"
+      },
+      "policies": {
+        "access_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.sandbox.ebay.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.sandbox.ebay.com",
+                    "path_prefix": "/sell/account/v1/privilege",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.sandbox.ebay.com",
+                    "path": "/identity/v1/oauth2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.sandbox.ebay.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sandbox.ebay.com",
+                "path_prefix": "/sell/account/v1/privilege",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        },
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.sandbox.ebay.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.sandbox.ebay.com",
+                    "path_prefix": "/sell/account/v1/privilege",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.sandbox.ebay.com",
+                    "path": "/identity/v1/oauth2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.sandbox.ebay.com",
+                "path": "/identity/v1/oauth2/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "cid"
+                  }
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        },
+        "refresh_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.sandbox.ebay.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.sandbox.ebay.com",
+                    "path_prefix": "/sell/account/v1/privilege",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.sandbox.ebay.com",
+                    "path": "/identity/v1/oauth2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.sandbox.ebay.com",
+                "path": "/identity/v1/oauth2/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "form_field": {
+                  "name": "refresh_token"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://api.ebay.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.ebay.com/sell/account/v1/privilege",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": {
+        "authUrl": "https://auth.ebay.com/oauth2/authorize",
+        "revocation": "",
+        "tokenUrl": "https://api.ebay.com/identity/v1/oauth2/token"
+      },
+      "params": {
+        "client_id": "cid",
+        "ru_name": "r"
+      },
+      "policies": {
+        "access_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "path_prefix": "/sell/account/v1/privilege",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "path": "/identity/v1/oauth2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.ebay.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.ebay.com",
+                "path_prefix": "/sell/account/v1/privilege",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        },
+        "refresh_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "path_prefix": "/sell/account/v1/privilege",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "path": "/identity/v1/oauth2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.ebay.com",
+                "path": "/identity/v1/oauth2/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "form_field": {
+                  "name": "refresh_token"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://api.ebay.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.ebay.com/sell/account/v1/privilege",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": {
+        "authUrl": "https://auth.ebay.com/oauth2/authorize",
+        "revocation": "",
+        "tokenUrl": "https://api.ebay.com/identity/v1/oauth2/token"
+      },
+      "params": {
+        "oauth_app": "x"
+      },
+      "policies": {
+        "access_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.sandbox.ebay.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "path_prefix": "/sell/account/v1/privilege",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.sandbox.ebay.com",
+                    "path_prefix": "/sell/account/v1/privilege",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "path": "/identity/v1/oauth2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.ebay.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sandbox.ebay.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.ebay.com",
+                "path_prefix": "/sell/account/v1/privilege",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sandbox.ebay.com",
+                "path_prefix": "/sell/account/v1/privilege",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        },
+        "refresh_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.sandbox.ebay.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "path_prefix": "/sell/account/v1/privilege",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.sandbox.ebay.com",
+                    "path_prefix": "/sell/account/v1/privilege",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "path": "/identity/v1/oauth2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.ebay.com",
+                "path": "/identity/v1/oauth2/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "form_field": {
+                  "name": "refresh_token"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://api.sandbox.ebay.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.sandbox.ebay.com/sell/account/v1/privilege",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": {
+        "authUrl": "https://auth.sandbox.ebay.com/oauth2/authorize",
+        "revocation": "",
+        "tokenUrl": "https://api.sandbox.ebay.com/identity/v1/oauth2/token"
+      },
+      "params": {
+        "environment": "sandbox",
+        "oauth_app": "x"
+      },
+      "policies": {
+        "access_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.sandbox.ebay.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "path_prefix": "/sell/account/v1/privilege",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.sandbox.ebay.com",
+                    "path_prefix": "/sell/account/v1/privilege",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.sandbox.ebay.com",
+                    "path": "/identity/v1/oauth2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.ebay.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sandbox.ebay.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.ebay.com",
+                "path_prefix": "/sell/account/v1/privilege",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sandbox.ebay.com",
+                "path_prefix": "/sell/account/v1/privilege",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        },
+        "refresh_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.sandbox.ebay.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "path_prefix": "/sell/account/v1/privilege",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.sandbox.ebay.com",
+                    "path_prefix": "/sell/account/v1/privilege",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.sandbox.ebay.com",
+                    "path": "/identity/v1/oauth2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.sandbox.ebay.com",
+                "path": "/identity/v1/oauth2/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "form_field": {
+                  "name": "refresh_token"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://api.ebay.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.ebay.com/sell/account/v1/privilege",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": {
+        "authUrl": "https://auth.ebay.com/oauth2/authorize",
+        "revocation": "",
+        "tokenUrl": "https://api.ebay.com/identity/v1/oauth2/token"
+      },
+      "params": {
+        "environment": "production",
+        "oauth_app": "x"
+      },
+      "policies": {
+        "access_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.sandbox.ebay.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "path_prefix": "/sell/account/v1/privilege",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.sandbox.ebay.com",
+                    "path_prefix": "/sell/account/v1/privilege",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "path": "/identity/v1/oauth2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.ebay.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sandbox.ebay.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.ebay.com",
+                "path_prefix": "/sell/account/v1/privilege",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sandbox.ebay.com",
+                "path_prefix": "/sell/account/v1/privilege",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        },
+        "refresh_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.sandbox.ebay.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "path_prefix": "/sell/account/v1/privilege",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.sandbox.ebay.com",
+                    "path_prefix": "/sell/account/v1/privilege",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "path": "/identity/v1/oauth2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.ebay.com",
+                "path": "/identity/v1/oauth2/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "form_field": {
+                  "name": "refresh_token"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://api.ebay.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.ebay.com/sell/account/v1/privilege",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": {
+        "authUrl": "https://auth.ebay.com/oauth2/authorize",
+        "revocation": "",
+        "tokenUrl": "https://api.ebay.com/identity/v1/oauth2/token"
+      },
+      "params": {},
+      "policies": {
+        "access_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "path_prefix": "/sell/account/v1/privilege",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "path": "/identity/v1/oauth2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.ebay.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.ebay.com",
+                "path_prefix": "/sell/account/v1/privilege",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        },
+        "refresh_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "path_prefix": "/sell/account/v1/privilege",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.ebay.com",
+                    "path": "/identity/v1/oauth2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.ebay.com",
+                "path": "/identity/v1/oauth2/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "form_field": {
+                  "name": "refresh_token"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [],
+      "readable": []
+    }
+  ],
+  "type": {
+    "clientSecretField": null,
+    "dto": {
+      "category": "ecommerce",
+      "defaultRateLimitConfig": {
+        "burstSize": 10,
+        "maxRetries": 3,
+        "maxWaitMs": 60000,
+        "requestsPerSecond": 5,
+        "retryOnLimit": true
+      },
+      "description": "Connect to eBay's Sell APIs as a seller, with OAuth 2.0 authorization",
+      "displayName": "eBay",
+      "fieldBehaviors": {
+        "client_id": {
+          "clearable": false,
+          "requiresReauthorization": true
+        },
+        "client_secret": {
+          "clearable": false,
+          "requiresReauthorization": true
+        },
+        "environment": {
+          "clearable": false,
+          "requiresReauthorization": true
+        },
+        "ru_name": {
+          "clearable": false,
+          "requiresReauthorization": true
+        },
+        "scopes": {
+          "clearable": false,
+          "requiresReauthorization": true
+        }
+      },
+      "formDefinition": {
+        "allowUnknownFields": false,
+        "fields": {
+          "client_id": {
+            "access": "read_write",
+            "description": "App ID of your application's keyset for this environment, from Application Keys in the eBay Developer Program",
+            "label": "App ID (Client ID)",
+            "order": 0,
+            "required": true,
+            "section": "configuration",
+            "type": "string"
+          },
+          "client_secret": {
+            "access": "write",
+            "control": {
+              "kind": "password"
+            },
+            "description": "Cert ID of your application's keyset for this environment",
+            "label": "Cert ID (Client Secret)",
+            "order": 1,
+            "required": true,
+            "secret": true,
+            "section": "credentials",
+            "type": "string"
+          },
+          "environment": {
+            "access": "read_write",
+            "control": {
+              "kind": "select",
+              "options": [
+                {
+                  "label": "Production",
+                  "value": "production"
+                },
+                {
+                  "label": "Sandbox",
+                  "value": "sandbox"
+                }
+              ]
+            },
+            "default": "production",
+            "description": "production, or sandbox for eBay's Sandbox with a Sandbox keyset and test user",
+            "enum": [
+              "production",
+              "sandbox"
+            ],
+            "label": "Environment",
+            "order": 3,
+            "required": false,
+            "section": "configuration",
+            "type": "string"
+          },
+          "ru_name": {
+            "access": "read_write",
+            "description": "The RuName (eBay Redirect URL name) of this keyset, under User Tokens in Application Keys. Set its Auth Accepted URL to this connection's callback URL",
+            "label": "RuName",
+            "order": 2,
+            "required": true,
+            "section": "configuration",
+            "type": "string"
+          },
+          "scopes": {
+            "access": "read_write",
+            "default": "https://api.ebay.com/oauth/api_scope https://api.ebay.com/oauth/api_scope/sell.inventory https://api.ebay.com/oauth/api_scope/sell.fulfillment https://api.ebay.com/oauth/api_scope/sell.finances https://api.ebay.com/oauth/api_scope/sell.account.readonly",
+            "description": "Space-separated OAuth2 scopes. The default manages inventory, offers and orders, issues refunds (sell.finances), and reads the seller's business policies.",
+            "label": "Scopes",
+            "order": 4,
+            "required": false,
+            "section": "configuration",
+            "type": "string"
+          }
+        },
+        "schemaVersion": 1,
+        "sections": [
+          {
+            "id": "configuration",
+            "label": "Connection details",
+            "order": 0
+          },
+          {
+            "id": "credentials",
+            "label": "Credentials",
+            "order": 100
+          }
+        ]
+      },
+      "integrationId": "{id}",
+      "oauthConfig": {
+        "authUrl": "https://auth.ebay.com/oauth2/authorize",
+        "defaultScopes": "https://api.ebay.com/oauth/api_scope https://api.ebay.com/oauth/api_scope/sell.inventory https://api.ebay.com/oauth/api_scope/sell.fulfillment https://api.ebay.com/oauth/api_scope/sell.finances https://api.ebay.com/oauth/api_scope/sell.account.readonly",
+        "tokenUrl": "https://api.ebay.com/identity/v1/oauth2/token"
+      },
+      "sealedFields": [
+        "client_secret"
+      ],
+      "summary": "Manage your eBay listings, orders and payouts as a seller.",
+      "testable": true,
+      "testableBeforeSave": false,
+      "trimmedFields": [
+        "client_secret"
+      ]
+    },
+    "form": {
+      "allowUnknownFields": false,
+      "fields": {
+        "client_id": {
+          "access": "read_write",
+          "description": "App ID of your application's keyset for this environment, from Application Keys in the eBay Developer Program",
+          "label": "App ID (Client ID)",
+          "order": 0,
+          "required": true,
+          "section": "configuration",
+          "type": "string"
+        },
+        "client_secret": {
+          "access": "write",
+          "control": {
+            "kind": "password"
+          },
+          "description": "Cert ID of your application's keyset for this environment",
+          "label": "Cert ID (Client Secret)",
+          "order": 1,
+          "required": true,
+          "secret": true,
+          "section": "credentials",
+          "type": "string"
+        },
+        "environment": {
+          "access": "read_write",
+          "control": {
+            "kind": "select",
+            "options": [
+              {
+                "label": "Production",
+                "value": "production"
+              },
+              {
+                "label": "Sandbox",
+                "value": "sandbox"
+              }
+            ]
+          },
+          "default": "production",
+          "description": "production, or sandbox for eBay's Sandbox with a Sandbox keyset and test user",
+          "enum": [
+            "production",
+            "sandbox"
+          ],
+          "label": "Environment",
+          "order": 3,
+          "required": false,
+          "section": "configuration",
+          "type": "string"
+        },
+        "ru_name": {
+          "access": "read_write",
+          "description": "The RuName (eBay Redirect URL name) of this keyset, under User Tokens in Application Keys. Set its Auth Accepted URL to this connection's callback URL",
+          "label": "RuName",
+          "order": 2,
+          "required": true,
+          "section": "configuration",
+          "type": "string"
+        },
+        "scopes": {
+          "access": "read_write",
+          "default": "https://api.ebay.com/oauth/api_scope https://api.ebay.com/oauth/api_scope/sell.inventory https://api.ebay.com/oauth/api_scope/sell.fulfillment https://api.ebay.com/oauth/api_scope/sell.finances https://api.ebay.com/oauth/api_scope/sell.account.readonly",
+          "description": "Space-separated OAuth2 scopes. The default manages inventory, offers and orders, issues refunds (sell.finances), and reads the seller's business policies.",
+          "label": "Scopes",
+          "order": 4,
+          "required": false,
+          "section": "configuration",
+          "type": "string"
+        }
+      },
+      "schemaVersion": 1,
+      "sections": [
+        {
+          "id": "configuration",
+          "label": "Connection details",
+          "order": 0
+        },
+        {
+          "id": "credentials",
+          "label": "Credentials",
+          "order": 100
+        }
+      ]
+    },
+    "namedEndpoints": [
+      "test"
+    ],
+    "oauth": {
+      "authorizeParams": "",
+      "defaultScopes": "https://api.ebay.com/oauth/api_scope https://api.ebay.com/oauth/api_scope/sell.inventory https://api.ebay.com/oauth/api_scope/sell.fulfillment https://api.ebay.com/oauth/api_scope/sell.finances https://api.ebay.com/oauth/api_scope/sell.account.readonly",
+      "extraCallbackParams": [],
+      "pkceRequired": false,
+      "reauthOnErrorCodes": [
+        "invalid_grant"
+      ],
+      "redirectUriParam": "ru_name",
+      "refreshTokenRotates": false,
+      "tokenEndpointAuth": "HttpBasic",
+      "tokenHeaderPrefix": ""
+    },
+    "rateLimit": {
+      "burstSize": 10,
+      "maxRetries": 3,
+      "maxWaitMs": 60000,
+      "requestsPerSecond": 5,
+      "retryOnLimit": true
+    },
+    "sealable": true,
+    "synthetic": [],
+    "webhook": null
+  }
+}

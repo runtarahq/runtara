@@ -1,0 +1,328 @@
+{
+  "integrationId": "asana_access_token",
+  "displayName": "Asana (Access Token)",
+  "description": "Connect to Asana using a Personal Access Token or Enterprise Service Account Token",
+  "summary": "Work with Asana tasks and projects using a personal access token.",
+  "category": "api",
+  "authType": "api_key",
+  "fields": [
+    {
+      "access": "write",
+      "description": "Personal Access Token from the Asana Developer Console (app.asana.com/0/my-apps) or an Enterprise Service Account Token",
+      "displayName": "Access Token",
+      "name": "access_token",
+      "placeholder": "your-asana-access-token",
+      "required": true,
+      "secret": true,
+      "trim": true
+    }
+  ],
+  "baseUrl": "https://app.asana.com",
+  "secrets": [
+    {
+      "field": "access_token",
+      "targets": [
+        {
+          "paths": [
+            "/api/1.0/tasks"
+          ],
+          "inject": "bearer",
+          "methods": [
+            "GET",
+            "POST",
+            "PUT",
+            "DELETE"
+          ]
+        },
+        {
+          "paths": [
+            "/api/1.0/projects"
+          ],
+          "inject": "bearer",
+          "methods": [
+            "GET",
+            "POST",
+            "PUT",
+            "DELETE"
+          ]
+        },
+        {
+          "paths": [
+            "/api/1.0/sections"
+          ],
+          "inject": "bearer",
+          "methods": [
+            "GET",
+            "POST",
+            "PUT",
+            "DELETE"
+          ]
+        },
+        {
+          "paths": [
+            "/api/1.0/stories"
+          ],
+          "inject": "bearer",
+          "methods": [
+            "GET",
+            "PUT",
+            "DELETE"
+          ]
+        },
+        {
+          "paths": [
+            "/api/1.0/tags"
+          ],
+          "inject": "bearer",
+          "methods": [
+            "GET",
+            "POST",
+            "PUT",
+            "DELETE"
+          ]
+        },
+        {
+          "paths": [
+            "/api/1.0/workspaces"
+          ],
+          "inject": "bearer",
+          "methods": [
+            "GET",
+            "POST"
+          ]
+        },
+        {
+          "paths": [
+            "/api/1.0/users"
+          ],
+          "inject": "bearer",
+          "methods": [
+            "GET"
+          ]
+        }
+      ]
+    }
+  ],
+  "allowedRequests": [
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/1.0/workspaces"
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/1.0/workspaces/{gid}",
+      "segments": {
+        "gid": "^[A-Za-z0-9_-]+$"
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/1.0/workspaces/{gid}/{list}",
+      "segments": {
+        "gid": "^[A-Za-z0-9_-]+$",
+        "list": "^(users|teams|projects|tags)$"
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/1.0/workspaces/{gid}/tags",
+      "segments": {
+        "gid": "^[A-Za-z0-9_-]+$"
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/1.0/workspaces/{gid}/tasks/search",
+      "segments": {
+        "gid": "^[A-Za-z0-9_-]+$"
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/1.0/users"
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/1.0/users/{user}",
+      "segments": {
+        "user": "^(?:[A-Za-z0-9_@+-]|%40|%2[Bb])+(?:\\.(?:[A-Za-z0-9_@+-]|%40|%2[Bb])+)*$"
+      }
+    },
+    {
+      "methods": [
+        "GET",
+        "POST"
+      ],
+      "path": "/api/1.0/projects"
+    },
+    {
+      "methods": [
+        "GET",
+        "PUT",
+        "DELETE"
+      ],
+      "path": "/api/1.0/projects/{gid}",
+      "segments": {
+        "gid": "^[A-Za-z0-9_-]+$"
+      }
+    },
+    {
+      "methods": [
+        "GET",
+        "POST"
+      ],
+      "path": "/api/1.0/projects/{gid}/sections",
+      "segments": {
+        "gid": "^[A-Za-z0-9_-]+$"
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/1.0/projects/{gid}/{list}",
+      "segments": {
+        "gid": "^[A-Za-z0-9_-]+$",
+        "list": "^(tasks|task_counts)$"
+      }
+    },
+    {
+      "methods": [
+        "GET",
+        "PUT",
+        "DELETE"
+      ],
+      "path": "/api/1.0/sections/{gid}",
+      "segments": {
+        "gid": "^[A-Za-z0-9_-]+$"
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/1.0/sections/{gid}/tasks",
+      "segments": {
+        "gid": "^[A-Za-z0-9_-]+$"
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/1.0/sections/{gid}/addTask",
+      "segments": {
+        "gid": "^[A-Za-z0-9_-]+$"
+      }
+    },
+    {
+      "methods": [
+        "GET",
+        "POST"
+      ],
+      "path": "/api/1.0/tasks"
+    },
+    {
+      "methods": [
+        "GET",
+        "PUT",
+        "DELETE"
+      ],
+      "path": "/api/1.0/tasks/{gid}",
+      "segments": {
+        "gid": "^[A-Za-z0-9_-]+$"
+      }
+    },
+    {
+      "methods": [
+        "GET",
+        "POST"
+      ],
+      "path": "/api/1.0/tasks/{gid}/{list}",
+      "segments": {
+        "gid": "^[A-Za-z0-9_-]+$",
+        "list": "^(subtasks|stories)$"
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/1.0/tasks/{gid}/{list}",
+      "segments": {
+        "gid": "^[A-Za-z0-9_-]+$",
+        "list": "^(projects|tags)$"
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/1.0/tasks/{gid}/{action}",
+      "segments": {
+        "gid": "^[A-Za-z0-9_-]+$",
+        "action": "^(addProject|removeProject|addTag|removeTag|setParent)$"
+      }
+    },
+    {
+      "methods": [
+        "GET",
+        "PUT",
+        "DELETE"
+      ],
+      "path": "/api/1.0/stories/{gid}",
+      "segments": {
+        "gid": "^[A-Za-z0-9_-]+$"
+      }
+    },
+    {
+      "methods": [
+        "GET",
+        "POST"
+      ],
+      "path": "/api/1.0/tags"
+    },
+    {
+      "methods": [
+        "GET",
+        "PUT",
+        "DELETE"
+      ],
+      "path": "/api/1.0/tags/{gid}",
+      "segments": {
+        "gid": "^[A-Za-z0-9_-]+$"
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/1.0/tags/{gid}/tasks",
+      "segments": {
+        "gid": "^[A-Za-z0-9_-]+$"
+      }
+    }
+  ],
+  "rateLimit": {
+    "requestsPerSecond": 2,
+    "burstSize": 5
+  },
+  "namedEndpoints": [
+    {"name": "test", "url": "https://app.asana.com/api/1.0/users/me"}
+  ],
+  "probe": "test"
+}

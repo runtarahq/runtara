@@ -1,0 +1,29 @@
+[package]
+name = "runtara-runner-oci"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/runtarahq/runtara"
+description = "A runtara runner: each workflow run in an OCI container of its own (runc, or gVisor's runsc), on runtara's executor protocol"
+publish = false
+
+[workspace]
+
+[dependencies]
+runtara-runner-sdk = { path = "../../crates/runtara-runner-sdk" }
+runtara-executor = { path = "../../crates/runtara-executor" }
+async-trait = "0.1"
+bytes = "1"
+libc = "0.2"
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "process", "io-util", "net", "fs"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+strip = true

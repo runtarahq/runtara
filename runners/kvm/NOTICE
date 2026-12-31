@@ -1,0 +1,28 @@
+runtara-runner-kvm
+
+The runner (src/) is licensed under the GNU Affero General Public License,
+version 3 or later (LICENSE).
+
+The sandbox it runs workflows in is derived from Fenders
+(https://github.com/runtarahq/fenders), at commit
+67bca87f4c2a2e5a9f7f68559fa1e16ec154b4db:
+
+    Fenders
+    Copyright 2026 SyncMyOrders Sp. z o.o.
+
+Fenders is licensed under the Apache License, Version 2.0 (LICENSE-APACHE).
+These parts are derived from it, changed to run what this runner runs and
+nothing else, and are themselves licensed under the Apache License,
+Version 2.0:
+
+  engine/   from crates/fenders-runtime-limits, and the Wasmtime
+            configuration of crates/fenders-component and runtime/guest
+  compile/  from crates/fenders-component, and its confinement from
+            crates/fenders-node, as the shim's is
+  guest/    from runtime/guest
+  vmm/      from runtime/native (launch, the VMM, and the guest's vDSO)
+  shim/     from crates/fenders-shim, with the parts of crates/fenders-node
+            it uses (its confinement, its cgroup destination limit, its
+            host-origin path check)
+
+Each derived file says so at its top.

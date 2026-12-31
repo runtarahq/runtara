@@ -1,0 +1,9 @@
+{
+  "messages": {
+    "en-US": "An item on your order is currently out of stock."
+  },
+  "names": {
+    "en-US": "Delay"
+  },
+  "orderMessageId": 1
+}

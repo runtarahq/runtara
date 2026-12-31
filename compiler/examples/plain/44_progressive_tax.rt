@@ -1,0 +1,50 @@
+; Progressive income tax calculator with a configurable deduction (defaulting
+; via `:or`), bracket-by-bracket breakdown, marginal rate, and effective rate.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/44_progressive_tax.rt \
+;     --data '{"income": 85000, "deduction": 10000,
+;              "brackets": [{"upTo": 20000, "rate": 0.1},
+;                           {"upTo": 50000, "rate": 0.2},
+;                           {"upTo": null, "rate": 0.3}]}'
+;
+; gives
+;
+;   {"taxableIncome": 75000, "totalTax": 15500.0,
+;    "marginalRate": 0.3, "effectiveRate": 0.1824,
+;    "breakdown": [{"from": 0, "to": 20000, "taxable": 20000, "rate": 0.1, "tax": 2000.0},
+;                  {"from": 20000, "to": 50000, "taxable": 30000, "rate": 0.2, "tax": 6000.0},
+;                  {"from": 50000, "to": null, "taxable": 25000, "rate": 0.3, "tax": 7500.0}]}
+(ns plain.progressive-tax
+  (:require [runtara.math :as math]))
+
+(def config
+  {:name "Progressive tax calculator"
+   :inputs {:income {:type :number :required true}
+            :deduction {:type :number :required false}
+            :brackets {:type :array :required true}}})
+
+(defn run [{:keys [income deduction brackets] :or {deduction 0}}]
+  (let [taxable (max 0 (- income deduction))
+        res (reduce (fn [{:keys [prev total marginal rows]} {:keys [upTo rate]}]
+                      (let [slice (if (<= taxable prev)
+                                    0
+                                    (if (nil? upTo)
+                                      (- taxable prev)
+                                      (max 0 (- (min taxable upTo) prev))))
+                            tax (math/round (* slice rate) 2)]
+                        {:prev (or upTo taxable)
+                         :total (+ total tax)
+                         :marginal (if (> slice 0) rate marginal)
+                         :rows (if (> slice 0)
+                                 (conj rows {:from prev :to upTo :taxable slice :rate rate :tax tax})
+                                 rows)}))
+                    {:prev 0 :total 0.0 :marginal 0.0 :rows []}
+                    brackets)
+        total-tax (math/round (:total res) 2)
+        eff-rate (if (> income 0) (math/round (/ total-tax income) 4) 0.0)]
+    (cond-> {:taxableIncome taxable
+             :totalTax total-tax
+             :marginalRate (:marginal res)
+             :effectiveRate eff-rate
+             :breakdown (:rows res)}
+      (zero? taxable) (assoc :taxExempt true))))

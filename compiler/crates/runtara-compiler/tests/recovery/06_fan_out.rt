@@ -1,0 +1,28 @@
+; A fan-out between two sequential parts: look up a customer, fetch three orders at once,
+; then wait for a review of the total and send it. A suspension inside the fan-out resumes
+; from before it and replays what it recorded; those after it resume from where they were.
+;
+; script:
+;   runtara.core/wait-for-signal ~> {"signal": "start"}
+;   runtara.core/wait-for-signal => {"customer": "c-4"}
+;   store/get-order ~> {"poll": 1}
+;   store/get-order => {"total": 7}
+;   store/get-order => {"total": 7}
+;   store/get-order => {"total": 7}
+;   runtara.core/wait-for-signal ~> {"signal": "review"}
+;   runtara.core/wait-for-signal => {"ok": true}
+;   mail/send ~> {"queued": true}
+;   mail/send => {"id": "sent"}
+; result: = {"customer": "c-4", "total": 21, "reviewed": true, "mail": "sent"}
+(ns recovery.fan-out
+  (:require [runtara.core :as wf] [store :as store] [mail :as mail]))
+
+(def config {:name "Fan-out"})
+
+(defn run [data]
+  (let [opened (wf/wait-for-signal)
+        orders (pmap (fn [n] (:total (store/get-order {:customer (:customer opened) :n n}))) [1 2 3])
+        total  (reduce + 0 orders)
+        review (wf/wait-for-signal)
+        sent   (mail/send {:total total})]
+    {:customer (:customer opened) :total total :reviewed (:ok review) :mail (:id sent)}))

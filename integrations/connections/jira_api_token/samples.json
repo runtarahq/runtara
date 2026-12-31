@@ -1,0 +1,172 @@
+{
+  "samples": [
+    {
+      "site": "acme",
+      "email": "u@example.com",
+      "api_token": "t"
+    },
+    {
+      "site": " HTTPS://Acme.atlassian.net/jira/your-work ",
+      "email": "u@example.com",
+      "api_token": "t"
+    },
+    {
+      "site": "acme",
+      "email": "u@example.com",
+      "api_token": "t",
+      "cloud_id": " 1234-ABCD "
+    },
+    {
+      "site": "acme",
+      "email": "u@example.com",
+      "api_token": "t",
+      "cloud_id": ""
+    },
+    {
+      "site": "acme",
+      "email": "u@example.com",
+      "api_token": "t",
+      "cloud_id": "bad/id"
+    },
+    {
+      "site": "not valid",
+      "email": "u@example.com",
+      "api_token": "t",
+      "cloud_id": "abcd"
+    },
+    {
+      "site": "acme",
+      "email": "u@example.com",
+      "api_token": "t",
+      "cloud_id": 5
+    },
+    {
+      "site": "evil.com",
+      "email": "u@example.com",
+      "api_token": "t"
+    },
+    {
+      "site": "a.b",
+      "email": "u@example.com",
+      "api_token": "t"
+    },
+    {
+      "site": "-acme",
+      "email": "u@example.com",
+      "api_token": "t"
+    },
+    {
+      "site": "acme",
+      "api_token": "t"
+    },
+    {
+      "site": "acme",
+      "email": "  ",
+      "api_token": "t"
+    },
+    {
+      "site": "acme",
+      "email": "u@example.com"
+    },
+    {
+      "site": "acme",
+      "email": "u@example.com",
+      "api_token": {
+        "$sealed": {
+          "envelope": "e",
+          "policy": "p"
+        }
+      }
+    },
+    {
+      "site": "acme",
+      "email": "u@example.com",
+      "api_token": {
+        "$sealed": {
+          "envelope": "e",
+          "policy": "p"
+        }
+      },
+      "cloud_id": "ABCD-12"
+    },
+    {
+      "site": "",
+      "email": "u@example.com",
+      "api_token": {
+        "$sealed": {
+          "envelope": "e",
+          "policy": "p"
+        }
+      },
+      "cloud_id": "abcd"
+    },
+    {
+      "site": "acme",
+      "email": "u@example.com",
+      "api_token": {
+        "$sealed": {
+          "envelope": "e",
+          "policy": "p"
+        }
+      },
+      "cloud_id": "bad/id"
+    },
+    {
+      "site": "evil.com/acme",
+      "email": "u@example.com",
+      "api_token": {
+        "$sealed": {
+          "envelope": "e",
+          "policy": "p"
+        }
+      }
+    },
+    {
+      "site": "acme",
+      "email": " ",
+      "api_token": {
+        "$sealed": {
+          "envelope": "e",
+          "policy": "p"
+        }
+      }
+    },
+    {
+      "email": "u@example.com",
+      "api_token": {
+        "$sealed": {
+          "envelope": "e",
+          "policy": "p"
+        }
+      },
+      "cloud_id": "abcd"
+    },
+    {
+      "email": "u@example.com",
+      "api_token": "t",
+      "cloud_id": "abcd"
+    },
+    {
+      "site": "",
+      "email": "u@example.com",
+      "api_token": "t",
+      "cloud_id": "abcd"
+    },
+    {
+      "site": "acme",
+      "email": " u@example.com ",
+      "api_token": "t"
+    },
+    {
+      "site": "acme",
+      "email": "u:x@example.com",
+      "api_token": "t"
+    }
+  ],
+  "probes": [
+    {
+      "method": "GET",
+      "path": "/rest/api/3/myself"
+    }
+  ]
+}

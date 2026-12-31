@@ -1,0 +1,66 @@
+; SLA working-hours deadline calculator: advance a start timestamp by
+; `slaMinutes` counted only within daily `[startHour, endHour)` windows in an
+; IANA timezone, skipping weekends, holidays, and respecting DST shifts.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/35_sla_working_hours.rt \
+;     --data '{"start": "2026-03-27T15:30:00+01:00", "slaMinutes": 180,
+;              "startHour": 9, "endHour": 17, "zone": "Europe/Warsaw", "holidays": []}'
+;
+; gives
+;
+;   {"deadline": "2026-03-30T10:30:00.000+02:00", "elapsedHours": 66}
+;
+; Notice the offset shifts from `+01:00` to `+02:00` over the `Europe/Warsaw`
+; DST transition on 2026-03-29, so the wall clock advances 67 hours while exact
+; elapsed time is 66 hours.
+(ns plain.sla-working-hours
+  (:require [runtara.time :as time]))
+
+(def config
+  {:name "SLA working hours"
+   :inputs {:start {:type :string :required true}
+            :slaMinutes {:type :integer :required true}
+            :startHour {:type :integer :required false}
+            :endHour {:type :integer :required false}
+            :zone {:type :string :required false}
+            :holidays {:type :array :required false}}})
+
+(defn- work-day? [day-ms zone holiday-set]
+  (let [dow (time/field day-ms :day-of-week zone)
+        date-str (time/format day-ms "yyyy-MM-dd" zone)]
+    (and (<= dow 5) (not (contains? holiday-set date-str)))))
+
+(defn- day-window [day-ms start-hour end-hour zone]
+  (let [midnight (time/round day-ms :days :floor zone)]
+    {:open (time/plus midnight start-hour :hours zone)
+     :close (time/plus midnight end-hour :hours zone)}))
+
+(defn run [{:keys [start slaMinutes startHour endHour zone holidays]
+            :or {startHour 9 endHour 17 zone "UTC" holidays []}}]
+  (let [start-ms (time/parse start zone)
+        _ (when (nil? start-ms)
+            (fail {:code "INVALID_START" :message (str "invalid timestamp: " start)}))
+        _ (when (or (< slaMinutes 0) (>= startHour endHour))
+            (fail {:code "INVALID_CONFIG" :message "slaMinutes must be >= 0 and startHour < endHour"}))
+        holiday-set (set holidays)
+        end-ms (loop [curr start-ms
+                      rem-min slaMinutes]
+                 (if (zero? rem-min)
+                   curr
+                   (let [day-floor (time/round curr :days :floor zone)]
+                     (if (not (work-day? day-floor zone holiday-set))
+                       (let [next-day (time/plus day-floor 1 :days zone)]
+                         (recur (:open (day-window next-day startHour endHour zone)) rem-min))
+                       (let [{:keys [open close]} (day-window day-floor startHour endHour zone)
+                             eff (max curr open)]
+                         (if (>= eff close)
+                           (let [next-day (time/plus day-floor 1 :days zone)]
+                             (recur (:open (day-window next-day startHour endHour zone)) rem-min))
+                           (let [avail (time/between eff close :minutes zone)]
+                             (if (<= rem-min avail)
+                               (time/plus eff rem-min :minutes zone)
+                               (let [next-day (time/plus day-floor 1 :days zone)]
+                                 (recur (:open (day-window next-day startHour endHour zone))
+                                        (- rem-min avail)))))))))))]
+    {:deadline (time/format-iso end-ms zone)
+     :elapsedHours (time/between start-ms end-ms :hours zone)}))

@@ -1,0 +1,84 @@
+; Unbounded coin change: compute both the minimum number of coins (with exact
+; coin breakdown) and the total number of distinct combinations making `amount`.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/20_coin_change.rt \
+;     --data '{"amount": 11, "coins": [1, 2, 5]}'
+;
+; gives
+;
+;   {"possible": true, "minCoins": 3, "breakdown": {"1": 1, "5": 2}, "combinations": 11}
+;
+; Fails with `INVALID_COIN` if any denomination is <= 0, or `NEGATIVE_AMOUNT`
+; if `amount` is negative.
+(ns plain.coin-change)
+
+(def config
+  {:name "Coin change"
+   :inputs {:amount {:type :integer :required true}
+            :coins {:type :array :required true}}})
+
+(defn- count-combinations [amount coins]
+  (let [init (assoc (mapv (fn [_] 0) (range (inc amount))) 0 1)]
+    (nth (reduce (fn [ways coin]
+                   (loop [a coin
+                          dp ways]
+                     (if (> a amount)
+                       dp
+                       (recur (inc a)
+                              (assoc dp a (+ (nth dp a) (nth dp (- a coin))))))))
+                 init
+                 coins)
+         amount)))
+
+(defn- min-coin-tables [amount coins]
+  (let [dp0 (assoc (mapv (fn [_] nil) (range (inc amount))) 0 0)
+        choice0 (mapv (fn [_] nil) (range (inc amount)))]
+    (loop [a 1
+           dp dp0
+           choice choice0]
+      (if (> a amount)
+        {:dp dp :choice choice}
+        (let [best (reduce (fn [acc coin]
+                             (if (<= coin a)
+                               (let [prev (nth dp (- a coin))]
+                                 (if (and (some? prev)
+                                          (or (nil? (:cnt acc))
+                                              (< (inc prev) (:cnt acc))))
+                                   {:cnt (inc prev) :coin coin}
+                                   acc))
+                               acc))
+                           {:cnt nil :coin nil}
+                           coins)]
+          (recur (inc a)
+                 (assoc dp a (:cnt best))
+                 (assoc choice a (:coin best))))))))
+
+(defn- reconstruct-coins [choice amount]
+  (loop [rem-amt amount
+         picked []]
+    (if (zero? rem-amt)
+      (reduce-kv (fn [m coin cnt] (assoc m (str coin) cnt))
+                 {}
+                 (frequencies picked))
+      (let [c (nth choice rem-amt)]
+        (recur (- rem-amt c) (conj picked c))))))
+
+(defn run [data]
+  (let [amount (:amount data)
+        coins (sort (distinct (:coins data)))
+        _ (when (< amount 0)
+            (fail {:code "NEGATIVE_AMOUNT" :message "amount must be non-negative"}))
+        _ (when (some #(<= % 0) coins)
+            (fail {:code "INVALID_COIN" :message "all coin denominations must be positive"}))
+        combos (count-combinations amount coins)
+        tables (min-coin-tables amount coins)
+        min-cnt (nth (:dp tables) amount)]
+    (if (nil? min-cnt)
+      {:possible false
+       :minCoins nil
+       :breakdown {}
+       :combinations combos}
+      {:possible true
+       :minCoins min-cnt
+       :breakdown (reconstruct-coins (:choice tables) amount)
+       :combinations combos})))

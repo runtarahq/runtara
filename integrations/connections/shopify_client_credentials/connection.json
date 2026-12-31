@@ -1,0 +1,243 @@
+{
+  "integrationId": "shopify_client_credentials",
+  "displayName": "Shopify (Client Credentials)",
+  "description": "Connect to Shopify Admin API using OAuth2 client credentials (client ID and secret)",
+  "summary": "Manage your Shopify store using your app's client ID and secret.",
+  "category": "ecommerce",
+  "fields": [
+    {
+      "access": "write",
+      "description": "Shopify app Client ID from the app dashboard",
+      "displayName": "Client ID",
+      "name": "client_id",
+      "placeholder": "your-client-id",
+      "secret": true,
+      "trim": true
+    },
+    {
+      "access": "write",
+      "description": "Shopify app Client Secret from the app dashboard",
+      "displayName": "Client Secret",
+      "name": "client_secret",
+      "placeholder": "your-client-secret",
+      "secret": true,
+      "trim": true
+    },
+    {
+      "description": "Your Shopify store domain (e.g., mystore.myshopify.com)",
+      "displayName": "Shop Domain",
+      "name": "shop_domain",
+      "placeholder": "mystore.myshopify.com"
+    },
+    {
+      "default": "2026-10",
+      "description": "Shopify Admin API version for requests made through this connection by other agents, such as HTTP (e.g., 2026-10). The Shopify agent always uses the version it was built for.",
+      "displayName": "API Version",
+      "name": "api_version",
+      "optional": true
+    },
+    {
+      "description": "Read product data",
+      "displayName": "Read Products",
+      "name": "scope_read_products",
+      "optional": true,
+      "typeName": "bool"
+    },
+    {
+      "description": "Create and update products",
+      "displayName": "Write Products",
+      "name": "scope_write_products",
+      "optional": true,
+      "typeName": "bool"
+    },
+    {
+      "description": "Read order data",
+      "displayName": "Read Orders",
+      "name": "scope_read_orders",
+      "optional": true,
+      "typeName": "bool"
+    },
+    {
+      "description": "Create and update orders",
+      "displayName": "Write Orders",
+      "name": "scope_write_orders",
+      "optional": true,
+      "typeName": "bool"
+    },
+    {
+      "description": "Read inventory levels",
+      "displayName": "Read Inventory",
+      "name": "scope_read_inventory",
+      "optional": true,
+      "typeName": "bool"
+    },
+    {
+      "description": "Update inventory levels",
+      "displayName": "Write Inventory",
+      "name": "scope_write_inventory",
+      "optional": true,
+      "typeName": "bool"
+    },
+    {
+      "description": "Read location data",
+      "displayName": "Read Locations",
+      "name": "scope_read_locations",
+      "optional": true,
+      "typeName": "bool"
+    },
+    {
+      "description": "Read customer data",
+      "displayName": "Read Customers",
+      "name": "scope_read_customers",
+      "optional": true,
+      "typeName": "bool"
+    },
+    {
+      "description": "Create and update customers",
+      "displayName": "Write Customers",
+      "name": "scope_write_customers",
+      "optional": true,
+      "typeName": "bool"
+    },
+    {
+      "description": "Read fulfillment data",
+      "displayName": "Read Fulfillments",
+      "name": "scope_read_fulfillments",
+      "optional": true,
+      "typeName": "bool"
+    },
+    {
+      "description": "Create and update fulfillments",
+      "displayName": "Write Fulfillments",
+      "name": "scope_write_fulfillments",
+      "optional": true,
+      "typeName": "bool"
+    }
+  ],
+  "values": [
+    {
+      "name": "scheme",
+      "literal": "https"
+    },
+    {
+      "name": "shop_address",
+      "template": "{scheme}://{shop_domain}"
+    },
+    {
+      "name": "shop",
+      "field": {
+        "from": "shop_address",
+        "steps": [
+          {
+            "storeOrigin": {
+              "apiPath": "/admin/oauth/access_token"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "scopes",
+      "flags": {
+        "flags": [
+          {
+            "field": "scope_read_products",
+            "text": "read_products"
+          },
+          {
+            "field": "scope_write_products",
+            "text": "write_products"
+          },
+          {
+            "field": "scope_read_orders",
+            "text": "read_orders"
+          },
+          {
+            "field": "scope_write_orders",
+            "text": "write_orders"
+          },
+          {
+            "field": "scope_read_inventory",
+            "text": "read_inventory"
+          },
+          {
+            "field": "scope_write_inventory",
+            "text": "write_inventory"
+          },
+          {
+            "field": "scope_read_locations",
+            "text": "read_locations"
+          },
+          {
+            "field": "scope_read_customers",
+            "text": "read_customers"
+          },
+          {
+            "field": "scope_write_customers",
+            "text": "write_customers"
+          },
+          {
+            "field": "scope_read_fulfillments",
+            "text": "read_fulfillments"
+          },
+          {
+            "field": "scope_write_fulfillments",
+            "text": "write_fulfillments"
+          }
+        ],
+        "separator": ","
+      }
+    }
+  ],
+  "baseUrl": "{shop}",
+  "secrets": [
+    {
+      "field": "client_id",
+      "readable": null
+    },
+    {
+      "field": "client_secret",
+      "clientSecret": null
+    }
+  ],
+  "clientCredentials": {
+    "secretField": "client_secret",
+    "tokenUrl": "{shop}/admin/oauth/access_token",
+    "body": "json",
+    "bodyFields": [
+      {
+        "name": "client_id",
+        "value": "{client_id}"
+      },
+      {
+        "name": "grant_type",
+        "value": "client_credentials"
+      },
+      {
+        "name": "client_secret",
+        "value": "{secret}"
+      },
+      {
+        "name": "scope",
+        "value": "{scopes}",
+        "optional": true
+      }
+    ],
+    "headerName": "X-Shopify-Access-Token",
+    "cacheKey": [
+      "{shop}",
+      "{scopes}"
+    ]
+  },
+  "rateLimit": {
+    "burstSize": 4,
+    "maxRetries": 3,
+    "maxWaitMs": 60000,
+    "requestsPerSecond": 2,
+    "retryOnLimit": true
+  },
+  "namedEndpoints": [
+    {"name": "test", "url": "{shop}/admin/api/2026-10/shop.json"}
+  ],
+  "probe": "test"
+}

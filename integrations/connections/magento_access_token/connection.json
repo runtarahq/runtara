@@ -1,0 +1,59 @@
+{
+  "integrationId": "magento_access_token",
+  "displayName": "Magento / Adobe Commerce",
+  "description": "Connect to a Magento Open Source or Adobe Commerce store with the access token of an integration",
+  "summary": "Manage your Magento or Adobe Commerce store's catalog and orders.",
+  "category": "ecommerce",
+  "authType": "api_key",
+  "fields": [
+    {
+      "name": "store_url",
+      "displayName": "Store URL",
+      "description": "The store's address, as in Stores → Configuration → General → Web → Base URLs: https://shop.example.com, or with the path the store lives under (https://example.com/shop). Steps reach its REST API under <store URL>/rest/all/V1, Magento's global scope",
+      "placeholder": "https://shop.example.com",
+      "url": true
+    },
+    {
+      "name": "access_token",
+      "displayName": "Access Token",
+      "description": "The Access Token of an integration, from System → Extensions → Integrations in the store's admin (activate the integration to see it). The integration's API resources decide what steps can read and change. Magento takes it as a Bearer token only when Stores → Configuration → Services → OAuth → Consumer Settings → \"Allow OAuth Access Tokens to be used as standalone Bearer tokens\" is Yes",
+      "secret": true,
+      "trim": true,
+      "access": "write"
+    }
+  ],
+  "values": [
+    {
+      "name": "store",
+      "field": {
+        "from": "store_url",
+        "steps": [
+          {
+            "storeOrigin": {
+              "apiPath": "/rest"
+            }
+          }
+        ],
+        "error": "Invalid Magento store URL: use the store's address, e.g. https://shop.example.com or https://example.com/shop",
+        "required": true
+      }
+    }
+  ],
+  "baseUrl": "{store}",
+  "secrets": [
+    {
+      "field": "access_token",
+      "send": {
+        "inject": "bearer"
+      }
+    }
+  ],
+  "rateLimit": {
+    "burstSize": 10,
+    "requestsPerSecond": 5
+  },
+  "namedEndpoints": [
+    {"name": "test", "url": "{store}/rest/V1/store/storeConfigs"}
+  ],
+  "probe": "test"
+}

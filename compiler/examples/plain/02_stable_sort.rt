@@ -1,0 +1,35 @@
+; A stable sort with a comparator of its own: the highest score first, then
+; the group in ascending order. Items the comparator calls equal keep the
+; order they came in.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/02_stable_sort.rt \
+;     --data '{"items": [{"name": "a", "group": "x", "score": 2},
+;                        {"name": "b", "group": "y", "score": 5},
+;                        {"name": "c", "group": "x", "score": 2},
+;                        {"name": "d", "group": "x", "score": 5},
+;                        {"name": "e", "group": "w", "score": 2}]}'
+;
+; gives {"names": ["d", "b", "e", "a", "c"], "sorted": [...]}: `a` stays
+; before `c`, which it equals.
+;
+; `sort` takes the comparator: a helper here, and a `(fn [a b] ...)` written in
+; place would do as well. It gives a number, negative when its first argument
+; goes first, as `compare` does. The sort is stable.
+(ns plain.stable-sort)
+
+(def config
+  {:name "Stable sort"
+   :inputs {:items {:type :array :required true}}})
+
+; The comparator: negative when `a` comes first, positive when `b` does, and
+; zero when neither does.
+(defn- order [a b]
+  (let [by-score (compare (:score b) (:score a))]
+    (if (zero? by-score)
+      (compare (:group a) (:group b))
+      by-score)))
+
+(defn run [data]
+  (let [sorted (sort order (:items data))]
+    {:names (mapv :name sorted)
+     :sorted sorted}))

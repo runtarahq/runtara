@@ -1,0 +1,213 @@
+{
+  "samples": [
+    {
+      "baseUrl": "https://api.hubapi.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.hubapi.com/account-info/v3/details",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "access_token": "pat-eu1-abc"
+      },
+      "policies": {
+        "access_token": {
+          "rules": [
+            {
+              "destination": {
+                "host": "api.hubapi.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.hubapi.com",
+                "path_prefix": "/account-info/v3/details",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/crm/v3/objects/contacts"
+        }
+      ],
+      "readable": [
+        "access_token"
+      ]
+    },
+    {
+      "baseUrl": "https://api.hubapi.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.hubapi.com/account-info/v3/details",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {},
+      "policies": {
+        "access_token": {
+          "rules": [
+            {
+              "destination": {
+                "host": "api.hubapi.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.hubapi.com",
+                "path_prefix": "/account-info/v3/details",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/crm/v3/objects/contacts"
+        }
+      ],
+      "readable": []
+    }
+  ],
+  "type": {
+    "clientSecretField": null,
+    "dto": {
+      "category": "crm",
+      "defaultRateLimitConfig": {
+        "burstSize": 15,
+        "maxRetries": 3,
+        "maxWaitMs": 60000,
+        "requestsPerSecond": 8,
+        "retryOnLimit": true
+      },
+      "description": "Connect to HubSpot CRM using a static access token from a developer project app",
+      "displayName": "HubSpot (Access Token)",
+      "fieldBehaviors": {
+        "access_token": {
+          "clearable": false,
+          "requiresReauthorization": false
+        }
+      },
+      "formDefinition": {
+        "allowUnknownFields": false,
+        "fields": {
+          "access_token": {
+            "access": "write",
+            "control": {
+              "kind": "password"
+            },
+            "description": "Static access token from your HubSpot developer project app",
+            "label": "Access Token",
+            "order": 0,
+            "placeholder": "pat-eu1-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
+            "required": true,
+            "secret": true,
+            "section": "credentials",
+            "type": "string"
+          }
+        },
+        "schemaVersion": 1,
+        "sections": [
+          {
+            "id": "credentials",
+            "label": "Credentials",
+            "order": 100
+          }
+        ]
+      },
+      "integrationId": "{id}",
+      "sealedFields": [
+        "access_token"
+      ],
+      "summary": "Work with your HubSpot CRM using an app's access token.",
+      "testable": true,
+      "testableBeforeSave": true,
+      "trimmedFields": [
+        "access_token"
+      ]
+    },
+    "form": {
+      "allowUnknownFields": false,
+      "fields": {
+        "access_token": {
+          "access": "write",
+          "control": {
+            "kind": "password"
+          },
+          "description": "Static access token from your HubSpot developer project app",
+          "label": "Access Token",
+          "order": 0,
+          "placeholder": "pat-eu1-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
+          "required": true,
+          "secret": true,
+          "section": "credentials",
+          "type": "string"
+        }
+      },
+      "schemaVersion": 1,
+      "sections": [
+        {
+          "id": "credentials",
+          "label": "Credentials",
+          "order": 100
+        }
+      ]
+    },
+    "namedEndpoints": [
+      "test"
+    ],
+    "oauth": null,
+    "rateLimit": {
+      "burstSize": 15,
+      "maxRetries": 3,
+      "maxWaitMs": 60000,
+      "requestsPerSecond": 8,
+      "retryOnLimit": true
+    },
+    "sealable": true,
+    "synthetic": [],
+    "webhook": null
+  }
+}

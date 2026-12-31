@@ -1,0 +1,84 @@
+{
+  "samples": [
+    {
+      "api_key": "exa-key"
+    },
+    {
+      "api_key": "exa-key",
+      "region": "global"
+    },
+    {
+      "api_key": "exa-key",
+      "region": "eu"
+    },
+    {
+      "api_key": "exa-key",
+      "region": " EU "
+    },
+    {
+      "api_key": "exa-key",
+      "region": ""
+    },
+    {
+      "api_key": "exa-key",
+      "region": null
+    },
+    {
+      "api_key": "exa-key",
+      "region": "us"
+    },
+    {
+      "api_key": "exa-key",
+      "region": 5
+    },
+    {},
+    {
+      "api_key": "exa-key",
+      "api_url": "https://exa-proxy.example.com/exa/"
+    },
+    {
+      "api_key": "exa-key",
+      "region": "eu",
+      "api_url": "https://api.exa.ai"
+    },
+    {
+      "api_key": "exa-key",
+      "region": "us",
+      "api_url": "https://api.us.exa.ai"
+    },
+    {
+      "api_key": "exa-key",
+      "api_url": "  "
+    },
+    {
+      "api_key": "exa-key",
+      "api_url": "not a url"
+    },
+    {
+      "api_key": "exa-key",
+      "region": "ap-southeast"
+    },
+    {
+      "api_key": "exa-key",
+      "region": "eu/../evil.com"
+    }
+  ],
+  "probes": [
+    {
+      "method": "POST",
+      "path": "/search"
+    },
+    {
+      "method": "POST",
+      "path": "/contents"
+    },
+    {
+      "method": "GET",
+      "path": "/agent/runs/agent_run_1"
+    },
+    {
+      "method": "GET",
+      "path": "/websets/v0/websets"
+    }
+  ]
+}

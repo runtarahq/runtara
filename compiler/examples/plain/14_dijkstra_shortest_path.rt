@@ -1,0 +1,76 @@
+; Dijkstra's shortest path on a non-negative weighted directed graph,
+; returning total distance and the reconstructed node path.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/14_dijkstra_shortest_path.rt \
+;     --data '{"start": "A", "target": "E",
+;              "edges": [{"from": "A", "to": "B", "weight": 4},
+;                        {"from": "A", "to": "C", "weight": 2},
+;                        {"from": "C", "to": "B", "weight": 1},
+;                        {"from": "B", "to": "D", "weight": 5},
+;                        {"from": "C", "to": "D", "weight": 8},
+;                        {"from": "C", "to": "E", "weight": 10},
+;                        {"from": "D", "to": "E", "weight": 2}]}'
+;
+; gives
+;
+;   {"reachable": true, "distance": 10, "path": ["A", "C", "B", "D", "E"]}
+;
+; Fails with `NEGATIVE_WEIGHT` if any edge has a negative weight.
+(ns plain.dijkstra-shortest-path)
+
+(def config
+  {:name "Dijkstra shortest path"
+   :inputs {:start {:type :string :required true}
+            :target {:type :string :required true}
+            :edges {:type :array :required true}}})
+
+(defn- build-adj [edges]
+  (reduce (fn [adj {:keys [from to weight]}]
+            (when (< weight 0)
+              (fail {:code "NEGATIVE_WEIGHT"
+                     :message (str "negative edge weight on " from " -> " to)}))
+            (update adj from #(conj (or % []) {:to to :weight weight})))
+          {}
+          edges))
+
+(defn- rebuild-path [prev target]
+  (loop [curr target
+         acc []]
+    (if (nil? curr)
+      (reverse acc)
+      (recur (get prev curr) (conj acc curr)))))
+
+(defn run [data]
+  (let [start (:start data)
+        target (:target data)
+        adj (build-adj (:edges data))]
+    (loop [frontier [{:node start :dist 0}]
+           dist {start 0}
+           prev {}
+           settled #{}]
+      (if (empty? frontier)
+        {:reachable false :distance nil :path []}
+        (let [ordered (sort-by (fn [{:keys [dist node]}] [dist node]) frontier)
+              {:keys [node dist-u]} (let [h (first ordered)]
+                                      {:node (:node h) :dist-u (:dist h)})
+              tail (rest ordered)]
+          (cond
+            (contains? settled node)
+            (recur tail dist prev settled)
+            (= node target)
+            {:reachable true
+             :distance dist-u
+             :path (rebuild-path prev target)}
+            :else
+            (let [settled1 (conj settled node)
+                  step (reduce (fn [{:keys [f d p]} {:keys [to weight]}]
+                                 (let [cand (+ dist-u weight)
+                                       old (get d to)]
+                                   (if (or (nil? old) (< cand old))
+                                     {:f (conj f {:node to :dist cand})
+                                      :d (assoc d to cand)
+                                      :p (assoc p to node)}
+                                     {:f f :d d :p p})))
+                               {:f tail :d dist :p prev}
+                               (get adj node []))]
+              (recur (:f step) (:d step) (:p step) settled1))))))))

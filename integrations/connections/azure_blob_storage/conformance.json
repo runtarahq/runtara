@@ -1,0 +1,414 @@
+{
+  "samples": [
+    {
+      "baseUrl": "https://mystorageacct.blob.core.windows.net",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [],
+      "oauth": null,
+      "params": {
+        "account_key": "c2VjcmV0LWtleQ==",
+        "account_name": "mystorageacct"
+      },
+      "policies": {
+        "account_key": {
+          "rules": [
+            {
+              "destination": {
+                "host": "mystorageacct.blob.core.windows.net",
+                "scheme": "https"
+              },
+              "inject": {
+                "azure_shared_key": {
+                  "account": {
+                    "literal": "mystorageacct"
+                  },
+                  "allow_presign": {
+                    "max_expiry_s": 604800
+                  },
+                  "service": "blob"
+                }
+              },
+              "methods": [
+                "GET",
+                "HEAD",
+                "PUT",
+                "DELETE"
+              ]
+            },
+            {
+              "destination": {
+                "host": "mystorageacct.blob.core.windows.net",
+                "scheme": "https"
+              },
+              "inject": {
+                "azure_shared_key": {
+                  "account": {
+                    "literal": "mystorageacct"
+                  },
+                  "service": "blob"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/?comp=list"
+        },
+        {
+          "allowed": true,
+          "method": "PUT",
+          "path": "/uploads?restype=container"
+        },
+        {
+          "allowed": true,
+          "method": "PUT",
+          "path": "/uploads/reports/2026.csv"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/uploads/reports/2026.csv"
+        },
+        {
+          "allowed": true,
+          "method": "DELETE",
+          "path": "/uploads/reports/2026.csv"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/uploads/reports/2026.csv"
+        }
+      ],
+      "readable": [
+        "account_key"
+      ],
+      "signsRequests": true
+    },
+    {
+      "baseUrl": "https://mystorageacct.blob.core.windows.net",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [],
+      "oauth": null,
+      "params": {
+        "account_name": "mystorageacct"
+      },
+      "policies": {
+        "account_key": {
+          "rules": [
+            {
+              "destination": {
+                "host": "mystorageacct.blob.core.windows.net",
+                "scheme": "https"
+              },
+              "inject": {
+                "azure_shared_key": {
+                  "account": {
+                    "literal": "mystorageacct"
+                  },
+                  "allow_presign": {
+                    "max_expiry_s": 604800
+                  },
+                  "service": "blob"
+                }
+              },
+              "methods": [
+                "GET",
+                "HEAD",
+                "PUT",
+                "DELETE"
+              ]
+            },
+            {
+              "destination": {
+                "host": "mystorageacct.blob.core.windows.net",
+                "scheme": "https"
+              },
+              "inject": {
+                "azure_shared_key": {
+                  "account": {
+                    "literal": "mystorageacct"
+                  },
+                  "service": "blob"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/?comp=list"
+        },
+        {
+          "allowed": true,
+          "method": "PUT",
+          "path": "/uploads?restype=container"
+        },
+        {
+          "allowed": true,
+          "method": "PUT",
+          "path": "/uploads/reports/2026.csv"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/uploads/reports/2026.csv"
+        },
+        {
+          "allowed": true,
+          "method": "DELETE",
+          "path": "/uploads/reports/2026.csv"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/uploads/reports/2026.csv"
+        }
+      ],
+      "readable": [],
+      "signsRequests": true
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [],
+      "oauth": null,
+      "params": {},
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/?comp=list"
+        },
+        {
+          "allowed": true,
+          "method": "PUT",
+          "path": "/uploads?restype=container"
+        },
+        {
+          "allowed": true,
+          "method": "PUT",
+          "path": "/uploads/reports/2026.csv"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/uploads/reports/2026.csv"
+        },
+        {
+          "allowed": true,
+          "method": "DELETE",
+          "path": "/uploads/reports/2026.csv"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/uploads/reports/2026.csv"
+        }
+      ],
+      "readable": [],
+      "signsRequests": true
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [],
+      "oauth": null,
+      "params": {
+        "account_key": "c2VjcmV0LWtleQ==",
+        "account_name": ""
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/?comp=list"
+        },
+        {
+          "allowed": true,
+          "method": "PUT",
+          "path": "/uploads?restype=container"
+        },
+        {
+          "allowed": true,
+          "method": "PUT",
+          "path": "/uploads/reports/2026.csv"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/uploads/reports/2026.csv"
+        },
+        {
+          "allowed": true,
+          "method": "DELETE",
+          "path": "/uploads/reports/2026.csv"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/uploads/reports/2026.csv"
+        }
+      ],
+      "readable": [
+        "account_key"
+      ],
+      "signsRequests": true
+    }
+  ],
+  "type": {
+    "clientSecretField": null,
+    "dto": {
+      "category": "file_storage",
+      "description": "Connect to Azure Blob Storage using a storage account name and access key",
+      "displayName": "Azure Blob Storage",
+      "fieldBehaviors": {
+        "account_key": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "account_name": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "endpoint": {
+          "clearable": false,
+          "requiresReauthorization": false
+        }
+      },
+      "formDefinition": {
+        "allowUnknownFields": false,
+        "fields": {
+          "account_key": {
+            "access": "write",
+            "control": {
+              "kind": "password"
+            },
+            "description": "Storage account access key (primary or secondary)",
+            "label": "Account Key",
+            "order": 1,
+            "placeholder": "base64-encoded key",
+            "required": true,
+            "secret": true,
+            "section": "credentials",
+            "type": "string"
+          },
+          "account_name": {
+            "access": "read_write",
+            "description": "Azure storage account name",
+            "label": "Account Name",
+            "order": 0,
+            "placeholder": "mystorageacct",
+            "required": true,
+            "section": "configuration",
+            "type": "string"
+          },
+          "endpoint": {
+            "access": "read_write",
+            "description": "The account's blob endpoint, whole, when it is not https://<account>.blob.core.windows.net: a sovereign cloud's or Azure Stack's, or Azurite's with the account (http://127.0.0.1:10000/devstoreaccount1)",
+            "label": "Endpoint",
+            "order": 2,
+            "placeholder": "https://mystorageacct.blob.core.usgovcloudapi.net",
+            "required": false,
+            "section": "configuration",
+            "type": "string"
+          }
+        },
+        "schemaVersion": 1,
+        "sections": [
+          {
+            "id": "configuration",
+            "label": "Connection details",
+            "order": 0
+          },
+          {
+            "id": "credentials",
+            "label": "Credentials",
+            "order": 100
+          }
+        ]
+      },
+      "integrationId": "{id}",
+      "sealedFields": [
+        "account_key"
+      ],
+      "trimmedFields": [
+        "account_key"
+      ],
+      "summary": "Store and read files in your Azure Blob Storage account.",
+      "testable": false,
+      "testableBeforeSave": false
+    },
+    "form": {
+      "allowUnknownFields": false,
+      "fields": {
+        "account_key": {
+          "access": "write",
+          "control": {
+            "kind": "password"
+          },
+          "description": "Storage account access key (primary or secondary)",
+          "label": "Account Key",
+          "order": 1,
+          "placeholder": "base64-encoded key",
+          "required": true,
+          "secret": true,
+          "section": "credentials",
+          "type": "string"
+        },
+        "account_name": {
+          "access": "read_write",
+          "description": "Azure storage account name",
+          "label": "Account Name",
+          "order": 0,
+          "placeholder": "mystorageacct",
+          "required": true,
+          "section": "configuration",
+          "type": "string"
+        },
+        "endpoint": {
+          "access": "read_write",
+          "description": "The account's blob endpoint, whole, when it is not https://<account>.blob.core.windows.net: a sovereign cloud's or Azure Stack's, or Azurite's with the account (http://127.0.0.1:10000/devstoreaccount1)",
+          "label": "Endpoint",
+          "order": 2,
+          "placeholder": "https://mystorageacct.blob.core.usgovcloudapi.net",
+          "required": false,
+          "section": "configuration",
+          "type": "string"
+        }
+      },
+      "schemaVersion": 1,
+      "sections": [
+        {
+          "id": "configuration",
+          "label": "Connection details",
+          "order": 0
+        },
+        {
+          "id": "credentials",
+          "label": "Credentials",
+          "order": 100
+        }
+      ]
+    },
+    "namedEndpoints": [],
+    "oauth": null,
+    "rateLimit": null,
+    "sealable": true,
+    "synthetic": [],
+    "webhook": null
+  }
+}

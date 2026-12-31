@@ -1,0 +1,13 @@
+{
+  "samples": [
+    {"url": "https://crm.example.com", "api_key": "key"},
+    {"url": "https://example.com/espocrm/#Contact/view/abc", "api_key": "key", "webhook_secret": "hook"},
+    {"url": "https://crm.example.com/api/v1/Contact?maxSize=1", "api_key": "key"},
+    {"api_key": "key"},
+    {}
+  ],
+  "probes": [
+    {"method": "GET", "path": "/api/v1/Contact?maxSize=1"},
+    {"method": "POST", "path": "/api/v1/Account/315aab2085a023add/contacts"}
+  ]
+}

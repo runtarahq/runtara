@@ -1,0 +1,48 @@
+; An approval chain: each approver in turn is asked and waited for. A rejection fails the
+; chain; the handler notifies the requester and gives the reason. The approvers answer
+; days apart: the run suspends at each.
+;
+; data: {"approvers": ["lead", "finance", "legal", "board"], "requester": "req@example.com"}
+; script:
+;   mail/send => {"id": "ask-1"}
+;   runtara.core/wait-for-signal ~> {"signal": "lead"}
+;   runtara.core/wait-for-signal => {"approved": true, "by": "lead"}
+;   mail/send ~> {"queued": true}
+;   mail/send => {"id": "ask-2"}
+;   runtara.core/wait-for-signal ~> {"signal": "finance"}
+;   runtara.core/wait-for-signal ~> {"signal": "finance"}
+;   runtara.core/wait-for-signal => {"approved": true, "by": "finance"}
+;   mail/send => {"id": "ask-3"}
+;   runtara.core/wait-for-signal ~> {"signal": "legal"}
+;   runtara.core/wait-for-signal => {"approved": false, "by": "legal", "reason": "terms"}
+;   mail/send ~> {"queued": true}
+;   mail/send => {"id": "rejected"}
+; result: = {"status": "rejected", "by": "legal", "reason": "terms", "approved": ["lead", "finance"], "notice": "rejected"}
+(ns recovery.approval-chain
+  (:require [runtara.core :as wf] [mail :as mail]))
+
+(def config {:name "Approval chain"})
+
+(defn run [data]
+  (let [state (wf/set-state {:approved []})]
+    (try
+      (fn []
+        ^{:id "approvals"}
+        (loop [left (:approvers data) approved []]
+          (if (empty? left)
+            {:status "approved" :approved approved}
+            (let [approver (first left)
+                  asked    (mail/send {:to approver :subject "approve?"})
+                  answer   (wf/wait-for-signal {:timeout-ms 604800000})]
+              (if (:approved answer)
+                (let [noted (wf/set-state {:approved (conj approved approver)})]
+                  (recur (rest left) (conj approved approver)))
+                (fail {:code "REJECTED" :by (:by answer) :reason (:reason answer)}))))))
+      (fn [e]
+        (let [seen   (wf/get-state)
+              notice (mail/send {:to (:requester data) :subject (str "rejected by " (:by e))})]
+          {:status   "rejected"
+           :by       (:by e)
+           :reason   (:reason e)
+           :approved (:approved seen)
+           :notice   (:id notice)})))))

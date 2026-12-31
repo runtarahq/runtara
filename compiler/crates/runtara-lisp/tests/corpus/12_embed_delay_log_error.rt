@@ -1,0 +1,18 @@
+(ns corpus.orchestrate-child
+  (:require [runtara.core :as wf]
+            [workflow.child-sync-wf :as child-sync]))
+
+(def config
+  {:name "Orchestrate Child"
+   :variables {:env {:type :string :value "prod" :description "Target env"}}
+   :inputs {:orderId {:type :string :required true}}})
+
+(defn run [data {:keys [variables]}]
+  (let [_     ^{:id "log-start"} (wf/log :info (str "Starting " (:orderId data) " in " (:env variables)))
+        _     ^{:id "initial-wait"} (wf/delay 1000)
+        child ^{:timeout-ms 30000} (child-sync/run {:orderId (:orderId data)})]
+    (if (:ok child)
+      child
+      (fail {:category "permanent"
+             :code "CHILD_FAILED"
+             :message "Child sync returned failure"}))))

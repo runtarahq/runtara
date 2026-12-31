@@ -1,0 +1,16 @@
+[package]
+name = "runtara-lisp-run"
+description = "Compiles a Runtara Lisp workflow or expression with the plain runtime module and no effects, and runs it"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+runtara-compiler = { path = "../runtara-compiler" }
+runtara-lisp = { path = "../runtara-lisp" }
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
+# The version matches Runtara's.
+wasmtime = { version = "50", default-features = false, features = ["cranelift", "runtime"] }

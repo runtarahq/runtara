@@ -1,0 +1,51 @@
+; Kruskal's minimum spanning tree (and spanning-forest detection when the graph
+; is disconnected), built on a Union-Find disjoint-set structure.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/17_kruskal_mst.rt \
+;     --data '{"nodes": ["A", "B", "C", "D"],
+;              "edges": [{"from": "A", "to": "B", "weight": 1},
+;                        {"from": "B", "to": "C", "weight": 3},
+;                        {"from": "A", "to": "C", "weight": 4},
+;                        {"from": "C", "to": "D", "weight": 2},
+;                        {"from": "B", "to": "D", "weight": 5}]}'
+;
+; gives
+;
+;   {"connected": true,
+;    "totalWeight": 6,
+;    "edges": [{"from": "A", "to": "B", "weight": 1},
+;              {"from": "C", "to": "D", "weight": 2},
+;              {"from": "B", "to": "C", "weight": 3}]}
+(ns plain.kruskal-mst)
+
+(def config
+  {:name "Kruskal minimum spanning tree"
+   :inputs {:nodes {:type :array :required true}
+            :edges {:type :array :required true}}})
+
+(defn- find-root [parents x]
+  (loop [curr x]
+    (let [p (get parents curr curr)]
+      (if (= p curr) curr (recur p)))))
+
+(defn run [data]
+  (let [nodes (distinct (:nodes data))
+        n (count nodes)
+        init-parents (reduce (fn [m node] (assoc m node node)) {} nodes)
+        sorted-edges (sort-by (fn [{:keys [weight from to]}] [weight from to])
+                              (:edges data))
+        res (reduce (fn [{:keys [parents chosen total]} edge]
+                      (let [ra (find-root parents (:from edge))
+                            rb (find-root parents (:to edge))]
+                        (if (= ra rb)
+                          {:parents parents :chosen chosen :total total}
+                          {:parents (assoc parents rb ra)
+                           :chosen (conj chosen edge)
+                           :total (+ total (:weight edge))})))
+                    {:parents init-parents :chosen [] :total 0}
+                    sorted-edges)
+        chosen (:chosen res)
+        connected (or (<= n 1) (= (count chosen) (dec n)))]
+    {:connected connected
+     :totalWeight (:total res)
+     :edges chosen}))

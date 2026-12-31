@@ -1,0 +1,19 @@
+(ns upgrade.new-effect-used
+  (:require [runtara.core :as wf]
+            [billing :as billing]
+            [support :as support]
+            [mail :as mail]))
+
+(def config {:name "New used side effect v2"})
+
+(defn run [data]
+  (let [charge ^{:id "charge-deposit"} (billing/charge {:amount (:amount data)})
+        ;; New side effect whose result IS read later (`resultUsed: true`):
+        ;; `skip` is forbidden; operator must choose `run` or stay on v1.
+        ticket ^{:id "create-ticket"} (support/create-ticket {:order (:id data) :charge (:chargeId charge)})
+        _      ^{:id "wait-followup"} (wf/delay 86400000)
+        sent   ^{:id "send-reminder"} (mail/send {:to (:email data)
+                           :subject (str "Ticket " (:ticketId ticket) " for " (:chargeId charge))})]
+    {:charge (:chargeId charge)
+     :ticket (:ticketId ticket)
+     :reminder (:messageId sent)}))

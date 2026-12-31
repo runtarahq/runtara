@@ -486,7 +486,19 @@ jobs:
           cargo test --tests \
             -p runtara-agent-macro \
             -p runtara-agent-mcp \
-            -p runtara-dsl
+            -p runtara-dsl \
+            -p runtara-durable-keys \
+            -p repo-checks \
+            -p runtara-compiler \
+            -p runtara-lisp \
+            -p runtara-lisp-analysis \
+            -p runtara-lisp-forms \
+            -p runtara-lisp-rt \
+            -p runtara-lisp-run \
+            -p runtara-plug-durable \
+            -p runtara-rt-durable \
+            -p runtara-rt-plain \
+            -p runtara-test-host
 
   # runtara-connections integration tests: each DB test creates its own isolated
   # ephemeral database against the shared Postgres service (falling back to one

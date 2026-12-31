@@ -196,8 +196,8 @@ for f in runtara_agent_http.wasm runtara_lisp_component.wasm; do
     fi
 done
 if [ ! -f "${COMPONENTS_DIR}/runtara_connection_quickbooks_online.meta.json" ]; then
-    print_step "Staging the pinned runtara-integrations release beside the components..."
-    "${PROJECT_ROOT}/scripts/fetch-integrations.sh" "${TEST_DATA_DIR}/integrations" >/dev/null
+    print_step "Building and staging in-repo integrations beside the components..."
+    "${PROJECT_ROOT}/scripts/build-integrations.sh" "${TEST_DATA_DIR}/integrations" >/dev/null
     python3 "${PROJECT_ROOT}/scripts/stage-agent-components.py" "${COMPONENTS_DIR}" \
         "${TEST_DATA_DIR}/components" --integrations "${TEST_DATA_DIR}/integrations" >/dev/null
     COMPONENTS_DIR="${TEST_DATA_DIR}/components"

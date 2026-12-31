@@ -1,0 +1,11 @@
+(ns upgrade.in-progress-step
+  (:require [runtara.core :as wf]
+            [store :as store]))
+
+(def config {:name "In-progress multi-effect step v1"})
+
+(defn run [data]
+  ;; Custom `:confirm-delay-ms` form runs `store/get-order` (`order_e0`), then sleeps
+  ;; `wf/delay` (`order_e1`) inside the SAME step group `order` before completing it.
+  (let [order ^{:id "order" :confirm-delay-ms 5000} (store/get-order {:id (:id data) :region (:region data)})]
+    {:version 1 :total (:total order)}))

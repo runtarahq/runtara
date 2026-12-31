@@ -1,0 +1,17 @@
+(ns upgrade.pure-branch-match
+  (:require [runtara.core :as wf]
+            [billing :as billing]
+            [shipping :as shipping]
+            [crm :as crm]))
+
+(def config {:name "Pure branch matching arm v2"})
+
+(defn run [data]
+  ;; New pure guard before the wait: for normal amounts, replay takes the same arm as v1.
+  (let [fraud? (> (:amount data) 10000)
+        charge (if fraud?
+                 ^{:id "flag-fraud"} (crm/flag-review {:amount (:amount data)})
+                 ^{:id "charge-deposit"} (billing/charge {:amount (:amount data)}))
+        _      ^{:id "wait-ship"} (wf/delay 86400000)
+        ship   ^{:id "create-shipment"} (shipping/create {:charge (:chargeId charge)})]
+    {:fraud fraud? :charge (:chargeId charge) :shipment (:trackingId ship)}))

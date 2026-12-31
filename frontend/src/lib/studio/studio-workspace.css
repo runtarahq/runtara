@@ -1,0 +1,54 @@
+/* Studio Workspace layout, split pane & floating context menu styles */
+
+.studio-split-panes {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	min-height: 0;
+	flex: 1 1 0%;
+}
+
+.studio-split-handle {
+	display: none;
+}
+
+@media (min-width: 1024px) {
+	.studio-split-panes {
+		display: grid;
+		grid-template-columns: calc(var(--split-ratio, 54) * 1%) 6px minmax(0, 1fr);
+		grid-template-rows: minmax(0, 1fr);
+	}
+
+	.studio-split-handle {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		cursor: col-resize;
+		background-color: var(--color-hairline);
+		border: none;
+		padding: 0;
+	}
+
+	.studio-split-handle:hover,
+	.studio-split-handle:focus-visible {
+		background-color: var(--color-brand);
+	}
+}
+
+.studio-inspector-dock {
+	width: 100%;
+	max-height: 45vh;
+	flex-shrink: 0;
+}
+
+@media (min-width: 1024px) {
+	.studio-inspector-dock {
+		width: 340px;
+		max-height: none;
+	}
+}
+
+.studio-context-menu {
+	left: var(--menu-x, 0px);
+	top: var(--menu-y, 0px);
+}

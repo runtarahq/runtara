@@ -1,0 +1,47 @@
+; Add or subtract business days from a start date in a given timezone, skipping
+; Saturdays, Sundays, and listed holidays (`yyyy-MM-dd`).
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/34_business_days.rt \
+;     --data '{"start": "2026-04-02", "days": 4, "zone": "Europe/Warsaw",
+;              "holidays": ["2026-04-06"]}'
+;
+; gives
+;
+;   {"endDate": "2026-04-09", "weekday": "Thursday", "calendarDays": 7, "skipped": 3}
+;
+; Fails with `INVALID_DATE` if `start` cannot be parsed.
+(ns plain.business-days
+  (:require [runtara.time :as time]))
+
+(def config
+  {:name "Business days calculator"
+   :inputs {:start {:type :string :required true}
+            :days {:type :integer :required true}
+            :zone {:type :string :required false}
+            :holidays {:type :array :required false}}})
+
+(defn- business-day? [ms zone holidays]
+  (let [dow (time/field ms :day-of-week zone)
+        iso-day (time/format ms "yyyy-MM-dd" zone)]
+    (and (<= dow 5) (not (contains? holidays iso-day)))))
+
+(defn run [{:keys [start days zone holidays] :or {zone "UTC" holidays []}}]
+  (let [start-ms (time/parse start zone)
+        _ (when (nil? start-ms)
+            (fail {:code "INVALID_DATE" :message (str "invalid start date: " start)}))
+        holiday-set (set holidays)
+        step (if (< days 0) -1 1)
+        target (abs days)
+        final (loop [curr start-ms
+                     moved 0
+                     skipped 0]
+                (if (= moved target)
+                  {:ms curr :skipped skipped}
+                  (let [nxt (time/plus curr step :days zone)]
+                    (if (business-day? nxt zone holiday-set)
+                      (recur nxt (inc moved) skipped)
+                      (recur nxt moved (inc skipped))))))]
+    {:endDate (time/format (:ms final) "yyyy-MM-dd" zone)
+     :weekday (time/format (:ms final) "EEEE" zone)
+     :calendarDays (time/between start-ms (:ms final) :days zone)
+     :skipped (:skipped final)}))

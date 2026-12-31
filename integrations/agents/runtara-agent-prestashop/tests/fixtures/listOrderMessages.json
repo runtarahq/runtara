@@ -1,0 +1,14 @@
+{
+  "filters": [],
+  "items": [
+    {
+      "message": "An item on your order is currently out of stock.",
+      "name": "Delay",
+      "orderMessageId": 1
+    }
+  ],
+  "limit": 2,
+  "orderBy": "id_order_message",
+  "sortOrder": "asc",
+  "totalItems": 1
+}

@@ -1,0 +1,95 @@
+; Run-length encoder and decoder with backslash escaping for digits and `\`,
+; supporting `"encode"`, `"decode"`, and `"roundtrip"` modes.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/49_run_length_encoding.rt \
+;     --data '{"mode": "roundtrip", "text": "aaabbbbcc11\\dd"}'
+;
+; gives
+;
+;   {"encoded": "3a4b2c2\\1\\\\2d", "decoded": "aaabbbbcc11\\dd", "roundTripOk": true}
+;
+; Fails with `MALFORMED_RLE` when decoding an invalid run-length string.
+(ns plain.run-length-encoding
+  (:require [runtara.string :as str]))
+
+(def config
+  {:name "Run-length encoding"
+   :inputs {:mode {:type :string :required false}
+            :text {:type :string :required true}}})
+
+(defn- digit? [ch]
+  (contains? #{"0" "1" "2" "3" "4" "5" "6" "7" "8" "9"} ch))
+
+(defn- escape-char [ch]
+  (if (or (digit? ch) (= ch "\\"))
+    (str "\\" ch)
+    ch))
+
+(defn- rle-encode [text]
+  (let [chars (str/chars text)
+        n (count chars)]
+    (if (zero? n)
+      ""
+      (loop [i 1
+             curr (first chars)
+             run-len 1
+             out []]
+        (if (>= i n)
+          (str/join "" (conj out (if (> run-len 1)
+                                   (str run-len (escape-char curr))
+                                   (escape-char curr))))
+          (let [ch (nth chars i)]
+            (if (= ch curr)
+              (recur (inc i) curr (inc run-len) out)
+              (recur (inc i)
+                     ch
+                     1
+                     (conj out (if (> run-len 1)
+                                 (str run-len (escape-char curr))
+                                 (escape-char curr)))))))))))
+
+(defn- repeat-char [ch cnt]
+  (str/join "" (mapv (fn [_] ch) (range cnt))))
+
+(defn- rle-decode [encoded]
+  (let [chars (str/chars encoded)
+        n (count chars)]
+    (loop [i 0
+           digits []
+           out []]
+      (if (>= i n)
+        (do
+          (when (not (empty? digits))
+            (fail {:code "MALFORMED_RLE" :message "dangling count at end of RLE string"}))
+          (str/join "" out))
+        (let [ch (nth chars i)]
+          (cond
+            (digit? ch)
+            (recur (inc i) (conj digits ch) out)
+            (= ch "\\")
+            (do
+              (when (>= (inc i) n)
+                (fail {:code "MALFORMED_RLE" :message "trailing escape character"}))
+              (let [cnt (if (empty? digits) 1 (parse-long (str/join "" digits)))
+                    lit (nth chars (inc i))]
+                (when (or (nil? cnt) (<= cnt 0))
+                  (fail {:code "MALFORMED_RLE" :message "run length must be positive"}))
+                (recur (+ i 2) [] (conj out (repeat-char lit cnt)))))
+            :else
+            (let [cnt (if (empty? digits) 1 (parse-long (str/join "" digits)))]
+              (when (or (nil? cnt) (<= cnt 0))
+                (fail {:code "MALFORMED_RLE" :message "run length must be positive"}))
+              (recur (inc i) [] (conj out (repeat-char ch cnt))))))))))
+
+(defn run [{:keys [mode text] :or {mode "roundtrip"}}]
+  (case mode
+    "encode" {:encoded (rle-encode text)}
+    "decode" {:decoded (try
+                         (fn [] (rle-decode text))
+                         (fn [err] (fail err)))}
+    "roundtrip" (let [enc (rle-encode text)
+                      dec (rle-decode enc)]
+                  {:encoded enc
+                   :decoded dec
+                   :roundTripOk (= dec text)})
+    (fail {:code "INVALID_MODE" :message (str "unknown mode: " mode)})))

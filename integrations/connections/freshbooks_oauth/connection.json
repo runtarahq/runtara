@@ -1,0 +1,96 @@
+{
+  "integrationId": "freshbooks_oauth",
+  "displayName": "FreshBooks",
+  "description": "Connect to the FreshBooks accounting API with OAuth 2.0 authorization",
+  "summary": "Manage invoices, clients and expenses in FreshBooks.",
+  "category": "erp",
+  "authType": "oauth2_authorization_code",
+  "fields": [
+    {
+      "description": "Client ID of your FreshBooks app (FreshBooks \u2192 Developer Portal \u2192 your app)",
+      "displayName": "Client ID",
+      "name": "client_id",
+      "requiresReauthorization": true,
+      "trim": true
+    },
+    {
+      "access": "write",
+      "description": "Client Secret of your FreshBooks app",
+      "displayName": "Client Secret",
+      "name": "client_secret",
+      "requiresReauthorization": true,
+      "secret": true,
+      "trim": true
+    },
+    {
+      "description": "Leave empty if your FreshBooks login belongs to one business: it is set after authorization. If it belongs to several, authorizing lists their account IDs; enter the one this connection is for and authorize again. FreshBooks keeps one authorization per login and app, so a connection for another business needs another FreshBooks app: authorizing it with this one ends this connection's authorization.",
+      "displayName": "Account ID",
+      "name": "account_id",
+      "optional": true,
+      "requiresReauthorization": true,
+      "trim": true,
+      "writtenByHook": true,
+      "pattern": "^[A-Za-z0-9]{1,64}$"
+    },
+    {
+      "access": "read",
+      "description": "Name of the FreshBooks business, set automatically after authorization",
+      "displayName": "Business",
+      "name": "business_name",
+      "optional": true,
+      "writtenByHook": true,
+      "pattern": "^[^\\p{Cc}]{0,300}$"
+    },
+    {
+      "default": "user:profile:read user:clients:read user:clients:write user:invoices:read user:invoices:write user:payments:read user:payments:write user:billable_items:read user:billable_items:write user:taxes:read user:taxes:write user:expenses:read user:expenses:write user:estimates:read user:estimates:write user:credit_notes:read user:credit_notes:write",
+      "description": "Space-separated OAuth2 scopes. Your FreshBooks app must have each of them enabled. The default covers clients, invoices, payments, items, taxes, expenses, estimates and credit notes; keep user:profile:read, which finds the business's account after authorization.",
+      "displayName": "Scopes",
+      "name": "scopes",
+      "optional": true,
+      "requiresReauthorization": true
+    }
+  ],
+  "values": [
+    {
+      "name": "account",
+      "field": {
+        "from": "account_id",
+        "matches": "^[A-Za-z0-9]{1,64}$",
+        "error": "the account ID is letters and digits"
+      }
+    }
+  ],
+  "baseUrl": "https://api.freshbooks.com/accounting/account/{account}",
+  "secrets": [
+    {
+      "field": "client_secret",
+      "clientSecret": null
+    }
+  ],
+  "oauth": {
+    "apiUrl": "https://api.freshbooks.com",
+    "authUrl": "https://auth.freshbooks.com/oauth/authorize",
+    "defaultScopes": "user:profile:read user:clients:read user:clients:write user:invoices:read user:invoices:write user:payments:read user:payments:write user:billable_items:read user:billable_items:write user:taxes:read user:taxes:write user:expenses:read user:expenses:write user:estimates:read user:estimates:write user:credit_notes:read user:credit_notes:write",
+    "pkceRequired": false,
+    "reauthOnErrorCodes": [
+      "invalid_grant"
+    ],
+    "refreshTokenRotates": true,
+    "revocationUrl": "https://api.freshbooks.com/auth/oauth/revoke",
+    "tokenEndpointAuth": "http_basic",
+    "tokenUrl": "https://api.freshbooks.com/auth/oauth/token",
+    "apiAnyPath": true
+  },
+  "rateLimit": {
+    "requestsPerSecond": 4,
+    "burstSize": 8
+  },
+  "hooks": {
+    "api": 1,
+    "afterAuthorization": true
+  },
+  "namedEndpoints": [
+    {"name": "test", "url": "https://api.freshbooks.com/auth/api/v1/users/me"}
+  ],
+  "probe": "test"
+}

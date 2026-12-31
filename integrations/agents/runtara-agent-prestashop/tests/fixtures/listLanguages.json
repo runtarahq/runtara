@@ -1,0 +1,20 @@
+{
+  "filters": [],
+  "items": [
+    {
+      "dateFormat": "m/d/Y",
+      "dateTimeFormat": "m/d/Y H:i:s",
+      "enabled": true,
+      "flag": "/img/tmp/lang_mini_1_1.jpg",
+      "isoCode": "en",
+      "langId": 1,
+      "languageCode": "en-us",
+      "locale": "en-US",
+      "name": "English (English)",
+      "rtl": false
+    }
+  ],
+  "limit": 2,
+  "sortOrder": "asc",
+  "totalItems": 1
+}

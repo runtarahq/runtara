@@ -1,0 +1,14 @@
+(ns upgrade.capability-changed
+  (:require [runtara.core :as wf]
+            [billing :as billing]))
+
+(def config {:name "Capability changed v2"})
+
+(defn run [data]
+  ;; Same `:id "charge-deposit"` switched from `billing/charge` to `billing/charge-full`.
+  ;; Even inside `(try ...)`, provenance mismatch aborts with status 3 and refuses the upgrade.
+  (let [charge (try
+                 (fn [] ^{:id "charge-deposit"} (billing/charge-full {:amount (:amount data)}))
+                 (fn [e] {:chargeId "swallowed-error"}))
+        _      ^{:id "wait-settle"} (wf/delay 86400000)]
+    {:charge (:chargeId charge)}))

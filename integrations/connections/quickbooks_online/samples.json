@@ -1,0 +1,169 @@
+{
+  "samples": [
+    {
+      "client_id": "cid",
+      "client_secret": "secret"
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "secret",
+      "realm_id": "9130350000000001"
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "secret",
+      "realm_id": ""
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "secret",
+      "environment": "sandbox"
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "secret",
+      "environment": "sandbox",
+      "realm_id": "9130350000000001"
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "secret",
+      "environment": "sandbox",
+      "realm_id": ""
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "secret",
+      "environment": "production"
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "secret",
+      "environment": "production",
+      "realm_id": "9130350000000001"
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "secret",
+      "environment": "production",
+      "realm_id": ""
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "secret",
+      "environment": "Sandbox"
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "secret",
+      "environment": "Sandbox",
+      "realm_id": "9130350000000001"
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "secret",
+      "environment": "Sandbox",
+      "realm_id": ""
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "secret",
+      "environment": "staging"
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "secret",
+      "environment": "staging",
+      "realm_id": "9130350000000001"
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "secret",
+      "environment": "staging",
+      "realm_id": ""
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "secret",
+      "environment": ""
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "secret",
+      "environment": "",
+      "realm_id": "9130350000000001"
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "secret",
+      "environment": "",
+      "realm_id": ""
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "secret",
+      "environment": "sandbox",
+      "realm_id": "123",
+      "scopes": "com.intuit.quickbooks.accounting app-foundations.custom-dimensions.read"
+    },
+    {
+      "client_id": "cid",
+      "environment": "production",
+      "realm_id": "123"
+    },
+    {
+      "oauth_app": "x"
+    },
+    {
+      "oauth_app": "x",
+      "environment": "sandbox"
+    },
+    {
+      "oauth_app": "x",
+      "environment": "production"
+    },
+    {
+      "oauth_app": "x",
+      "environment": "production",
+      "realm_id": "123"
+    },
+    {},
+    {
+      "client_id": "cid",
+      "client_secret": "secret",
+      "environment": "production",
+      "realm_id": "../../x"
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "secret",
+      "environment": "production",
+      "realm_id": "1 2"
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "secret",
+      "environment": "production",
+      "realm_id": "12?x=1"
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "secret",
+      "environment": "production",
+      "realm_id": "12#f"
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "secret",
+      "environment": "production",
+      "realm_id": "a/b"
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "secret",
+      "environment": "production",
+      "realm_id": 123
+    }
+  ],
+  "probes": []
+}

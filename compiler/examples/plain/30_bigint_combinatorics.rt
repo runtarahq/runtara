@@ -1,0 +1,57 @@
+; Arbitrary-precision combinatorics using `BigInt` (`1N`): exact factorial `n!`,
+; binomial coefficient C(n, k), and Catalan number C_n, even far past 64-bit
+; integer limits.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/30_bigint_combinatorics.rt \
+;     --data '{"n": 30, "k": 15}'
+;
+; gives
+;
+;   {"factorial": "265252859812191058636308480000000",
+;    "factorialLiteral": "265252859812191058636308480000000N",
+;    "factorialFitsI64": false,
+;    "factorialIsInteger": true,
+;    "choose": "155117520",
+;    "catalan": "3814986502092304"}
+;
+; Fails with `NEGATIVE_INPUT` if `n < 0` or `k < 0`.
+(ns plain.bigint-combinatorics)
+
+(def config
+  {:name "BigInt combinatorics"
+   :inputs {:n {:type :integer :required true}
+            :k {:type :integer :required true}}})
+
+(defn- big-factorial [n]
+  (loop [i 2
+         acc 1N]
+    (if (> i n)
+      acc
+      (recur (inc i) (* acc i)))))
+
+(defn- big-choose [n k]
+  (cond
+    (or (< k 0) (> k n)) 0N
+    (or (zero? k) (= k n)) 1N
+    :else
+    (let [r (min k (- n k))]
+      (loop [i 1
+             acc 1N]
+        (if (> i r)
+          acc
+          (recur (inc i) (quot (* acc (+ (- n r) i)) i)))))))
+
+(defn run [data]
+  (let [n (:n data)
+        k (:k data)
+        _ (when (or (< n 0) (< k 0))
+            (fail {:code "NEGATIVE_INPUT" :message "n and k must be non-negative"}))
+        fact (big-factorial n)
+        c-nk (big-choose n k)
+        catalan (quot (big-choose (* 2 n) n) (inc n))]
+    {:factorial (str fact)
+     :factorialLiteral (pr-str fact)
+     :factorialFitsI64 (int? fact)
+     :factorialIsInteger (integer? fact)
+     :choose (str c-nk)
+     :catalan (str catalan)}))

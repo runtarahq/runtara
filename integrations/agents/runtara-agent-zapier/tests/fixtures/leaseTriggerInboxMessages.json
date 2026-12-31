@@ -1,0 +1,9 @@
+{
+  "inbox_attributes": {
+    "paused_reason": null,
+    "status": "active"
+  },
+  "lease_id": null,
+  "leased_until": null,
+  "results": []
+}

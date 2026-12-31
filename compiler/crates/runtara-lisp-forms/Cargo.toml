@@ -1,0 +1,13 @@
+[package]
+name = "runtara-lisp-forms"
+description = "Runtara Lisp forms: the general kernel, and the passes that rewrite each form into it"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+runtara-durable-keys.workspace = true
+runtara-lisp = { path = "../runtara-lisp" }
+serde_json = { version = "1.0", features = ["float_roundtrip"] }

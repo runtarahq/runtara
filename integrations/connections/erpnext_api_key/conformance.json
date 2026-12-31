@@ -1,0 +1,425 @@
+{
+  "samples": [
+    {
+      "baseUrl": "https://mycompany.frappe.cloud",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://mycompany.frappe.cloud/api/method/frappe.auth.get_logged_user",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "api_key": "e4ada7a780b856e",
+        "api_secret": "secret",
+        "url": "https://mycompany.frappe.cloud"
+      },
+      "policies": {
+        "api_secret": {
+          "rules": [
+            {
+              "destination": {
+                "host": "mycompany.frappe.cloud",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "e4ada7a780b856e"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "mycompany.frappe.cloud",
+                "path_prefix": "/api/method/frappe.auth.get_logged_user",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "e4ada7a780b856e"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "webhook_secret": {
+          "verify": {
+            "hmac": {
+              "hash": "sha256"
+            }
+          }
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/resource/Sales%20Order"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/method/frappe.client.submit"
+        }
+      ],
+      "readable": [
+        "api_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://mycompany.frappe.cloud",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://mycompany.frappe.cloud/api/method/frappe.auth.get_logged_user",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "api_key": " e4ada7a780b856e ",
+        "api_secret": "secret",
+        "url": "https://MyCompany.frappe.cloud/app/sales-order?docstatus=1",
+        "webhook_secret": "hook"
+      },
+      "policies": {
+        "api_secret": {
+          "rules": [
+            {
+              "destination": {
+                "host": "mycompany.frappe.cloud",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "e4ada7a780b856e"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "mycompany.frappe.cloud",
+                "path_prefix": "/api/method/frappe.auth.get_logged_user",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "e4ada7a780b856e"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "webhook_secret": {
+          "verify": {
+            "hmac": {
+              "hash": "sha256"
+            }
+          }
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/resource/Sales%20Order"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/method/frappe.client.submit"
+        }
+      ],
+      "readable": [
+        "api_secret",
+        "webhook_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://erp.example.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://erp.example.com/api/method/frappe.auth.get_logged_user",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "api_key": "bad key!",
+        "api_secret": "secret",
+        "url": "https://erp.example.com/"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/resource/Sales%20Order"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/method/frappe.client.submit"
+        }
+      ],
+      "readable": [
+        "api_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://erp.example.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://erp.example.com/api/method/frappe.auth.get_logged_user",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "url": "https://erp.example.com"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/resource/Sales%20Order"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/method/frappe.client.submit"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {},
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/resource/Sales%20Order"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/method/frappe.client.submit"
+        }
+      ],
+      "readable": []
+    }
+  ],
+  "type": {
+    "clientSecretField": null,
+    "dto": {
+      "category": "erp",
+      "description": "Connect to an ERPNext or Frappe site with a user's API key and secret",
+      "displayName": "ERPNext",
+      "fieldBehaviors": {
+        "api_key": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "api_secret": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "url": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "webhook_secret": {
+          "clearable": false,
+          "requiresReauthorization": false
+        }
+      },
+      "formDefinition": {
+        "allowUnknownFields": false,
+        "fields": {
+          "api_key": {
+            "access": "read_write",
+            "description": "The API key of the user steps act as (best a dedicated one): User → Settings → API Access → Generate Keys",
+            "label": "API Key",
+            "order": 1,
+            "placeholder": "e4ada7a780b856e",
+            "required": true,
+            "section": "configuration",
+            "type": "string"
+          },
+          "api_secret": {
+            "access": "write",
+            "control": {
+              "kind": "password"
+            },
+            "description": "The API secret shown once beside the key; generating keys again makes a new one",
+            "label": "API Secret",
+            "order": 2,
+            "required": true,
+            "secret": true,
+            "section": "credentials",
+            "type": "string"
+          },
+          "url": {
+            "access": "read_write",
+            "description": "Your site's address: https://mycompany.frappe.cloud, or your own server's",
+            "format": "url",
+            "label": "Site URL",
+            "order": 0,
+            "placeholder": "https://mycompany.frappe.cloud",
+            "required": true,
+            "section": "configuration",
+            "type": "string"
+          },
+          "webhook_secret": {
+            "access": "write",
+            "control": {
+              "kind": "password"
+            },
+            "description": "For triggers: the Webhook Secret of the site's webhooks (Webhook → Security), which signs what they send",
+            "label": "Webhook Secret",
+            "order": 3,
+            "required": false,
+            "secret": true,
+            "section": "credentials",
+            "type": "string"
+          }
+        },
+        "schemaVersion": 1,
+        "sections": [
+          {
+            "id": "configuration",
+            "label": "Connection details",
+            "order": 0
+          },
+          {
+            "id": "credentials",
+            "label": "Credentials",
+            "order": 100
+          }
+        ]
+      },
+      "integrationId": "{id}",
+      "sealedFields": [
+        "api_secret",
+        "webhook_secret"
+      ],
+      "summary": "Read and update records on your ERPNext site.",
+      "testable": true,
+      "testableBeforeSave": true,
+      "trimmedFields": [
+        "api_secret",
+        "webhook_secret"
+      ]
+    },
+    "form": {
+      "allowUnknownFields": false,
+      "fields": {
+        "api_key": {
+          "access": "read_write",
+          "description": "The API key of the user steps act as (best a dedicated one): User → Settings → API Access → Generate Keys",
+          "label": "API Key",
+          "order": 1,
+          "placeholder": "e4ada7a780b856e",
+          "required": true,
+          "section": "configuration",
+          "type": "string"
+        },
+        "api_secret": {
+          "access": "write",
+          "control": {
+            "kind": "password"
+          },
+          "description": "The API secret shown once beside the key; generating keys again makes a new one",
+          "label": "API Secret",
+          "order": 2,
+          "required": true,
+          "secret": true,
+          "section": "credentials",
+          "type": "string"
+        },
+        "url": {
+          "access": "read_write",
+          "description": "Your site's address: https://mycompany.frappe.cloud, or your own server's",
+          "format": "url",
+          "label": "Site URL",
+          "order": 0,
+          "placeholder": "https://mycompany.frappe.cloud",
+          "required": true,
+          "section": "configuration",
+          "type": "string"
+        },
+        "webhook_secret": {
+          "access": "write",
+          "control": {
+            "kind": "password"
+          },
+          "description": "For triggers: the Webhook Secret of the site's webhooks (Webhook → Security), which signs what they send",
+          "label": "Webhook Secret",
+          "order": 3,
+          "required": false,
+          "secret": true,
+          "section": "credentials",
+          "type": "string"
+        }
+      },
+      "schemaVersion": 1,
+      "sections": [
+        {
+          "id": "configuration",
+          "label": "Connection details",
+          "order": 0
+        },
+        {
+          "id": "credentials",
+          "label": "Credentials",
+          "order": 100
+        }
+      ]
+    },
+    "namedEndpoints": [
+      "test"
+    ],
+    "oauth": null,
+    "rateLimit": null,
+    "sealable": true,
+    "synthetic": [],
+    "webhook": {
+      "encoding": "base64",
+      "kind": "hmacSha256",
+      "message": "{body}",
+      "secretField": "webhook_secret",
+      "signature": "{header:x-frappe-webhook-signature}"
+    }
+  }
+}

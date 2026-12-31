@@ -1,0 +1,756 @@
+{
+  "samples": [
+    {
+      "baseUrl": "https://shop.example.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://shop.example.com/wp-json/wc/v3/products",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "consumer_key": "ck_abc",
+        "store_url": "https://shop.example.com"
+      },
+      "policies": {
+        "consumer_secret": {
+          "rules": [
+            {
+              "destination": {
+                "host": "shop.example.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ck_abc"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "shop.example.com",
+                "path_prefix": "/wp-json/wc/v3/products",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ck_abc"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/wp-json/wc/v3/orders"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://shop.example.com/store",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://shop.example.com/store/wp-json/wc/v3/products",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "consumer_key": "ck_abc",
+        "store_url": " HTTPS://Shop.Example.com/store/ "
+      },
+      "policies": {
+        "consumer_secret": {
+          "rules": [
+            {
+              "destination": {
+                "host": "shop.example.com",
+                "path_prefix": "/store",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ck_abc"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "shop.example.com",
+                "path_prefix": "/store/wp-json/wc/v3/products",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ck_abc"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/wp-json/wc/v3/orders"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://example.com/shop",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://example.com/shop/wp-json/wc/v3/products",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "consumer_key": "ck_abc",
+        "store_url": "https://example.com/shop/wp-json/x/y"
+      },
+      "policies": {
+        "consumer_secret": {
+          "rules": [
+            {
+              "destination": {
+                "host": "example.com",
+                "path_prefix": "/shop",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ck_abc"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "example.com",
+                "path_prefix": "/shop/wp-json/wc/v3/products",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ck_abc"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/wp-json/wc/v3/orders"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://shop.example.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://shop.example.com/wp-json/wc/v3/products",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "consumer_key": "ck_abc",
+        "store_url": "https://shop.example.com/wp-json"
+      },
+      "policies": {
+        "consumer_secret": {
+          "rules": [
+            {
+              "destination": {
+                "host": "shop.example.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ck_abc"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "shop.example.com",
+                "path_prefix": "/wp-json/wc/v3/products",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ck_abc"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/wp-json/wc/v3/orders"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": "http://shop.example.com:8080/a",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "http://shop.example.com:8080/a/wp-json/wc/v3/products",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "consumer_key": "ck_abc",
+        "store_url": "http://shop.example.com:8080/a"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/wp-json/wc/v3/orders"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "consumer_key": "ck_abc",
+        "store_url": "https://shop.example.com:99999"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/wp-json/wc/v3/orders"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "consumer_key": "ck_abc",
+        "store_url": "ftp://shop.example.com"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/wp-json/wc/v3/orders"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "consumer_key": "ck_abc",
+        "store_url": "shop.example.com"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/wp-json/wc/v3/orders"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "consumer_key": "ck_abc",
+        "store_url": "https://user@shop.example.com"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/wp-json/wc/v3/orders"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "consumer_key": "ck_abc",
+        "store_url": "https://shop.example.com/a/../b"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/wp-json/wc/v3/orders"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "consumer_key": "ck_abc",
+        "store_url": ""
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/wp-json/wc/v3/orders"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "consumer_key": "ck_abc"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/wp-json/wc/v3/orders"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://shop.example.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://shop.example.com/wp-json/wc/v3/products",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "consumer_key": "  ck_abc \n",
+        "store_url": "https://shop.example.com"
+      },
+      "policies": {
+        "consumer_secret": {
+          "rules": [
+            {
+              "destination": {
+                "host": "shop.example.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ck_abc"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "shop.example.com",
+                "path_prefix": "/wp-json/wc/v3/products",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ck_abc"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/wp-json/wc/v3/orders"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://shop.example.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://shop.example.com/wp-json/wc/v3/products",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "consumer_key": "ck:abc",
+        "store_url": "https://shop.example.com"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/wp-json/wc/v3/orders"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://shop.example.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://shop.example.com/wp-json/wc/v3/products",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "consumer_key": "ck abc",
+        "store_url": "https://shop.example.com"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/wp-json/wc/v3/orders"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://shop.example.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://shop.example.com/wp-json/wc/v3/products",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "consumer_key": "  ",
+        "store_url": "https://shop.example.com"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/wp-json/wc/v3/orders"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://shop.example.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://shop.example.com/wp-json/wc/v3/products",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "store_url": "https://shop.example.com"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/wp-json/wc/v3/orders"
+        }
+      ],
+      "readable": []
+    }
+  ],
+  "type": {
+    "clientSecretField": null,
+    "dto": {
+      "category": "ecommerce",
+      "defaultRateLimitConfig": {
+        "burstSize": 10,
+        "maxRetries": 3,
+        "maxWaitMs": 60000,
+        "requestsPerSecond": 5,
+        "retryOnLimit": true
+      },
+      "description": "Connect to a WooCommerce store with a REST API key (consumer key and secret)",
+      "displayName": "WooCommerce",
+      "fieldBehaviors": {
+        "consumer_key": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "consumer_secret": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "store_url": {
+          "clearable": false,
+          "requiresReauthorization": false
+        }
+      },
+      "formDefinition": {
+        "allowUnknownFields": false,
+        "fields": {
+          "consumer_key": {
+            "access": "read_write",
+            "description": "The Consumer key (ck_…) of a REST API key, from WooCommerce → Settings → Advanced → REST API → Add key. The key's user and its permissions (Read or Read/Write) decide what steps can read and change",
+            "label": "Consumer Key",
+            "order": 1,
+            "placeholder": "ck_…",
+            "required": true,
+            "section": "configuration",
+            "type": "string"
+          },
+          "consumer_secret": {
+            "access": "write",
+            "control": {
+              "kind": "password"
+            },
+            "description": "The Consumer secret (cs_…) WooCommerce shows once, when the key is generated",
+            "label": "Consumer Secret",
+            "order": 2,
+            "required": true,
+            "secret": true,
+            "section": "credentials",
+            "type": "string"
+          },
+          "store_url": {
+            "access": "read_write",
+            "description": "The site's address, as in WordPress → Settings → General → Site Address: https://shop.example.com, or with the path WordPress lives under (https://example.com/shop). Steps reach the WooCommerce REST API under <store URL>/wp-json/wc/v3, which needs Settings → Permalinks to be anything but Plain. Use HTTPS: WooCommerce accepts a key over HTTPS only",
+            "format": "url",
+            "label": "Store URL",
+            "order": 0,
+            "placeholder": "https://shop.example.com",
+            "required": true,
+            "section": "configuration",
+            "type": "string"
+          }
+        },
+        "schemaVersion": 1,
+        "sections": [
+          {
+            "id": "configuration",
+            "label": "Connection details",
+            "order": 0
+          },
+          {
+            "id": "credentials",
+            "label": "Credentials",
+            "order": 100
+          }
+        ]
+      },
+      "integrationId": "{id}",
+      "sealedFields": [
+        "consumer_secret"
+      ],
+      "summary": "Manage your WooCommerce store's products, orders and customers.",
+      "testable": true,
+      "testableBeforeSave": true,
+      "trimmedFields": [
+        "consumer_secret"
+      ]
+    },
+    "form": {
+      "allowUnknownFields": false,
+      "fields": {
+        "consumer_key": {
+          "access": "read_write",
+          "description": "The Consumer key (ck_…) of a REST API key, from WooCommerce → Settings → Advanced → REST API → Add key. The key's user and its permissions (Read or Read/Write) decide what steps can read and change",
+          "label": "Consumer Key",
+          "order": 1,
+          "placeholder": "ck_…",
+          "required": true,
+          "section": "configuration",
+          "type": "string"
+        },
+        "consumer_secret": {
+          "access": "write",
+          "control": {
+            "kind": "password"
+          },
+          "description": "The Consumer secret (cs_…) WooCommerce shows once, when the key is generated",
+          "label": "Consumer Secret",
+          "order": 2,
+          "required": true,
+          "secret": true,
+          "section": "credentials",
+          "type": "string"
+        },
+        "store_url": {
+          "access": "read_write",
+          "description": "The site's address, as in WordPress → Settings → General → Site Address: https://shop.example.com, or with the path WordPress lives under (https://example.com/shop). Steps reach the WooCommerce REST API under <store URL>/wp-json/wc/v3, which needs Settings → Permalinks to be anything but Plain. Use HTTPS: WooCommerce accepts a key over HTTPS only",
+          "format": "url",
+          "label": "Store URL",
+          "order": 0,
+          "placeholder": "https://shop.example.com",
+          "required": true,
+          "section": "configuration",
+          "type": "string"
+        }
+      },
+      "schemaVersion": 1,
+      "sections": [
+        {
+          "id": "configuration",
+          "label": "Connection details",
+          "order": 0
+        },
+        {
+          "id": "credentials",
+          "label": "Credentials",
+          "order": 100
+        }
+      ]
+    },
+    "namedEndpoints": [
+      "test"
+    ],
+    "oauth": null,
+    "rateLimit": {
+      "burstSize": 10,
+      "maxRetries": 3,
+      "maxWaitMs": 60000,
+      "requestsPerSecond": 5,
+      "retryOnLimit": true
+    },
+    "sealable": true,
+    "synthetic": [],
+    "webhook": null
+  }
+}

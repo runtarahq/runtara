@@ -1,0 +1,25 @@
+{
+  "samples": [
+    {
+      "client_id": "cid",
+      "client_secret": "s",
+      "account_id": "Ab12C",
+      "business_name": "Acme"
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "s"
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "s",
+      "account_id": "bad/../id"
+    },
+    {
+      "oauth_app": "fb",
+      "account_id": "Ab12C"
+    },
+    {}
+  ],
+  "probes": []
+}

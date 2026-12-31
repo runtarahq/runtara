@@ -1,0 +1,23 @@
+; A long poll: ask for a job's status until it is done, waiting between asks, within a
+; deadline. The job takes forty polls; every wait suspends, so the run suspends forty times
+; and resumes from where it was each time.
+;
+; script:
+;   runtara.core/now => 1000
+;   repeat 39: runtara.core/delay ~> {"timer": 500} | runtara.core/delay => null
+;   repeat 39: store/get-order => {"status": "running"}
+;   store/get-order => {"status": "done", "result": 42}
+; result: = {"polls": 40, "result": 42}
+(ns recovery.long-poll
+  (:require [runtara.core :as wf] [store :as store]))
+
+(def config {:name "Long poll"})
+
+(defn run [data]
+  ^{:id "poll" :timeout-ms 3600000}
+  (loop [polls 1]
+    (let [job (store/get-order {:job "j-1"})]
+      (if (= (:status job) "done")
+        {:polls polls :result (:result job)}
+        (let [waited (wf/delay 500)]
+          (recur (inc polls)))))))

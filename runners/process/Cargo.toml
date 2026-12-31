@@ -1,0 +1,21 @@
+[package]
+name = "runtara-runner-process"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/runtarahq/runtara"
+description = "A runtara runner: each workflow run in a sandboxed process of its own (seccomp, Landlock), on runtara's executor protocol"
+publish = false
+
+[workspace]
+
+[dependencies]
+runtara-runner-sdk = { path = "../../crates/runtara-runner-sdk" }
+runtara-executor = { path = "../../crates/runtara-executor" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
+
+[profile.release]
+strip = true

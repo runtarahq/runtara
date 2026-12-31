@@ -1,0 +1,158 @@
+# Input to scripts/connector_gen/connector_gen.py; see its README.md.
+agent:
+  id: freshbooks
+  name: FreshBooks
+  description: >-
+    FreshBooks accounting — clients, invoices, payments, items, taxes,
+    expenses, estimates and credit notes.
+  integration_id: freshbooks_oauth
+  error_prefix: FRESHBOOKS
+  rate_limited: true
+# FreshBooks publishes no OpenAPI document; `openapi.yaml` is ours, written
+# from its API reference and the API's own answers (see its header).
+spec:
+  path: openapi.yaml
+  sha256: dd72aed942ad39dfd09c56d3ae8cefee9c4908e64757a2c75d4c222d0bab23f8
+# Every accounting path starts with the business's account, which the
+# freshbooks_oauth connection's base URL ends in.
+connection_path_prefix: /accounting/account/{accountId}
+# A request body is wrapped in the resource's name: {"invoice": {…}}.
+body_envelopes:
+  - client
+  - invoice
+  - payment
+  - item
+  - tax
+  - expense
+  - estimate
+  - credit_note
+# Field name -> the label the step editor shows, where FreshBooks' names
+# read badly.
+labels:
+  accountid: Account ID
+  accounting_systemid: Account ID
+  bus_phone: Business Phone
+  categoryid: Category ID
+  clientid: Client ID
+  creditid: Credit Note ID
+  customerid: Client ID
+  estimateid: Estimate ID
+  expenseid: Expense ID
+  fname: First Name
+  invoiceid: Invoice ID
+  itemid: Item ID
+  lineid: Line ID
+  lname: Last Name
+  logid: Payment ID
+  mob_phone: Mobile Phone
+  ownerid: Owner ID
+  p_city: Billing City
+  p_code: Billing Postal Code
+  p_country: Billing Country
+  p_province: Billing Province
+  p_street: Billing Street
+  p_street2: Billing Street 2
+  parentid: Parent Category ID
+  po_number: PO Number
+  projectid: Project ID
+  qty: Quantity
+  s_city: Shipping City
+  s_code: Shipping Postal Code
+  s_country: Shipping Country
+  s_province: Shipping Province
+  s_street: Shipping Street
+  s_street2: Shipping Street 2
+  staffid: Staff ID
+  taxid: Tax ID
+  userid: Client ID
+  v3_status: Invoice Status
+  vis_state: Visibility
+# Deleting a record is an update of its `vis_state`, a second update of the
+# same path, which the spec cannot hold; see src/custom.rs.
+custom_capabilities:
+  - function: delete_client
+    input: DeleteClientInput
+    outputs: []
+  - function: delete_invoice
+    input: DeleteInvoiceInput
+    outputs: []
+  - function: delete_payment
+    input: DeletePaymentInput
+    outputs: []
+  - function: delete_item
+    input: DeleteItemInput
+    outputs: []
+  - function: delete_expense
+    input: DeleteExpenseInput
+    outputs: []
+  - function: delete_estimate
+    input: DeleteEstimateInput
+    outputs: []
+  - function: delete_credit_note
+    input: DeleteCreditNoteInput
+    outputs: []
+operations:
+  - listClients
+  - getClient
+  - createClient
+  - updateClient
+  - listInvoices
+  - getInvoice
+  - createInvoice
+  - updateInvoice
+  - listPayments
+  - getPayment
+  - createPayment
+  - updatePayment
+  - listItems
+  - getItem
+  - createItem
+  - updateItem
+  - listTaxes
+  - getTax
+  - createTax
+  - updateTax
+  - deleteTax
+  - listExpenses
+  - getExpense
+  - createExpense
+  - updateExpense
+  - listExpenseCategories
+  - getExpenseCategory
+  - listEstimates
+  - getEstimate
+  - createEstimate
+  - updateEstimate
+  - listCreditNotes
+  - getCreditNote
+  - createCreditNote
+  - updateCreditNote
+
+# One plain sentence for people where the description is written for
+# developers and its first sentence is not plain (connector_gen README).
+summaries:
+  createExpense: "Record an expense in a category for a member of your team."
+  createTax: "Create a tax that can be applied to invoice lines."
+  getClient: "Get a client's details from your FreshBooks account."
+  getCreditNote: "Get a credit note from your FreshBooks account."
+  getEstimate: "Get an estimate from your FreshBooks account."
+  getExpense: "Get an expense from your FreshBooks account."
+  getExpenseCategory: "Get an expense category from your FreshBooks account."
+  getInvoice: "Get an invoice from your FreshBooks account."
+  getItem: "Get an item you sell from your FreshBooks account."
+  getPayment: "Get a payment from your FreshBooks account."
+  getTax: "Get a tax from your FreshBooks account."
+  listClients: "List the clients in your FreshBooks account, a page at a time."
+  createClient: "Add a new client to your FreshBooks account."
+  createCreditNote: "Give a client credit they can use against invoices."
+  createEstimate: "Create a draft estimate for a client."
+  createInvoice: "Create a draft invoice for a client."
+  createItem: "Add something you sell to your FreshBooks items."
+  updateClient: "Change a client's details."
+  updateCreditNote: "Change a credit note or its lines."
+  updateEstimate: "Change an estimate or its lines."
+  updateExpense: "Change the details of an expense."
+  updateInvoice: "Change an invoice or its lines."
+  updateItem: "Change the details of an item you sell."
+  updatePayment: "Change the details of a payment."
+  updateTax: "Change the name or rate of a tax."

@@ -1,0 +1,78 @@
+; Greedy first-in-first-out allocation: stock lots given to orders, the
+; oldest lot to the earliest order, and what could not be filled left as
+; backorders.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/08_greedy_fifo_allocation.rt \
+;     --data '{"lots":   [{"lot": "L2", "sku": "A-1", "qty": 5, "received": "2026-03-04"},
+;                         {"lot": "L1", "sku": "A-1", "qty": 4, "received": "2026-03-01"},
+;                         {"lot": "L3", "sku": "B-2", "qty": 2, "received": "2026-03-02"}],
+;              "orders": [{"order": "O1", "sku": "A-1", "qty": 6, "placed": "2026-03-05"},
+;                         {"order": "O2", "sku": "B-2", "qty": 3, "placed": "2026-03-06"},
+;                         {"order": "O3", "sku": "A-1", "qty": 5, "placed": "2026-03-07"}]}'
+;
+; gives
+;
+;   {"allocations": [{"order": "O1", "lot": "L1", "qty": 4},
+;                    {"order": "O1", "lot": "L2", "qty": 2},
+;                    {"order": "O2", "lot": "L3", "qty": 2},
+;                    {"order": "O3", "lot": "L2", "qty": 3}],
+;    "backorders":  [{"order": "O2", "sku": "B-2", "qty": 1},
+;                    {"order": "O3", "sku": "A-1", "qty": 2}],
+;    "remaining":   []}
+;
+; `remaining` is the lots that still hold stock when every order has been
+; seen, with what they hold.
+;
+; It is greedy: an order takes all it can when its turn comes, and a later
+; order gets what is left, whatever it would have needed. Lots are taken by
+; the date received and orders by the date placed; between two of the same
+; date, the one earlier in the input is first, since `sort-by` is stable. A
+; date is text in the form above, which sorts as a date does.
+;
+; The `reduce` goes over the orders and carries the lots as they stand. For
+; one order, a `loop` goes down the lots, takes what the order still needs
+; from each lot of its SKU, and stops when the order is filled.
+(ns plain.greedy-fifo-allocation)
+
+(def config
+  {:name "Greedy FIFO allocation"
+   :inputs {:lots {:type :array :required true}
+            :orders {:type :array :required true}}})
+
+; One order against the lots: the lots after it, what it took from each,
+; and what it still needs. It stops at the lot that fills the order, and the
+; lots past that are as they were. A lot it empties is dropped, so later
+; orders do not look at it again.
+(defn- fill [order lots]
+  (loop [need (:qty order)
+         seen []
+         ahead lots
+         taken []]
+    (if (or (zero? need) (empty? ahead))
+      {:need need :lots (vec (concat seen ahead)) :taken taken}
+      (let [{:keys [lot sku qty] :as from} (first ahead)
+            take (if (= sku (:sku order)) (min need qty) 0)]
+        (recur (- need take)
+               (if (= take qty) seen (conj seen (assoc from :qty (- qty take))))
+               (rest ahead)
+               (if (pos? take)
+                 (conj taken {:order (:order order) :lot lot :qty take})
+                 taken))))))
+
+(defn run [data]
+  (let [{:keys [lots allocations backorders]}
+        (reduce (fn [{:keys [lots allocations backorders]} order]
+                  (let [{:keys [need lots taken]} (fill order lots)]
+                    {:lots lots
+                     :allocations (into allocations taken)
+                     :backorders (if (pos? need)
+                                   (conj backorders (assoc (select-keys order [:order :sku]) :qty need))
+                                   backorders)}))
+                {:lots (sort-by :received (:lots data))
+                 :allocations []
+                 :backorders []}
+                (sort-by :placed (:orders data)))]
+    {:allocations allocations
+     :backorders backorders
+     :remaining (mapv (fn [lot] (select-keys lot [:lot :sku :qty]))
+                      (filter (fn [{:keys [qty]}] (pos? qty)) lots))}))

@@ -1,0 +1,13 @@
+{
+  "samples": [
+    {"url": "https://api.shop.example.com", "secret_key": "sk_key"},
+    {"url": "https://api.shop.example.com/admin/orders?limit=1", "secret_key": "sk_key"},
+    {"url": "https://shop.example.com/app/orders", "secret_key": "sk_key"},
+    {"secret_key": "sk_key"},
+    {}
+  ],
+  "probes": [
+    {"method": "GET", "path": "/admin/orders?limit=1"},
+    {"method": "POST", "path": "/admin/orders/order_01/fulfillments"}
+  ]
+}

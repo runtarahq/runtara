@@ -1,0 +1,65 @@
+; Longest common subsequence (LCS) and character-level edit diff (`keep`,
+; `del`, `add`) between two strings using bottom-up dynamic programming.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/21_lcs_and_diff.rt \
+;     --data '{"a": "ABCBDAB", "b": "BDCABA"}'
+;
+; gives
+;
+;   {"lcs": "BCBA",
+;    "lcsLength": 4,
+;    "diff": [{"op": "del", "value": "A"}, {"op": "keep", "value": "B"},
+;             {"op": "add", "value": "D"}, {"op": "keep", "value": "C"},
+;             {"op": "add", "value": "A"}, {"op": "keep", "value": "B"},
+;             {"op": "del", "value": "D"}, {"op": "keep", "value": "A"},
+;             {"op": "del", "value": "B"}]}
+(ns plain.lcs-and-diff
+  (:require [runtara.string :as str]))
+
+(def config
+  {:name "LCS and diff"
+   :inputs {:a {:type :string :required true}
+            :b {:type :string :required true}}})
+
+(defn- build-dp [xs ys]
+  (let [m (count xs)
+        n (count ys)
+        zero-row (mapv (fn [_] 0) (range (inc n)))]
+    (loop [i 1
+           table [zero-row]]
+      (if (> i m)
+        table
+        (let [prev (nth table (dec i))
+              ch-a (nth xs (dec i))
+              row (loop [j 1
+                         r [0]]
+                    (if (> j n)
+                      r
+                      (let [ch-b (nth ys (dec j))
+                            val (if (= ch-a ch-b)
+                                  (inc (nth prev (dec j)))
+                                  (max (nth prev j) (nth r (dec j))))]
+                        (recur (inc j) (conj r val)))))]
+          (recur (inc i) (conj table row)))))))
+
+(defn run [data]
+  (let [xs (str/chars (:a data))
+        ys (str/chars (:b data))
+        table (build-dp xs ys)]
+    (loop [i (count xs)
+           j (count ys)
+           lcs []
+           ops []]
+      (cond
+        (and (zero? i) (zero? j))
+        {:lcs (str/join "" (reverse lcs))
+         :lcsLength (count lcs)
+         :diff (reverse ops)}
+        (and (> i 0) (> j 0) (= (nth xs (dec i)) (nth ys (dec j))))
+        (let [ch (nth xs (dec i))]
+          (recur (dec i) (dec j) (conj lcs ch) (conj ops {:op :keep :value ch})))
+        (and (> i 0)
+             (or (zero? j) (>= (nth (nth table (dec i)) j) (nth (nth table i) (dec j)))))
+        (recur (dec i) j lcs (conj ops {:op :del :value (nth xs (dec i))}))
+        :else
+        (recur i (dec j) lcs (conj ops {:op :add :value (nth ys (dec j))}))))))

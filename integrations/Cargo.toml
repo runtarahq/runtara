@@ -1,0 +1,55 @@
+# Runtara's integrations, built apart from runtara itself: its agents
+# (agents/<id>, crate runtara-agent-<id>), a vendor's or a library of data
+# functions the workflow language does not have, and its connection types
+# (connections/<id>: a declaration, and the hooks some ship). Everything here
+# builds into one archive of `runtara_agent_<id>.{wasm,meta.json}` and
+# `runtara_connection_<id>.{meta.json,wasm}` files (README.md), which a
+# runtara release carries in its components directory.
+[workspace]
+resolver = "3"
+members = [
+    "agents/*",
+    "tools/conformance",
+    "tools/dev",
+    "tools/emit-meta",
+    "connections/*/hook",
+    "sdk/runtara-connection-hook",
+]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/runtarahq/runtara"
+publish = false
+
+# The runtara crates everything here builds on live beside this workspace at
+# ../crates/.
+[workspace.dependencies]
+runtara-agent-macro = { path = "../crates/runtara-agent-macro" }
+runtara-agent-kit = { path = "../crates/runtara-agent-kit", default-features = false }
+runtara-agent-encoding = { path = "../crates/runtara-agent-encoding" }
+runtara-dsl = { path = "../crates/runtara-dsl", default-features = false }
+runtara-http = { path = "../crates/runtara-http", default-features = false }
+runtara-workflow-sdk = { path = "../crates/runtara-workflow-sdk" }
+runtara-workflow-api = { path = "../crates/runtara-workflow-api" }
+runtara-connections = { path = "../crates/runtara-connections" }
+runtara-component-host = { path = "../crates/runtara-component-host" }
+runtara-environment = { path = "../crates/runtara-environment" }
+runtara-test-runner = { path = "../crates/runtara-test-runner" }
+runtara-connection-hook = { path = "sdk/runtara-connection-hook" }
+wit-bindgen = "0.58"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
+anyhow = "1"
+base64 = "0.22"
+uuid = "1"
+sha2 = "0.10"
+hmac = "0.12"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

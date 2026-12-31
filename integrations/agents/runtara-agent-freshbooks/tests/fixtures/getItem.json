@@ -1,0 +1,29 @@
+{
+  "response": {
+    "result": {
+      "item": {
+        "account_uuid": null,
+        "accounting_systemid": "zDmNq",
+        "description": "A probe item",
+        "domain": null,
+        "id": 92963,
+        "inventory": null,
+        "itemid": 92963,
+        "name": "Probe widget",
+        "product_code": null,
+        "qty": "3",
+        "sku": "PROBE-W-1",
+        "tax1": 0,
+        "tax2": 0,
+        "tax_rule_code": null,
+        "unit_code": null,
+        "unit_cost": {
+          "amount": "12.50",
+          "code": "USD"
+        },
+        "updated": "2026-12-01 03:39:56",
+        "vis_state": 0
+      }
+    }
+  }
+}

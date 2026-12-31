@@ -1,0 +1,1954 @@
+{
+  "samples": [
+    {
+      "baseUrl": "https://api.xero.com",
+      "deferred": null,
+      "headers": [
+        [
+          "xero-tenant-id",
+          "3f2a1c4e-8b7d-4e6f-9a0b-1c2d3e4f5a6b"
+        ]
+      ],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.xero.com/connections",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": {
+        "authUrl": "https://login.xero.com/identity/connect/authorize",
+        "revocation": "",
+        "tokenUrl": "https://identity.xero.com/connect/token"
+      },
+      "params": {
+        "client_id": "cid",
+        "client_secret": "s",
+        "tenant_id": "3f2a1c4e-8b7d-4e6f-9a0b-1c2d3e4f5a6b",
+        "tenant_name": "Acme"
+      },
+      "policies": {
+        "access_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.xero.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.xero.com",
+                    "path_prefix": "/connections",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "identity.xero.com",
+                    "path": "/connect/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "expose_claims": [
+                          "authentication_event_id"
+                        ],
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.xero.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.xero.com",
+                "path_prefix": "/connections",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        },
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.xero.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.xero.com",
+                    "path_prefix": "/connections",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "identity.xero.com",
+                    "path": "/connect/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "expose_claims": [
+                          "authentication_event_id"
+                        ],
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "identity.xero.com",
+                "path": "/connect/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "cid"
+                  }
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "expose_claims": [
+                      "authentication_event_id"
+                    ],
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        },
+        "refresh_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.xero.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.xero.com",
+                    "path_prefix": "/connections",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "identity.xero.com",
+                    "path": "/connect/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "expose_claims": [
+                          "authentication_event_id"
+                        ],
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "identity.xero.com",
+                "path": "/connect/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "form_field": {
+                  "name": "refresh_token"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "expose_claims": [
+                      "authentication_event_id"
+                    ],
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.xero.com/connections",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": {
+        "authUrl": "https://login.xero.com/identity/connect/authorize",
+        "revocation": "",
+        "tokenUrl": "https://identity.xero.com/connect/token"
+      },
+      "params": {
+        "client_id": "cid",
+        "client_secret": "s"
+      },
+      "policies": {
+        "access_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.xero.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.xero.com",
+                    "path_prefix": "/connections",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "identity.xero.com",
+                    "path": "/connect/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "expose_claims": [
+                          "authentication_event_id"
+                        ],
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.xero.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.xero.com",
+                "path_prefix": "/connections",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        },
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.xero.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.xero.com",
+                    "path_prefix": "/connections",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "identity.xero.com",
+                    "path": "/connect/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "expose_claims": [
+                          "authentication_event_id"
+                        ],
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "identity.xero.com",
+                "path": "/connect/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "cid"
+                  }
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "expose_claims": [
+                      "authentication_event_id"
+                    ],
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        },
+        "refresh_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.xero.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.xero.com",
+                    "path_prefix": "/connections",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "identity.xero.com",
+                    "path": "/connect/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "expose_claims": [
+                          "authentication_event_id"
+                        ],
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "identity.xero.com",
+                "path": "/connect/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "form_field": {
+                  "name": "refresh_token"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "expose_claims": [
+                      "authentication_event_id"
+                    ],
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.xero.com/connections",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": {
+        "authUrl": "https://login.xero.com/identity/connect/authorize",
+        "revocation": "",
+        "tokenUrl": "https://identity.xero.com/connect/token"
+      },
+      "params": {
+        "client_id": "cid",
+        "client_secret": "s",
+        "tenant_id": "not-a-uuid"
+      },
+      "policies": {
+        "access_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.xero.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.xero.com",
+                    "path_prefix": "/connections",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "identity.xero.com",
+                    "path": "/connect/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "expose_claims": [
+                          "authentication_event_id"
+                        ],
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.xero.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.xero.com",
+                "path_prefix": "/connections",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        },
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.xero.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.xero.com",
+                    "path_prefix": "/connections",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "identity.xero.com",
+                    "path": "/connect/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "expose_claims": [
+                          "authentication_event_id"
+                        ],
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "identity.xero.com",
+                "path": "/connect/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "cid"
+                  }
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "expose_claims": [
+                      "authentication_event_id"
+                    ],
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        },
+        "refresh_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.xero.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.xero.com",
+                    "path_prefix": "/connections",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "identity.xero.com",
+                    "path": "/connect/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "expose_claims": [
+                          "authentication_event_id"
+                        ],
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "identity.xero.com",
+                "path": "/connect/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "form_field": {
+                  "name": "refresh_token"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "expose_claims": [
+                      "authentication_event_id"
+                    ],
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://api.xero.com",
+      "deferred": null,
+      "headers": [
+        [
+          "xero-tenant-id",
+          "<uuid>"
+        ]
+      ],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.xero.com/connections",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": {
+        "authUrl": "https://login.xero.com/identity/connect/authorize",
+        "revocation": "",
+        "tokenUrl": "https://identity.xero.com/connect/token"
+      },
+      "params": {
+        "client_id": "cid",
+        "client_secret": "s",
+        "tenant_id": "3f2a1c4e8b7d4e6f9a0b1c2d3e4f5a6b"
+      },
+      "policies": {
+        "access_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.xero.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.xero.com",
+                    "path_prefix": "/connections",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "identity.xero.com",
+                    "path": "/connect/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "expose_claims": [
+                          "authentication_event_id"
+                        ],
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.xero.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.xero.com",
+                "path_prefix": "/connections",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        },
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.xero.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.xero.com",
+                    "path_prefix": "/connections",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "identity.xero.com",
+                    "path": "/connect/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "expose_claims": [
+                          "authentication_event_id"
+                        ],
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "identity.xero.com",
+                "path": "/connect/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "cid"
+                  }
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "expose_claims": [
+                      "authentication_event_id"
+                    ],
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        },
+        "refresh_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.xero.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.xero.com",
+                    "path_prefix": "/connections",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "identity.xero.com",
+                    "path": "/connect/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "expose_claims": [
+                          "authentication_event_id"
+                        ],
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "identity.xero.com",
+                "path": "/connect/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "form_field": {
+                  "name": "refresh_token"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "expose_claims": [
+                      "authentication_event_id"
+                    ],
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://api.xero.com",
+      "deferred": null,
+      "headers": [
+        [
+          "xero-tenant-id",
+          "3f2a1c4e-8b7d-4e6f-9a0b-1c2d3e4f5a6b"
+        ]
+      ],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.xero.com/connections",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": {
+        "authUrl": "https://login.xero.com/identity/connect/authorize",
+        "revocation": "",
+        "tokenUrl": "https://identity.xero.com/connect/token"
+      },
+      "params": {
+        "oauth_app": "xero",
+        "tenant_id": "3f2a1c4e-8b7d-4e6f-9a0b-1c2d3e4f5a6b"
+      },
+      "policies": {
+        "access_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.xero.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.xero.com",
+                    "path_prefix": "/connections",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "identity.xero.com",
+                    "path": "/connect/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "expose_claims": [
+                          "authentication_event_id"
+                        ],
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.xero.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.xero.com",
+                "path_prefix": "/connections",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        },
+        "refresh_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.xero.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.xero.com",
+                    "path_prefix": "/connections",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "identity.xero.com",
+                    "path": "/connect/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "expose_claims": [
+                          "authentication_event_id"
+                        ],
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "identity.xero.com",
+                "path": "/connect/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "form_field": {
+                  "name": "refresh_token"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "expose_claims": [
+                      "authentication_event_id"
+                    ],
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [],
+      "readable": []
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.xero.com/connections",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": {
+        "authUrl": "https://login.xero.com/identity/connect/authorize",
+        "revocation": "",
+        "tokenUrl": "https://identity.xero.com/connect/token"
+      },
+      "params": {},
+      "policies": {
+        "access_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.xero.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.xero.com",
+                    "path_prefix": "/connections",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "identity.xero.com",
+                    "path": "/connect/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "expose_claims": [
+                          "authentication_event_id"
+                        ],
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.xero.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.xero.com",
+                "path_prefix": "/connections",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        },
+        "refresh_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.xero.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "api.xero.com",
+                    "path_prefix": "/connections",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "identity.xero.com",
+                    "path": "/connect/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "expose_claims": [
+                          "authentication_event_id"
+                        ],
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "identity.xero.com",
+                "path": "/connect/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "form_field": {
+                  "name": "refresh_token"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "expose_claims": [
+                      "authentication_event_id"
+                    ],
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [],
+      "readable": []
+    }
+  ],
+  "type": {
+    "clientSecretField": null,
+    "dto": {
+      "category": "erp",
+      "defaultRateLimitConfig": {
+        "burstSize": 5,
+        "maxRetries": 3,
+        "maxWaitMs": 60000,
+        "requestsPerSecond": 1,
+        "retryOnLimit": true
+      },
+      "description": "Connect to the Xero Accounting API with OAuth 2.0 authorization",
+      "displayName": "Xero",
+      "fieldBehaviors": {
+        "client_id": {
+          "clearable": false,
+          "requiresReauthorization": true
+        },
+        "client_secret": {
+          "clearable": false,
+          "requiresReauthorization": true
+        },
+        "scopes": {
+          "clearable": false,
+          "requiresReauthorization": true
+        },
+        "tenant_id": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "tenant_name": {
+          "clearable": false,
+          "requiresReauthorization": false
+        }
+      },
+      "formDefinition": {
+        "allowUnknownFields": false,
+        "fields": {
+          "client_id": {
+            "access": "read_write",
+            "description": "Client ID of your Xero web app (developer.xero.com, My Apps)",
+            "label": "Client ID",
+            "order": 0,
+            "required": true,
+            "section": "configuration",
+            "type": "string"
+          },
+          "client_secret": {
+            "access": "write",
+            "control": {
+              "kind": "password"
+            },
+            "description": "Client secret generated for your Xero web app",
+            "label": "Client Secret",
+            "order": 1,
+            "required": true,
+            "secret": true,
+            "section": "credentials",
+            "type": "string"
+          },
+          "scopes": {
+            "access": "read_write",
+            "default": "offline_access accounting.invoices accounting.payments accounting.contacts accounting.settings",
+            "description": "Space-separated OAuth2 scopes. The default covers invoices, credit notes, payments, contacts, items, accounts and tax rates; keep offline_access, or the connection cannot refresh its token and needs authorizing again.",
+            "label": "Scopes",
+            "order": 4,
+            "required": false,
+            "section": "configuration",
+            "type": "string"
+          },
+          "tenant_id": {
+            "access": "read",
+            "description": "The Xero organisation this connection uses, set automatically after authorization",
+            "label": "Tenant ID",
+            "order": 2,
+            "required": false,
+            "section": "configuration",
+            "type": "string"
+          },
+          "tenant_name": {
+            "access": "read",
+            "description": "Name of the Xero organisation, set automatically after authorization",
+            "label": "Organisation",
+            "order": 3,
+            "required": false,
+            "section": "configuration",
+            "type": "string"
+          }
+        },
+        "schemaVersion": 1,
+        "sections": [
+          {
+            "id": "configuration",
+            "label": "Connection details",
+            "order": 0
+          },
+          {
+            "id": "credentials",
+            "label": "Credentials",
+            "order": 100
+          }
+        ]
+      },
+      "integrationId": "{id}",
+      "oauthConfig": {
+        "authUrl": "https://login.xero.com/identity/connect/authorize",
+        "defaultScopes": "offline_access accounting.invoices accounting.payments accounting.contacts accounting.settings",
+        "tokenUrl": "https://identity.xero.com/connect/token"
+      },
+      "sealedFields": [
+        "client_secret"
+      ],
+      "summary": "Manage invoices, contacts and accounts in Xero.",
+      "testable": true,
+      "testableBeforeSave": false,
+      "trimmedFields": [
+        "client_secret"
+      ]
+    },
+    "form": {
+      "allowUnknownFields": false,
+      "fields": {
+        "client_id": {
+          "access": "read_write",
+          "description": "Client ID of your Xero web app (developer.xero.com, My Apps)",
+          "label": "Client ID",
+          "order": 0,
+          "required": true,
+          "section": "configuration",
+          "type": "string"
+        },
+        "client_secret": {
+          "access": "write",
+          "control": {
+            "kind": "password"
+          },
+          "description": "Client secret generated for your Xero web app",
+          "label": "Client Secret",
+          "order": 1,
+          "required": true,
+          "secret": true,
+          "section": "credentials",
+          "type": "string"
+        },
+        "scopes": {
+          "access": "read_write",
+          "default": "offline_access accounting.invoices accounting.payments accounting.contacts accounting.settings",
+          "description": "Space-separated OAuth2 scopes. The default covers invoices, credit notes, payments, contacts, items, accounts and tax rates; keep offline_access, or the connection cannot refresh its token and needs authorizing again.",
+          "label": "Scopes",
+          "order": 4,
+          "required": false,
+          "section": "configuration",
+          "type": "string"
+        },
+        "tenant_id": {
+          "access": "read",
+          "description": "The Xero organisation this connection uses, set automatically after authorization",
+          "label": "Tenant ID",
+          "order": 2,
+          "required": false,
+          "section": "configuration",
+          "type": "string"
+        },
+        "tenant_name": {
+          "access": "read",
+          "description": "Name of the Xero organisation, set automatically after authorization",
+          "label": "Organisation",
+          "order": 3,
+          "required": false,
+          "section": "configuration",
+          "type": "string"
+        }
+      },
+      "schemaVersion": 1,
+      "sections": [
+        {
+          "id": "configuration",
+          "label": "Connection details",
+          "order": 0
+        },
+        {
+          "id": "credentials",
+          "label": "Credentials",
+          "order": 100
+        }
+      ]
+    },
+    "namedEndpoints": [
+      "test"
+    ],
+    "oauth": {
+      "authorizeParams": "",
+      "defaultScopes": "offline_access accounting.invoices accounting.payments accounting.contacts accounting.settings",
+      "extraCallbackParams": [],
+      "pkceRequired": false,
+      "reauthOnErrorCodes": [
+        "invalid_grant"
+      ],
+      "redirectUriParam": "",
+      "refreshTokenRotates": true,
+      "tokenEndpointAuth": "HttpBasic",
+      "tokenHeaderPrefix": ""
+    },
+    "rateLimit": {
+      "burstSize": 5,
+      "maxRetries": 3,
+      "maxWaitMs": 60000,
+      "requestsPerSecond": 1,
+      "retryOnLimit": true
+    },
+    "sealable": true,
+    "synthetic": [],
+    "webhook": null
+  }
+}

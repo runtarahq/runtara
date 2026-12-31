@@ -1,0 +1,80 @@
+; Least-Recently-Used (LRU) cache trace simulator processing `get` and `put`
+; operations, recording hits, misses, evictions, and final cache order from
+; least-recent to most-recent.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/41_lru_cache.rt \
+;     --data '{"capacity": 2,
+;              "ops": [{"op": "put", "key": "a", "value": 1},
+;                      {"op": "put", "key": "b", "value": 2},
+;                      {"op": "get", "key": "a"},
+;                      {"op": "put", "key": "c", "value": 3},
+;                      {"op": "get", "key": "b"},
+;                      {"op": "get", "key": "c"}]}'
+;
+; gives
+;
+;   {"hits": 2, "misses": 1, "evictions": ["b"],
+;    "results": [1, null, 3],
+;    "order": ["a", "c"],
+;    "entries": {"a": 1, "c": 3}}
+(ns plain.lru-cache)
+
+(def config
+  {:name "LRU cache simulator"
+   :inputs {:capacity {:type :integer :required true}
+            :ops {:type :array :required true}}})
+
+(defn- touch-key [order k]
+  (conj (vec (remove #(= % k) order)) k))
+
+(defn run [data]
+  (let [cap (:capacity data)
+        _ (when (<= cap 0)
+            (fail {:code "INVALID_CAPACITY" :message "capacity must be positive"}))
+        final (reduce (fn [{:keys [store order hits misses evictions results]} {:keys [op key value]}]
+                        (case op
+                          "get"
+                          (if (contains? store key)
+                            {:store store
+                             :order (touch-key order key)
+                             :hits (inc hits)
+                             :misses misses
+                             :evictions evictions
+                             :results (conj results (get store key))}
+                            {:store store
+                             :order order
+                             :hits hits
+                             :misses (inc misses)
+                             :evictions evictions
+                             :results (conj results nil)})
+                          "put"
+                          (if (contains? store key)
+                            {:store (assoc store key value)
+                             :order (touch-key order key)
+                             :hits hits
+                             :misses misses
+                             :evictions evictions
+                             :results results}
+                            (if (>= (count order) cap)
+                              (let [evicted (first order)]
+                                {:store (assoc (dissoc store evicted) key value)
+                                 :order (conj (rest order) key)
+                                 :hits hits
+                                 :misses misses
+                                 :evictions (conj evictions evicted)
+                                 :results results})
+                              {:store (assoc store key value)
+                               :order (conj order key)
+                               :hits hits
+                               :misses misses
+                               :evictions evictions
+                               :results results}))
+                          (fail {:code "UNKNOWN_OP" :message (str "unknown cache op: " op)})))
+                      {:store {} :order [] :hits 0 :misses 0 :evictions [] :results []}
+                      (:ops data))]
+    {:hits (:hits final)
+     :misses (:misses final)
+     :evictions (:evictions final)
+     :results (:results final)
+     :order (:order final)
+     :entries (:store final)}))

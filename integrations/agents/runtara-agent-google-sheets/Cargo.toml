@@ -1,0 +1,29 @@
+[package]
+name = "runtara-agent-google-sheets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Google Sheets integration agent, generated from an OpenAPI document derived from Google's Sheets API Discovery document — WebAssembly Component"
+keywords = ["wasm", "component", "agent", "google-sheets", "spreadsheet"]
+categories = ["wasm", "web-programming::http-client"]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+base64 = { workspace = true }
+wit-bindgen = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+runtara-agent-macro = { workspace = true }
+runtara-dsl = { workspace = true }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+runtara-agent-kit = { workspace = true, features = ["http-native"] }
+runtara-http = { workspace = true, features = ["native"] }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+runtara-agent-kit = { workspace = true, features = ["http-wasi"] }
+runtara-http = { workspace = true, features = ["wasi"] }

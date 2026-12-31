@@ -1,0 +1,77 @@
+; Atomic RFC-6902 JSON Patch engine for nested object documents, supporting
+; `add`, `remove`, `replace`, `move`, `copy`, and `test` operations with
+; JSON Pointer `~1`/`~0` unescaping.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/39_json_patch.rt \
+;     --data '{"doc": {"user": {"name": "Ada", "role": "guest"}, "tags": ["a"]},
+;              "ops": [{"op": "test", "path": "/user/role", "value": "guest"},
+;                      {"op": "replace", "path": "/user/role", "value": "admin"},
+;                      {"op": "add", "path": "/user/active", "value": true},
+;                      {"op": "copy", "from": "/user/name", "path": "/owner"},
+;                      {"op": "remove", "path": "/tags"}]}'
+;
+; gives
+;
+;   {"doc": {"owner": "Ada", "user": {"active": true, "name": "Ada", "role": "admin"}},
+;    "applied": 5}
+;
+; Fails atomically with `TEST_FAILED`, `MISSING_PATH`, `INVALID_PATH`, or
+; `UNKNOWN_OP` on any invalid patch step.
+(ns plain.json-patch
+  (:require [runtara.string :as str]))
+
+(def config
+  {:name "JSON Patch (RFC-6902)"
+   :inputs {:doc {:type :object :required true}
+            :ops {:type :array :required true}}})
+
+(defn- decode-pointer [path]
+  (when (not (str/starts-with? path "/"))
+    (fail {:code "INVALID_PATH" :message (str "JSON pointer must start with '/': " path)}))
+  (let [parts (rest (str/split path #"/"))]
+    (mapv (fn [seg] (str/replace (str/replace seg "~1" "/") "~0" "~")) parts)))
+
+(defn- lookup-exact [doc segs path]
+  (let [sentinel :__missing__
+        v (get-in doc segs sentinel)]
+    (when (= v sentinel)
+      (fail {:code "MISSING_PATH" :message (str "path not found: " path)}))
+    v))
+
+(defn- remove-at [doc segs path]
+  (let [_ (lookup-exact doc segs path)
+        parent-segs (take (dec (count segs)) segs)
+        leaf (last segs)]
+    (if (empty? parent-segs)
+      (dissoc doc leaf)
+      (update-in doc parent-segs #(dissoc % leaf)))))
+
+(defn- apply-op [doc {:keys [op path from value]}]
+  (let [segs (decode-pointer path)]
+    (case op
+      "add" (assoc-in doc segs value)
+      "replace" (do
+                  (lookup-exact doc segs path)
+                  (assoc-in doc segs value))
+      "remove" (remove-at doc segs path)
+      "copy" (let [src-segs (decode-pointer from)
+                   v (lookup-exact doc src-segs from)]
+               (assoc-in doc segs v))
+      "move" (let [src-segs (decode-pointer from)
+                   v (lookup-exact doc src-segs from)
+                   without (remove-at doc src-segs from)]
+               (assoc-in without segs v))
+      "test" (let [actual (lookup-exact doc segs path)]
+               (when (not= actual value)
+                 (fail {:code "TEST_FAILED"
+                        :message (str "test failed at " path)}))
+               doc)
+      (fail {:code "UNKNOWN_OP" :message (str "unknown patch op: " op)}))))
+
+(defn run [data]
+  (let [ops (:ops data)
+        result (try
+                 (fn [] (reduce apply-op (:doc data) ops))
+                 (fn [err] (fail err)))]
+    {:doc result
+     :applied (count ops)}))

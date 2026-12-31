@@ -1,0 +1,12 @@
+(ns corpus.batch-reserve
+  (:require [runtara.core :as wf]
+            [warehouse :as warehouse]))
+
+(def config
+  {:name "Batch Reserve"
+   :inputs {:orders {:type :array :required true}}})
+
+(defn run [data]
+  (let [batches ^{:parallelism 4} (map-indexed (fn [i order] ^{:id "reserve-lines"} (map-indexed (fn [j line] ^{:id "reserve-sku"} (warehouse/reserve {:sku (:sku line) :orderIdx i :lineIdx j})) (:lines order))) (:orders data))]
+    {:results batches
+     :orders (count batches)}))

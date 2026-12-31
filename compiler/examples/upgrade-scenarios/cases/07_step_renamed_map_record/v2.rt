@@ -1,0 +1,13 @@
+(ns upgrade.step-renamed
+  (:require [runtara.core :as wf]
+            [mail :as mail]))
+
+(def config {:name "Step renamed v2"})
+
+(defn run [data]
+  ;; Renamed `:id "send-welcome"` -> `:id "welcome-email"` (same `mail/send` effect):
+  ;; shadow detects orphaned `send-welcome` with matching provenance and offers `map`.
+  (let [welcome ^{:id "welcome-email"} (mail/send {:to (:email data) :subject "Welcome"})
+        _       ^{:id "wait-followup"} (wf/delay 86400000)
+        follow  ^{:id "send-followup"} (mail/send {:to (:email data) :subject (str "Re: " (:messageId welcome))})]
+    {:welcome (:messageId welcome) :followup (:messageId follow)}))

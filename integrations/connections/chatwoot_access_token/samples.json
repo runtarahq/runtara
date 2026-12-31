@@ -1,0 +1,13 @@
+{
+  "samples": [
+    {"url": "https://app.chatwoot.com", "account_id": "42", "access_token": "token"},
+    {"account_id": " 42 ", "access_token": "token", "webhook_secret": "hook"},
+    {"url": "https://support.example.com/app/accounts/3/dashboard", "account_id": "3", "access_token": "token"},
+    {"url": "https://support.example.com", "account_id": "abc", "access_token": "token"},
+    {}
+  ],
+  "probes": [
+    {"method": "GET", "path": "/contacts/search?q=x"},
+    {"method": "POST", "path": "/conversations/1/messages"}
+  ]
+}

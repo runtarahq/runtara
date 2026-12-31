@@ -1,0 +1,10 @@
+(ns upgrade.corrupt-record
+  (:require [runtara.core :as wf]
+            [billing :as billing]))
+
+(def config {:name "Corrupt or legacy record v1"})
+
+(defn run [data]
+  (let [charge ^{:id "charge-deposit"} (billing/charge {:amount (:amount data)})
+        _      ^{:id "wait-settle"} (wf/delay 86400000)]
+    {:charge (:chargeId charge)}))

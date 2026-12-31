@@ -1,0 +1,123 @@
+{
+  "integrationId": "zendesk_client_credentials",
+  "displayName": "Zendesk (OAuth Client Credentials)",
+  "description": "Connect to the Zendesk Support API with a confidential OAuth client",
+  "summary": "Handle tickets and users in Zendesk Support.",
+  "category": "crm",
+  "authType": "oauth2_client_credentials",
+  "fields": [
+    {
+      "description": "Your Zendesk subdomain: 'acme' for acme.zendesk.com",
+      "displayName": "Subdomain",
+      "name": "subdomain",
+      "placeholder": "acme"
+    },
+    {
+      "description": "The Unique identifier of an OAuth client whose Client kind is Confidential: Admin Center \u2192 Apps and integrations \u2192 APIs \u2192 OAuth clients",
+      "displayName": "Client ID",
+      "name": "client_id",
+      "trim": true
+    },
+    {
+      "access": "write",
+      "description": "The Secret of the same OAuth client",
+      "displayName": "Client Secret",
+      "name": "client_secret",
+      "secret": true,
+      "trim": true
+    },
+    {
+      "default": "read write",
+      "description": "Space-separated scopes, within the OAuth client's allowed scopes if it restricts them. Groups, ticket fields and search need the broad 'read' (and 'write' to change data)",
+      "displayName": "Scope",
+      "name": "scope",
+      "optional": true
+    }
+  ],
+  "values": [
+    {
+      "name": "account",
+      "field": {
+        "from": "subdomain",
+        "steps": [
+          "trim",
+          "lowercase",
+          {
+            "stripPrefix": "https://"
+          },
+          {
+            "trimEnd": "/"
+          },
+          {
+            "stripSuffix": ".zendesk.com"
+          }
+        ],
+        "matches": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+        "error": "Invalid Zendesk subdomain: use the part before .zendesk.com, e.g. `acme` for acme.zendesk.com",
+        "required": true
+      }
+    },
+    {
+      "name": "scopes",
+      "field": {
+        "from": "scope",
+        "steps": [
+          "trim"
+        ],
+        "default": "read write",
+        "nonText": "absent"
+      }
+    }
+  ],
+  "baseUrl": "https://{account}.zendesk.com",
+  "secrets": [
+    {
+      "field": "client_secret",
+      "clientSecret": null
+    }
+  ],
+  "clientCredentials": {
+    "secretField": "client_secret",
+    "tokenUrl": "https://{account}.zendesk.com/oauth/tokens",
+    "body": "json",
+    "bodyFields": [
+      {
+        "name": "grant_type",
+        "value": "client_credentials"
+      },
+      {
+        "name": "client_id",
+        "value": "{client_id}"
+      },
+      {
+        "name": "client_secret",
+        "value": "{secret}"
+      },
+      {
+        "name": "scope",
+        "value": "{scopes}"
+      },
+      {
+        "name": "expires_in",
+        "value": 86400
+      }
+    ],
+    "headerPrefix": "Bearer ",
+    "cacheKey": [
+      "https://{account}.zendesk.com",
+      "{client_id}",
+      "{scopes}"
+    ]
+  },
+  "rateLimit": {
+    "burstSize": 10,
+    "maxRetries": 3,
+    "maxWaitMs": 60000,
+    "requestsPerSecond": 3,
+    "retryOnLimit": true
+  },
+  "namedEndpoints": [
+    {"name": "test", "url": "https://{account}.zendesk.com/api/v2/users/me"}
+  ],
+  "probe": "test"
+}

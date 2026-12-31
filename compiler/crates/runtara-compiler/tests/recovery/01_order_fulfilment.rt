@@ -1,0 +1,48 @@
+; Order fulfilment: fetch an order, retrying a store that is busy, check the stock of each
+; line, wait for the payment, then send one message per line shipped.
+;
+; It suspends while the store is slow, while the payment has not come, and while the mail
+; service queues a message.
+;
+; data: {"order": "o-17"}
+; script:
+;   store/get-order !> {"code": "BUSY"}
+;   runtara.core/delay ~> {"timer": 100}
+;   runtara.core/delay => null
+;   store/get-order => {"id": "o-17", "email": "buyer@example.com", "lines": [{"sku": "a", "qty": 2}, {"sku": "b", "qty": 5}, {"sku": "c", "qty": 1}]}
+;   store/get-order => {"stock": 10}
+;   store/get-order ~> {"poll": "b"}
+;   store/get-order => {"stock": 3}
+;   store/get-order => {"stock": 0}
+;   runtara.core/wait-for-signal ~> {"signal": "payment"}
+;   runtara.core/wait-for-signal => {"amount": 125}
+;   mail/send => {"id": "m-1"}
+;   mail/send ~> {"queued": true}
+;   mail/send => {"id": "m-2"}
+;   mail/send => {"id": "m-3"}
+; result: = {"order": "o-17", "paid": 125, "sent": ["m-1", "m-2", "m-3"], "backordered": ["b", "c"]}
+(ns recovery.order-fulfilment
+  (:require [runtara.core :as wf] [store :as store] [mail :as mail]))
+
+(def config {:name "Order fulfilment"})
+
+(defn run [data]
+  (let [order   ^{:max-retries 2 :retry-delay-ms 100} (store/get-order {:id (:order data)})
+        lines   ^{:id "check-stock"}
+                (mapv (fn [line]
+                        (let [stock (store/get-order {:sku (:sku line)})
+                              have  (:stock stock)]
+                          {:sku   (:sku line)
+                           :qty   (if (< have (:qty line)) have (:qty line))
+                           :short (- (:qty line) (if (< have (:qty line)) have (:qty line)))}))
+                      (:lines order))
+        payment (wf/wait-for-signal {:timeout-ms 86400000})
+        sent    ^{:id "notify"}
+                (mapv (fn [line]
+                        (let [message (mail/send {:to (:email order) :sku (:sku line) :qty (:qty line)})]
+                          (:id message)))
+                      lines)]
+    {:order       (:id order)
+     :paid        (:amount payment)
+     :sent        sent
+     :backordered (into [] (map :sku (filter (fn [line] (pos? (:short line))) lines)))}))

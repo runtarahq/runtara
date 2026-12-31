@@ -1,0 +1,49 @@
+; Levenshtein distance: how many single characters must be inserted, removed
+; or replaced to turn one text into another.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/06_levenshtein_distance.rt \
+;     --data '{"a": "kitten", "b": "sitting"}'
+;
+; gives {"distance": 3, "similarity": 0.5714}: `similarity` is 1 for equal
+; texts and 0 for texts with nothing in common, to four places.
+;
+; The table of distances is filled a row at a time, and only the row above
+; is kept. The outer `reduce` goes over the characters of `a` and gives the
+; next row; the inner one goes over the characters of `b` and adds one cell
+; to it, from the cell to its left and the two above. The last cell of the
+; last row is the distance.
+;
+; A sequence function does not take a string, so each text is taken apart
+; into its characters first, with `str/chars`. A character outside the basic
+; plane is one character there, though `count` of the string has it as two.
+(ns plain.levenshtein-distance
+  (:require [runtara.string :as str]
+            [runtara.math :as math]))
+
+(def config
+  {:name "Levenshtein distance"
+   :inputs {:a {:type :string :required true}
+            :b {:type :string :required true}}})
+
+; The row below `above`, for the character `ch` of `a`, which is number
+; `row` counting from 1.
+(defn- next-row [above row ch b]
+  (reduce (fn [cells column]
+            (conj cells
+                  (min (inc (last cells))
+                       (inc (nth above (inc column)))
+                       (+ (nth above column) (if (= ch (nth b column)) 0 1)))))
+          [row]
+          (range (count b))))
+
+(defn run [data]
+  (let [a (str/chars (:a data))
+        b (str/chars (:b data))
+        distance (last (reduce (fn [above [i ch]] (next-row above (inc i) ch b))
+                               (range (inc (count b)))
+                               (map-indexed (fn [i ch] [i ch]) a)))
+        longest (max (count a) (count b))]
+    {:distance distance
+     :similarity (if (zero? longest)
+                   1
+                   (math/round (- 1 (/ distance longest)) 4))}))

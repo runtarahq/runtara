@@ -1,0 +1,101 @@
+{
+  "integrationId": "ebay_oauth",
+  "displayName": "eBay",
+  "description": "Connect to eBay's Sell APIs as a seller, with OAuth 2.0 authorization",
+  "summary": "Manage your eBay listings, orders and payouts as a seller.",
+  "category": "ecommerce",
+  "authType": "oauth2_authorization_code",
+  "fields": [
+    {
+      "description": "App ID of your application's keyset for this environment, from Application Keys in the eBay Developer Program",
+      "displayName": "App ID (Client ID)",
+      "name": "client_id",
+      "requiresReauthorization": true,
+      "trim": true
+    },
+    {
+      "access": "write",
+      "description": "Cert ID of your application's keyset for this environment",
+      "displayName": "Cert ID (Client Secret)",
+      "name": "client_secret",
+      "requiresReauthorization": true,
+      "secret": true,
+      "trim": true
+    },
+    {
+      "description": "The RuName (eBay Redirect URL name) of this keyset, under User Tokens in Application Keys. Set its Auth Accepted URL to this connection's callback URL",
+      "displayName": "RuName",
+      "name": "ru_name",
+      "requiresReauthorization": true
+    },
+    {
+      "default": "production",
+      "description": "production, or sandbox for eBay's Sandbox with a Sandbox keyset and test user",
+      "displayName": "Environment",
+      "enumValues": [
+        "production",
+        "sandbox"
+      ],
+      "name": "environment",
+      "optional": true,
+      "requiresReauthorization": true
+    },
+    {
+      "default": "https://api.ebay.com/oauth/api_scope https://api.ebay.com/oauth/api_scope/sell.inventory https://api.ebay.com/oauth/api_scope/sell.fulfillment https://api.ebay.com/oauth/api_scope/sell.finances https://api.ebay.com/oauth/api_scope/sell.account.readonly",
+      "description": "Space-separated OAuth2 scopes. The default manages inventory, offers and orders, issues refunds (sell.finances), and reads the seller's business policies.",
+      "displayName": "Scopes",
+      "name": "scopes",
+      "optional": true,
+      "requiresReauthorization": true
+    }
+  ],
+  "values": [
+    {
+      "name": "auth_host",
+      "choose": {
+        "from": "environment",
+        "default": "production",
+        "cases": {
+          "production": "https://auth.ebay.com",
+          "sandbox": "https://auth.sandbox.ebay.com"
+        }
+      }
+    },
+    {
+      "name": "api_host",
+      "choose": {
+        "from": "environment",
+        "default": "production",
+        "cases": {
+          "production": "https://api.ebay.com",
+          "sandbox": "https://api.sandbox.ebay.com"
+        }
+      }
+    }
+  ],
+  "secrets": [
+    {
+      "field": "client_secret",
+      "clientSecret": null
+    }
+  ],
+  "oauth": {
+    "authUrl": "{auth_host}/oauth2/authorize",
+    "tokenUrl": "{api_host}/identity/v1/oauth2/token",
+    "defaultScopes": "https://api.ebay.com/oauth/api_scope https://api.ebay.com/oauth/api_scope/sell.inventory https://api.ebay.com/oauth/api_scope/sell.fulfillment https://api.ebay.com/oauth/api_scope/sell.finances https://api.ebay.com/oauth/api_scope/sell.account.readonly",
+    "tokenEndpointAuth": "http_basic",
+    "apiUrl": "{api_host}",
+    "reauthOnErrorCodes": [
+      "invalid_grant"
+    ],
+    "redirectUriField": "ru_name"
+  },
+  "rateLimit": {
+    "requestsPerSecond": 5,
+    "burstSize": 10
+  },
+  "namedEndpoints": [
+    {"name": "test", "url": "{api_host}/sell/account/v1/privilege"}
+  ],
+  "probe": "test"
+}

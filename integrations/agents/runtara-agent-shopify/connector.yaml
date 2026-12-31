@@ -1,0 +1,139 @@
+# Input to scripts/connector_gen/connector_gen.py; see its README.md.
+agent:
+  id: shopify
+  name: Shopify
+  description: >-
+    Shopify Admin GraphQL API: products, variants, inventory, orders,
+    fulfillment, draft orders, customers, collections and metafields.
+  integration_id:
+    - shopify_access_token
+    - shopify_client_credentials
+  error_prefix: SHOPIFY
+  # Shopify meters requests (a cost bucket per store), as the hand-written agent
+  # declared: a step is retried 5 times by default rather than 3.
+  rate_limited: true
+# Shopify's Admin API is GraphQL only. The schema of API version 2026-10 is read
+# by introspection from the endpoint Shopify's own docs and codegen use, which
+# needs no store or token; the pin is the sha256 of its sorted SDL.
+graphql:
+  schema:
+    introspect: https://shopify.dev/admin-graphql-direct-proxy/2026-10
+    sha256: 933d98776b643e22caba023672e60f1a0eb42c1312890ed6a004841636aca9eb
+  # Relative to the connection's https://<shop>.myshopify.com. The agent sends
+  # the version its types describe, whatever the connection's `api_version` says.
+  path: /admin/api/2026-10/graphql.json
+  # A mutation reports what it refused here, in an HTTP 200 answer.
+  user_errors: userErrors
+  # Shopify's own scalars, as its reference describes them: money and decimals
+  # are strings ("19.99"), as are unsigned 64-bit integers.
+  scalars:
+    DateTime: {type: string, format: date-time}
+    Decimal: string
+    HTML: string
+    Money: string
+    UnsignedInt64: string
+    URL: {type: string, format: uri}
+operations:
+  # Products
+  - getProduct
+  - listProducts
+  - createProduct
+  - setProduct
+  - updateProduct
+  - deleteProduct
+  - updateProductOption
+  - setMetafields
+  - addTags
+  - removeTags
+  - updateFiles
+  # Variants and inventory
+  - getVariant
+  - listVariants
+  - createVariants
+  - updateVariants
+  - deleteVariants
+  - updateInventoryItem
+  - getInventoryLevels
+  - listLocations
+  # Orders and fulfillment
+  - getOrder
+  - listOrders
+  - updateOrder
+  - cancelOrder
+  - getFulfillmentOrders
+  - createFulfillment
+  - createDraftOrder
+  - completeDraftOrder
+  # Customers
+  - getCustomerByEmail
+  - listCustomers
+  # Collections. Shopify deprecates adding and removing products in 2026-10 in
+  # favour of collection sources on collectionUpdate; both mutations still
+  # work on the version this agent sends.
+  - createCollection
+  - addProductsToCollection
+  - removeProductsFromCollection
+# Written by hand in src/custom.rs: work one generated operation cannot do.
+custom_capabilities:
+  - function: list_all_products
+    input: ListAllProductsInput
+    outputs: [ListAllProductsOutput]
+  - function: list_all_orders
+    input: ListAllOrdersInput
+    outputs: [ListAllOrdersOutput]
+  - function: get_variant_by_sku
+    input: GetVariantBySkuInput
+    outputs: [GetVariantBySkuOutput]
+  - function: get_location_by_name
+    input: GetLocationByNameInput
+  - function: set_inventory
+    input: SetInventoryInput
+    outputs: [InventoryUpdateOutput, InventoryUpdateGroup, InventoryUpdateChange, InventoryUpdateItem, InventoryUpdateLocation]
+  - function: adjust_inventory
+    input: AdjustInventoryInput
+    outputs: [InventoryUpdateOutput, InventoryUpdateGroup, InventoryUpdateChange, InventoryUpdateItem, InventoryUpdateLocation]
+  - function: replace_product_images
+    input: ReplaceProductImagesInput
+    outputs: [ReplaceProductImagesOutput]
+  - function: fulfill_by_sku
+    input: FulfillBySkuInput
+    outputs: [FulfillBySkuOutput, FulfilledSku, UnfulfilledSku]
+  - function: bulk_set_products
+    input: BulkSetProductsInput
+    outputs: [BulkSetProductsOutput, BulkSetProductsResult, BulkError]
+  - function: bulk_update_products
+    input: BulkUpdateProductsInput
+    outputs: [BulkUpdateProductsOutput, BulkUpdateProductsResult, BulkError]
+  - function: bulk_update_variants
+    input: BulkUpdateVariantsInput
+    outputs: [BulkUpdateVariantsOutput, BulkUpdateVariantsResult, BulkError]
+
+# One plain sentence for people where the description is written for
+# developers and its first sentence is not plain (connector_gen README).
+summaries:
+  createDraftOrder: "Create a draft order to send to a customer or finish later."
+  createFulfillment: "Mark the items of an order as fulfilled, ready to ship."
+  deleteProduct: "Permanently remove a product and its variants from your store."
+  deleteVariants: "Remove several variants of a product at once."
+  getFulfillmentOrders: "Get an order with the fulfillment work still to be done for it."
+  getInventoryLevels: "Get how much stock of a product variant you have at each location."
+  getOrder: "Get an order from your store with its items, customer and payments."
+  getProduct: "Get a product from your store with its details."
+  getVariant: "Get one version of a product, such as a size or colour, with its price."
+  listCustomers: "List the customers in your Shopify store."
+  listLocations: "List the places where you keep stock and fulfill orders."
+  listOrders: "List the orders placed in your store."
+  setProduct: "Create or update a product with all its details in one go."
+  updateFiles: "Change the name, alt text or content of files in your store."
+  updateInventoryItem: "Change an item's stock tracking, cost, SKU or shipping need."
+  updateOrder: "Change an order's email, shipping address, tags or notes."
+  addProductsToCollection: "Add products to a collection in your store."
+  addTags: "Add tags to a product, order or customer."
+  createCollection: "Create a collection to group products in your store."
+  createProduct: "Add a new product to your store."
+  createVariants: "Add variants, such as sizes or colors, to a product."
+  removeProductsFromCollection: "Take products out of a collection."
+  removeTags: "Remove tags from a product, order or customer."
+  updateProduct: "Change the details of a product in your store."
+  updateProductOption: "Change a product option, such as size or color, and its values."
+  updateVariants: "Change the price, stock or other details of a product's variants."

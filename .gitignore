@@ -107,3 +107,13 @@ runtara-*-*.tar.gz.sha256
 
 # Spike crates are standalone (own target dirs)
 spikes/*/target/
+
+# Consolidated frontend build & test artifacts
+frontend/.svelte-kit/
+frontend/.dev-inputs/
+frontend/build/
+frontend/playwright-report/
+frontend/test-results/
+
+# Lean 4 build cache for runtara-durable-keys proofs
+crates/runtara-durable-keys/proofs/.lake/

@@ -1,0 +1,63 @@
+; Disjoint-set Union-Find with iterative path compression, grouping nodes into
+; connected components and counting redundant edges.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/16_union_find_components.rt \
+;     --data '{"nodes": ["a", "b", "c", "d", "e", "f"],
+;              "edges": [["a", "b"], ["b", "c"], ["d", "e"], ["a", "c"]]}'
+;
+; gives
+;
+;   {"componentCount": 3,
+;    "components": [["a", "b", "c"], ["d", "e"], ["f"]],
+;    "sizeCounts": {"1": 1, "2": 1, "3": 1},
+;    "redundantEdges": 1}
+(ns plain.union-find-components)
+
+(def config
+  {:name "Union-Find components"
+   :inputs {:nodes {:type :array :required true}
+            :edges {:type :array :required true}}})
+
+(defn- find-root [parents x]
+  (let [walk (loop [curr x
+                    trail []]
+               (let [p (get parents curr curr)]
+                 (if (= p curr)
+                   {:root curr :trail trail}
+                   (recur p (conj trail curr)))))
+        root (:root walk)
+        compressed (reduce (fn [ps n] (assoc ps n root)) parents (:trail walk))]
+    {:root root :parents compressed}))
+
+(defn- union-nodes [parents a b]
+  (let [ra (find-root parents a)
+        rb (find-root (:parents ra) b)
+        root-a (:root ra)
+        root-b (:root rb)]
+    (if (= root-a root-b)
+      {:parents (:parents rb) :merged false}
+      (let [[keep drop-r] (if (< (compare root-a root-b) 0)
+                            [root-a root-b]
+                            [root-b root-a])]
+        {:parents (assoc (:parents rb) drop-r keep)
+         :merged true}))))
+
+(defn run [data]
+  (let [nodes (sort (distinct (:nodes data)))
+        init-parents (reduce (fn [m n] (assoc m n n)) {} nodes)
+        final (reduce (fn [{:keys [parents redundant]} [a b]]
+                        (let [res (union-nodes parents a b)]
+                          {:parents (:parents res)
+                           :redundant (if (:merged res) redundant (inc redundant))}))
+                      {:parents init-parents :redundant 0}
+                      (:edges data))
+        parents (:parents final)
+        grouped (group-by #(:root (find-root parents %)) nodes)
+        components (sort-by first (mapv sort (vals grouped)))
+        size-counts (reduce-kv (fn [acc sz cnt] (assoc acc (str sz) cnt))
+                               {}
+                               (frequencies (mapv count components)))]
+    {:componentCount (count components)
+     :components components
+     :sizeCounts size-counts
+     :redundantEdges (:redundant final)}))

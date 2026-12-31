@@ -1,0 +1,43 @@
+{
+  "samples": [
+    {
+      "client_id": "cid",
+      "client_secret": "s"
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "s",
+      "data_center": "eu",
+      "environment": "sandbox"
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "s",
+      "data_center": "cn",
+      "environment": "developer"
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "s",
+      "data_center": "cn"
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "s",
+      "data_center": "xx"
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "s",
+      "data_center": "au",
+      "environment": "developer",
+      "org_id": "123"
+    },
+    {
+      "oauth_app": "zoho",
+      "data_center": "in"
+    },
+    {}
+  ],
+  "probes": []
+}

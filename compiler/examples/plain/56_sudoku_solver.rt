@@ -1,0 +1,75 @@
+; Iterative backtracking Sudoku solver with minimum-remaining-values (MRV)
+; cell selection, supporting both 4x4 (2x2 box) and 9x9 (3x3 box) puzzles
+; where `0` denotes an empty cell.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/56_sudoku_solver.rt \
+;     --data '{"grid": [[1, 0, 0, 4], [0, 0, 1, 0], [0, 1, 0, 0], [4, 0, 0, 1]]}'
+;
+; gives
+;
+;   {"solved": true,
+;    "grid": [[1, 2, 3, 4], [3, 4, 1, 2], [2, 1, 4, 3], [4, 3, 2, 1]]}
+(ns plain.sudoku-solver)
+
+(def config
+  {:name "Sudoku solver"
+   :inputs {:grid {:type :array :required true}}})
+
+(defn- candidates [board n box r c]
+  (let [row-vals (set (nth board r))
+        col-vals (set (mapv #(nth (nth board %) c) (range n)))
+        br (* (quot r box) box)
+        bc (* (quot c box) box)
+        box-vals (set (mapcat (fn [dr]
+                                (mapv (fn [dc] (nth (nth board (+ br dr)) (+ bc dc)))
+                                      (range box)))
+                              (range box)))
+        used (into (into row-vals col-vals) box-vals)]
+    (vec (remove #(contains? used %) (range 1 (inc n))))))
+
+(defn- pick-mrv [board n box]
+  (loop [r 0
+         best nil]
+    (if (>= r n)
+      best
+      (let [row (nth board r)
+            row-best (loop [c 0
+                            b best]
+                       (if (>= c n)
+                         b
+                         (if (zero? (nth row c))
+                           (let [cands (candidates board n box r c)
+                                 cnt (count cands)]
+                             (if (or (nil? b) (< cnt (:count b)))
+                               (recur (inc c) {:r r :c c :cands cands :count cnt})
+                               (recur (inc c) b)))
+                           (recur (inc c) b))))]
+        (if (and (some? row-best) (zero? (:count row-best)))
+          row-best
+          (recur (inc r) row-best))))))
+
+(defn- set-cell [board r c v]
+  (assoc board r (assoc (nth board r) c v)))
+
+(defn run [{:keys [grid]}]
+  (let [n (count grid)
+        box (case n
+              4 2
+              9 3
+              (fail {:code "INVALID_SIZE" :message "grid must be 4x4 or 9x9"}))]
+    (loop [stack [grid]]
+      (if (empty? stack)
+        {:solved false :grid nil}
+        (let [board (last stack)
+              rest-stack (take (dec (count stack)) stack)
+              pick (pick-mrv board n box)]
+          (cond
+            (nil? pick)
+            {:solved true :grid board}
+            (zero? (:count pick))
+            (recur rest-stack)
+            :else
+            (let [r (:r pick)
+                  c (:c pick)
+                  next-boards (mapv #(set-cell board r c %) (reverse (:cands pick)))]
+              (recur (vec (concat rest-stack next-boards))))))))))

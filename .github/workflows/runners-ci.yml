@@ -1,0 +1,209 @@
+name: Runners CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'runners/**'
+      - 'crates/runtara-runner-sdk/**'
+      - 'crates/runtara-executor/**'
+      - 'crates/runtara-executor-protocol/**'
+      - 'crates/runtara-run/**'
+      - '.github/workflows/runners-ci.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'runners/**'
+      - 'crates/runtara-runner-sdk/**'
+      - 'crates/runtara-executor/**'
+      - 'crates/runtara-executor-protocol/**'
+      - 'crates/runtara-run/**'
+      - '.github/workflows/runners-ci.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: runners-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check-kvm:
+    name: Runner KVM (check)
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: runners/kvm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          components: rustfmt, clippy
+          cache: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: runners/kvm -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked
+
+  check-oci:
+    name: Runner OCI (check)
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: runners/oci
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          components: rustfmt, clippy
+          cache: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: runners/oci -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+
+  check-process:
+    name: Runner Process (check)
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: runners/process
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          components: rustfmt, clippy
+          cache: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: runners/process -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo build --release --locked
+      - run: target/release/runtara-runner-process --version
+
+  e2e-process:
+    name: Runner Process (e2e)
+    runs-on: ubuntu-24.04
+    needs: check-process
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          target: wasm32-wasip2
+          cache: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            runners/process -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Run process runner e2e suite
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          PGPASSWORD: postgres
+        run: runners/process/e2e/test_with_runtara.sh .
+
+  e2e-kvm:
+    name: Runner KVM (e2e)
+    runs-on: ubuntu-24.04
+    needs: check-kvm
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - name: KVM for the runner's user
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          target: wasm32-wasip2,x86_64-unknown-linux-musl
+          cache: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            runners/kvm -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - working-directory: runners/kvm
+        run: cargo build --locked
+      - name: The sandbox, root's
+        working-directory: runners/kvm
+        run: |
+          sudo apt-get update && sudo apt-get install -y musl-tools
+          scripts/build-sandbox.sh /tmp/sandbox
+          sudo install -d -m 0755 -o root -g root /opt/runtara-runner-kvm/sandbox
+          sudo install -m 0755 -o root -g root /tmp/sandbox/{shim,launch,runtime.elf,compile} /opt/runtara-runner-kvm/sandbox/
+          sudo install -m 0444 -o root -g root /tmp/sandbox/SHA256SUMS /opt/runtara-runner-kvm/sandbox/
+          (cd /opt/runtara-runner-kvm/sandbox && sha256sum --check SHA256SUMS)
+      - name: The helper, as root
+        working-directory: runners/kvm
+        run: |
+          sudo install -m 0755 -o root -g root target/debug/runtara-runner-kvm-helper /usr/local/bin/
+          sudo systemd-run --unit=runtara-runner-kvm-helper --collect -p Type=exec \
+            -E RUNTARA_RUNNER_KVM_HELPER_RUNNER="$(id -un)" \
+            -E RUNTARA_RUNNER_KVM_HELPER_SANDBOX=/opt/runtara-runner-kvm/sandbox \
+            -E RUNTARA_RUNNER_KVM_HELPER_SOCKET=/run/runtara-runner-kvm/helper.sock \
+            /usr/local/bin/runtara-runner-kvm-helper
+          for _ in $(seq 20); do [ -S /run/runtara-runner-kvm/helper.sock ] && break; sleep 0.5; done
+          sudo journalctl -u runtara-runner-kvm-helper --no-pager -o cat
+      - name: runtara's executor suites, each run in a VM and a uid of its own
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          PGPASSWORD: postgres
+          RUNTARA_RUNNER_KVM_HELPER_SOCKET: /run/runtara-runner-kvm/helper.sock
+        run: |
+          while sleep 1; do ps -eo uid=,comm= | awk '$2=="launch"{print $1}' >> /tmp/run-uids-raw; done &
+          sampler=$!
+          runners/kvm/e2e/test_with_runtara.sh . /opt/runtara-runner-kvm/sandbox
+          kill "$sampler" || true
+          sort -u /tmp/run-uids-raw > /tmp/run-uids
+          echo "the VMs' uids: $(tr '\n' ' ' < /tmp/run-uids)"
+          test -s /tmp/run-uids
+          ! grep -qx "$(id -u)" /tmp/run-uids
+          awk '$1 < 61000 || $1 > 61999 { exit 1 }' /tmp/run-uids
+          test "$(systemctl list-units --plain --no-legend 'runtara-kvm-*' | wc -l)" -eq 0
+      - name: Keep the suites' logs
+        if: failure()
+        run: |
+          mkdir -p /tmp/logs && cp -r /tmp/runtara_executor_runner_e2e_* /tmp/logs/ 2>/dev/null || true
+          sudo journalctl -u runtara-runner-kvm-helper --no-pager -o cat > /tmp/logs/helper.log || true
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: runner-kvm-e2e-logs
+          path: /tmp/logs
+          if-no-files-found: ignore

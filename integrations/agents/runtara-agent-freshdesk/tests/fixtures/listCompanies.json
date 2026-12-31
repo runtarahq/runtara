@@ -1,0 +1,18 @@
+[
+  {
+    "account_tier": "Enterprise",
+    "created_at": "2025-11-15T08:30:00Z",
+    "custom_fields": {},
+    "description": "Cloud software provider",
+    "domains": [
+      "example.com"
+    ],
+    "health_score": "Happy",
+    "id": 5001,
+    "industry": "Technology",
+    "name": "Acme Corp",
+    "note": "Key customer",
+    "renewal_date": "2026-12-31T00:00:00Z",
+    "updated_at": "2026-05-10T14:20:00Z"
+  }
+]

@@ -1,0 +1,75 @@
+; Find common free meeting slots of at least `durationMinutes` within a search
+; window across multiple participants' busy calendars given in mixed timezones.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/37_meeting_slot_finder.rt \
+;     --data '{"windowStart": "2026-06-01T08:00:00Z",
+;              "windowEnd": "2026-06-01T17:00:00Z",
+;              "durationMinutes": 60,
+;              "zone": "UTC",
+;              "calendars": [[{"start": "2026-06-01T11:00:00+02:00",
+;                              "end": "2026-06-01T12:30:00+02:00"}],
+;                            [{"start": "2026-06-01T07:00:00-04:00",
+;                              "end": "2026-06-01T09:00:00-04:00"},
+;                             {"start": "2026-06-01T14:00:00Z",
+;                              "end": "2026-06-01T15:30:00Z"}]]}'
+;
+; gives
+;
+;   {"slots": [{"start": "2026-06-01T08:00:00.000Z",
+;               "end": "2026-06-01T09:00:00.000Z", "minutes": 60},
+;              {"start": "2026-06-01T13:00:00.000Z",
+;               "end": "2026-06-01T14:00:00.000Z", "minutes": 60},
+;              {"start": "2026-06-01T15:30:00.000Z",
+;               "end": "2026-06-01T17:00:00.000Z", "minutes": 90}]}
+(ns plain.meeting-slot-finder
+  (:require [runtara.time :as time]))
+
+(def config
+  {:name "Meeting slot finder"
+   :inputs {:windowStart {:type :string :required true}
+            :windowEnd {:type :string :required true}
+            :durationMinutes {:type :integer :required true}
+            :zone {:type :string :required false}
+            :calendars {:type :array :required true}}})
+
+(defn- merge-busy [intervals]
+  (reduce (fn [acc [s e]]
+            (if-let [prev (last acc)]
+              (let [[ps pe] prev]
+                (if (<= s pe)
+                  (assoc acc (dec (count acc)) [ps (max pe e)])
+                  (conj acc [s e])))
+              [[s e]]))
+          []
+          intervals))
+
+(defn run [{:keys [windowStart windowEnd durationMinutes zone calendars]
+            :or {zone "UTC"}}]
+  (let [win-s (time/parse windowStart zone)
+        win-e (time/parse windowEnd zone)
+        _ (when (or (nil? win-s) (nil? win-e) (> win-s win-e))
+            (fail {:code "INVALID_WINDOW" :message "invalid search window"}))
+        raw-busy (mapcat (fn [cal]
+                           (keep (fn [{:keys [start end]}]
+                                   (let [s (max win-s (time/parse start zone))
+                                         e (min win-e (time/parse end zone))]
+                                     (when (< s e) [s e])))
+                                 cal))
+                         calendars)
+        busy (merge-busy (sort-by (fn [[s e]] [s e]) raw-busy))
+        gaps (let [step (reduce (fn [{:keys [cursor free]} [bs be]]
+                                  {:cursor (max cursor be)
+                                   :free (if (< cursor bs) (conj free [cursor bs]) free)})
+                                {:cursor win-s :free []}
+                                busy)]
+               (if (< (:cursor step) win-e)
+                 (conj (:free step) [(:cursor step) win-e])
+                 (:free step)))
+        slots (vec (keep (fn [[s e]]
+                           (let [mins (time/between s e :minutes)]
+                             (when (>= mins durationMinutes)
+                               {:start (time/format-iso s zone)
+                                :end (time/format-iso e zone)
+                                :minutes mins})))
+                         gaps))]
+    {:slots slots}))

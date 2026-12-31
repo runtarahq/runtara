@@ -1,0 +1,60 @@
+{
+  "integrationId": "hubspot_oauth",
+  "displayName": "HubSpot (OAuth)",
+  "description": "Connect to HubSpot CRM with OAuth 2.0, through a public app of your own",
+  "summary": "Work with your HubSpot CRM after signing in to HubSpot.",
+  "category": "crm",
+  "authType": "oauth2_authorization_code",
+  "fields": [
+    {
+      "name": "client_id",
+      "displayName": "Client ID",
+      "description": "Client ID of your HubSpot app (its Auth settings)",
+      "requiresReauthorization": true,
+      "trim": true
+    },
+    {
+      "name": "client_secret",
+      "displayName": "Client Secret",
+      "description": "Client secret of your HubSpot app (its Auth settings)",
+      "access": "write",
+      "requiresReauthorization": true,
+      "secret": true,
+      "trim": true
+    },
+    {
+      "name": "scopes",
+      "displayName": "Scopes",
+      "description": "Space-separated OAuth scopes, each one your app requires or allows. The default covers contacts, companies and deals.",
+      "default": "oauth crm.objects.contacts.read crm.objects.contacts.write crm.objects.companies.read crm.objects.companies.write crm.objects.deals.read crm.objects.deals.write",
+      "optional": true,
+      "requiresReauthorization": true
+    }
+  ],
+  "baseUrl": "https://api.hubapi.com",
+  "secrets": [
+    {
+      "field": "client_secret",
+      "clientSecret": null
+    }
+  ],
+  "oauth": {
+    "authUrl": "https://app.hubspot.com/oauth/authorize",
+    "tokenUrl": "https://api.hubapi.com/oauth/v1/token",
+    "defaultScopes": "oauth crm.objects.contacts.read crm.objects.contacts.write crm.objects.companies.read crm.objects.companies.write crm.objects.deals.read crm.objects.deals.write",
+    "tokenEndpointAuth": "form_body",
+    "apiUrl": "https://api.hubapi.com",
+    "reauthOnErrorCodes": [
+      "BAD_REFRESH_TOKEN",
+      "invalid_grant"
+    ]
+  },
+  "rateLimit": {
+    "requestsPerSecond": 8,
+    "burstSize": 15
+  },
+  "namedEndpoints": [
+    {"name": "test", "url": "https://api.hubapi.com/account-info/v3/details"}
+  ],
+  "probe": "test"
+}

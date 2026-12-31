@@ -1,0 +1,557 @@
+{
+  "samples": [
+    {
+      "baseUrl": "https://payments.braintree-api.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [],
+      "oauth": null,
+      "params": {
+        "environment": "production",
+        "public_key": "pk1"
+      },
+      "policies": {
+        "private_key": {
+          "rules": [
+            {
+              "destination": {
+                "host": "payments.braintree-api.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "pk1"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/graphql"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://payments.sandbox.braintree-api.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [],
+      "oauth": null,
+      "params": {
+        "environment": "sandbox",
+        "public_key": "pk1"
+      },
+      "policies": {
+        "private_key": {
+          "rules": [
+            {
+              "destination": {
+                "host": "payments.sandbox.braintree-api.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "pk1"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/graphql"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://payments.braintree-api.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [],
+      "oauth": null,
+      "params": {
+        "public_key": "pk1"
+      },
+      "policies": {
+        "private_key": {
+          "rules": [
+            {
+              "destination": {
+                "host": "payments.braintree-api.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "pk1"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/graphql"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://payments.braintree-api.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [],
+      "oauth": null,
+      "params": {
+        "environment": null,
+        "public_key": "pk1"
+      },
+      "policies": {
+        "private_key": {
+          "rules": [
+            {
+              "destination": {
+                "host": "payments.braintree-api.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "pk1"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/graphql"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://payments.sandbox.braintree-api.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [],
+      "oauth": null,
+      "params": {
+        "environment": " Sandbox ",
+        "public_key": " pk1 "
+      },
+      "policies": {
+        "private_key": {
+          "rules": [
+            {
+              "destination": {
+                "host": "payments.sandbox.braintree-api.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "pk1"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/graphql"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [],
+      "oauth": null,
+      "params": {
+        "environment": "",
+        "public_key": "pk1"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/graphql"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [],
+      "oauth": null,
+      "params": {
+        "environment": "  ",
+        "public_key": "pk1"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/graphql"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [],
+      "oauth": null,
+      "params": {
+        "environment": "staging",
+        "public_key": "pk1"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/graphql"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://payments.sandbox.braintree-api.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [],
+      "oauth": null,
+      "params": {
+        "environment": "sandbox",
+        "public_key": "p:k"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/graphql"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://payments.sandbox.braintree-api.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [],
+      "oauth": null,
+      "params": {
+        "environment": "sandbox",
+        "public_key": "p k"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/graphql"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://payments.sandbox.braintree-api.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [],
+      "oauth": null,
+      "params": {
+        "environment": "sandbox",
+        "public_key": ""
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/graphql"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://payments.sandbox.braintree-api.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [],
+      "oauth": null,
+      "params": {
+        "environment": "sandbox"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/graphql"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [],
+      "oauth": null,
+      "params": {
+        "environment": 5,
+        "public_key": "pk1"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/graphql"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://payments.sandbox.braintree-api.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [],
+      "oauth": null,
+      "params": {
+        "environment": "sandbox",
+        "public_key": 7
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/graphql"
+        }
+      ],
+      "readable": []
+    }
+  ],
+  "type": {
+    "clientSecretField": null,
+    "dto": {
+      "category": "payment",
+      "defaultRateLimitConfig": {
+        "burstSize": 10,
+        "maxRetries": 3,
+        "maxWaitMs": 60000,
+        "requestsPerSecond": 5,
+        "retryOnLimit": true
+      },
+      "description": "Connect to Braintree's GraphQL API with an API key pair (public and private key) from the Braintree Control Panel",
+      "displayName": "Braintree",
+      "fieldBehaviors": {
+        "environment": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "private_key": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "public_key": {
+          "clearable": false,
+          "requiresReauthorization": false
+        }
+      },
+      "formDefinition": {
+        "allowUnknownFields": false,
+        "fields": {
+          "environment": {
+            "access": "read_write",
+            "control": {
+              "kind": "select",
+              "options": [
+                {
+                  "label": "Production",
+                  "value": "production"
+                },
+                {
+                  "label": "Sandbox",
+                  "value": "sandbox"
+                }
+              ]
+            },
+            "default": "production",
+            "description": "production, or sandbox for Braintree's test environment (each has its own account and keys)",
+            "enum": [
+              "production",
+              "sandbox"
+            ],
+            "label": "Environment",
+            "order": 0,
+            "required": false,
+            "section": "configuration",
+            "type": "string"
+          },
+          "private_key": {
+            "access": "write",
+            "control": {
+              "kind": "password"
+            },
+            "description": "The Private Key of the same pair: select View in its Private Key column",
+            "label": "Private Key",
+            "order": 2,
+            "required": true,
+            "secret": true,
+            "section": "credentials",
+            "type": "string"
+          },
+          "public_key": {
+            "access": "read_write",
+            "description": "The Public Key of an API key pair: Braintree Control Panel → gear icon → API → API Keys, in the same environment",
+            "label": "Public Key",
+            "order": 1,
+            "required": true,
+            "section": "configuration",
+            "type": "string"
+          }
+        },
+        "schemaVersion": 1,
+        "sections": [
+          {
+            "id": "configuration",
+            "label": "Connection details",
+            "order": 0
+          },
+          {
+            "id": "credentials",
+            "label": "Credentials",
+            "order": 100
+          }
+        ]
+      },
+      "integrationId": "{id}",
+      "sealedFields": [
+        "private_key"
+      ],
+      "trimmedFields": [
+        "private_key"
+      ],
+      "summary": "Take payments and manage customers in your Braintree account.",
+      "testable": false,
+      "testableBeforeSave": false
+    },
+    "form": {
+      "allowUnknownFields": false,
+      "fields": {
+        "environment": {
+          "access": "read_write",
+          "control": {
+            "kind": "select",
+            "options": [
+              {
+                "label": "Production",
+                "value": "production"
+              },
+              {
+                "label": "Sandbox",
+                "value": "sandbox"
+              }
+            ]
+          },
+          "default": "production",
+          "description": "production, or sandbox for Braintree's test environment (each has its own account and keys)",
+          "enum": [
+            "production",
+            "sandbox"
+          ],
+          "label": "Environment",
+          "order": 0,
+          "required": false,
+          "section": "configuration",
+          "type": "string"
+        },
+        "private_key": {
+          "access": "write",
+          "control": {
+            "kind": "password"
+          },
+          "description": "The Private Key of the same pair: select View in its Private Key column",
+          "label": "Private Key",
+          "order": 2,
+          "required": true,
+          "secret": true,
+          "section": "credentials",
+          "type": "string"
+        },
+        "public_key": {
+          "access": "read_write",
+          "description": "The Public Key of an API key pair: Braintree Control Panel → gear icon → API → API Keys, in the same environment",
+          "label": "Public Key",
+          "order": 1,
+          "required": true,
+          "section": "configuration",
+          "type": "string"
+        }
+      },
+      "schemaVersion": 1,
+      "sections": [
+        {
+          "id": "configuration",
+          "label": "Connection details",
+          "order": 0
+        },
+        {
+          "id": "credentials",
+          "label": "Credentials",
+          "order": 100
+        }
+      ]
+    },
+    "namedEndpoints": [],
+    "oauth": null,
+    "rateLimit": {
+      "burstSize": 10,
+      "maxRetries": 3,
+      "maxWaitMs": 60000,
+      "requestsPerSecond": 5,
+      "retryOnLimit": true
+    },
+    "sealable": true,
+    "synthetic": [],
+    "webhook": null
+  }
+}

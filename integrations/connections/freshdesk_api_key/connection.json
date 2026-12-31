@@ -1,0 +1,267 @@
+{
+  "integrationId": "freshdesk_api_key",
+  "displayName": "Freshdesk",
+  "description": "Connect to the Freshdesk API v2 for tickets, conversations, contacts, companies, and groups",
+  "summary": "Handle tickets, contacts and companies in your Freshdesk help desk.",
+  "category": "crm",
+  "authType": "api_key",
+  "fields": [
+    {
+      "description": "Your Freshdesk helpdesk subdomain: 'acme' for acme.freshdesk.com (not myfreshworks.com)",
+      "displayName": "Subdomain",
+      "name": "subdomain",
+      "placeholder": "acme",
+      "required": true,
+      "trim": true
+    },
+    {
+      "access": "write",
+      "description": "Agent API key from Freshdesk Profile Settings → View API Key. For least-privilege production setups, use a non-Admin agent API key.",
+      "displayName": "API Key",
+      "name": "api_key",
+      "placeholder": "your-freshdesk-api-key",
+      "required": true,
+      "secret": true,
+      "trim": true
+    }
+  ],
+  "values": [
+    {
+      "name": "helpdesk",
+      "field": {
+        "from": "subdomain",
+        "steps": [
+          "trim",
+          "lowercase",
+          {
+            "stripPrefix": "https://"
+          },
+          {
+            "refuse": [
+              "://",
+              "@",
+              ":",
+              "?",
+              "#"
+            ]
+          },
+          {
+            "trimEnd": "/"
+          }
+        ],
+        "matches": "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.freshdesk\\.com)?|[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.freshdesk\\.com/(?s:.*))$",
+        "error": "Invalid Freshdesk subdomain: use the part before .freshdesk.com, e.g. `acme` for acme.freshdesk.com",
+        "required": true
+      }
+    },
+    {
+      "name": "account",
+      "field": {
+        "from": "helpdesk",
+        "steps": [
+          {
+            "beforeFirst": "/"
+          },
+          {
+            "stripSuffix": ".freshdesk.com"
+          }
+        ],
+        "error": "Invalid Freshdesk subdomain: use the part before .freshdesk.com, e.g. `acme` for acme.freshdesk.com",
+        "required": true
+      }
+    }
+  ],
+  "baseUrl": "https://{account}.freshdesk.com",
+  "secrets": [
+    {
+      "field": "api_key",
+      "targets": [
+        {
+          "paths": [
+            "/api/v2/tickets",
+            "/api/v2/contacts",
+            "/api/v2/companies"
+          ],
+          "inject": "companion",
+          "methods": [
+            "GET",
+            "POST",
+            "PUT",
+            "DELETE"
+          ]
+        },
+        {
+          "paths": [
+            "/api/v2/search/tickets",
+            "/api/v2/search/contacts",
+            "/api/v2/search/companies",
+            "/api/v2/groups",
+            "/api/v2/ticket_fields",
+            "/api/v2/agents/me"
+          ],
+          "inject": "companion",
+          "exactPath": true,
+          "methods": [
+            "GET"
+          ]
+        }
+      ]
+    },
+    {
+      "field": "basic_password",
+      "targets": [
+        {
+          "paths": [
+            "/api/v2/tickets",
+            "/api/v2/contacts",
+            "/api/v2/companies"
+          ],
+          "inject": {
+            "basicWithField": {
+              "usernameField": "api_key"
+            }
+          },
+          "methods": [
+            "GET",
+            "POST",
+            "PUT",
+            "DELETE"
+          ]
+        },
+        {
+          "paths": [
+            "/api/v2/search/tickets",
+            "/api/v2/search/contacts",
+            "/api/v2/search/companies",
+            "/api/v2/groups",
+            "/api/v2/ticket_fields",
+            "/api/v2/agents/me"
+          ],
+          "inject": {
+            "basicWithField": {
+              "usernameField": "api_key"
+            }
+          },
+          "exactPath": true,
+          "methods": [
+            "GET"
+          ]
+        }
+      ],
+      "synthetic": {
+        "value": "X",
+        "with": "api_key"
+      }
+    }
+  ],
+  "allowedRequests": [
+    {
+      "methods": [
+        "GET",
+        "POST"
+      ],
+      "path": "/api/v2/tickets"
+    },
+    {
+      "methods": [
+        "GET",
+        "PUT",
+        "DELETE"
+      ],
+      "path": "/api/v2/tickets/{id}",
+      "segments": {
+        "id": "^[0-9]+$"
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/v2/tickets/{id}/conversations",
+      "segments": {
+        "id": "^[0-9]+$"
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/v2/tickets/{id}/{action}",
+      "segments": {
+        "id": "^[0-9]+$",
+        "action": "^(reply|notes)$"
+      }
+    },
+    {
+      "methods": [
+        "GET",
+        "POST"
+      ],
+      "path": "/api/v2/contacts"
+    },
+    {
+      "methods": [
+        "GET",
+        "PUT",
+        "DELETE"
+      ],
+      "path": "/api/v2/contacts/{id}",
+      "segments": {
+        "id": "^[0-9]+$"
+      }
+    },
+    {
+      "methods": [
+        "GET",
+        "POST"
+      ],
+      "path": "/api/v2/companies"
+    },
+    {
+      "methods": [
+        "GET",
+        "PUT",
+        "DELETE"
+      ],
+      "path": "/api/v2/companies/{id}",
+      "segments": {
+        "id": "^[0-9]+$"
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/v2/search/{resource}",
+      "segments": {
+        "resource": "^(tickets|contacts|companies)$"
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/v2/groups"
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/v2/ticket_fields"
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/v2/agents/me"
+    }
+  ],
+  "rateLimit": {
+    "requestsPerSecond": 1,
+    "burstSize": 5
+  },
+  "namedEndpoints": [
+    {"name": "test", "url": "https://{account}.freshdesk.com/api/v2/agents/me"}
+  ],
+  "probe": "test"
+}

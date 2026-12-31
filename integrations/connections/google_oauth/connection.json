@@ -1,0 +1,72 @@
+{
+  "integrationId": "google_oauth",
+  "displayName": "Google (Gmail, Sheets, Drive)",
+  "description": "Connect to Gmail, Google Sheets and Google Drive with OAuth 2.0, through a Google Cloud OAuth client of your own: one authorization, the scopes you choose",
+  "summary": "Use Gmail, Google Sheets and Google Drive after signing in to Google.",
+  "category": "file_storage",
+  "authType": "oauth2_authorization_code",
+  "fields": [
+    {
+      "name": "client_id",
+      "displayName": "Client ID",
+      "description": "Client ID of your OAuth client in Google Cloud Console (APIs & Services → Credentials; a Web application client with the redirect URI shown here). Enable in the same project each API you use: Gmail API, Google Sheets API, Google Drive API. On the OAuth consent screen choose Internal for a Google Workspace account; for a personal Google account choose External and publish the app, since one left in Testing has its authorization expire after 7 days.",
+      "requiresReauthorization": true,
+      "trim": true
+    },
+    {
+      "name": "client_secret",
+      "displayName": "Client Secret",
+      "description": "Client secret of your OAuth client in Google Cloud Console",
+      "access": "write",
+      "requiresReauthorization": true,
+      "secret": true,
+      "trim": true
+    },
+    {
+      "name": "scopes",
+      "displayName": "Scopes",
+      "description": "Space-separated OAuth scopes: what this connection may do. The default covers Gmail (gmail.modify: read, send, label and trash mail), Sheets (spreadsheets) and Drive (drive). Keep only what you use, e.g. https://www.googleapis.com/auth/gmail.send alone to only send mail, or https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/drive.metadata.readonly for Sheets with spreadsheets found by name.",
+      "default": "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/drive",
+      "optional": true,
+      "requiresReauthorization": true
+    }
+  ],
+  "baseUrl": "https://www.googleapis.com",
+  "secrets": [
+    {
+      "field": "client_secret",
+      "clientSecret": null
+    }
+  ],
+  "oauth": {
+    "authUrl": "https://accounts.google.com/o/oauth2/v2/auth",
+    "tokenUrl": "https://oauth2.googleapis.com/token",
+    "defaultScopes": "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/drive",
+    "tokenEndpointAuth": "form_body",
+    "apiUrl": "https://www.googleapis.com",
+    "alsoApiUrls": [
+      "https://gmail.googleapis.com",
+      "https://sheets.googleapis.com"
+    ],
+    "authorizeParams": "access_type=offline&prompt=consent",
+    "reauthOnErrorCodes": [
+      "invalid_grant"
+    ]
+  },
+  "namedEndpoints": [
+    {"name": "test", "url": "https://gmail.googleapis.com/gmail/v1/users/me/profile"},
+    {
+      "name": "gmail",
+      "url": "https://gmail.googleapis.com"
+    },
+    {
+      "name": "sheets",
+      "url": "https://sheets.googleapis.com"
+    }
+  ],
+  "rateLimit": {
+    "requestsPerSecond": 5,
+    "burstSize": 10
+  },
+  "probe": "test"
+}

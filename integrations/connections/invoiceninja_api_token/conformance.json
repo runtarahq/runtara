@@ -1,0 +1,508 @@
+{
+  "samples": [
+    {
+      "baseUrl": "https://invoicing.co",
+      "deferred": null,
+      "headers": [
+        [
+          "X-Requested-With",
+          "XMLHttpRequest"
+        ]
+      ],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://invoicing.co/api/v1/ping",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "api_token": "token"
+      },
+      "policies": {
+        "api_token": {
+          "rules": [
+            {
+              "destination": {
+                "host": "invoicing.co",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "X-API-TOKEN"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "invoicing.co",
+                "path_prefix": "/api/v1/ping",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "X-API-TOKEN"
+                }
+              }
+            }
+          ]
+        },
+        "webhook_token": {
+          "verify": {
+            "hmac": {
+              "hash": "sha256"
+            }
+          }
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/v1/invoices?per_page=1"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/v1/invoices/bulk"
+        }
+      ],
+      "readable": [
+        "api_token"
+      ]
+    },
+    {
+      "baseUrl": "https://billing.example.com",
+      "deferred": null,
+      "headers": [
+        [
+          "X-Requested-With",
+          "XMLHttpRequest"
+        ]
+      ],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://billing.example.com/api/v1/ping",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "api_token": "token",
+        "url": "https://billing.example.com/api/v1/clients?per_page=1",
+        "webhook_token": "hook"
+      },
+      "policies": {
+        "api_token": {
+          "rules": [
+            {
+              "destination": {
+                "host": "billing.example.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "X-API-TOKEN"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "billing.example.com",
+                "path_prefix": "/api/v1/ping",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "X-API-TOKEN"
+                }
+              }
+            }
+          ]
+        },
+        "webhook_token": {
+          "verify": {
+            "hmac": {
+              "hash": "sha256"
+            }
+          }
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/v1/invoices?per_page=1"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/v1/invoices/bulk"
+        }
+      ],
+      "readable": [
+        "api_token",
+        "webhook_token"
+      ]
+    },
+    {
+      "baseUrl": "https://billing.example.com",
+      "deferred": null,
+      "headers": [
+        [
+          "X-Requested-With",
+          "XMLHttpRequest"
+        ]
+      ],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://billing.example.com/api/v1/ping",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "api_token": "token",
+        "url": "https://billing.example.com/"
+      },
+      "policies": {
+        "api_token": {
+          "rules": [
+            {
+              "destination": {
+                "host": "billing.example.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "X-API-TOKEN"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "billing.example.com",
+                "path_prefix": "/api/v1/ping",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "X-API-TOKEN"
+                }
+              }
+            }
+          ]
+        },
+        "webhook_token": {
+          "verify": {
+            "hmac": {
+              "hash": "sha256"
+            }
+          }
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/v1/invoices?per_page=1"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/v1/invoices/bulk"
+        }
+      ],
+      "readable": [
+        "api_token"
+      ]
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [
+        [
+          "X-Requested-With",
+          "XMLHttpRequest"
+        ]
+      ],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "api_token": "token",
+        "url": "ftp://billing.example.com"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/v1/invoices?per_page=1"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/v1/invoices/bulk"
+        }
+      ],
+      "readable": [
+        "api_token"
+      ]
+    },
+    {
+      "baseUrl": "https://invoicing.co",
+      "deferred": null,
+      "headers": [
+        [
+          "X-Requested-With",
+          "XMLHttpRequest"
+        ]
+      ],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://invoicing.co/api/v1/ping",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {},
+      "policies": {
+        "api_token": {
+          "rules": [
+            {
+              "destination": {
+                "host": "invoicing.co",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "X-API-TOKEN"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "invoicing.co",
+                "path_prefix": "/api/v1/ping",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "X-API-TOKEN"
+                }
+              }
+            }
+          ]
+        },
+        "webhook_token": {
+          "verify": {
+            "hmac": {
+              "hash": "sha256"
+            }
+          }
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/v1/invoices?per_page=1"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/v1/invoices/bulk"
+        }
+      ],
+      "readable": []
+    }
+  ],
+  "type": {
+    "clientSecretField": null,
+    "dto": {
+      "category": "erp",
+      "defaultRateLimitConfig": {
+        "burstSize": 10,
+        "maxRetries": 3,
+        "maxWaitMs": 60000,
+        "requestsPerSecond": 5,
+        "retryOnLimit": true
+      },
+      "description": "Connect to Invoice Ninja (invoicing.co or your own server) with an API token",
+      "displayName": "Invoice Ninja",
+      "fieldBehaviors": {
+        "api_token": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "url": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "webhook_token": {
+          "clearable": false,
+          "requiresReauthorization": false
+        }
+      },
+      "formDefinition": {
+        "allowUnknownFields": false,
+        "fields": {
+          "api_token": {
+            "access": "write",
+            "control": {
+              "kind": "password"
+            },
+            "description": "Settings → Account Management → Integrations → API Tokens",
+            "label": "API Token",
+            "order": 1,
+            "required": true,
+            "secret": true,
+            "section": "credentials",
+            "type": "string"
+          },
+          "url": {
+            "access": "read_write",
+            "default": "\"https://invoicing.co\"",
+            "description": "invoicing.co, or your own server's address",
+            "format": "url",
+            "label": "Invoice Ninja URL",
+            "order": 0,
+            "placeholder": "https://invoicing.co",
+            "required": true,
+            "section": "configuration",
+            "type": "string"
+          },
+          "webhook_token": {
+            "access": "write",
+            "control": {
+              "kind": "password"
+            },
+            "description": "For triggers: a secret of your choosing, which each webhook (Settings → Account Management → Integrations → API Webhooks) sends as the header X-Webhook-Token",
+            "label": "Webhook Token",
+            "order": 2,
+            "required": false,
+            "secret": true,
+            "section": "credentials",
+            "type": "string"
+          }
+        },
+        "schemaVersion": 1,
+        "sections": [
+          {
+            "id": "configuration",
+            "label": "Connection details",
+            "order": 0
+          },
+          {
+            "id": "credentials",
+            "label": "Credentials",
+            "order": 100
+          }
+        ]
+      },
+      "integrationId": "{id}",
+      "sealedFields": [
+        "api_token",
+        "webhook_token"
+      ],
+      "summary": "Manage invoices, clients and payments in Invoice Ninja.",
+      "testable": true,
+      "testableBeforeSave": true,
+      "trimmedFields": [
+        "api_token",
+        "webhook_token"
+      ]
+    },
+    "form": {
+      "allowUnknownFields": false,
+      "fields": {
+        "api_token": {
+          "access": "write",
+          "control": {
+            "kind": "password"
+          },
+          "description": "Settings → Account Management → Integrations → API Tokens",
+          "label": "API Token",
+          "order": 1,
+          "required": true,
+          "secret": true,
+          "section": "credentials",
+          "type": "string"
+        },
+        "url": {
+          "access": "read_write",
+          "default": "\"https://invoicing.co\"",
+          "description": "invoicing.co, or your own server's address",
+          "format": "url",
+          "label": "Invoice Ninja URL",
+          "order": 0,
+          "placeholder": "https://invoicing.co",
+          "required": true,
+          "section": "configuration",
+          "type": "string"
+        },
+        "webhook_token": {
+          "access": "write",
+          "control": {
+            "kind": "password"
+          },
+          "description": "For triggers: a secret of your choosing, which each webhook (Settings → Account Management → Integrations → API Webhooks) sends as the header X-Webhook-Token",
+          "label": "Webhook Token",
+          "order": 2,
+          "required": false,
+          "secret": true,
+          "section": "credentials",
+          "type": "string"
+        }
+      },
+      "schemaVersion": 1,
+      "sections": [
+        {
+          "id": "configuration",
+          "label": "Connection details",
+          "order": 0
+        },
+        {
+          "id": "credentials",
+          "label": "Credentials",
+          "order": 100
+        }
+      ]
+    },
+    "namedEndpoints": [
+      "test"
+    ],
+    "oauth": null,
+    "rateLimit": {
+      "burstSize": 10,
+      "maxRetries": 3,
+      "maxWaitMs": 60000,
+      "requestsPerSecond": 5,
+      "retryOnLimit": true
+    },
+    "sealable": true,
+    "synthetic": [],
+    "webhook": {
+      "header": "x-webhook-token",
+      "kind": "token",
+      "secretField": "webhook_token"
+    }
+  }
+}

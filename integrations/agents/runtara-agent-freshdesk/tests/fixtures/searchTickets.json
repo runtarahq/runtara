@@ -1,0 +1,21 @@
+{
+  "results": [
+    {
+      "company_id": 5001,
+      "created_at": "2026-06-07T10:30:00Z",
+      "group_id": 4001,
+      "id": 101,
+      "priority": 3,
+      "requester_id": 2001,
+      "responder_id": 3001,
+      "source": 2,
+      "status": 2,
+      "subject": "Unable to sign in",
+      "tags": [
+        "auth"
+      ],
+      "updated_at": "2026-06-07T11:15:00Z"
+    }
+  ],
+  "total": 1
+}

@@ -1,0 +1,91 @@
+{
+  "additionalShippingCost": 0.0,
+  "availableForOrder": true,
+  "availableLaterLabels": {
+    "en-US": ""
+  },
+  "availableNowLabels": {
+    "en-US": ""
+  },
+  "carrierReferenceIds": [],
+  "categories": [
+    {
+      "categoryId": 2,
+      "displayName": "Home",
+      "name": "Home"
+    },
+    {
+      "categoryId": 4,
+      "displayName": "Men",
+      "name": "Men"
+    }
+  ],
+  "condition": "new",
+  "coverThumbnailUrl": "https://shop.example.com/img/p/1/1-cart_default.jpg",
+  "defaultCategoryId": 4,
+  "deliveryTimeInStockNotes": {
+    "en-US": ""
+  },
+  "deliveryTimeNoteType": 1,
+  "deliveryTimeOutOfStockNotes": {
+    "en-US": ""
+  },
+  "depth": 0.0,
+  "descriptions": {
+    "en-US": "<p>Regular fit t-shirt.</p>"
+  },
+  "ecotaxTaxExcluded": 0.0,
+  "ecotaxTaxIncluded": 0.0,
+  "enabled": true,
+  "gtin": "",
+  "height": 0.0,
+  "isbn": "",
+  "linkRewrites": {
+    "en-US": "hummingbird-printed-t-shirt"
+  },
+  "location": "",
+  "lowStockAlertEnabled": false,
+  "lowStockThreshold": 0,
+  "manufacturerId": 1,
+  "metaDescriptions": {
+    "en-US": ""
+  },
+  "metaTitles": {
+    "en-US": ""
+  },
+  "minimalQuantity": 1,
+  "mpn": "",
+  "names": {
+    "en-US": "Hummingbird printed t-shirt"
+  },
+  "onSale": false,
+  "onlineOnly": false,
+  "outOfStockType": 2,
+  "packStockType": 3,
+  "priceTaxExcluded": 23.9,
+  "priceTaxIncluded": 23.9,
+  "productId": 1,
+  "quantity": 2400,
+  "redirectType": "301-category",
+  "reference": "demo_1",
+  "shopIds": [
+    1
+  ],
+  "shortDescriptions": {
+    "en-US": "<p>Short description.</p>"
+  },
+  "showCondition": false,
+  "showPrice": true,
+  "tags": [],
+  "taxRulesGroupId": 1,
+  "type": "combinations",
+  "unitPriceRatio": 0.0,
+  "unitPriceTaxExcluded": 0.0,
+  "unitPriceTaxIncluded": 0.0,
+  "unity": "",
+  "upc": "",
+  "visibility": "both",
+  "weight": 0.3,
+  "wholesalePrice": 5.49,
+  "width": 0.0
+}

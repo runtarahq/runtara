@@ -1,0 +1,36 @@
+{
+  "integrationId": "stripe_api_key",
+  "displayName": "Stripe",
+  "description": "Connect to Stripe API for payments, invoices, and subscriptions",
+  "summary": "Take payments and manage invoices and subscriptions in Stripe.",
+  "category": "payment",
+  "authType": "api_key",
+  "fields": [
+    {
+      "name": "secret_key",
+      "displayName": "Secret Key",
+      "description": "Stripe secret API key (starts with sk_live_ or sk_test_)",
+      "placeholder": "sk_test_xxxxxxxxxxxxxxxxxxxx",
+      "secret": true,
+      "trim": true,
+      "access": "write"
+    }
+  ],
+  "baseUrl": "https://api.stripe.com",
+  "secrets": [
+    {
+      "field": "secret_key",
+      "send": {
+        "inject": "bearer"
+      }
+    }
+  ],
+  "rateLimit": {
+    "burstSize": 40,
+    "requestsPerSecond": 20
+  },
+  "namedEndpoints": [
+    {"name": "test", "url": "https://api.stripe.com/v1/balance"}
+  ],
+  "probe": "test"
+}

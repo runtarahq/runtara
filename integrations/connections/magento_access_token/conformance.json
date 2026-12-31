@@ -1,0 +1,550 @@
+{
+  "samples": [
+    {
+      "baseUrl": "https://shop.example.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://shop.example.com/rest/V1/store/storeConfigs",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "store_url": "https://shop.example.com"
+      },
+      "policies": {
+        "access_token": {
+          "rules": [
+            {
+              "destination": {
+                "host": "shop.example.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "shop.example.com",
+                "path_prefix": "/rest/V1/store/storeConfigs",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/rest/all/V1/products"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://shop.example.com/store",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://shop.example.com/store/rest/V1/store/storeConfigs",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "store_url": " HTTPS://Shop.Example.com/store/ "
+      },
+      "policies": {
+        "access_token": {
+          "rules": [
+            {
+              "destination": {
+                "host": "shop.example.com",
+                "path_prefix": "/store",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "shop.example.com",
+                "path_prefix": "/store/rest/V1/store/storeConfigs",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/rest/all/V1/products"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://example.com/shop",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://example.com/shop/rest/V1/store/storeConfigs",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "store_url": "https://example.com/shop/rest/x/y"
+      },
+      "policies": {
+        "access_token": {
+          "rules": [
+            {
+              "destination": {
+                "host": "example.com",
+                "path_prefix": "/shop",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "example.com",
+                "path_prefix": "/shop/rest/V1/store/storeConfigs",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/rest/all/V1/products"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://shop.example.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://shop.example.com/rest/V1/store/storeConfigs",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "store_url": "https://shop.example.com/rest"
+      },
+      "policies": {
+        "access_token": {
+          "rules": [
+            {
+              "destination": {
+                "host": "shop.example.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "shop.example.com",
+                "path_prefix": "/rest/V1/store/storeConfigs",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/rest/all/V1/products"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": "http://shop.example.com:8080/a",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "http://shop.example.com:8080/a/rest/V1/store/storeConfigs",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "store_url": "http://shop.example.com:8080/a"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/rest/all/V1/products"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "store_url": "https://shop.example.com:99999"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/rest/all/V1/products"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "store_url": "ftp://shop.example.com"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/rest/all/V1/products"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "store_url": "shop.example.com"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/rest/all/V1/products"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "store_url": "https://user@shop.example.com"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/rest/all/V1/products"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "store_url": "https://shop.example.com/a/../b"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/rest/all/V1/products"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "store_url": ""
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/rest/all/V1/products"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {},
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/rest/all/V1/products"
+        }
+      ],
+      "readable": []
+    }
+  ],
+  "type": {
+    "clientSecretField": null,
+    "dto": {
+      "category": "ecommerce",
+      "defaultRateLimitConfig": {
+        "burstSize": 10,
+        "maxRetries": 3,
+        "maxWaitMs": 60000,
+        "requestsPerSecond": 5,
+        "retryOnLimit": true
+      },
+      "description": "Connect to a Magento Open Source or Adobe Commerce store with the access token of an integration",
+      "displayName": "Magento / Adobe Commerce",
+      "fieldBehaviors": {
+        "access_token": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "store_url": {
+          "clearable": false,
+          "requiresReauthorization": false
+        }
+      },
+      "formDefinition": {
+        "allowUnknownFields": false,
+        "fields": {
+          "access_token": {
+            "access": "write",
+            "control": {
+              "kind": "password"
+            },
+            "description": "The Access Token of an integration, from System → Extensions → Integrations in the store's admin (activate the integration to see it). The integration's API resources decide what steps can read and change. Magento takes it as a Bearer token only when Stores → Configuration → Services → OAuth → Consumer Settings → \"Allow OAuth Access Tokens to be used as standalone Bearer tokens\" is Yes",
+            "label": "Access Token",
+            "order": 1,
+            "required": true,
+            "secret": true,
+            "section": "credentials",
+            "type": "string"
+          },
+          "store_url": {
+            "access": "read_write",
+            "description": "The store's address, as in Stores → Configuration → General → Web → Base URLs: https://shop.example.com, or with the path the store lives under (https://example.com/shop). Steps reach its REST API under <store URL>/rest/all/V1, Magento's global scope",
+            "format": "url",
+            "label": "Store URL",
+            "order": 0,
+            "placeholder": "https://shop.example.com",
+            "required": true,
+            "section": "configuration",
+            "type": "string"
+          }
+        },
+        "schemaVersion": 1,
+        "sections": [
+          {
+            "id": "configuration",
+            "label": "Connection details",
+            "order": 0
+          },
+          {
+            "id": "credentials",
+            "label": "Credentials",
+            "order": 100
+          }
+        ]
+      },
+      "integrationId": "{id}",
+      "sealedFields": [
+        "access_token"
+      ],
+      "summary": "Manage your Magento or Adobe Commerce store's catalog and orders.",
+      "testable": true,
+      "testableBeforeSave": true,
+      "trimmedFields": [
+        "access_token"
+      ]
+    },
+    "form": {
+      "allowUnknownFields": false,
+      "fields": {
+        "access_token": {
+          "access": "write",
+          "control": {
+            "kind": "password"
+          },
+          "description": "The Access Token of an integration, from System → Extensions → Integrations in the store's admin (activate the integration to see it). The integration's API resources decide what steps can read and change. Magento takes it as a Bearer token only when Stores → Configuration → Services → OAuth → Consumer Settings → \"Allow OAuth Access Tokens to be used as standalone Bearer tokens\" is Yes",
+          "label": "Access Token",
+          "order": 1,
+          "required": true,
+          "secret": true,
+          "section": "credentials",
+          "type": "string"
+        },
+        "store_url": {
+          "access": "read_write",
+          "description": "The store's address, as in Stores → Configuration → General → Web → Base URLs: https://shop.example.com, or with the path the store lives under (https://example.com/shop). Steps reach its REST API under <store URL>/rest/all/V1, Magento's global scope",
+          "format": "url",
+          "label": "Store URL",
+          "order": 0,
+          "placeholder": "https://shop.example.com",
+          "required": true,
+          "section": "configuration",
+          "type": "string"
+        }
+      },
+      "schemaVersion": 1,
+      "sections": [
+        {
+          "id": "configuration",
+          "label": "Connection details",
+          "order": 0
+        },
+        {
+          "id": "credentials",
+          "label": "Credentials",
+          "order": 100
+        }
+      ]
+    },
+    "namedEndpoints": [
+      "test"
+    ],
+    "oauth": null,
+    "rateLimit": {
+      "burstSize": 10,
+      "maxRetries": 3,
+      "maxWaitMs": 60000,
+      "requestsPerSecond": 5,
+      "retryOnLimit": true
+    },
+    "sealable": true,
+    "synthetic": [],
+    "webhook": null
+  }
+}

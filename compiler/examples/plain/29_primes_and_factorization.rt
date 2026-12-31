@@ -1,0 +1,77 @@
+; Sieve of Eratosthenes up to `n`, prime factorization of `n`, and the smallest
+; Goldbach prime pair when `n` is an even integer >= 4.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/29_primes_and_factorization.rt \
+;     --data '{"n": 30}'
+;
+; gives
+;
+;   {"primes": [2, 3, 5, 7, 11, 13, 17, 19, 23, 29],
+;    "primeCount": 10,
+;    "isPrime": false,
+;    "factors": [2, 3, 5],
+;    "factorExponents": {"2": 1, "3": 1, "5": 1},
+;    "goldbachPair": [7, 23]}
+(ns plain.primes-and-factorization)
+
+(def config
+  {:name "Primes and factorization"
+   :inputs {:n {:type :integer :required true}}})
+
+(defn- sieve [limit]
+  (if (< limit 2)
+    []
+    (let [marks0 (assoc (assoc (mapv (fn [_] true) (range (inc limit))) 0 false) 1 false)
+          final (loop [p 2
+                       marks marks0]
+                  (if (> (* p p) limit)
+                    marks
+                    (if (nth marks p)
+                      (let [marked (loop [m (* p p)
+                                          arr marks]
+                                     (if (> m limit)
+                                       arr
+                                       (recur (+ m p) (assoc arr m false))))]
+                        (recur (inc p) marked))
+                      (recur (inc p) marks))))]
+      (vec (filter #(nth final %) (range 2 (inc limit)))))))
+
+(defn- factorize [n]
+  (if (< n 2)
+    []
+    (loop [rem-n n
+           d 2
+           acc []]
+      (cond
+        (> (* d d) rem-n)
+        (if (> rem-n 1) (conj acc rem-n) acc)
+        (zero? (rem rem-n d))
+        (recur (quot rem-n d) d (conj acc d))
+        :else
+        (recur rem-n (if (= d 2) 3 (+ d 2)) acc)))))
+
+(defn- goldbach [n primes]
+  (if (or (< n 4) (odd? n))
+    nil
+    (let [pset (set primes)]
+      (first (keep (fn [p]
+                     (let [q (- n p)]
+                       (when (and (<= p q) (contains? pset q))
+                         [p q])))
+                   primes)))))
+
+(defn run [data]
+  (let [n (:n data)
+        _ (when (< n 0)
+            (fail {:code "NEGATIVE_N" :message "n must be non-negative"}))
+        primes (sieve n)
+        factors (factorize n)
+        exponents (reduce-kv (fn [m p cnt] (assoc m (str p) cnt))
+                             {}
+                             (frequencies factors))]
+    {:primes primes
+     :primeCount (count primes)
+     :isPrime (and (>= n 2) (= (count factors) 1) (= (first factors) n))
+     :factors factors
+     :factorExponents exponents
+     :goldbachPair (goldbach n primes)}))

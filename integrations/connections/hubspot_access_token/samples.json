@@ -1,0 +1,9 @@
+{
+  "samples": [
+    {"access_token": "pat-eu1-abc"},
+    {}
+  ],
+  "probes": [
+    {"method": "GET", "path": "/crm/v3/objects/contacts"}
+  ]
+}

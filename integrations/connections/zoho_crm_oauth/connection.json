@@ -1,0 +1,243 @@
+{
+  "integrationId": "zoho_crm_oauth",
+  "displayName": "Zoho CRM",
+  "description": "Connect to the Zoho CRM API with OAuth 2.0 authorization",
+  "summary": "Work with leads, contacts and deals in Zoho CRM.",
+  "category": "crm",
+  "authType": "oauth2_authorization_code",
+  "fields": [
+    {
+      "description": "Client ID of your server-based application in the Zoho API Console",
+      "displayName": "Client ID",
+      "name": "client_id",
+      "requiresReauthorization": true,
+      "trim": true
+    },
+    {
+      "access": "write",
+      "description": "Client secret of your server-based application in the Zoho API Console",
+      "displayName": "Client Secret",
+      "name": "client_secret",
+      "requiresReauthorization": true,
+      "secret": true,
+      "trim": true
+    },
+    {
+      "default": "us",
+      "description": "Where your Zoho account lives, as your CRM's address shows: crm.zoho.com is us, crm.zoho.eu is eu, .in is in, .com.au is au, .jp is jp, zohocloud.ca is ca, .sa is sa, .uk is uk, .com.cn is cn",
+      "displayName": "Data Centre",
+      "enumValues": [
+        "us",
+        "eu",
+        "in",
+        "au",
+        "jp",
+        "ca",
+        "sa",
+        "uk",
+        "cn"
+      ],
+      "name": "data_center",
+      "optional": true,
+      "requiresReauthorization": true
+    },
+    {
+      "access": "read",
+      "description": "Set automatically after authorization, from the organisation chosen on Zoho's consent screen: production, developer (a Developer Edition) or sandbox",
+      "displayName": "Environment",
+      "name": "environment",
+      "optional": true,
+      "writtenByHook": true,
+      "pattern": "^(production|developer|sandbox)$"
+    },
+    {
+      "access": "read",
+      "description": "The Zoho CRM organisation this connection uses, set automatically after authorization",
+      "displayName": "Organisation ID",
+      "name": "org_id",
+      "optional": true,
+      "writtenByHook": true,
+      "pattern": "^[0-9A-Za-z_-]{1,64}$"
+    },
+    {
+      "access": "read",
+      "description": "Name of the Zoho CRM organisation, set automatically after authorization",
+      "displayName": "Organisation",
+      "name": "org_name",
+      "optional": true,
+      "writtenByHook": true,
+      "pattern": "^[^\\p{Cc}]{0,300}$"
+    },
+    {
+      "default": "ZohoCRM.modules.ALL ZohoCRM.settings.modules.READ ZohoCRM.users.READ ZohoCRM.org.READ ZohoCRM.coql.READ",
+      "description": "Space-separated OAuth2 scopes. The default reads and writes records of every module and reads modules, users, the organisation and COQL queries.",
+      "displayName": "Scopes",
+      "name": "scopes",
+      "optional": true,
+      "requiresReauthorization": true
+    }
+  ],
+  "values": [
+    {
+      "name": "dc",
+      "field": {
+        "from": "data_center",
+        "default": "us"
+      }
+    },
+    {
+      "name": "env",
+      "field": {
+        "from": "environment",
+        "default": "production"
+      }
+    },
+    {
+      "name": "accounts",
+      "choose": {
+        "from": "dc",
+        "cases": {
+          "us": "https://accounts.zoho.com",
+          "eu": "https://accounts.zoho.eu",
+          "in": "https://accounts.zoho.in",
+          "au": "https://accounts.zoho.com.au",
+          "jp": "https://accounts.zoho.jp",
+          "ca": "https://accounts.zohocloud.ca",
+          "sa": "https://accounts.zoho.sa",
+          "uk": "https://accounts.zoho.uk",
+          "cn": "https://accounts.zoho.com.cn"
+        },
+        "error": "the connection names no Zoho data centre"
+      }
+    },
+    {
+      "name": "dc_env",
+      "template": "{dc}/{env}"
+    },
+    {
+      "name": "api",
+      "choose": {
+        "from": "dc_env",
+        "cases": {
+          "us/production": "https://www.zohoapis.com",
+          "us/developer": "https://developer.zohoapis.com",
+          "us/sandbox": "https://sandbox.zohoapis.com",
+          "eu/production": "https://www.zohoapis.eu",
+          "eu/developer": "https://developer.zohoapis.eu",
+          "eu/sandbox": "https://sandbox.zohoapis.eu",
+          "in/production": "https://www.zohoapis.in",
+          "in/developer": "https://developer.zohoapis.in",
+          "in/sandbox": "https://sandbox.zohoapis.in",
+          "au/production": "https://www.zohoapis.com.au",
+          "au/developer": "https://developer.zohoapis.com.au",
+          "au/sandbox": "https://sandbox.zohoapis.com.au",
+          "jp/production": "https://www.zohoapis.jp",
+          "jp/developer": "https://developer.zohoapis.jp",
+          "jp/sandbox": "https://sandbox.zohoapis.jp",
+          "ca/production": "https://www.zohoapis.ca",
+          "ca/developer": "https://developer.zohoapis.ca",
+          "ca/sandbox": "https://sandbox.zohoapis.ca",
+          "sa/production": "https://www.zohoapis.sa",
+          "sa/developer": "https://developer.zohoapis.sa",
+          "sa/sandbox": "https://sandbox.zohoapis.sa",
+          "uk/production": "https://www.zohoapis.uk",
+          "uk/developer": "https://developer.zohoapis.uk",
+          "uk/sandbox": "https://sandbox.zohoapis.uk",
+          "cn/production": "https://www.zohoapis.com.cn",
+          "cn/developer": "",
+          "cn/sandbox": "https://sandbox.zohoapis.com.cn"
+        },
+        "error": "Zoho has no API host for this data centre and environment"
+      }
+    },
+    {
+      "name": "api_production",
+      "choose": {
+        "from": "dc",
+        "cases": {
+          "us": "https://www.zohoapis.com",
+          "eu": "https://www.zohoapis.eu",
+          "in": "https://www.zohoapis.in",
+          "au": "https://www.zohoapis.com.au",
+          "jp": "https://www.zohoapis.jp",
+          "ca": "https://www.zohoapis.ca",
+          "sa": "https://www.zohoapis.sa",
+          "uk": "https://www.zohoapis.uk",
+          "cn": "https://www.zohoapis.com.cn"
+        }
+      }
+    },
+    {
+      "name": "api_developer",
+      "choose": {
+        "from": "dc",
+        "cases": {
+          "us": "https://developer.zohoapis.com",
+          "eu": "https://developer.zohoapis.eu",
+          "in": "https://developer.zohoapis.in",
+          "au": "https://developer.zohoapis.com.au",
+          "jp": "https://developer.zohoapis.jp",
+          "ca": "https://developer.zohoapis.ca",
+          "sa": "https://developer.zohoapis.sa",
+          "uk": "https://developer.zohoapis.uk",
+          "cn": ""
+        }
+      }
+    },
+    {
+      "name": "api_sandbox",
+      "choose": {
+        "from": "dc",
+        "cases": {
+          "us": "https://sandbox.zohoapis.com",
+          "eu": "https://sandbox.zohoapis.eu",
+          "in": "https://sandbox.zohoapis.in",
+          "au": "https://sandbox.zohoapis.com.au",
+          "jp": "https://sandbox.zohoapis.jp",
+          "ca": "https://sandbox.zohoapis.ca",
+          "sa": "https://sandbox.zohoapis.sa",
+          "uk": "https://sandbox.zohoapis.uk",
+          "cn": "https://sandbox.zohoapis.com.cn"
+        }
+      }
+    }
+  ],
+  "baseUrl": "{api}",
+  "secrets": [
+    {
+      "field": "client_secret",
+      "clientSecret": null
+    }
+  ],
+  "oauth": {
+    "authUrl": "{accounts}/oauth/v2/auth",
+    "authorizeParams": "access_type=offline&prompt=consent",
+    "defaultScopes": "ZohoCRM.modules.ALL ZohoCRM.settings.modules.READ ZohoCRM.users.READ ZohoCRM.org.READ ZohoCRM.coql.READ",
+    "pkceRequired": false,
+    "reauthOnErrorCodes": [
+      "invalid_code"
+    ],
+    "refreshTokenRotates": false,
+    "tokenEndpointAuth": "form_body",
+    "tokenHeaderPrefix": "Zoho-oauthtoken",
+    "tokenUrl": "{accounts}/oauth/v2/token",
+    "alsoApiUrls": [
+      "{api_developer}",
+      "{api_sandbox}"
+    ],
+    "apiUrl": "{api_production}"
+  },
+  "rateLimit": {
+    "requestsPerSecond": 2,
+    "burstSize": 5
+  },
+  "hooks": {
+    "api": 1,
+    "afterAuthorization": true,
+    "checkCallback": true
+  },
+  "namedEndpoints": [
+    {"name": "test", "url": "{api}/crm/v8/users"}
+  ],
+  "probe": "test"
+}

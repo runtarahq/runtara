@@ -1,0 +1,77 @@
+{
+  "integrationId": "azure_blob_storage",
+  "displayName": "Azure Blob Storage",
+  "description": "Connect to Azure Blob Storage using a storage account name and access key",
+  "summary": "Store and read files in your Azure Blob Storage account.",
+  "category": "file_storage",
+  "fields": [
+    {
+      "name": "account_name",
+      "displayName": "Account Name",
+      "description": "Azure storage account name",
+      "placeholder": "mystorageacct",
+      "trim": true
+    },
+    {
+      "name": "account_key",
+      "displayName": "Account Key",
+      "description": "Storage account access key (primary or secondary)",
+      "placeholder": "base64-encoded key",
+      "secret": true,
+      "trim": true,
+      "access": "write"
+    },
+    {
+      "name": "endpoint",
+      "optional": true,
+      "displayName": "Endpoint",
+      "description": "The account's blob endpoint, whole, when it is not https://<account>.blob.core.windows.net: a sovereign cloud's or Azure Stack's, or Azurite's with the account (http://127.0.0.1:10000/devstoreaccount1)",
+      "placeholder": "https://mystorageacct.blob.core.usgovcloudapi.net"
+    }
+  ],
+  "values": [
+    {
+      "name": "account",
+      "field": {
+        "from": "account_name",
+        "steps": ["trim"],
+        "matches": "^[a-z0-9]{3,24}$",
+        "error": "an Azure storage account name is 3 to 24 lowercase letters and digits",
+        "required": true
+      }
+    },
+    {
+      "name": "endpoint_url",
+      "field": {
+        "from": "endpoint",
+        "steps": [{"storeOrigin": {}}],
+        "error": "the endpoint is an http(s) URL: scheme, host, port and path"
+      }
+    },
+    {
+      "name": "public_url",
+      "template": "https://{account}.blob.core.windows.net"
+    },
+    {
+      "name": "blob_url",
+      "firstOf": ["endpoint_url", "public_url"]
+    }
+  ],
+  "baseUrl": "{blob_url}",
+  "secrets": [
+    {
+      "field": "account_key",
+      "targets": [
+        {
+          "inject": {"azureSharedKey": {"account": "{account}", "service": "blob", "presign": true}},
+          "methods": ["GET", "HEAD", "PUT", "DELETE"]
+        },
+        {
+          "inject": {"azureSharedKey": {"account": "{account}", "service": "blob"}}
+        }
+      ]
+    }
+  ],
+  "rateLimitOptOut": "a storage account's limits are its own (per account and per blob), and presigned URLs never pass the proxy",
+  "guestFields": ["account_name", "endpoint"]
+}

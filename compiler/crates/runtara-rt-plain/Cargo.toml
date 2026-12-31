@@ -1,0 +1,28 @@
+[package]
+name = "runtara-rt-plain"
+description = "The plain Runtara Lisp runtime module: the runtime with no plug"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+# `cdylib` is the wasm module; `rlib` lets the tests and other crates name the
+# same exports.
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["time"]
+time = ["runtara-lisp-rt/time"]
+
+[dependencies]
+runtara-lisp-rt = { path = "../runtara-lisp-rt", default-features = false }
+
+[dev-dependencies]
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
+wasmparser = "0.247"
+# The module is run as a compiled program will run it: in wasmtime, with no
+# imports. The versions match Runtara's.
+wasmtime = { version = "50", default-features = false, features = ["cranelift", "runtime"] }

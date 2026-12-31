@@ -1,0 +1,1206 @@
+openapi: 3.0.3
+info:
+  title: Gmail API
+  version: v1
+  description: 'Derived by discovery_to_openapi.py from Google''s Gmail API Discovery document, revision
+    20261210: the methods runtara-agent-gmail uses.'
+servers:
+- url: https://gmail.googleapis.com
+paths:
+  /gmail/v1/users/me/drafts:
+    get:
+      operationId: listDrafts
+      summary: List Drafts
+      description: Lists the drafts in the user's mailbox. For more information, see [Create and send
+        draft emails](https://developers.google.com/workspace/gmail/api/guides/drafts).
+      tags:
+      - drafts
+      parameters:
+      - name: includeSpamTrash
+        in: query
+        description: Include drafts from `SPAM` and `TRASH` in the results.
+        schema:
+          type: boolean
+          default: false
+      - name: maxResults
+        in: query
+        description: Maximum number of drafts to return. This field defaults to 100. The maximum allowed
+          value for this field is 500.
+        schema:
+          type: integer
+          format: int64
+          default: 100
+      - name: pageToken
+        in: query
+        description: Page token to retrieve a specific page of results in the list.
+        schema:
+          type: string
+      - name: q
+        in: query
+        description: 'Only return draft messages matching the specified query. Supports the same query
+          format as the Gmail search box. For example, `"from:someuser@example.com rfc822msgid: is:unread"`.'
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListDraftsResponse'
+  /gmail/v1/users/me/drafts/send:
+    post:
+      operationId: sendDraft
+      summary: Send Draft
+      description: Sends the specified, existing draft to the recipients in the `To`, `Cc`, and `Bcc`
+        headers. For more information, see [Create and send draft emails](https://developers.google.com/workspace/gmail/api/guides/drafts).
+      tags:
+      - drafts
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DraftReference'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Message'
+  /gmail/v1/users/me/drafts/{id}:
+    get:
+      operationId: getDraft
+      summary: Get Draft
+      description: Gets the specified draft. For more information, see [Create and send draft emails](https://developers.google.com/workspace/gmail/api/guides/drafts).
+      tags:
+      - drafts
+      parameters:
+      - name: id
+        in: path
+        description: The ID of the draft to retrieve.
+        schema:
+          type: string
+        required: true
+      - name: format
+        in: query
+        description: The format to return the draft in.
+        schema:
+          type: string
+          enum:
+          - minimal
+          - full
+          - raw
+          - metadata
+          default: full
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Draft'
+    delete:
+      operationId: deleteDraft
+      summary: Delete Draft
+      description: Immediately and permanently deletes the specified draft. Does not simply trash it.
+        For more information, see [Create and send draft emails](https://developers.google.com/workspace/gmail/api/guides/drafts).
+      tags:
+      - drafts
+      parameters:
+      - name: id
+        in: path
+        description: The ID of the draft to delete.
+        schema:
+          type: string
+        required: true
+      responses:
+        '204':
+          description: Successful response
+  /gmail/v1/users/me/history:
+    get:
+      operationId: listHistory
+      summary: List History
+      description: Lists the history of all changes to the given mailbox. History results are returned
+        in chronological order (increasing `historyId`). For more information, see [Synchronize clients
+        with Gmail](https://developers.google.com/workspace/gmail/api/guides/sync).
+      tags:
+      - history
+      parameters:
+      - name: historyTypes
+        in: query
+        description: History types to be returned by the function
+        schema:
+          type: array
+          items:
+            type: string
+            enum:
+            - messageAdded
+            - messageDeleted
+            - labelAdded
+            - labelRemoved
+        style: form
+        explode: true
+      - name: labelId
+        in: query
+        description: Only return messages with a label matching the ID.
+        schema:
+          type: string
+      - name: maxResults
+        in: query
+        description: Maximum number of history records to return. This field defaults to 100. The maximum
+          allowed value for this field is 500.
+        schema:
+          type: integer
+          format: int64
+          default: 100
+      - name: pageToken
+        in: query
+        description: Page token to retrieve a specific page of results in the list.
+        schema:
+          type: string
+      - name: startHistoryId
+        in: query
+        description: Required. Returns history records after the specified `startHistoryId`. The supplied
+          `startHistoryId` should be obtained from the `historyId` of a message, thread, or previous `list`
+          response. History IDs increase chronologically but are not contiguous with random gaps in between
+          valid IDs. Supplying an invalid or out of date `startHistoryId` typically returns an `HTTP 404`
+          error code. A `historyId` is typically valid for at least a week, but in some rare circumstances
+          may be valid for only a few hours. If you receive an `HTTP 404` error response, your application
+          should perform a full sync. If you receive no `nextPageToken` in the response, there are no
+          updates to retrieve and you can store the returned `historyId` for a future request.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListHistoryResponse'
+  /gmail/v1/users/me/labels:
+    get:
+      operationId: listLabels
+      summary: List Labels
+      description: Lists all labels in the user's mailbox. For more information, see [Manage labels](https://developers.google.com/workspace/gmail/api/guides/labels).
+      tags:
+      - labels
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListLabelsResponse'
+    post:
+      operationId: createLabel
+      summary: Create Label
+      description: Creates a label. For more information, see [Manage labels](https://developers.google.com/workspace/gmail/api/guides/labels).
+      tags:
+      - labels
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LabelInput'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Label'
+  /gmail/v1/users/me/labels/{id}:
+    get:
+      operationId: getLabel
+      summary: Get Label
+      description: Gets the specified label. For more information, see [Manage labels](https://developers.google.com/workspace/gmail/api/guides/labels).
+      tags:
+      - labels
+      parameters:
+      - name: id
+        in: path
+        description: The ID of the label to retrieve.
+        schema:
+          type: string
+        required: true
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Label'
+    patch:
+      operationId: updateLabel
+      summary: Update Label
+      description: Patch the specified label. For more information, see [Manage labels](https://developers.google.com/workspace/gmail/api/guides/labels).
+      tags:
+      - labels
+      parameters:
+      - name: id
+        in: path
+        description: The ID of the label to update.
+        schema:
+          type: string
+        required: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LabelInput'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Label'
+    delete:
+      operationId: deleteLabel
+      summary: Delete Label
+      description: Immediately and permanently deletes the specified label and removes it from any messages
+        and threads that it's applied to. For more information, see [Manage labels](https://developers.google.com/workspace/gmail/api/guides/labels).
+      tags:
+      - labels
+      parameters:
+      - name: id
+        in: path
+        description: The ID of the label to delete.
+        schema:
+          type: string
+        required: true
+      responses:
+        '204':
+          description: Successful response
+  /gmail/v1/users/me/messages:
+    get:
+      operationId: listMessages
+      summary: List Messages
+      description: Lists the messages in the user's mailbox. For more information, see [List Gmail messages](https://developers.google.com/workspace/gmail/api/guides/list-messages).
+      tags:
+      - messages
+      parameters:
+      - name: includeSpamTrash
+        in: query
+        description: Include messages from `SPAM` and `TRASH` in the results.
+        schema:
+          type: boolean
+          default: false
+      - name: labelIds
+        in: query
+        description: Only return messages with labels that match all of the specified label IDs. Messages
+          in a thread might have labels that other messages in the same thread don't have. To learn more,
+          see [Manage labels on messages and threads](https://developers.google.com/workspace/gmail/api/guides/labels#manage_labels_on_messages_threads).
+        schema:
+          type: array
+          items:
+            type: string
+        style: form
+        explode: true
+      - name: maxResults
+        in: query
+        description: Maximum number of messages to return. This field defaults to 100. The maximum allowed
+          value for this field is 500.
+        schema:
+          type: integer
+          format: int64
+          default: 100
+      - name: pageToken
+        in: query
+        description: Page token to retrieve a specific page of results in the list.
+        schema:
+          type: string
+      - name: q
+        in: query
+        description: 'Only return messages matching the specified query. Supports the same query format
+          as the Gmail search box. For example, `"from:someuser@example.com rfc822msgid: is:unread"`.
+          Parameter cannot be used when accessing the api using the gmail.metadata scope.'
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListMessagesResponse'
+  /gmail/v1/users/me/messages/batchModify:
+    post:
+      operationId: batchModifyMessages
+      summary: Modify Labels of Messages
+      description: Modifies the labels and the Classification Label values on the specified messages.
+        For administrators modifying messages for users in their organization, requests require authorization
+        with a [service account](https://developers.google.com/identity/protocols/OAuth2ServiceAccount)
+        that has [domain-wide delegation authority](https://developers.google.com/identity/protocols/OAuth2ServiceAccount#delegatingauthority)
+        to impersonate users with the `https://www.googleapis.com/auth/gmail.modify.restricted` scope.
+      tags:
+      - messages
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BatchModifyMessagesRequest'
+      responses:
+        '204':
+          description: Successful response
+  /gmail/v1/users/me/messages/{id}:
+    get:
+      operationId: getMessage
+      summary: Get Message
+      description: Gets the specified message.
+      tags:
+      - messages
+      parameters:
+      - name: id
+        in: path
+        description: The ID of the message to retrieve. This ID is usually retrieved using `messages.list`.
+          The ID is also contained in the result when a message is inserted (`messages.insert`) or imported
+          (`messages.import`).
+        schema:
+          type: string
+        required: true
+      - name: format
+        in: query
+        description: The format to return the message in.
+        schema:
+          type: string
+          enum:
+          - minimal
+          - full
+          - raw
+          - metadata
+          default: full
+      - name: metadataHeaders
+        in: query
+        description: When given and format is `METADATA`, only include headers specified.
+        schema:
+          type: array
+          items:
+            type: string
+        style: form
+        explode: true
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Message'
+  /gmail/v1/users/me/messages/{id}/modify:
+    post:
+      operationId: modifyMessage
+      summary: Modify Message Labels
+      description: Modifies the labels and the Classification Label values on the specified message. For
+        administrators modifying message for users in their organization, requests require authorization
+        with a [service account](https://developers.google.com/identity/protocols/OAuth2ServiceAccount)
+        that has [domain-wide delegation authority](https://developers.google.com/identity/protocols/OAuth2ServiceAccount#delegatingauthority)
+        to impersonate users with the `https://www.googleapis.com/auth/gmail.modify.restricted` scope.
+      tags:
+      - messages
+      parameters:
+      - name: id
+        in: path
+        description: The ID of the message to modify.
+        schema:
+          type: string
+        required: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ModifyMessageRequest'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Message'
+  /gmail/v1/users/me/messages/{id}/trash:
+    post:
+      operationId: trashMessage
+      summary: Trash Message
+      description: Moves the specified message to the trash.
+      tags:
+      - messages
+      parameters:
+      - name: id
+        in: path
+        description: The ID of the message to Trash.
+        schema:
+          type: string
+        required: true
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Message'
+  /gmail/v1/users/me/messages/{id}/untrash:
+    post:
+      operationId: untrashMessage
+      summary: Untrash Message
+      description: Removes the specified message from the trash.
+      tags:
+      - messages
+      parameters:
+      - name: id
+        in: path
+        description: The ID of the message to remove from Trash.
+        schema:
+          type: string
+        required: true
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Message'
+  /gmail/v1/users/me/messages/{messageId}/attachments/{id}:
+    get:
+      operationId: getAttachment
+      summary: Get Attachment
+      description: Gets the specified message attachment.
+      tags:
+      - messages
+      parameters:
+      - name: messageId
+        in: path
+        description: The ID of the message containing the attachment.
+        schema:
+          type: string
+        required: true
+      - name: id
+        in: path
+        description: The ID of the attachment.
+        schema:
+          type: string
+        required: true
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessagePartBody'
+  /gmail/v1/users/me/profile:
+    get:
+      operationId: getProfile
+      summary: Get Profile
+      description: Gets the current user's Gmail profile.
+      tags:
+      - users
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Profile'
+  /gmail/v1/users/me/threads:
+    get:
+      operationId: listThreads
+      summary: List Threads
+      description: Lists the threads in the user's mailbox. For more information, see [Manage threads](https://developers.google.com/workspace/gmail/api/guides/threads).
+      tags:
+      - threads
+      parameters:
+      - name: includeSpamTrash
+        in: query
+        description: Include threads from `SPAM` and `TRASH` in the results.
+        schema:
+          type: boolean
+          default: false
+      - name: labelIds
+        in: query
+        description: Only return threads with labels that match all of the specified label IDs.
+        schema:
+          type: array
+          items:
+            type: string
+        style: form
+        explode: true
+      - name: maxResults
+        in: query
+        description: Maximum number of threads to return. This field defaults to 100. The maximum allowed
+          value for this field is 500.
+        schema:
+          type: integer
+          format: int64
+          default: 100
+      - name: pageToken
+        in: query
+        description: Page token to retrieve a specific page of results in the list.
+        schema:
+          type: string
+      - name: q
+        in: query
+        description: 'Only return threads matching the specified query. Supports the same query format
+          as the Gmail search box. For example, `"from:someuser@example.com rfc822msgid: is:unread"`.
+          Parameter cannot be used when accessing the api using the gmail.metadata scope.'
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListThreadsResponse'
+  /gmail/v1/users/me/threads/{id}:
+    get:
+      operationId: getThread
+      summary: Get Thread
+      description: Gets the specified thread. For more information, see [Manage threads](https://developers.google.com/workspace/gmail/api/guides/threads).
+      tags:
+      - threads
+      parameters:
+      - name: id
+        in: path
+        description: The ID of the thread to retrieve.
+        schema:
+          type: string
+        required: true
+      - name: format
+        in: query
+        description: The format to return the messages in.
+        schema:
+          type: string
+          enum:
+          - full
+          - metadata
+          - minimal
+          default: full
+      - name: metadataHeaders
+        in: query
+        description: When given and format is METADATA, only include headers specified.
+        schema:
+          type: array
+          items:
+            type: string
+        style: form
+        explode: true
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Thread'
+  /gmail/v1/users/me/threads/{id}/modify:
+    post:
+      operationId: modifyThread
+      summary: Modify Thread Labels
+      description: Modifies the labels applied to the thread. This applies to all messages in the thread.
+        For more information, see [Manage threads](https://developers.google.com/workspace/gmail/api/guides/threads).
+      tags:
+      - threads
+      parameters:
+      - name: id
+        in: path
+        description: The ID of the thread to modify.
+        schema:
+          type: string
+        required: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ModifyThreadRequest'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Thread'
+  /gmail/v1/users/me/threads/{id}/trash:
+    post:
+      operationId: trashThread
+      summary: Trash Thread
+      description: Moves the specified thread to the trash. Any messages that belong to the thread are
+        also moved to the trash. For more information, see [Manage threads](https://developers.google.com/workspace/gmail/api/guides/threads).
+      tags:
+      - threads
+      parameters:
+      - name: id
+        in: path
+        description: The ID of the thread to Trash.
+        schema:
+          type: string
+        required: true
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Thread'
+  /gmail/v1/users/me/threads/{id}/untrash:
+    post:
+      operationId: untrashThread
+      summary: Untrash Thread
+      description: Removes the specified thread from the trash. Any messages that belong to the thread
+        are also removed from the trash. For more information, see [Manage threads](https://developers.google.com/workspace/gmail/api/guides/threads).
+      tags:
+      - threads
+      parameters:
+      - name: id
+        in: path
+        description: The ID of the thread to remove from Trash.
+        schema:
+          type: string
+        required: true
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Thread'
+components:
+  schemas:
+    BatchModifyMessagesRequest:
+      type: object
+      properties:
+        addClassificationLabels:
+          type: array
+          items:
+            $ref: '#/components/schemas/ClassificationLabelValue'
+          description: A list of Classification Label values to add. If a Classification Label with the
+            same label ID is already applied to the message, fields with existing field IDs will be updated
+            and fields with new field IDs will be added. There's a limit of 20 Classification Label values
+            per request. If the message is already classified and the final total number of Classification
+            Label values exceeds the maximum allowed number of Classification Label values per message,
+            the modification fails.
+        addLabelIds:
+          type: array
+          items:
+            type: string
+          description: A list of label IDs to add to messages.
+        ids:
+          type: array
+          items:
+            type: string
+          description: The IDs of the messages to modify. There is a limit of 1000 ids per request.
+        removeClassificationLabelIds:
+          type: array
+          items:
+            type: string
+          description: A list of Classification Label values to remove from messages.
+        removeLabelIds:
+          type: array
+          items:
+            type: string
+          description: A list of label IDs to remove from messages.
+    ClassificationLabelFieldValue:
+      type: object
+      properties:
+        fieldId:
+          type: string
+          description: Required. The field ID for the Classification Label Value. Maps to the ID field
+            of the Google Drive `Label.Field` object.
+        selection:
+          type: string
+          description: Selection choice ID for the selection option. Should only be set if the field type
+            is `SELECTION` in the Google Drive `Label.Field` object. Maps to the id field of the Google
+            Drive `Label.Field.SelectionOptions` resource.
+      description: Field values for a classification label.
+    ClassificationLabelValue:
+      type: object
+      properties:
+        fields:
+          type: array
+          items:
+            $ref: '#/components/schemas/ClassificationLabelFieldValue'
+          description: Field values for the given classification label ID.
+        labelId:
+          type: string
+          description: Required. The canonical or raw alphanumeric classification label ID. Maps to the
+            ID field of the Google Drive Label resource.
+      description: Classification Labels applied to the email message. Classification Labels are different
+        from Gmail inbox labels. Only used for Google Workspace accounts. [Learn more about classification
+        labels](https://support.google.com/a/answer/9292382).
+    Draft:
+      type: object
+      properties:
+        id:
+          type: string
+          description: The immutable ID of the draft.
+        message:
+          allOf:
+          - $ref: '#/components/schemas/Message'
+          description: The message content of the draft.
+      description: A draft email in the user's mailbox.
+    DraftReference:
+      type: object
+      description: The draft to send.
+      required:
+      - id
+      properties:
+        id:
+          type: string
+          description: The ID of the draft to send.
+    History:
+      type: object
+      properties:
+        id:
+          type: string
+          description: The mailbox sequence ID.
+        labelsAdded:
+          type: array
+          items:
+            $ref: '#/components/schemas/HistoryLabelAdded'
+          description: Labels added to messages in this history record.
+        labelsRemoved:
+          type: array
+          items:
+            $ref: '#/components/schemas/HistoryLabelRemoved'
+          description: Labels removed from messages in this history record.
+        messages:
+          type: array
+          items:
+            $ref: '#/components/schemas/Message'
+          description: List of messages changed in this history record. The fields for specific change
+            types, such as `messagesAdded` may duplicate messages in this field. We recommend using the
+            specific change-type fields instead of this.
+        messagesAdded:
+          type: array
+          items:
+            $ref: '#/components/schemas/HistoryMessageAdded'
+          description: Messages added to the mailbox in this history record.
+        messagesDeleted:
+          type: array
+          items:
+            $ref: '#/components/schemas/HistoryMessageDeleted'
+          description: Messages deleted (not Trashed) from the mailbox in this history record.
+      description: A record of a change to the user's mailbox. Each history change may affect multiple
+        messages in multiple ways.
+    HistoryLabelAdded:
+      type: object
+      properties:
+        labelIds:
+          type: array
+          items:
+            type: string
+          description: Label IDs added to the message.
+        message:
+          $ref: '#/components/schemas/Message'
+    HistoryLabelRemoved:
+      type: object
+      properties:
+        labelIds:
+          type: array
+          items:
+            type: string
+          description: Label IDs removed from the message.
+        message:
+          $ref: '#/components/schemas/Message'
+    HistoryMessageAdded:
+      type: object
+      properties:
+        message:
+          $ref: '#/components/schemas/Message'
+    HistoryMessageDeleted:
+      type: object
+      properties:
+        message:
+          $ref: '#/components/schemas/Message'
+    Label:
+      type: object
+      properties:
+        color:
+          allOf:
+          - $ref: '#/components/schemas/LabelColor'
+          description: The color to assign to the label. Color is only available for labels that have
+            their `type` set to `user`.
+        id:
+          type: string
+          description: The immutable ID of the label.
+        labelListVisibility:
+          type: string
+          enum:
+          - labelShow
+          - labelShowIfUnread
+          - labelHide
+          description: The visibility of the label in the label list in the Gmail web interface.
+        messageListVisibility:
+          type: string
+          enum:
+          - show
+          - hide
+          description: The visibility of messages with this label in the message list in the Gmail web
+            interface.
+        messagesTotal:
+          type: integer
+          format: int32
+          description: The total number of messages with the label.
+        messagesUnread:
+          type: integer
+          format: int32
+          description: The number of unread messages with the label.
+        name:
+          type: string
+          description: The display name of the label.
+        threadsTotal:
+          type: integer
+          format: int32
+          description: The total number of threads with the label.
+        threadsUnread:
+          type: integer
+          format: int32
+          description: The number of unread threads with the label.
+        type:
+          type: string
+          enum:
+          - system
+          - user
+          description: The owner type for the label. User labels are created by the user and can be modified
+            and deleted by the user and can be applied to any message or thread. System labels are internally
+            created and cannot be added, modified, or deleted. System labels may be able to be applied
+            to or removed from messages and threads under some circumstances but this is not guaranteed.
+            For example, users can apply and remove the `INBOX` and `UNREAD` labels from messages and
+            threads, but cannot apply or remove the `DRAFTS` or `SENT` labels from messages or threads.
+      description: Labels are used to categorize messages and threads within the user's mailbox. The maximum
+        number of labels supported for a user's mailbox is 10,000.
+    LabelColor:
+      type: object
+      properties:
+        backgroundColor:
+          type: string
+          description: 'The background color represented as hex string #RRGGBB (ex #000000). This field
+            is required in order to set the color of a label. Only the following predefined set of color
+            values are allowed: \#000000, #434343, #666666, #999999, #cccccc, #efefef, #f3f3f3, #ffffff,
+            \#fb4c2f, #ffad47, #fad165, #16a766, #43d692, #4a86e8, #a479e2, #f691b3, \#f6c5be, #ffe6c7,
+            #fef1d1, #b9e4d0, #c6f3de, #c9daf8, #e4d7f5, #fcdee8, \#efa093, #ffd6a2, #fce8b3, #89d3b2,
+            #a0eac9, #a4c2f4, #d0bcf1, #fbc8d9, \#e66550, #ffbc6b, #fcda83, #44b984, #68dfa9, #6d9eeb,
+            #b694e8, #f7a7c0, \#cc3a21, #eaa041, #f2c960, #149e60, #3dc789, #3c78d8, #8e63ce, #e07798,
+            \#ac2b16, #cf8933, #d5ae49, #0b804b, #2a9c68, #285bac, #653e9b, #b65775, \#822111, #a46a21,
+            #aa8831, #076239, #1a764d, #1c4587, #41236d, #83334c, \#464646, #e7e7e7, #0d3472, #b6cff5,
+            #0d3b44, #98d7e4, #3d188e, #e3d7ff, \#711a36, #fbd3e0, #8a1c0a, #f2b2a8, #7a2e0b, #ffc8af,
+            #7a4706, #ffdeb5, \#594c05, #fbe983, #684e07, #fdedc1, #0b4f30, #b3efd3, #04502e, #a2dcc1,
+            \#c2c2c2, #4986e7, #2da2bb, #b99aff, #994a64, #f691b2, #ff7537, #ffad46, \#662e37, #ebdbde,
+            #cca6ac, #094228, #42d692, #16a765, #757575, #1e53b8, \#007286, #7858c3, #c2185b, #d93025,
+            #54240e, #633e04, #521d28, #202124, \#083018'
+        textColor:
+          type: string
+          description: 'The text color of the label, represented as hex string. This field is required
+            in order to set the color of a label. Only the following predefined set of color values are
+            allowed: \#000000, #434343, #666666, #999999, #cccccc, #efefef, #f3f3f3, #ffffff, \#fb4c2f,
+            #ffad47, #fad165, #16a766, #43d692, #4a86e8, #a479e2, #f691b3, \#f6c5be, #ffe6c7, #fef1d1,
+            #b9e4d0, #c6f3de, #c9daf8, #e4d7f5, #fcdee8, \#efa093, #ffd6a2, #fce8b3, #89d3b2, #a0eac9,
+            #a4c2f4, #d0bcf1, #fbc8d9, \#e66550, #ffbc6b, #fcda83, #44b984, #68dfa9, #6d9eeb, #b694e8,
+            #f7a7c0, \#cc3a21, #eaa041, #f2c960, #149e60, #3dc789, #3c78d8, #8e63ce, #e07798, \#ac2b16,
+            #cf8933, #d5ae49, #0b804b, #2a9c68, #285bac, #653e9b, #b65775, \#822111, #a46a21, #aa8831,
+            #076239, #1a764d, #1c4587, #41236d, #83334c, \#464646, #e7e7e7, #0d3472, #b6cff5, #0d3b44,
+            #98d7e4, #3d188e, #e3d7ff, \#711a36, #fbd3e0, #8a1c0a, #f2b2a8, #7a2e0b, #ffc8af, #7a4706,
+            #ffdeb5, \#594c05, #fbe983, #684e07, #fdedc1, #0b4f30, #b3efd3, #04502e, #a2dcc1, \#c2c2c2,
+            #4986e7, #2da2bb, #b99aff, #994a64, #f691b2, #ff7537, #ffad46, \#662e37, #ebdbde, #cca6ac,
+            #094228, #42d692, #16a765, #757575, #1e53b8, \#007286, #7858c3, #c2185b, #d93025, #54240e,
+            #633e04, #521d28, #202124, \#083018'
+    LabelInput:
+      type: object
+      description: A label's writable fields.
+      properties:
+        name:
+          type: string
+          description: The display name of the label.
+        messageListVisibility:
+          type: string
+          enum:
+          - show
+          - hide
+          description: Whether messages with this label are shown in the message list.
+        labelListVisibility:
+          type: string
+          enum:
+          - labelShow
+          - labelShowIfUnread
+          - labelHide
+          description: Whether the label is shown in the label list.
+        color:
+          $ref: '#/components/schemas/LabelColor'
+      required:
+      - name
+    ListDraftsResponse:
+      type: object
+      properties:
+        drafts:
+          type: array
+          items:
+            $ref: '#/components/schemas/Draft'
+          description: List of drafts. Note that the `Message` property in each `Draft` resource only
+            contains an `id` and a `threadId`. The [`messages.get`](https://developers.google.com/workspace/gmail/api/v1/reference/users/messages/get)
+            method can fetch additional message details.
+        nextPageToken:
+          type: string
+          description: Token to retrieve the next page of results in the list.
+        resultSizeEstimate:
+          type: integer
+          format: int64
+          description: Estimated total number of results.
+    ListHistoryResponse:
+      type: object
+      properties:
+        history:
+          type: array
+          items:
+            $ref: '#/components/schemas/History'
+          description: List of history records. Any `messages` contained in the response will typically
+            only have `id` and `threadId` fields populated.
+        historyId:
+          type: string
+          description: The ID of the mailbox's current history record.
+        nextPageToken:
+          type: string
+          description: Page token to retrieve the next page of results in the list.
+    ListLabelsResponse:
+      type: object
+      properties:
+        labels:
+          type: array
+          items:
+            $ref: '#/components/schemas/Label'
+          description: List of labels. Note that each label resource only contains an `id`, `name`, `messageListVisibility`,
+            `labelListVisibility`, and `type`. The [`labels.get`](https://developers.google.com/workspace/gmail/api/v1/reference/users/labels/get)
+            method can fetch additional label details.
+    ListMessagesResponse:
+      type: object
+      properties:
+        messages:
+          type: array
+          items:
+            $ref: '#/components/schemas/Message'
+          description: List of messages. Note that each message resource contains only an `id` and a `threadId`.
+            Additional message details can be fetched using the messages.get method.
+        nextPageToken:
+          type: string
+          description: Token to retrieve the next page of results in the list.
+        resultSizeEstimate:
+          type: integer
+          format: int64
+          description: Estimated total number of results.
+    ListThreadsResponse:
+      type: object
+      properties:
+        nextPageToken:
+          type: string
+          description: Page token to retrieve the next page of results in the list.
+        resultSizeEstimate:
+          type: integer
+          format: int64
+          description: Estimated total number of results.
+        threads:
+          type: array
+          items:
+            $ref: '#/components/schemas/Thread'
+          description: List of threads. Note that each thread resource does not contain a list of `messages`.
+            The list of `messages` for a given thread can be fetched using the [`threads.get`](https://developers.google.com/workspace/gmail/api/v1/reference/users/threads/get)
+            method.
+    Message:
+      type: object
+      properties:
+        classificationLabelValues:
+          type: array
+          items:
+            $ref: '#/components/schemas/ClassificationLabelValue'
+          description: Classification Label values on the message. Available Classification Label schemas
+            can be queried using the Google Drive Labels API. Each classification label ID must be unique.
+            If duplicate IDs are provided, only one will be retained, and the selection is arbitrary.
+            Only used for Google Workspace accounts. There's a limit of 20 Classification Label values
+            per request. If the Classification Label values exceeds the maximum allowed number, the request
+            fails.
+        historyId:
+          type: string
+          description: The ID of the last history record that modified this message.
+        id:
+          type: string
+          description: The immutable ID of the message.
+        internalDate:
+          type: string
+          description: The internal message creation timestamp (epoch ms), which determines ordering in
+            the inbox. For normal SMTP-received email, this represents the time the message was originally
+            accepted by Google, which is more reliable than the `Date` header. However, for API-migrated
+            mail, it can be configured by client to be based on the `Date` header.
+        labelIds:
+          type: array
+          items:
+            type: string
+          description: List of IDs of labels applied to this message.
+        payload:
+          allOf:
+          - $ref: '#/components/schemas/MessagePart'
+          description: The parsed email structure in the message parts.
+        raw:
+          type: string
+          description: The entire email message in an RFC 2822 formatted and base64url encoded string.
+            Returned in `messages.get` and `drafts.get` responses when the `format=RAW` parameter is supplied.
+            @required gmail.users.drafts.create gmail.users.drafts.update
+        sizeEstimate:
+          type: integer
+          format: int32
+          description: Estimated size in bytes of the message.
+        snippet:
+          type: string
+          description: A short part of the message text.
+        threadId:
+          type: string
+          description: 'The ID of the thread the message belongs to. To add a message or draft to a thread,
+            the following criteria must be met: 1. The requested `threadId` must be specified on the `Message`
+            or `Draft.Message` you supply with your request. 2. The `References` and `In-Reply-To` headers
+            must be set in compliance with the [RFC 2822](https://tools.ietf.org/html/rfc2822) standard.
+            3. The `Subject` headers must match.'
+      description: An email message.
+    MessagePart:
+      type: object
+      properties:
+        body:
+          allOf:
+          - $ref: '#/components/schemas/MessagePartBody'
+          description: The message part body for this part, which may be empty for container MIME message
+            parts.
+        filename:
+          type: string
+          description: The filename of the attachment. Only present if this message part represents an
+            attachment.
+        headers:
+          type: array
+          items:
+            $ref: '#/components/schemas/MessagePartHeader'
+          description: List of headers on this message part. For the top-level message part, representing
+            the entire message payload, it will contain the standard RFC 2822 email headers such as `To`,
+            `From`, and `Subject`.
+        mimeType:
+          type: string
+          description: The MIME type of the message part.
+        partId:
+          type: string
+          description: The immutable ID of the message part.
+        parts:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+            description: 'A child part, shaped as its parent: partId, mimeType, filename, headers, body
+              and parts.'
+          description: The child MIME message parts of this part. This only applies to container MIME
+            message parts, for example `multipart/*`. For non- container MIME message part types, such
+            as `text/plain`, this field is empty. For more information, see RFC 1521.
+      description: A single MIME message part.
+    MessagePartBody:
+      type: object
+      properties:
+        attachmentId:
+          type: string
+          description: When present, contains the ID of an external attachment that can be retrieved in
+            a separate `messages.attachments.get` request. When not present, the entire content of the
+            message part body is contained in the data field.
+        data:
+          type: string
+          description: The body data of a MIME message part as a base64url encoded string. May be empty
+            for MIME container types that have no message body or when the body data is sent as a separate
+            attachment. An attachment ID is present if the body data is contained in a separate attachment.
+        size:
+          type: integer
+          format: int32
+          description: Number of bytes for the message part data (encoding notwithstanding).
+      description: The body of a single MIME message part.
+    MessagePartHeader:
+      type: object
+      properties:
+        name:
+          type: string
+          description: The name of the header before the `:` separator. For example, `To`.
+        value:
+          type: string
+          description: The value of the header after the `:` separator. For example, `someuser@example.com`.
+    ModifyMessageRequest:
+      type: object
+      properties:
+        addClassificationLabels:
+          type: array
+          items:
+            $ref: '#/components/schemas/ClassificationLabelValue'
+          description: A list of classification label values to add. If a Classification Label with the
+            same label ID is already applied to the message, fields with existing field IDs will be updated
+            and fields with new field IDs will be added. There's a limit of 20 Classification Label values
+            per request. If the message is already classified and the final total number of Classification
+            Label values exceeds the maximum allowed number of Classification Label values per message,
+            the modification fails.
+        addLabelIds:
+          type: array
+          items:
+            type: string
+          description: A list of IDs of labels to add to this message. You can add up to 100 labels with
+            each update.
+        removeClassificationLabelIds:
+          type: array
+          items:
+            type: string
+          description: A list of Classification Label values to remove from this message.
+        removeLabelIds:
+          type: array
+          items:
+            type: string
+          description: A list IDs of labels to remove from this message. You can remove up to 100 labels
+            with each update.
+    ModifyThreadRequest:
+      type: object
+      properties:
+        addLabelIds:
+          type: array
+          items:
+            type: string
+          description: A list of IDs of labels to add to this thread. You can add up to 100 labels with
+            each update.
+        removeLabelIds:
+          type: array
+          items:
+            type: string
+          description: A list of IDs of labels to remove from this thread. You can remove up to 100 labels
+            with each update.
+    Profile:
+      type: object
+      properties:
+        emailAddress:
+          type: string
+          description: The user's email address.
+        historyId:
+          type: string
+          description: The ID of the mailbox's current history record.
+        messagesTotal:
+          type: integer
+          format: int32
+          description: The total number of messages in the mailbox.
+        threadsTotal:
+          type: integer
+          format: int32
+          description: The total number of threads in the mailbox.
+      description: Profile for a Gmail user.
+    Thread:
+      type: object
+      properties:
+        historyId:
+          type: string
+          description: The ID of the last history record that modified this thread.
+        id:
+          type: string
+          description: The unique ID of the thread.
+        messages:
+          type: array
+          items:
+            $ref: '#/components/schemas/Message'
+          description: The list of messages in the thread.
+        snippet:
+          type: string
+          description: A short part of the message text.
+      description: A collection of messages representing a conversation.

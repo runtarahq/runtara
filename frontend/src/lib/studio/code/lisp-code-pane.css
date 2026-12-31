@@ -1,0 +1,29 @@
+/* CodeMirror 6 Studio pane styles scoped to [data-testid='studio-code-pane'] */
+
+[data-testid='studio-code-pane'] .cm-editor {
+	height: 100%;
+	outline: none;
+}
+
+[data-testid='studio-code-pane'] .cm-active-node-span {
+	background-color: var(--color-selected);
+	outline: 1px solid var(--color-brand);
+	border-radius: 2px;
+}
+
+[data-testid='studio-code-pane'] .cm-lintRange-error {
+	background-image: none;
+	text-decoration: underline wavy var(--color-failed);
+}
+
+[data-testid='studio-code-pane'] .cm-lintRange-warning {
+	background-image: none;
+	text-decoration: underline wavy var(--color-waiting);
+}
+
+[data-testid='studio-code-pane'] .cm-tooltip-autocomplete {
+	border: 1px solid var(--color-line);
+	border-radius: var(--radius-control);
+	box-shadow: var(--shadow-popover);
+	background-color: #ffffff;
+}

@@ -1,0 +1,53 @@
+; A hash join of two datasets, and what differs between them: the stock a
+; store shows against the stock an ERP holds, by SKU.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/04_hash_join_diff.rt \
+;     --data '{"store": [{"sku": "A-1", "qty": 5}, {"sku": "B-2", "qty": 0},
+;                        {"sku": "C-3", "qty": 7}, {"sku": "A-1", "qty": 2}],
+;              "erp":   [{"sku": "B-2", "qty": 4}, {"sku": "A-1", "qty": 7},
+;                        {"sku": "D-4", "qty": 1}]}'
+;
+; gives
+;
+;   {"matched": 1,
+;    "mismatched": [{"sku": "B-2", "store": 0, "erp": 4, "delta": 4}],
+;    "onlyInStore": [{"sku": "C-3", "qty": 7}],
+;    "onlyInErp": [{"sku": "D-4", "qty": 1}]}
+;
+; `delta` is what to add to the store's quantity to reach the ERP's.
+;
+; Each dataset is made into a map from SKU to quantity once, and every SKU
+; is then looked up in both: no row is compared with every row of the other
+; side. A SKU on several rows of one dataset counts as the sum of them, as
+; `A-1` does in the store above.
+(ns plain.hash-join-diff)
+
+(def config
+  {:name "Hash join diff"
+   :inputs {:store {:type :array :required true}
+            :erp {:type :array :required true}}})
+
+; The quantity of each SKU in `rows`.
+(defn- by-sku [rows]
+  (reduce (fn [index {:keys [sku qty]}] (merge-with + index {sku qty})) {} rows))
+
+; The SKUs `index` has and `other` does not, with their quantities.
+(defn- only-in [index other]
+  (sort-by :sku
+           (mapv (fn [sku] {:sku sku :qty (get index sku)})
+                 (remove (fn [sku] (contains? other sku)) (keys index)))))
+
+(defn run [data]
+  (let [store (by-sku (:store data))
+        erp (by-sku (:erp data))
+        in-both (sort (filter (fn [sku] (contains? erp sku)) (keys store)))
+        differing (remove (fn [sku] (= (get store sku) (get erp sku))) in-both)]
+    {:matched (- (count in-both) (count differing))
+     :mismatched (mapv (fn [sku]
+                         {:sku sku
+                          :store (get store sku)
+                          :erp (get erp sku)
+                          :delta (- (get erp sku) (get store sku))})
+                       differing)
+     :onlyInStore (only-in store erp)
+     :onlyInErp (only-in erp store)}))

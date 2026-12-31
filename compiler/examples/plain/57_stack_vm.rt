@@ -1,0 +1,74 @@
+; Bytecode stack virtual machine supporting `PUSH`, `ADD`, `SUB`, `MUL`, `DUP`,
+; `POP`, `JMP`, `JZ`, `LOAD`, `STORE`, and `HALT`, with a configurable step
+; budget and full runtime error handling.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/57_stack_vm.rt \
+;     --data '{"maxSteps": 200,
+;              "program": [["PUSH", 1], ["STORE", "acc"],
+;                          ["PUSH", 5], ["STORE", "n"],
+;                          ["LOAD", "n"], ["JZ", 15],
+;                          ["LOAD", "acc"], ["LOAD", "n"], ["MUL"], ["STORE", "acc"],
+;                          ["LOAD", "n"], ["PUSH", 1], ["SUB"], ["STORE", "n"],
+;                          ["JMP", 4],
+;                          ["LOAD", "acc"], ["HALT"]]}'
+;
+; gives
+;
+;   {"halted": true, "steps": 63, "top": 120, "stack": [120],
+;    "memory": {"acc": 120, "n": 0}}
+(ns plain.stack-vm)
+
+(def config
+  {:name "Bytecode stack VM"
+   :inputs {:program {:type :array :required true}
+            :maxSteps {:type :integer :required false}}})
+
+(defn- pop1 [stack op]
+  (when (< (count stack) 1)
+    (fail {:code "STACK_UNDERFLOW" :message (str op " requires 1 stack value")}))
+  {:a (last stack) :rest (take (dec (count stack)) stack)})
+
+(defn- pop2 [stack op]
+  (when (< (count stack) 2)
+    (fail {:code "STACK_UNDERFLOW" :message (str op " requires 2 stack values")}))
+  (let [n (count stack)]
+    {:a (nth stack (- n 2))
+     :b (nth stack (dec n))
+     :rest (take (- n 2) stack)}))
+
+(defn run [{:keys [program maxSteps] :or {maxSteps 500}}]
+  (let [plen (count program)]
+    (loop [pc 0
+           steps 0
+           stack []
+           mem {}]
+      (cond
+        (>= steps maxSteps)
+        (fail {:code "BUDGET_EXCEEDED" :message (str "exceeded maxSteps=" maxSteps)})
+        (or (< pc 0) (>= pc plen))
+        (fail {:code "INVALID_PC" :message (str "program counter out of bounds: " pc)})
+        :else
+        (let [instr (nth program pc)
+              op (first instr)
+              arg (second instr)
+              s1 (inc steps)]
+          (case op
+            "HALT" {:halted true :steps s1 :top (last stack) :stack stack :memory mem}
+            "PUSH" (recur (inc pc) s1 (conj stack arg) mem)
+            "DUP" (let [{:keys [a]} (pop1 stack op)]
+                    (recur (inc pc) s1 (conj stack a) mem))
+            "POP" (let [{:keys [rest]} (pop1 stack op)]
+                    (recur (inc pc) s1 rest mem))
+            "ADD" (let [{:keys [a b rest]} (pop2 stack op)]
+                    (recur (inc pc) s1 (conj rest (+ a b)) mem))
+            "SUB" (let [{:keys [a b rest]} (pop2 stack op)]
+                    (recur (inc pc) s1 (conj rest (- a b)) mem))
+            "MUL" (let [{:keys [a b rest]} (pop2 stack op)]
+                    (recur (inc pc) s1 (conj rest (* a b)) mem))
+            "LOAD" (recur (inc pc) s1 (conj stack (get mem arg 0)) mem)
+            "STORE" (let [{:keys [a rest]} (pop1 stack op)]
+                      (recur (inc pc) s1 rest (assoc mem arg a)))
+            "JMP" (recur arg s1 stack mem)
+            "JZ" (let [{:keys [a rest]} (pop1 stack op)]
+                   (recur (if (zero? a) arg (inc pc)) s1 rest mem))
+            (fail {:code "UNKNOWN_OP" :message (str "unknown opcode: " op)})))))))

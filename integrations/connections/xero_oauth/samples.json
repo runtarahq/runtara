@@ -1,0 +1,30 @@
+{
+  "samples": [
+    {
+      "client_id": "cid",
+      "client_secret": "s",
+      "tenant_id": "3f2a1c4e-8b7d-4e6f-9a0b-1c2d3e4f5a6b",
+      "tenant_name": "Acme"
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "s"
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "s",
+      "tenant_id": "not-a-uuid"
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "s",
+      "tenant_id": "3f2a1c4e8b7d4e6f9a0b1c2d3e4f5a6b"
+    },
+    {
+      "oauth_app": "xero",
+      "tenant_id": "3f2a1c4e-8b7d-4e6f-9a0b-1c2d3e4f5a6b"
+    },
+    {}
+  ],
+  "probes": []
+}

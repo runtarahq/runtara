@@ -1,0 +1,15 @@
+[package]
+name = "embedder-runtime-module"
+description = "An embedder's runtime module: the runtime, the durable plug, and a plug of its own around it"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+runtara-lisp-rt = { path = "../../../crates/runtara-lisp-rt" }
+runtara-plug-durable = { path = "../../../crates/runtara-plug-durable" }
+serde_json = "1.0"

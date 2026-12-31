@@ -1,0 +1,16 @@
+{
+  "response": {
+    "result": {
+      "tax": {
+        "accounting_systemid": "zDmNq",
+        "amount": "5.5",
+        "compound": false,
+        "id": 3891,
+        "name": "Probe GST 2",
+        "number": null,
+        "taxid": 3891,
+        "updated": "2026-12-01 03:39:54"
+      }
+    }
+  }
+}

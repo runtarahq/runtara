@@ -23,7 +23,7 @@ on:
         default: "dev"
         type: string
       console_tag:
-        description: "ghcr.io/runtarahq/runtara-frontend tag (leave empty to match image_tag, or dev for dev/commit)"
+        description: "ghcr.io/runtarahq/runtara/frontend tag (leave empty to match image_tag)"
         required: false
         default: ""
         type: string
@@ -39,7 +39,7 @@ on:
         required: true
         type: string
       console_tag:
-        description: "ghcr.io/runtarahq/runtara-frontend tag (leave empty to match image_tag, or dev for dev/commit)"
+        description: "ghcr.io/runtarahq/runtara/frontend tag (leave empty to match image_tag)"
         required: false
         default: ""
         type: string
@@ -82,18 +82,12 @@ jobs:
           if [ "$EVENT_NAME" = "workflow_run" ]; then
               checkout_ref="$WORKFLOW_RUN_SHA"
               image_tag="${WORKFLOW_RUN_SHA:0:12}"
-              console_tag="dev"
+              console_tag="${WORKFLOW_RUN_SHA:0:12}"
               seal_tag="main"
           else
               checkout_ref="${INPUT_RUNTARA_REF:-$GITHUB_SHA_VAL}"
               image_tag="${INPUT_IMAGE_TAG:-dev}"
-              if [ -n "$INPUT_CONSOLE_TAG" ]; then
-                  console_tag="$INPUT_CONSOLE_TAG"
-              elif [ "$image_tag" = "dev" ] || [[ "$image_tag" =~ ^[0-9a-f]{12}$ ]]; then
-                  console_tag="dev"
-              else
-                  console_tag="$image_tag"
-              fi
+              console_tag="${INPUT_CONSOLE_TAG:-$image_tag}"
               seal_tag="${INPUT_SEAL_TAG:-main}"
           fi
           {

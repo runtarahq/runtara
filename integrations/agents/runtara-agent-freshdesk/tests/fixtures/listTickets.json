@@ -1,0 +1,37 @@
+[
+  {
+    "cc_emails": [],
+    "company_id": 5001,
+    "created_at": "2026-06-07T10:30:00Z",
+    "custom_fields": {
+      "cf_tier": "Standard"
+    },
+    "description": "<div>Getting 500 on login.</div>",
+    "description_text": "Getting 500 on login.",
+    "due_by": "2026-06-10T18:00:00Z",
+    "email_config_id": null,
+    "fr_due_by": "2026-06-08T12:00:00Z",
+    "fr_escalated": false,
+    "fwd_emails": [],
+    "group_id": 4001,
+    "id": 101,
+    "is_escalated": false,
+    "priority": 3,
+    "product_id": null,
+    "reply_cc_emails": [],
+    "requester_id": 2001,
+    "responder_id": 3001,
+    "source": 2,
+    "spam": false,
+    "status": 2,
+    "subject": "Unable to sign in",
+    "support_email": "support@example.com",
+    "tags": [
+      "auth",
+      "urgent"
+    ],
+    "ticket_cc_emails": [],
+    "type": "Incident",
+    "updated_at": "2026-06-07T11:15:00Z"
+  }
+]

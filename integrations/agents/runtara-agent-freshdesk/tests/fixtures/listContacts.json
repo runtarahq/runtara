@@ -1,0 +1,28 @@
+[
+  {
+    "active": true,
+    "address": "100 Main St",
+    "company_id": 5001,
+    "created_at": "2026-01-10T10:00:00Z",
+    "custom_fields": {},
+    "deleted": false,
+    "description": "Primary technical contact",
+    "email": "alice@example.com",
+    "id": 2001,
+    "job_title": "Operations Manager",
+    "language": "en",
+    "mobile": null,
+    "name": "Alice Example",
+    "other_companies": [],
+    "other_emails": [],
+    "phone": "+15550100",
+    "tags": [
+      "vip"
+    ],
+    "time_zone": "UTC",
+    "twitter_id": null,
+    "unique_external_id": "EXT-2001",
+    "updated_at": "2026-06-01T12:30:00Z",
+    "view_all_tickets": false
+  }
+]

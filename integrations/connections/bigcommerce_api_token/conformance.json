@@ -1,0 +1,583 @@
+{
+  "samples": [
+    {
+      "baseUrl": "https://api.bigcommerce.com/stores/abc123",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.bigcommerce.com/stores/abc123/v2/store",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "access_token": "t",
+        "store_hash": "abc123"
+      },
+      "policies": {
+        "access_token": {
+          "rules": [
+            {
+              "destination": {
+                "host": "api.bigcommerce.com",
+                "path_prefix": "/stores/abc123",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "X-Auth-Token"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.bigcommerce.com",
+                "path_prefix": "/stores/abc123/v2/store",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "X-Auth-Token"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/v3/catalog/products"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/v2/orders"
+        }
+      ],
+      "readable": [
+        "access_token"
+      ]
+    },
+    {
+      "baseUrl": "https://api.bigcommerce.com/stores/abc123",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.bigcommerce.com/stores/abc123/v2/store",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "store_hash": " https://api.bigcommerce.com/stores/abc123/v3/ "
+      },
+      "policies": {
+        "access_token": {
+          "rules": [
+            {
+              "destination": {
+                "host": "api.bigcommerce.com",
+                "path_prefix": "/stores/abc123",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "X-Auth-Token"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.bigcommerce.com",
+                "path_prefix": "/stores/abc123/v2/store",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "X-Auth-Token"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/v3/catalog/products"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/v2/orders"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://api.bigcommerce.com/stores/abc123",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.bigcommerce.com/stores/abc123/v2/store",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "store_hash": "api.bigcommerce.com/stores/abc123/v2"
+      },
+      "policies": {
+        "access_token": {
+          "rules": [
+            {
+              "destination": {
+                "host": "api.bigcommerce.com",
+                "path_prefix": "/stores/abc123",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "X-Auth-Token"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.bigcommerce.com",
+                "path_prefix": "/stores/abc123/v2/store",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "X-Auth-Token"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/v3/catalog/products"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/v2/orders"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://api.bigcommerce.com/stores/abc123",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.bigcommerce.com/stores/abc123/v2/store",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "store_hash": "abc123//"
+      },
+      "policies": {
+        "access_token": {
+          "rules": [
+            {
+              "destination": {
+                "host": "api.bigcommerce.com",
+                "path_prefix": "/stores/abc123",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "X-Auth-Token"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.bigcommerce.com",
+                "path_prefix": "/stores/abc123/v2/store",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "X-Auth-Token"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/v3/catalog/products"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/v2/orders"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "store_hash": "abc123/v4"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/v3/catalog/products"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/v2/orders"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "store_hash": "ABC123"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/v3/catalog/products"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/v2/orders"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "store_hash": "abc/def"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/v3/catalog/products"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/v2/orders"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "store_hash": "evil.com/x"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/v3/catalog/products"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/v2/orders"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "store_hash": ""
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/v3/catalog/products"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/v2/orders"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "store_hash": "http://api.bigcommerce.com/stores/abc"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/v3/catalog/products"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/v2/orders"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {},
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/v3/catalog/products"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/v2/orders"
+        }
+      ],
+      "readable": []
+    }
+  ],
+  "type": {
+    "clientSecretField": null,
+    "dto": {
+      "category": "ecommerce",
+      "defaultRateLimitConfig": {
+        "burstSize": 10,
+        "maxRetries": 3,
+        "maxWaitMs": 60000,
+        "requestsPerSecond": 4,
+        "retryOnLimit": true
+      },
+      "description": "Connect to a BigCommerce store with the access token of a store-level API account",
+      "displayName": "BigCommerce",
+      "fieldBehaviors": {
+        "access_token": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "store_hash": {
+          "clearable": false,
+          "requiresReauthorization": false
+        }
+      },
+      "formDefinition": {
+        "allowUnknownFields": false,
+        "fields": {
+          "access_token": {
+            "access": "write",
+            "control": {
+              "kind": "password"
+            },
+            "description": "Access token of a store-level API account, from Settings → API → Store-level API accounts in the store's control panel. The account's OAuth scopes decide what steps can read and change",
+            "label": "Access Token",
+            "order": 1,
+            "required": true,
+            "secret": true,
+            "section": "credentials",
+            "type": "string"
+          },
+          "store_hash": {
+            "access": "read_write",
+            "description": "The part after /stores/ in the API path shown when the API account is created: `abc123` for https://api.bigcommerce.com/stores/abc123/v3/. The API path itself is accepted too",
+            "label": "Store Hash",
+            "order": 0,
+            "placeholder": "abc123",
+            "required": true,
+            "section": "configuration",
+            "type": "string"
+          }
+        },
+        "schemaVersion": 1,
+        "sections": [
+          {
+            "id": "configuration",
+            "label": "Connection details",
+            "order": 0
+          },
+          {
+            "id": "credentials",
+            "label": "Credentials",
+            "order": 100
+          }
+        ]
+      },
+      "integrationId": "{id}",
+      "sealedFields": [
+        "access_token"
+      ],
+      "summary": "Manage your BigCommerce store's products, orders and customers.",
+      "testable": true,
+      "testableBeforeSave": true,
+      "trimmedFields": [
+        "access_token"
+      ]
+    },
+    "form": {
+      "allowUnknownFields": false,
+      "fields": {
+        "access_token": {
+          "access": "write",
+          "control": {
+            "kind": "password"
+          },
+          "description": "Access token of a store-level API account, from Settings → API → Store-level API accounts in the store's control panel. The account's OAuth scopes decide what steps can read and change",
+          "label": "Access Token",
+          "order": 1,
+          "required": true,
+          "secret": true,
+          "section": "credentials",
+          "type": "string"
+        },
+        "store_hash": {
+          "access": "read_write",
+          "description": "The part after /stores/ in the API path shown when the API account is created: `abc123` for https://api.bigcommerce.com/stores/abc123/v3/. The API path itself is accepted too",
+          "label": "Store Hash",
+          "order": 0,
+          "placeholder": "abc123",
+          "required": true,
+          "section": "configuration",
+          "type": "string"
+        }
+      },
+      "schemaVersion": 1,
+      "sections": [
+        {
+          "id": "configuration",
+          "label": "Connection details",
+          "order": 0
+        },
+        {
+          "id": "credentials",
+          "label": "Credentials",
+          "order": 100
+        }
+      ]
+    },
+    "namedEndpoints": [
+      "test"
+    ],
+    "oauth": null,
+    "rateLimit": {
+      "burstSize": 10,
+      "maxRetries": 3,
+      "maxWaitMs": 60000,
+      "requestsPerSecond": 4,
+      "retryOnLimit": true
+    },
+    "sealable": true,
+    "synthetic": [],
+    "webhook": null
+  }
+}

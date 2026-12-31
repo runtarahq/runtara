@@ -1,0 +1,20 @@
+# runtara-runner-kvm-helper: starts each run's shim as root, which
+# drops to a uid of that run's own. It serves one runner user, on a socket
+# only that user can open. Install the sandbox root-owned (0755 files in a
+# directory root alone writes), and keep the uid range free of real users.
+[Unit]
+Description=runtara-runner-kvm's helper: a uid of each run's own
+Before=runtara-runner-kvm.service
+
+[Service]
+Type=exec
+ExecStart=/usr/local/bin/runtara-runner-kvm-helper
+Environment=RUNTARA_RUNNER_KVM_HELPER_RUNNER=runtara-runner
+Environment=RUNTARA_RUNNER_KVM_HELPER_SANDBOX=/opt/runtara-runner-kvm/sandbox
+Environment=RUNTARA_RUNNER_KVM_HELPER_UIDS=61000-61999
+Environment=RUNTARA_RUNNER_KVM_HELPER_SOCKET=/run/runtara-runner-kvm/helper.sock
+Environment=RUNTARA_RUNNER_KVM_HELPER_STATE=/var/lib/runtara-runner-kvm-helper
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

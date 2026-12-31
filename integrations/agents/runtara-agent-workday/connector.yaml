@@ -1,0 +1,435 @@
+# Input to scripts/connector_gen/connector_gen.py; see its README.md.
+agent:
+  id: workday
+  name: Workday
+  description: >-
+    Workday — query workers, supervisory organizations, job profiles, Workday
+    Query Language (WQL) data sources and queries, absence balances and time
+    off, business process events and step approvals/denials, expense reports,
+    supplier invoice requests, customer invoices, requisitions, and purchase
+    orders via the Workday Cloud Platform API Gateway.
+  integration_id: workday_oauth
+  error_prefix: WORKDAY
+  rate_limited: true
+html_descriptions: true
+collapse_schema_aliases: true
+path_parameters_win: true
+input_names:
+  ID: id
+# Workday's OAS 3.0.1 specs declare `x-workday-type: Numeric` fields as JSON
+# `number` or `integer`, while the live Workday REST gateway serializes them as
+# decimal strings (e.g. `"8"`, `"16"`). Untyped schemas accept both string and
+# numeric representations in responses and request inputs.
+field_types:
+  AbsenceBalanceView:
+    quantity: {}
+  EligibleAbsenceTypeView:
+    dailyDefaultQuantity: {}
+  TimeOffDetailsView:
+    quantity: {}
+  RequisitionLineSummary:
+    quantity: {}
+  CreateRequisitionLineRepresentation:
+    quantity: {}
+  CustomerView:
+    commercialCreditScore: {}
+    compositeRiskScore: {}
+    satisfactionScore: {}
+custom_capabilities:
+  - function: execute_wql_query
+    input: ExecuteWqlQueryInput
+    outputs: [WqlQueryResult]
+model_names:
+  absenceBalanceView_842800d7bb021000741e5d56eac70162: AbsenceBalanceView
+  absenceContainerViewForBalance_842800d7bb02100074bee44d44390170: AbsenceContainerViewForBalance
+  absenceReasonView_4100eb9364bf100005a9bacf0b3f0189: AbsenceReasonView
+  absenceReasons_4100eb9364bf100005260d11cbe10175: AbsenceReasons
+  absenceTable_e24934f0f9aa100015effc1a42481661: AbsenceTableRef
+  absenceTable_e24934f0f9aa1000163a25c9330e1679: AbsenceTable
+  absenceTypeGroupView_4100eb9364bf100005caee6e687c018b: AbsenceTypeGroupView
+  absenceWorktagsView_4a497a495bdf10001c489926b7880000: AbsenceWorktagRef
+  absenceWorktagsView_d5853cb6fb1610002bc26d37e9f50000: AbsenceSetupWorktagView
+  additionalFields_4100eb9364bf100005260d6f59540178: AdditionalFields
+  additionalJobs_352c3a97ecd51000353cba4ccc1c0043: AdditionalJobs
+  awaitingPerson_be45cf559398100006b982ad8c6d000e: AwaitingPerson
+  awaitingPersons_da856647269810000f8afbe0b1160190: AwaitingPersons
+  billToAddressDisplay_6fae704362ee1000094eadc444eb02d9: BillToAddressDisplay
+  businessProcessStepsApprove_d3a64cee269d100010ccdf1f3a7a003c: BusinessProcessStepsApprove
+  businessProcessStepsDeny_0277c526ae0f100006ec0c0cc48a128b: BusinessProcessStepsDeny
+  cancelRequisitionRepresentation_b8474d2ad32110001ab4918eb9b80087: CancelRequisitionRepresentation
+  comments_a7a41b4d029c10000b1da9c45b7b18f4: Comments
+  companyDisplay_454806779bee100012868f74a4de125e: CompanyDisplay
+  companyInsiderTypeRelatedView_7deab99f645f10001000f8a388740081: CompanyInsiderTypeRelatedView
+  companyInsiderTypes_7deab99f645f10000ff522dd00d1007f: CompanyInsiderTypes
+  companyReferenceSummary_1659877d377c100004bb760250f60021: CompanyReferenceSummary
+  coordinatedTimeOffTypeView_c0636befe813100027300e99d009917e: CoordinatedTimeOffTypeView
+  countryDataForLocationData_af21e47ff7c01000092e0e4f9a22026e: CountryDataForLocationData
+  countryDisplay_6fae704362ee1000096afa6dcf9002ec: CountryDisplay
+  countryOrRegionRelatedView_3b00708994e4100007e9c8f14e3812ae: CountryOrRegionRelatedView
+  countryRegionDisplay_6fae704362ee10000974dae97e9102ef: CountryRegionDisplay
+  countryRelatedView_7deab99f645f10000cf305c30e260054: CountryRelatedView
+  createLotSerialInformationRepresentation_5e69f73e461f10000b0710411362049d: CreateLotSerialInformationRepresentation
+  createRequisitionLineRepresentation_7b5e81579f9110002117318c90d900c9: CreateRequisitionLineRepresentation
+  createRequisitionRepresentation_7b5e81579f91100020cd39bdc84800c3: CreateRequisitionRepresentation
+  currencyDisplay_ea22ae003e8f1000113e1136deee008c: CurrencyDisplay
+  currencyEmbedded_34ea2f97b88410000bfa3887e1970133: CurrencyEmbedded
+  currencyReferenceSummary_cb124c4f53f0100013e8c4ae81de000e: CurrencyReferenceSummary
+  customerDisplay_b5f6a7e6fd1410000904c22f10a500ea: CustomerDisplay
+  customerGroup_89bd3613f2ed10000f549a4139d9003b: CustomerGroup
+  customerInvoice_454806779bee100004de1cfb95640008: CustomerInvoice
+  customerView_6f49b2c25ade10000ffd8fc9fba00011: CustomerView
+  dataSourceSummary_cf007dd8877010000e79e0431fc30092: DataSourceSummary
+  difficultyToFillRelatedView_3b00708994e41000032f4de84695004c: DifficultyToFillRelatedView
+  disputeReasonDisplay_ea22ae003e8f1000071353909aa6006a: DisputeReasonDisplay
+  eligibleAbsenceTypeView_4100eb9364bf100005260cb771840174: EligibleAbsenceTypeView
+  eligibleAbsenceTypesAdditionalFieldView_4100eb9364bf100005e3bbaf894c018e: EligibleAbsenceTypesAdditionalFieldView
+  eventDetails_ce00e3198c5b100007db119d8cef0007: EventDetails
+  eventStepsSummary_da856647269810000f8afbac30ba0183: EventStepsSummary
+  fieldDescriptionSummary_b6861d26dedf100006ff3c098d180016: FieldDescriptionSummary
+  groups_89bd3613f2ed10000f27eb70f3aa0036: Groups
+  imageContent_51eee0e1cc8a100013fadcc84ce3506c: ImageContent
+  imageFileContent_64345f878dcb1000115957fe7d8d00b2: ImageFileContent
+  invoiceRequestSummary_e6c79302212b1000170aafef80de03f6: InvoiceRequestSummary
+  invoiceStatusDisplay_454806779bee10001671ec898aac128b: InvoiceStatusDisplay
+  invoiceTypeDisplay_454806779bee1000171c7f7347d612a2: InvoiceTypeDisplay
+  jobCategoryRelatedView_7deab99f645f10000f8582dc572d0075: JobCategoryRelatedView
+  jobDataForWorker_b8ac205877fd10000ea91719a02a00a2: JobDataForWorker
+  jobData_1bfa8925c50510000ae4479925510026: JobData
+  jobFamilies_89a0b59e7cce1000074acb41e769015e: JobFamilies
+  jobFamilyRelatedView_3b00708994e410000e0e2540529b12d6: JobFamilyRelatedView
+  jobLevelRelatedView_7deab99f645f10000f06cbbf927a0069: JobLevelRelatedView
+  jobProfileDetailView_7deab99f645f10000bd5e61a1b780041: JobProfileDetailView
+  jobProfileExemptRelatedView_3b00708994e41000076da515387812a2: JobProfileExemptRelatedView
+  jobProfileJobView_fab4a151b24810000d511d61ee641262: JobProfileJobView
+  jobProfilePayRateTypeRelatedView_3b00708994e4100008d4b09e903f12b5: JobProfilePayRateTypeRelatedView
+  jobProfileSummaryView_7deab99f645f10000b5152ce2d700034: JobProfileSummaryView
+  jobTypeData_b8ac205877fd100005c3b50b74a30055: JobTypeData
+  jobWorkspaceData_1005157e3d631000144205466a6c13d3: JobWorkspaceData
+  locationDataJobView_6d3eb084b4c410002b5fa13f0c9d0056: LocationDataJobView
+  locationReferenceSummary_1659877d377c100004d9240d45210025: LocationReferenceSummary
+  locations_3b00708994e4100005ea38a96336129a: Locations
+  lotSerialInformationSummary_534926b8b63f10000402c93f59be0437: LotSerialInformationSummary
+  managementLevelRelatedView_7deab99f645f10000d69adf2c932005c: ManagementLevelRelatedView
+  managerWorkerView_a02c2e1916fa10000cbb84be81ce0027: ManagerWorkerView
+  managers_a02c2e1916fa100009e137799bc40019: Managers
+  metadata_1fe25e2f325d100082cb42c714e00000: Metadata
+  orderFromConnectionSummary_a390d639b28d1000160aed065d3e50e8: OrderFromConnectionSummary
+  payRateTypeRelatedView_3b00708994e410000c52776049ba12c3: PayRateTypeRelatedView
+  paymentStatusDisplay_454806779bee100015be3e7130161284: PaymentStatusDisplay
+  personDataView_be343791f59d100028d6a277ca8a0017: PersonDataView
+  positionView_842800d7bb0210007490d990d3d4016e: PositionView
+  position_4100eb9364bf100005260da5b8b90180: Position
+  purchaseOrderSummary_4c2f0151c56510000819ce72b3d500a8: PurchaseOrderSummary
+  purchaseOrders_9f1cd7abc4cd10001629cc4b51b90009: PurchaseOrders
+  regionRelatedView_3b00708994e41000053151ffd9e31293: RegionRelatedView
+  relatedAdjustmentDisplay_ea22ae003e8f1000076f15328dc70070: RelatedAdjustmentDisplay
+  relatedAdjustmentReasonDisplay_ea22ae003e8f10000b96a781d0770086: RelatedAdjustmentReasonDisplay
+  relatedAdjustments_ea22ae003e8f100003ff7017bed70058: RelatedAdjustments
+  relatedPurchaseOrderSummary_cb124c4f53f010001af6190a9802001d: RelatedPurchaseOrderSummary
+  reportPostServiceRepresentation_15633761a1ba100008f9c55e17020036: ReportPostServiceRepresentation
+  reportServiceRepresentation_8a2cd1fe55c610001050b1dcb7ae00c7: ReportServiceRepresentation
+  requisitionLineSummary_4b60be2b856c100017ffbcc376cf3169: RequisitionLineSummary
+  requisitionLines_3500b3bcf67710000ec797f68acd006c: CreateRequisitionLineItem
+  requisitionLines_a4a5fe393db110000addf2aa5dc90029: RequisitionLineItem
+  requisitionSummary_4b60be2b856c1000091cded56022310a: RequisitionSummary
+  requisitionTypeDetails_72e9dc2aa56c1000131c41de93e60000: RequisitionTypeDetails
+  restrictedToCountries_89a0b59e7cce10000648d30fbac8010f: RestrictedToCountries
+  subBusinessProcess_e72a50878598100007c686af2536000e: SubBusinessProcess
+  subBusinessProcesses_ce00e3198c5b1000095ceb025b770013: SubBusinessProcesses
+  supervisoryOrganizationJobView_fab4a151b24810000d29746fb7e21259: SupervisoryOrganizationJobView
+  supervisoryOrganizationView_a02c2e1916fa100009e137235f1f0018: SupervisoryOrganizationView
+  timeOffDetailsView_8154239388f210001f7d7955e7350000: TimeOffDetailsView
+  workerData_c2466b0778c610000d1936006720000e: WorkerData
+  workerJobView_fab4a151b24810000e7ff8d0c7f0126d: WorkerJobView
+  workerSummary_51eee0e1cc8a1000119edd0c72164dd4: WorkerSummary
+  workersCompensationCodeRelatedView_3b00708994e4100004af13d958811287: WorkersCompensationCodeRelatedView
+  workersCompensationCodes_3b00708994e4100004966aa2288d1284: WorkersCompensationCodes
+  worktagOutputSummary_4f941c252ef610001a8bf98a974f000e: WorktagOutputSummary
+  worktagsRepresentation_9dcae422ca6e10001a79bedac77f00a3: WorktagsRepresentation
+  worktags_4a497a495bdf10001c4a914baf6e0000: AbsenceTagWorktag
+  worktags_4b60be2b856c100017ffbd52fe79316a: AccountingWorktag
+  worktags_801199b6f414100008f45effa3af0d7b: WorktagItem
+  worktags_9788c038bc4e10002a21353f13030000: AbsenceSetupWorktag
+  worktags_c08b59edd9d61000425d944efbab00a8: WorktagRepresentation
+operation_names:
+  # Staffing
+  listWorkers:
+    name: listWorkers
+    label: List Workers
+    description: Lists workers with current staffing information, with optional search, email, and effective-date filters.
+  getWorker:
+    name: getWorker
+    label: Get Worker
+    description: Retrieves a single worker's staffing details by Workday ID or Reference ID.
+  listSupervisoryOrganizations:
+    name: listSupervisoryOrganizations
+    label: List Supervisory Organizations
+    description: Lists supervisory organizations in the Workday tenant.
+  getSupervisoryOrganization:
+    name: getSupervisoryOrganization
+    label: Get Supervisory Organization
+    description: Retrieves a single supervisory organization by Workday ID or Reference ID.
+  listSupervisoryOrganizationMembers:
+    name: listSupervisoryOrganizationMembers
+    label: List Supervisory Organization Members
+    description: Lists worker members belonging to a supervisory organization.
+  listJobProfiles:
+    name: listJobProfiles
+    label: List Job Profiles
+    description: Lists job profiles defined in the Workday tenant.
+  getJobProfile:
+    name: getJobProfile
+    label: Get Job Profile
+    description: Retrieves a single job profile by Workday ID or Reference ID.
+  # WQL Metadata
+  listWqlDataSources:
+    name: listWqlDataSources
+    label: List WQL Data Sources
+    description: Lists Workday Query Language (WQL) data sources and their primary business objects.
+  listWqlDataSourceFields:
+    name: listWqlDataSourceFields
+    label: List WQL Data Source Fields
+    description: Lists queryable fields and related business objects for a WQL data source.
+  # Absence Management
+  listAbsenceBalances:
+    name: listAbsenceBalances
+    label: List Absence Balances
+    description: Lists absence plan and leave of absence balances for workers.
+  listWorkerEligibleAbsenceTypes:
+    name: listWorkerEligibleAbsenceTypes
+    label: List Worker Eligible Absence Types
+    description: Lists absence types a specified worker is eligible to request.
+  listWorkerTimeOffDetails:
+    name: listWorkerTimeOffDetails
+    label: List Worker Time Off Details
+    description: Lists time off entries and statuses for a specified worker.
+  # Business Process
+  listBusinessProcessEvents:
+    name: listBusinessProcessEvents
+    label: List Business Process Events
+    description: Lists business process events with optional status, worker, initiator, and date filters.
+  getBusinessProcessEvent:
+    name: getBusinessProcessEvent
+    label: Get Business Process Event
+    description: Retrieves details of a single business process event by ID.
+  listBusinessProcessEventSteps:
+    name: listBusinessProcessEventSteps
+    label: List Business Process Event Steps
+    description: Lists business process event steps (such as pending approvals and to-dos) visible to the user.
+  approveBusinessProcessStep:
+    name: approveBusinessProcessStep
+    label: Approve Business Process Step
+    description: Approves a business process event step by ID.
+  denyBusinessProcessStep:
+    name: denyBusinessProcessStep
+    label: Deny Business Process Step
+    description: Denies a business process event step by ID.
+  # Expense
+  listExpenseReports:
+    name: listExpenseReports
+    label: List Expense Reports
+    description: Lists expense reports with optional status, memo, and date-range filters.
+  getExpenseReport:
+    name: getExpenseReport
+    label: Get Expense Report
+    description: Retrieves a single expense report by ID.
+  createExpenseReport:
+    name: createExpenseReport
+    label: Create Expense Report
+    description: Creates a new draft expense report.
+  # Accounts Payable
+  listSupplierInvoiceRequests:
+    name: listSupplierInvoiceRequests
+    label: List Supplier Invoice Requests
+    description: Lists supplier invoice requests with optional company, supplier, status, and date filters.
+  getSupplierInvoiceRequest:
+    name: getSupplierInvoiceRequest
+    label: Get Supplier Invoice Request
+    description: Retrieves a single supplier invoice request by ID.
+  # Customer Accounts
+  listCustomers:
+    name: listCustomers
+    label: List Customers
+    description: Lists customers in Workday Customer Accounts.
+  listCustomerInvoices:
+    name: listCustomerInvoices
+    label: List Customer Invoices
+    description: Lists customer invoices and adjustments with optional customer, company, status, and date filters.
+  getCustomerInvoice:
+    name: getCustomerInvoice
+    label: Get Customer Invoice
+    description: Retrieves a single customer invoice or adjustment by ID.
+  # Procurement
+  listRequisitions:
+    name: listRequisitions
+    label: List Requisitions
+    description: Lists procurement requisitions with optional requester, type, and date filters.
+  getRequisition:
+    name: getRequisition
+    label: Get Requisition
+    description: Retrieves a single procurement requisition by ID.
+  createRequisition:
+    name: createRequisition
+    label: Create Requisition
+    description: Creates a new procurement requisition.
+  cancelRequisition:
+    name: cancelRequisition
+    label: Cancel Requisition
+    description: Cancels an existing procurement requisition by ID.
+  listPurchaseOrders:
+    name: listPurchaseOrders
+    label: List Purchase Orders
+    description: Lists purchase orders with optional company, supplier, buyer, status, and date filters.
+# Official Workday OAS 3.0.1 specifications published on developer.workday.com.
+specs:
+  - name: staffing
+    url: https://developer.workday.com/bundles/rest-directory-ui/public/static/openApiFiles/staffing_v7_20261128_oas3.json
+    sha256: ad1c7d50d68a8c979d199653bd2dc5d69be824d25fcbf9181097efefb10b2c4d
+    server: https://api.us.wcp.workday.com/staffing/v7
+    operations:
+      - id: listWorkers
+        method: get
+        path: /workers
+      - id: getWorker
+        method: get
+        path: /workers/{ID}
+      - id: listSupervisoryOrganizations
+        method: get
+        path: /supervisoryOrganizations
+      - id: getSupervisoryOrganization
+        method: get
+        path: /supervisoryOrganizations/{ID}
+      - id: listSupervisoryOrganizationMembers
+        method: get
+        path: /supervisoryOrganizations/{ID}/members
+      - id: listJobProfiles
+        method: get
+        path: /jobProfiles
+      - id: getJobProfile
+        method: get
+        path: /jobProfiles/{ID}
+  - name: wql
+    url: https://developer.workday.com/bundles/rest-directory-ui/public/static/openApiFiles/wql_v1_20261128_oas3.json
+    sha256: eae70cc2a7d19e54a2742780963e9b336f912569e86f12a4b97a5d02131a2919
+    server: https://api.us.wcp.workday.com/wql/v1
+    operations:
+      - id: listWqlDataSources
+        method: get
+        path: /dataSources
+      - id: listWqlDataSourceFields
+        method: get
+        path: /dataSources/{ID}/fields
+  - name: absence
+    url: https://developer.workday.com/bundles/rest-directory-ui/public/static/openApiFiles/absenceManagement_v5_20261128_oas3.json
+    sha256: 2ee6d19351c4b6a51c10e4b4654ced35e84a7423268fb846a905ec07798f60f8
+    server: https://api.us.wcp.workday.com/absenceManagement/v5
+    operations:
+      - id: listAbsenceBalances
+        method: get
+        path: /balances
+      - id: listWorkerEligibleAbsenceTypes
+        method: get
+        path: /workers/{ID}/eligibleAbsenceTypes
+      - id: listWorkerTimeOffDetails
+        method: get
+        path: /workers/{ID}/timeOffDetails
+  - name: business_process
+    url: https://developer.workday.com/bundles/rest-directory-ui/public/static/openApiFiles/businessProcess_v1_20261128_oas3.json
+    sha256: d262bd8f0a5e5a1985c075aa459d4f7a95c2620faa47f31fe5f186e49000b5ca
+    server: https://api.us.wcp.workday.com/businessProcess/v1
+    operations:
+      - id: listBusinessProcessEvents
+        method: get
+        path: /events
+      - id: getBusinessProcessEvent
+        method: get
+        path: /events/{ID}
+      - id: listBusinessProcessEventSteps
+        method: get
+        path: /eventSteps
+      - id: approveBusinessProcessStep
+        method: post
+        path: /eventSteps/{ID}/approve
+      - id: denyBusinessProcessStep
+        method: post
+        path: /eventSteps/{ID}/deny
+  - name: expense
+    url: https://developer.workday.com/bundles/rest-directory-ui/public/static/openApiFiles/expense_v1_20261128_oas3.json
+    sha256: 4f5d0e13c104adb43eeaf416cdf8a6462cb493b30e6cc0aef0ba649181f00178
+    server: https://api.us.wcp.workday.com/expense/v1
+    operations:
+      - id: listExpenseReports
+        method: get
+        path: /reports
+      - id: getExpenseReport
+        method: get
+        path: /reports/{ID}
+      - id: createExpenseReport
+        method: post
+        path: /reports
+  - name: accounts_payable
+    url: https://developer.workday.com/bundles/rest-directory-ui/public/static/openApiFiles/accountsPayable_v1_20261128_oas3.json
+    sha256: d8f0c194d1bfb73c4279a1857d9013166a740eca3f593e15bf4d68806e61ced5
+    server: https://api.us.wcp.workday.com/accountsPayable/v1
+    operations:
+      - id: listSupplierInvoiceRequests
+        method: get
+        path: /supplierInvoiceRequests
+      - id: getSupplierInvoiceRequest
+        method: get
+        path: /supplierInvoiceRequests/{ID}
+  - name: customer_accounts
+    url: https://developer.workday.com/bundles/rest-directory-ui/public/static/openApiFiles/customerAccounts_v1_20261128_oas3.json
+    sha256: 1d1348b36588a14b00ee4d9b7a16a407e97ff28cbc50cbf9e7be2be471bde5a4
+    server: https://api.us.wcp.workday.com/customerAccounts/v1
+    operations:
+      - id: listCustomers
+        method: get
+        path: /customers
+      - id: listCustomerInvoices
+        method: get
+        path: /invoices
+      - id: getCustomerInvoice
+        method: get
+        path: /invoices/{ID}
+  - name: procurement
+    url: https://developer.workday.com/bundles/rest-directory-ui/public/static/openApiFiles/procurement_v5_20261128_oas3.json
+    sha256: 966b423aff093ac3fc7c88e09f9e6c3e7553d5169070a1595dd65120641e92af
+    server: https://api.us.wcp.workday.com/procurement/v5
+    operations:
+      - id: listRequisitions
+        method: get
+        path: /requisitions
+      - id: getRequisition
+        method: get
+        path: /requisitions/{ID}
+      - id: createRequisition
+        method: post
+        path: /requisitions
+      - id: cancelRequisition
+        method: post
+        path: /requisitions/{ID}/cancel
+      - id: listPurchaseOrders
+        method: get
+        path: /purchaseOrders
+
+# One plain sentence for people where the description is written for
+# developers and its first sentence is not plain (connector_gen README).
+summaries:
+  approveBusinessProcessStep: "Approve a step waiting for you in a Workday process."
+  cancelRequisition: "Cancel a purchase requisition in Workday."
+  denyBusinessProcessStep: "Turn down a step waiting for you in a Workday process."
+  getBusinessProcessEvent: "Get the details of a business process in Workday."
+  getCustomerInvoice: "Get a customer invoice or adjustment from Workday."
+  getExpenseReport: "Get an expense report from Workday."
+  getJobProfile: "Get a job profile from Workday."
+  getRequisition: "Get a purchase requisition from Workday."
+  getSupervisoryOrganization: "Get a supervisory organization, such as a team, from Workday."
+  getSupplierInvoiceRequest: "Get an invoice a supplier submitted for payment in Workday."
+  getWorker: "Get a worker's staffing details from Workday."
+  listWorkerEligibleAbsenceTypes: "List the types of time off a worker can ask for."
+  createExpenseReport: "Start a draft expense report."
+  createRequisition: "Create a purchase requisition."
+  listJobProfiles: "List the job profiles in Workday."
+  listSupervisoryOrganizations: "List the teams and their managers in Workday."
+  listWorkerTimeOffDetails: "List a worker's time off and its status."

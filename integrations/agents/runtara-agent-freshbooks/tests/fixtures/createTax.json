@@ -1,0 +1,16 @@
+{
+  "response": {
+    "result": {
+      "tax": {
+        "accounting_systemid": "zDmNq",
+        "amount": "20",
+        "compound": false,
+        "id": 3889,
+        "name": "Probe VAT",
+        "number": "PROBE-TAX-1",
+        "taxid": 3889,
+        "updated": "2026-12-01 03:39:15"
+      }
+    }
+  }
+}

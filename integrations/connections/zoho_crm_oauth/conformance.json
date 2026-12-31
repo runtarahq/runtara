@@ -1,0 +1,2851 @@
+{
+  "samples": [
+    {
+      "baseUrl": "https://www.zohoapis.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://www.zohoapis.com/crm/v8/users",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": {
+        "authUrl": "https://accounts.zoho.com/oauth/v2/auth",
+        "revocation": "",
+        "tokenUrl": "https://accounts.zoho.com/oauth/v2/token"
+      },
+      "params": {
+        "client_id": "cid",
+        "client_secret": "s"
+      },
+      "policies": {
+        "access_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "www.zohoapis.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "developer.zohoapis.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "sandbox.zohoapis.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "www.zohoapis.com",
+                    "path_prefix": "/crm/v8/users",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "accounts.zoho.com",
+                    "path": "/oauth/v2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "www.zohoapis.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Zoho-oauthtoken {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "developer.zohoapis.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Zoho-oauthtoken {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "sandbox.zohoapis.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Zoho-oauthtoken {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "www.zohoapis.com",
+                "path_prefix": "/crm/v8/users",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Zoho-oauthtoken {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        },
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "www.zohoapis.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "developer.zohoapis.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "sandbox.zohoapis.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "www.zohoapis.com",
+                    "path_prefix": "/crm/v8/users",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "accounts.zoho.com",
+                    "path": "/oauth/v2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "accounts.zoho.com",
+                "path": "/oauth/v2/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "form_field": {
+                  "name": "client_secret"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        },
+        "refresh_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "www.zohoapis.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "developer.zohoapis.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "sandbox.zohoapis.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "www.zohoapis.com",
+                    "path_prefix": "/crm/v8/users",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "accounts.zoho.com",
+                    "path": "/oauth/v2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "accounts.zoho.com",
+                "path": "/oauth/v2/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "form_field": {
+                  "name": "refresh_token"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://sandbox.zohoapis.eu",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://sandbox.zohoapis.eu/crm/v8/users",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": {
+        "authUrl": "https://accounts.zoho.eu/oauth/v2/auth",
+        "revocation": "",
+        "tokenUrl": "https://accounts.zoho.eu/oauth/v2/token"
+      },
+      "params": {
+        "client_id": "cid",
+        "client_secret": "s",
+        "data_center": "eu",
+        "environment": "sandbox"
+      },
+      "policies": {
+        "access_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "www.zohoapis.eu",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "developer.zohoapis.eu",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "sandbox.zohoapis.eu",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "sandbox.zohoapis.eu",
+                    "path_prefix": "/crm/v8/users",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "accounts.zoho.eu",
+                    "path": "/oauth/v2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "www.zohoapis.eu",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Zoho-oauthtoken {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "developer.zohoapis.eu",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Zoho-oauthtoken {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "sandbox.zohoapis.eu",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Zoho-oauthtoken {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "sandbox.zohoapis.eu",
+                "path_prefix": "/crm/v8/users",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Zoho-oauthtoken {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        },
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "www.zohoapis.eu",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "developer.zohoapis.eu",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "sandbox.zohoapis.eu",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "sandbox.zohoapis.eu",
+                    "path_prefix": "/crm/v8/users",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "accounts.zoho.eu",
+                    "path": "/oauth/v2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "accounts.zoho.eu",
+                "path": "/oauth/v2/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "form_field": {
+                  "name": "client_secret"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        },
+        "refresh_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "www.zohoapis.eu",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "developer.zohoapis.eu",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "sandbox.zohoapis.eu",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "sandbox.zohoapis.eu",
+                    "path_prefix": "/crm/v8/users",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "accounts.zoho.eu",
+                    "path": "/oauth/v2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "accounts.zoho.eu",
+                "path": "/oauth/v2/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "form_field": {
+                  "name": "refresh_token"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": {
+        "authUrl": "https://accounts.zoho.com.cn/oauth/v2/auth",
+        "revocation": "",
+        "tokenUrl": "https://accounts.zoho.com.cn/oauth/v2/token"
+      },
+      "params": {
+        "client_id": "cid",
+        "client_secret": "s",
+        "data_center": "cn",
+        "environment": "developer"
+      },
+      "policies": {
+        "access_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "www.zohoapis.com.cn",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "sandbox.zohoapis.com.cn",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "accounts.zoho.com.cn",
+                    "path": "/oauth/v2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "www.zohoapis.com.cn",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Zoho-oauthtoken {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "sandbox.zohoapis.com.cn",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Zoho-oauthtoken {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        },
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "www.zohoapis.com.cn",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "sandbox.zohoapis.com.cn",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "accounts.zoho.com.cn",
+                    "path": "/oauth/v2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "accounts.zoho.com.cn",
+                "path": "/oauth/v2/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "form_field": {
+                  "name": "client_secret"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        },
+        "refresh_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "www.zohoapis.com.cn",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "sandbox.zohoapis.com.cn",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "accounts.zoho.com.cn",
+                    "path": "/oauth/v2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "accounts.zoho.com.cn",
+                "path": "/oauth/v2/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "form_field": {
+                  "name": "refresh_token"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://www.zohoapis.com.cn",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://www.zohoapis.com.cn/crm/v8/users",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": {
+        "authUrl": "https://accounts.zoho.com.cn/oauth/v2/auth",
+        "revocation": "",
+        "tokenUrl": "https://accounts.zoho.com.cn/oauth/v2/token"
+      },
+      "params": {
+        "client_id": "cid",
+        "client_secret": "s",
+        "data_center": "cn"
+      },
+      "policies": {
+        "access_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "www.zohoapis.com.cn",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "sandbox.zohoapis.com.cn",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "www.zohoapis.com.cn",
+                    "path_prefix": "/crm/v8/users",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "accounts.zoho.com.cn",
+                    "path": "/oauth/v2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "www.zohoapis.com.cn",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Zoho-oauthtoken {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "sandbox.zohoapis.com.cn",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Zoho-oauthtoken {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "www.zohoapis.com.cn",
+                "path_prefix": "/crm/v8/users",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Zoho-oauthtoken {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        },
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "www.zohoapis.com.cn",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "sandbox.zohoapis.com.cn",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "www.zohoapis.com.cn",
+                    "path_prefix": "/crm/v8/users",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "accounts.zoho.com.cn",
+                    "path": "/oauth/v2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "accounts.zoho.com.cn",
+                "path": "/oauth/v2/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "form_field": {
+                  "name": "client_secret"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        },
+        "refresh_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "www.zohoapis.com.cn",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "sandbox.zohoapis.com.cn",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "www.zohoapis.com.cn",
+                    "path_prefix": "/crm/v8/users",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "accounts.zoho.com.cn",
+                    "path": "/oauth/v2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "accounts.zoho.com.cn",
+                "path": "/oauth/v2/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "form_field": {
+                  "name": "refresh_token"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": {
+        "authUrl": "",
+        "revocation": "",
+        "tokenUrl": ""
+      },
+      "params": {
+        "client_id": "cid",
+        "client_secret": "s",
+        "data_center": "xx"
+      },
+      "policies": null,
+      "probes": [],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://developer.zohoapis.com.au",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://developer.zohoapis.com.au/crm/v8/users",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": {
+        "authUrl": "https://accounts.zoho.com.au/oauth/v2/auth",
+        "revocation": "",
+        "tokenUrl": "https://accounts.zoho.com.au/oauth/v2/token"
+      },
+      "params": {
+        "client_id": "cid",
+        "client_secret": "s",
+        "data_center": "au",
+        "environment": "developer",
+        "org_id": "123"
+      },
+      "policies": {
+        "access_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "www.zohoapis.com.au",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "developer.zohoapis.com.au",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "sandbox.zohoapis.com.au",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "developer.zohoapis.com.au",
+                    "path_prefix": "/crm/v8/users",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "accounts.zoho.com.au",
+                    "path": "/oauth/v2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "www.zohoapis.com.au",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Zoho-oauthtoken {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "developer.zohoapis.com.au",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Zoho-oauthtoken {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "sandbox.zohoapis.com.au",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Zoho-oauthtoken {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "developer.zohoapis.com.au",
+                "path_prefix": "/crm/v8/users",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Zoho-oauthtoken {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        },
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "www.zohoapis.com.au",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "developer.zohoapis.com.au",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "sandbox.zohoapis.com.au",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "developer.zohoapis.com.au",
+                    "path_prefix": "/crm/v8/users",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "accounts.zoho.com.au",
+                    "path": "/oauth/v2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "accounts.zoho.com.au",
+                "path": "/oauth/v2/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "form_field": {
+                  "name": "client_secret"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        },
+        "refresh_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "www.zohoapis.com.au",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "developer.zohoapis.com.au",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "sandbox.zohoapis.com.au",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "developer.zohoapis.com.au",
+                    "path_prefix": "/crm/v8/users",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "accounts.zoho.com.au",
+                    "path": "/oauth/v2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "accounts.zoho.com.au",
+                "path": "/oauth/v2/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "form_field": {
+                  "name": "refresh_token"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://www.zohoapis.in",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://www.zohoapis.in/crm/v8/users",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": {
+        "authUrl": "https://accounts.zoho.in/oauth/v2/auth",
+        "revocation": "",
+        "tokenUrl": "https://accounts.zoho.in/oauth/v2/token"
+      },
+      "params": {
+        "data_center": "in",
+        "oauth_app": "zoho"
+      },
+      "policies": {
+        "access_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "www.zohoapis.in",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "developer.zohoapis.in",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "sandbox.zohoapis.in",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "www.zohoapis.in",
+                    "path_prefix": "/crm/v8/users",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "sandbox.zohoapis.in",
+                    "path_prefix": "/crm/v8/users",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "accounts.zoho.in",
+                    "path": "/oauth/v2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "www.zohoapis.in",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Zoho-oauthtoken {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "developer.zohoapis.in",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Zoho-oauthtoken {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "sandbox.zohoapis.in",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Zoho-oauthtoken {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "www.zohoapis.in",
+                "path_prefix": "/crm/v8/users",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Zoho-oauthtoken {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "sandbox.zohoapis.in",
+                "path_prefix": "/crm/v8/users",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Zoho-oauthtoken {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        },
+        "refresh_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "www.zohoapis.in",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "developer.zohoapis.in",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "sandbox.zohoapis.in",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "www.zohoapis.in",
+                    "path_prefix": "/crm/v8/users",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "sandbox.zohoapis.in",
+                    "path_prefix": "/crm/v8/users",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "accounts.zoho.in",
+                    "path": "/oauth/v2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "accounts.zoho.in",
+                "path": "/oauth/v2/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "form_field": {
+                  "name": "refresh_token"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://www.zohoapis.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://www.zohoapis.com/crm/v8/users",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": {
+        "authUrl": "https://accounts.zoho.com/oauth/v2/auth",
+        "revocation": "",
+        "tokenUrl": "https://accounts.zoho.com/oauth/v2/token"
+      },
+      "params": {},
+      "policies": {
+        "access_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "www.zohoapis.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "developer.zohoapis.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "sandbox.zohoapis.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "www.zohoapis.com",
+                    "path_prefix": "/crm/v8/users",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "accounts.zoho.com",
+                    "path": "/oauth/v2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "www.zohoapis.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Zoho-oauthtoken {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "developer.zohoapis.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Zoho-oauthtoken {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "sandbox.zohoapis.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Zoho-oauthtoken {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "www.zohoapis.com",
+                "path_prefix": "/crm/v8/users",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Zoho-oauthtoken {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        },
+        "refresh_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "www.zohoapis.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "developer.zohoapis.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "sandbox.zohoapis.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "www.zohoapis.com",
+                    "path_prefix": "/crm/v8/users",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Zoho-oauthtoken {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "accounts.zoho.com",
+                    "path": "/oauth/v2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "accounts.zoho.com",
+                "path": "/oauth/v2/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "form_field": {
+                  "name": "refresh_token"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [],
+      "readable": []
+    }
+  ],
+  "type": {
+    "clientSecretField": null,
+    "dto": {
+      "category": "crm",
+      "defaultRateLimitConfig": {
+        "burstSize": 5,
+        "maxRetries": 3,
+        "maxWaitMs": 60000,
+        "requestsPerSecond": 2,
+        "retryOnLimit": true
+      },
+      "description": "Connect to the Zoho CRM API with OAuth 2.0 authorization",
+      "displayName": "Zoho CRM",
+      "fieldBehaviors": {
+        "client_id": {
+          "clearable": false,
+          "requiresReauthorization": true
+        },
+        "client_secret": {
+          "clearable": false,
+          "requiresReauthorization": true
+        },
+        "data_center": {
+          "clearable": false,
+          "requiresReauthorization": true
+        },
+        "environment": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "org_id": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "org_name": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "scopes": {
+          "clearable": false,
+          "requiresReauthorization": true
+        }
+      },
+      "formDefinition": {
+        "allowUnknownFields": false,
+        "fields": {
+          "client_id": {
+            "access": "read_write",
+            "description": "Client ID of your server-based application in the Zoho API Console",
+            "label": "Client ID",
+            "order": 0,
+            "required": true,
+            "section": "configuration",
+            "type": "string"
+          },
+          "client_secret": {
+            "access": "write",
+            "control": {
+              "kind": "password"
+            },
+            "description": "Client secret of your server-based application in the Zoho API Console",
+            "label": "Client Secret",
+            "order": 1,
+            "required": true,
+            "secret": true,
+            "section": "credentials",
+            "type": "string"
+          },
+          "data_center": {
+            "access": "read_write",
+            "control": {
+              "kind": "select",
+              "options": [
+                {
+                  "label": "Us",
+                  "value": "us"
+                },
+                {
+                  "label": "Eu",
+                  "value": "eu"
+                },
+                {
+                  "label": "In",
+                  "value": "in"
+                },
+                {
+                  "label": "Au",
+                  "value": "au"
+                },
+                {
+                  "label": "Jp",
+                  "value": "jp"
+                },
+                {
+                  "label": "Ca",
+                  "value": "ca"
+                },
+                {
+                  "label": "Sa",
+                  "value": "sa"
+                },
+                {
+                  "label": "Uk",
+                  "value": "uk"
+                },
+                {
+                  "label": "Cn",
+                  "value": "cn"
+                }
+              ]
+            },
+            "default": "us",
+            "description": "Where your Zoho account lives, as your CRM's address shows: crm.zoho.com is us, crm.zoho.eu is eu, .in is in, .com.au is au, .jp is jp, zohocloud.ca is ca, .sa is sa, .uk is uk, .com.cn is cn",
+            "enum": [
+              "us",
+              "eu",
+              "in",
+              "au",
+              "jp",
+              "ca",
+              "sa",
+              "uk",
+              "cn"
+            ],
+            "label": "Data Centre",
+            "order": 2,
+            "required": false,
+            "section": "configuration",
+            "type": "string"
+          },
+          "environment": {
+            "access": "read",
+            "description": "Set automatically after authorization, from the organisation chosen on Zoho's consent screen: production, developer (a Developer Edition) or sandbox",
+            "label": "Environment",
+            "order": 3,
+            "required": false,
+            "section": "configuration",
+            "type": "string"
+          },
+          "org_id": {
+            "access": "read",
+            "description": "The Zoho CRM organisation this connection uses, set automatically after authorization",
+            "label": "Organisation ID",
+            "order": 4,
+            "required": false,
+            "section": "configuration",
+            "type": "string"
+          },
+          "org_name": {
+            "access": "read",
+            "description": "Name of the Zoho CRM organisation, set automatically after authorization",
+            "label": "Organisation",
+            "order": 5,
+            "required": false,
+            "section": "configuration",
+            "type": "string"
+          },
+          "scopes": {
+            "access": "read_write",
+            "default": "ZohoCRM.modules.ALL ZohoCRM.settings.modules.READ ZohoCRM.users.READ ZohoCRM.org.READ ZohoCRM.coql.READ",
+            "description": "Space-separated OAuth2 scopes. The default reads and writes records of every module and reads modules, users, the organisation and COQL queries.",
+            "label": "Scopes",
+            "order": 6,
+            "required": false,
+            "section": "configuration",
+            "type": "string"
+          }
+        },
+        "schemaVersion": 1,
+        "sections": [
+          {
+            "id": "configuration",
+            "label": "Connection details",
+            "order": 0
+          },
+          {
+            "id": "credentials",
+            "label": "Credentials",
+            "order": 100
+          }
+        ]
+      },
+      "integrationId": "{id}",
+      "oauthConfig": {
+        "authUrl": "https://accounts.zoho.com/oauth/v2/auth",
+        "defaultScopes": "ZohoCRM.modules.ALL ZohoCRM.settings.modules.READ ZohoCRM.users.READ ZohoCRM.org.READ ZohoCRM.coql.READ",
+        "tokenUrl": "https://accounts.zoho.com/oauth/v2/token"
+      },
+      "sealedFields": [
+        "client_secret"
+      ],
+      "summary": "Work with leads, contacts and deals in Zoho CRM.",
+      "testable": true,
+      "testableBeforeSave": false,
+      "trimmedFields": [
+        "client_secret"
+      ]
+    },
+    "form": {
+      "allowUnknownFields": false,
+      "fields": {
+        "client_id": {
+          "access": "read_write",
+          "description": "Client ID of your server-based application in the Zoho API Console",
+          "label": "Client ID",
+          "order": 0,
+          "required": true,
+          "section": "configuration",
+          "type": "string"
+        },
+        "client_secret": {
+          "access": "write",
+          "control": {
+            "kind": "password"
+          },
+          "description": "Client secret of your server-based application in the Zoho API Console",
+          "label": "Client Secret",
+          "order": 1,
+          "required": true,
+          "secret": true,
+          "section": "credentials",
+          "type": "string"
+        },
+        "data_center": {
+          "access": "read_write",
+          "control": {
+            "kind": "select",
+            "options": [
+              {
+                "label": "Us",
+                "value": "us"
+              },
+              {
+                "label": "Eu",
+                "value": "eu"
+              },
+              {
+                "label": "In",
+                "value": "in"
+              },
+              {
+                "label": "Au",
+                "value": "au"
+              },
+              {
+                "label": "Jp",
+                "value": "jp"
+              },
+              {
+                "label": "Ca",
+                "value": "ca"
+              },
+              {
+                "label": "Sa",
+                "value": "sa"
+              },
+              {
+                "label": "Uk",
+                "value": "uk"
+              },
+              {
+                "label": "Cn",
+                "value": "cn"
+              }
+            ]
+          },
+          "default": "us",
+          "description": "Where your Zoho account lives, as your CRM's address shows: crm.zoho.com is us, crm.zoho.eu is eu, .in is in, .com.au is au, .jp is jp, zohocloud.ca is ca, .sa is sa, .uk is uk, .com.cn is cn",
+          "enum": [
+            "us",
+            "eu",
+            "in",
+            "au",
+            "jp",
+            "ca",
+            "sa",
+            "uk",
+            "cn"
+          ],
+          "label": "Data Centre",
+          "order": 2,
+          "required": false,
+          "section": "configuration",
+          "type": "string"
+        },
+        "environment": {
+          "access": "read",
+          "description": "Set automatically after authorization, from the organisation chosen on Zoho's consent screen: production, developer (a Developer Edition) or sandbox",
+          "label": "Environment",
+          "order": 3,
+          "required": false,
+          "section": "configuration",
+          "type": "string"
+        },
+        "org_id": {
+          "access": "read",
+          "description": "The Zoho CRM organisation this connection uses, set automatically after authorization",
+          "label": "Organisation ID",
+          "order": 4,
+          "required": false,
+          "section": "configuration",
+          "type": "string"
+        },
+        "org_name": {
+          "access": "read",
+          "description": "Name of the Zoho CRM organisation, set automatically after authorization",
+          "label": "Organisation",
+          "order": 5,
+          "required": false,
+          "section": "configuration",
+          "type": "string"
+        },
+        "scopes": {
+          "access": "read_write",
+          "default": "ZohoCRM.modules.ALL ZohoCRM.settings.modules.READ ZohoCRM.users.READ ZohoCRM.org.READ ZohoCRM.coql.READ",
+          "description": "Space-separated OAuth2 scopes. The default reads and writes records of every module and reads modules, users, the organisation and COQL queries.",
+          "label": "Scopes",
+          "order": 6,
+          "required": false,
+          "section": "configuration",
+          "type": "string"
+        }
+      },
+      "schemaVersion": 1,
+      "sections": [
+        {
+          "id": "configuration",
+          "label": "Connection details",
+          "order": 0
+        },
+        {
+          "id": "credentials",
+          "label": "Credentials",
+          "order": 100
+        }
+      ]
+    },
+    "namedEndpoints": [
+      "test"
+    ],
+    "oauth": {
+      "authorizeParams": "access_type=offline&prompt=consent",
+      "defaultScopes": "ZohoCRM.modules.ALL ZohoCRM.settings.modules.READ ZohoCRM.users.READ ZohoCRM.org.READ ZohoCRM.coql.READ",
+      "extraCallbackParams": [],
+      "pkceRequired": false,
+      "reauthOnErrorCodes": [
+        "invalid_code"
+      ],
+      "redirectUriParam": "",
+      "refreshTokenRotates": false,
+      "tokenEndpointAuth": "FormBody",
+      "tokenHeaderPrefix": "Zoho-oauthtoken"
+    },
+    "rateLimit": {
+      "burstSize": 5,
+      "maxRetries": 3,
+      "maxWaitMs": 60000,
+      "requestsPerSecond": 2,
+      "retryOnLimit": true
+    },
+    "sealable": true,
+    "synthetic": [],
+    "webhook": null
+  }
+}

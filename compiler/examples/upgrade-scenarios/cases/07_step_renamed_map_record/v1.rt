@@ -1,0 +1,11 @@
+(ns upgrade.step-renamed
+  (:require [runtara.core :as wf]
+            [mail :as mail]))
+
+(def config {:name "Step renamed v1"})
+
+(defn run [data]
+  (let [welcome ^{:id "send-welcome"} (mail/send {:to (:email data) :subject "Welcome"})
+        _       ^{:id "wait-followup"} (wf/delay 86400000)
+        follow  ^{:id "send-followup"} (mail/send {:to (:email data) :subject (str "Re: " (:messageId welcome))})]
+    {:welcome (:messageId welcome) :followup (:messageId follow)}))

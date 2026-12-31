@@ -1,0 +1,128 @@
+{
+  "integrationId": "jira_api_token",
+  "displayName": "Jira (API Token)",
+  "description": "Connect to Jira Cloud with an Atlassian account's email and API token",
+  "summary": "Create and update Jira issues with your Atlassian API token.",
+  "category": "api",
+  "authType": "api_key",
+  "fields": [
+    {
+      "name": "site",
+      "displayName": "Site",
+      "description": "Your Jira site: 'acme' for acme.atlassian.net",
+      "placeholder": "acme",
+      "required": true
+    },
+    {
+      "name": "email",
+      "displayName": "Email",
+      "description": "Email of the Atlassian account that created the token. Steps act with that account's Jira permissions",
+      "placeholder": "user@example.com",
+      "required": true,
+      "trim": true
+    },
+    {
+      "name": "api_token",
+      "displayName": "API Token",
+      "description": "API token from id.atlassian.com/manage-profile/security/api-tokens. Tokens last at most a year; replace it here before it expires",
+      "required": true,
+      "secret": true,
+      "trim": true,
+      "access": "write"
+    },
+    {
+      "name": "cloud_id",
+      "displayName": "Cloud ID",
+      "description": "Only for a token with scopes, which works through Atlassian's API gateway instead of the site: the cloudId from https://<site>.atlassian.net/_edge/tenant_info",
+      "optional": true
+    }
+  ],
+  "values": [
+    {
+      "name": "cloud",
+      "field": {
+        "from": "cloud_id",
+        "steps": [
+          "trim",
+          "lowercase"
+        ],
+        "matches": "^[a-z0-9-]{1,64}$",
+        "nonText": "absent",
+        "error": "Invalid Jira Cloud ID: use the cloudId from https://<site>.atlassian.net/_edge/tenant_info"
+      }
+    },
+    {
+      "name": "cloud_url",
+      "template": "https://api.atlassian.com/ex/jira/{cloud}"
+    },
+    {
+      "name": "site_label",
+      "field": {
+        "from": "site",
+        "steps": [
+          "trim",
+          "lowercase",
+          {
+            "stripPrefix": "https://"
+          },
+          {
+            "beforeFirst": "/"
+          },
+          {
+            "stripSuffix": ".atlassian.net"
+          }
+        ],
+        "matches": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+        "error": "Invalid Jira site: use the part before .atlassian.net, e.g. `acme` for acme.atlassian.net"
+      }
+    },
+    {
+      "name": "site_url",
+      "template": "https://{site_label}.atlassian.net"
+    },
+    {
+      "name": "url",
+      "firstOf": [
+        "cloud_url",
+        "site_url"
+      ]
+    },
+    {
+      "name": "basic_user",
+      "field": {
+        "from": "email",
+        "matches": "^(?s).*\\S.*$"
+      }
+    }
+  ],
+  "baseUrl": "{url}",
+  "requires": [
+    "email",
+    "api_token"
+  ],
+  "secrets": [
+    {
+      "field": "api_token",
+      "send": {
+        "url": "{url}",
+        "inject": {
+          "basic": {
+            "username": "{basic_user}",
+            "asStored": true
+          }
+        }
+      }
+    }
+  ],
+  "rateLimit": {
+    "burstSize": 10,
+    "requestsPerSecond": 5
+  },
+  "requiresPresent": [
+    "site"
+  ],
+  "namedEndpoints": [
+    {"name": "test", "url": "{url}/rest/api/3/myself"}
+  ],
+  "probe": "test"
+}

@@ -1,0 +1,1917 @@
+{
+  "samples": [
+    {
+      "baseUrl": "https://api.twilio.com/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.twilio.com/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json",
+          "headers": [],
+          "name": "test"
+        },
+        {
+          "baseUrl": "https://lookups.twilio.com",
+          "headers": [],
+          "name": "lookups"
+        },
+        {
+          "baseUrl": "https://verify.twilio.com",
+          "headers": [],
+          "name": "verify"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "account_sid": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "policies": {
+        "auth_token": {
+          "rules": [
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/Messages.json",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/Messages",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/Calls.json",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/Calls",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/IncomingPhoneNumbers.json",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/IncomingPhoneNumbers",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "lookups.twilio.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "verify.twilio.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/Messages.json"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/Keys.json"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "https://lookups.twilio.com/v2/PhoneNumbers/+15005550006"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://api.twilio.com/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.twilio.com/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json",
+          "headers": [],
+          "name": "test"
+        },
+        {
+          "baseUrl": "https://lookups.twilio.com",
+          "headers": [],
+          "name": "lookups"
+        },
+        {
+          "baseUrl": "https://verify.twilio.com",
+          "headers": [],
+          "name": "verify"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "account_sid": " ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa "
+      },
+      "policies": {
+        "auth_token": {
+          "rules": [
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/Messages.json",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/Messages",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/Calls.json",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/Calls",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/IncomingPhoneNumbers.json",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/IncomingPhoneNumbers",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "lookups.twilio.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "verify.twilio.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/Messages.json"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/Keys.json"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "https://lookups.twilio.com/v2/PhoneNumbers/+15005550006"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://api.twilio.com/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.twilio.com/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json",
+          "headers": [],
+          "name": "test"
+        },
+        {
+          "baseUrl": "https://lookups.twilio.com",
+          "headers": [],
+          "name": "lookups"
+        },
+        {
+          "baseUrl": "https://verify.twilio.com",
+          "headers": [],
+          "name": "verify"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "account_sid": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "api_key_sid": "SKBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+      },
+      "policies": {
+        "auth_token": {
+          "rules": [
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/Messages.json",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "SKBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/Messages",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "SKBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/Calls.json",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "SKBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/Calls",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "SKBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/IncomingPhoneNumbers.json",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "SKBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/IncomingPhoneNumbers",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "SKBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "SKBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "lookups.twilio.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "SKBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "verify.twilio.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "SKBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/Messages.json"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/Keys.json"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "https://lookups.twilio.com/v2/PhoneNumbers/+15005550006"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://api.twilio.com/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.twilio.com/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json",
+          "headers": [],
+          "name": "test"
+        },
+        {
+          "baseUrl": "https://lookups.twilio.com",
+          "headers": [],
+          "name": "lookups"
+        },
+        {
+          "baseUrl": "https://verify.twilio.com",
+          "headers": [],
+          "name": "verify"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "account_sid": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "api_key_sid": " SKBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB\n"
+      },
+      "policies": {
+        "auth_token": {
+          "rules": [
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/Messages.json",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "SKBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/Messages",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "SKBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/Calls.json",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "SKBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/Calls",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "SKBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/IncomingPhoneNumbers.json",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "SKBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/IncomingPhoneNumbers",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "SKBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "SKBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "lookups.twilio.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "SKBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "verify.twilio.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "SKBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/Messages.json"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/Keys.json"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "https://lookups.twilio.com/v2/PhoneNumbers/+15005550006"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://api.twilio.com/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.twilio.com/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json",
+          "headers": [],
+          "name": "test"
+        },
+        {
+          "baseUrl": "https://lookups.twilio.com",
+          "headers": [],
+          "name": "lookups"
+        },
+        {
+          "baseUrl": "https://verify.twilio.com",
+          "headers": [],
+          "name": "verify"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "account_sid": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "api_key_sid": ""
+      },
+      "policies": {
+        "auth_token": {
+          "rules": [
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/Messages.json",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/Messages",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/Calls.json",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/Calls",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/IncomingPhoneNumbers.json",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/IncomingPhoneNumbers",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "lookups.twilio.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "verify.twilio.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/Messages.json"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/Keys.json"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "https://lookups.twilio.com/v2/PhoneNumbers/+15005550006"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://api.twilio.com/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.twilio.com/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json",
+          "headers": [],
+          "name": "test"
+        },
+        {
+          "baseUrl": "https://lookups.twilio.com",
+          "headers": [],
+          "name": "lookups"
+        },
+        {
+          "baseUrl": "https://verify.twilio.com",
+          "headers": [],
+          "name": "verify"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "account_sid": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "api_key_sid": "  "
+      },
+      "policies": {
+        "auth_token": {
+          "rules": [
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/Messages.json",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/Messages",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/Calls.json",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/Calls",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/IncomingPhoneNumbers.json",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/IncomingPhoneNumbers",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "lookups.twilio.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "verify.twilio.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/Messages.json"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/Keys.json"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "https://lookups.twilio.com/v2/PhoneNumbers/+15005550006"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://api.twilio.com/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.twilio.com/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json",
+          "headers": [],
+          "name": "test"
+        },
+        {
+          "baseUrl": "https://lookups.twilio.com",
+          "headers": [],
+          "name": "lookups"
+        },
+        {
+          "baseUrl": "https://verify.twilio.com",
+          "headers": [],
+          "name": "verify"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "account_sid": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "api_key_sid": null
+      },
+      "policies": {
+        "auth_token": {
+          "rules": [
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/Messages.json",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/Messages",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/Calls.json",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/Calls",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/IncomingPhoneNumbers.json",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/IncomingPhoneNumbers",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "lookups.twilio.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "verify.twilio.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/Messages.json"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/Keys.json"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "https://lookups.twilio.com/v2/PhoneNumbers/+15005550006"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://api.twilio.com/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.twilio.com/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json",
+          "headers": [],
+          "name": "test"
+        },
+        {
+          "baseUrl": "https://lookups.twilio.com",
+          "headers": [],
+          "name": "lookups"
+        },
+        {
+          "baseUrl": "https://verify.twilio.com",
+          "headers": [],
+          "name": "verify"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "account_sid": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "api_key_sid": "SK123"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/Messages.json"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/Keys.json"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "https://lookups.twilio.com/v2/PhoneNumbers/+15005550006"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://api.twilio.com/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.twilio.com/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json",
+          "headers": [],
+          "name": "test"
+        },
+        {
+          "baseUrl": "https://lookups.twilio.com",
+          "headers": [],
+          "name": "lookups"
+        },
+        {
+          "baseUrl": "https://verify.twilio.com",
+          "headers": [],
+          "name": "verify"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "account_sid": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "api_key_sid": "SKBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBx"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/Messages.json"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/Keys.json"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "https://lookups.twilio.com/v2/PhoneNumbers/+15005550006"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://api.twilio.com/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.twilio.com/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json",
+          "headers": [],
+          "name": "test"
+        },
+        {
+          "baseUrl": "https://lookups.twilio.com",
+          "headers": [],
+          "name": "lookups"
+        },
+        {
+          "baseUrl": "https://verify.twilio.com",
+          "headers": [],
+          "name": "verify"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "account_sid": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "api_key_sid": 5
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/Messages.json"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/Keys.json"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "https://lookups.twilio.com/v2/PhoneNumbers/+15005550006"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://api.twilio.com/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.twilio.com/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json",
+          "headers": [],
+          "name": "test"
+        },
+        {
+          "baseUrl": "https://lookups.twilio.com",
+          "headers": [],
+          "name": "lookups"
+        },
+        {
+          "baseUrl": "https://verify.twilio.com",
+          "headers": [],
+          "name": "verify"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "account_sid": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "api_key_sid": "ABSENT"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/Messages.json"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/Keys.json"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "https://lookups.twilio.com/v2/PhoneNumbers/+15005550006"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        },
+        {
+          "baseUrl": "https://lookups.twilio.com",
+          "headers": [],
+          "name": "lookups"
+        },
+        {
+          "baseUrl": "https://verify.twilio.com",
+          "headers": [],
+          "name": "verify"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "account_sid": "AC123",
+        "api_key_sid": "SKBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/Messages.json"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/Keys.json"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "https://lookups.twilio.com/v2/PhoneNumbers/+15005550006"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        },
+        {
+          "baseUrl": "https://lookups.twilio.com",
+          "headers": [],
+          "name": "lookups"
+        },
+        {
+          "baseUrl": "https://verify.twilio.com",
+          "headers": [],
+          "name": "verify"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "account_sid": "ACgggggggggggggggggggggggggggggggg"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/Messages.json"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/Keys.json"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "https://lookups.twilio.com/v2/PhoneNumbers/+15005550006"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://api.twilio.com/2010-04-01/Accounts/ACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.twilio.com/2010-04-01/Accounts/ACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.json",
+          "headers": [],
+          "name": "test"
+        },
+        {
+          "baseUrl": "https://lookups.twilio.com",
+          "headers": [],
+          "name": "lookups"
+        },
+        {
+          "baseUrl": "https://verify.twilio.com",
+          "headers": [],
+          "name": "verify"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "account_sid": "ACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      },
+      "policies": {
+        "auth_token": {
+          "rules": [
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/Messages.json",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/Messages",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/Calls.json",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/Calls",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/IncomingPhoneNumbers.json",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/IncomingPhoneNumbers",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twilio.com",
+                "path_prefix": "/2010-04-01/Accounts/ACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.json",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "lookups.twilio.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+                  }
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "verify.twilio.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "ACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/Messages.json"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/Keys.json"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "https://lookups.twilio.com/v2/PhoneNumbers/+15005550006"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        },
+        {
+          "baseUrl": "https://lookups.twilio.com",
+          "headers": [],
+          "name": "lookups"
+        },
+        {
+          "baseUrl": "https://verify.twilio.com",
+          "headers": [],
+          "name": "verify"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "account_sid": 5
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/Messages.json"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/Keys.json"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "https://lookups.twilio.com/v2/PhoneNumbers/+15005550006"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        },
+        {
+          "baseUrl": "https://lookups.twilio.com",
+          "headers": [],
+          "name": "lookups"
+        },
+        {
+          "baseUrl": "https://verify.twilio.com",
+          "headers": [],
+          "name": "verify"
+        }
+      ],
+      "oauth": null,
+      "params": {},
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/Messages.json"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/Keys.json"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "https://lookups.twilio.com/v2/PhoneNumbers/+15005550006"
+        }
+      ],
+      "readable": []
+    }
+  ],
+  "type": {
+    "clientSecretField": null,
+    "dto": {
+      "category": "messaging",
+      "defaultRateLimitConfig": {
+        "burstSize": 20,
+        "maxRetries": 3,
+        "maxWaitMs": 60000,
+        "requestsPerSecond": 10,
+        "retryOnLimit": true
+      },
+      "description": "Connect to Twilio (SMS, WhatsApp, Voice, Lookup, Verify) using Account SID and Auth Token, or an API Key SID and Secret",
+      "displayName": "Twilio",
+      "fieldBehaviors": {
+        "account_sid": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "api_key_sid": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "auth_token": {
+          "clearable": false,
+          "requiresReauthorization": false
+        }
+      },
+      "formDefinition": {
+        "allowUnknownFields": false,
+        "fields": {
+          "account_sid": {
+            "access": "read_write",
+            "description": "Twilio Account SID (AC followed by 32 hex characters) from Twilio Console → Account Info. Also accepts a Test Account SID for zero-cost write testing.",
+            "label": "Account SID",
+            "order": 0,
+            "placeholder": "ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "required": true,
+            "section": "configuration",
+            "type": "string"
+          },
+          "api_key_sid": {
+            "access": "read_write",
+            "description": "Optional API Key SID (SK followed by 32 hex characters) when using a scoped API Key instead of the primary Auth Token. Leave blank to authenticate with Account SID + Auth Token.",
+            "label": "API Key SID (Optional)",
+            "order": 1,
+            "placeholder": "SKxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "required": false,
+            "section": "configuration",
+            "type": "string"
+          },
+          "auth_token": {
+            "access": "write",
+            "control": {
+              "kind": "password"
+            },
+            "description": "Primary Auth Token (when API Key SID is blank) or the API Key Secret paired with API Key SID.",
+            "label": "Auth Token / API Key Secret",
+            "order": 2,
+            "required": true,
+            "secret": true,
+            "section": "credentials",
+            "type": "string"
+          }
+        },
+        "schemaVersion": 1,
+        "sections": [
+          {
+            "id": "configuration",
+            "label": "Connection details",
+            "order": 0
+          },
+          {
+            "id": "credentials",
+            "label": "Credentials",
+            "order": 100
+          }
+        ]
+      },
+      "integrationId": "{id}",
+      "sealedFields": [
+        "auth_token"
+      ],
+      "summary": "Send text messages and WhatsApp messages, and make calls, with Twilio.",
+      "testable": true,
+      "testableBeforeSave": true,
+      "trimmedFields": [
+        "auth_token"
+      ]
+    },
+    "form": {
+      "allowUnknownFields": false,
+      "fields": {
+        "account_sid": {
+          "access": "read_write",
+          "description": "Twilio Account SID (AC followed by 32 hex characters) from Twilio Console → Account Info. Also accepts a Test Account SID for zero-cost write testing.",
+          "label": "Account SID",
+          "order": 0,
+          "placeholder": "ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "required": true,
+          "section": "configuration",
+          "type": "string"
+        },
+        "api_key_sid": {
+          "access": "read_write",
+          "description": "Optional API Key SID (SK followed by 32 hex characters) when using a scoped API Key instead of the primary Auth Token. Leave blank to authenticate with Account SID + Auth Token.",
+          "label": "API Key SID (Optional)",
+          "order": 1,
+          "placeholder": "SKxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "required": false,
+          "section": "configuration",
+          "type": "string"
+        },
+        "auth_token": {
+          "access": "write",
+          "control": {
+            "kind": "password"
+          },
+          "description": "Primary Auth Token (when API Key SID is blank) or the API Key Secret paired with API Key SID.",
+          "label": "Auth Token / API Key Secret",
+          "order": 2,
+          "required": true,
+          "secret": true,
+          "section": "credentials",
+          "type": "string"
+        }
+      },
+      "schemaVersion": 1,
+      "sections": [
+        {
+          "id": "configuration",
+          "label": "Connection details",
+          "order": 0
+        },
+        {
+          "id": "credentials",
+          "label": "Credentials",
+          "order": 100
+        }
+      ]
+    },
+    "namedEndpoints": [
+      "test",
+      "lookups",
+      "verify"
+    ],
+    "oauth": null,
+    "rateLimit": {
+      "burstSize": 20,
+      "maxRetries": 3,
+      "maxWaitMs": 60000,
+      "requestsPerSecond": 10,
+      "retryOnLimit": true
+    },
+    "sealable": true,
+    "synthetic": [],
+    "webhook": null
+  }
+}

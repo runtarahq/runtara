@@ -1,0 +1,17 @@
+[package]
+name = "conformance"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Holds every connection type's declaration to what it was proven to do (connections/<id>/conformance.json)"
+
+[lib]
+path = "src/lib.rs"
+
+[dev-dependencies]
+runtara-connections = { workspace = true, features = ["test-util"] }
+runtara-dsl = { workspace = true }
+serde_json = { workspace = true }

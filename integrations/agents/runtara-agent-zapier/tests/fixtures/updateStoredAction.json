@@ -1,0 +1,12 @@
+{
+  "action_key": "new_contact",
+  "action_type": "read",
+  "connection_id": "019320ab-0000-7000-8000-abcdef012345",
+  "id": "01932123-02ea-01fc-3fbd-4d66d944064d",
+  "inputs": {
+    "first_name": "John",
+    "last_name": "Doe"
+  },
+  "selected_api": "SplitwiseCLIAPI@1.0.0",
+  "type": "stored_action"
+}

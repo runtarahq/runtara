@@ -1,0 +1,76 @@
+{
+  "integrationId": "shopify_access_token",
+  "displayName": "Shopify",
+  "description": "Connect to Shopify Admin API using an access token",
+  "summary": "Manage your Shopify store's products, orders and customers.",
+  "category": "ecommerce",
+  "fields": [
+    {
+      "name": "access_token",
+      "displayName": "Access Token",
+      "description": "Shopify Admin API access token (starts with shpat_)",
+      "placeholder": "shpat_xxxxxxxxxxxxx",
+      "secret": true,
+      "trim": true,
+      "access": "write"
+    },
+    {
+      "name": "shop_domain",
+      "displayName": "Shop Domain",
+      "description": "Your Shopify store domain (e.g., mystore.myshopify.com)",
+      "placeholder": "mystore.myshopify.com"
+    },
+    {
+      "name": "api_version",
+      "displayName": "API Version",
+      "description": "Shopify Admin API version for requests made through this connection by other agents, such as HTTP (e.g., 2026-10). The Shopify agent always uses the version it was built for.",
+      "default": "2026-10",
+      "optional": true
+    }
+  ],
+  "values": [
+    {
+      "name": "scheme",
+      "literal": "https"
+    },
+    {
+      "name": "shop_address",
+      "template": "{scheme}://{shop_domain}"
+    },
+    {
+      "name": "shop",
+      "field": {
+        "from": "shop_address",
+        "steps": [
+          {
+            "storeOrigin": {
+              "apiPath": "/admin/oauth/access_token"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "baseUrl": "{shop}",
+  "secrets": [
+    {
+      "field": "access_token",
+      "send": {
+        "inject": {
+          "header": {
+            "name": "X-Shopify-Access-Token",
+            "format": "{}"
+          }
+        }
+      }
+    }
+  ],
+  "rateLimit": {
+    "burstSize": 4,
+    "requestsPerSecond": 2
+  },
+  "namedEndpoints": [
+    {"name": "test", "url": "{shop}/admin/api/2026-10/shop.json"}
+  ],
+  "probe": "test"
+}

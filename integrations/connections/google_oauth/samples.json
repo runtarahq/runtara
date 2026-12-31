@@ -1,0 +1,21 @@
+{
+  "samples": [
+    {
+      "client_id": "cid.apps.googleusercontent.com",
+      "client_secret": "secret",
+      "scopes": "https://www.googleapis.com/auth/gmail.send"
+    },
+    {
+      "client_id": "cid.apps.googleusercontent.com",
+      "client_secret": "secret"
+    },
+    {
+      "client_id": "cid.apps.googleusercontent.com"
+    },
+    {
+      "oauth_app": "x"
+    },
+    {}
+  ],
+  "probes": []
+}

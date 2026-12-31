@@ -1,0 +1,25 @@
+; Ten-item fan-out with bounded parallelism: wait for a batch signal, process ten items in
+; chunks of four where each item suspends on a store lookup, then send a summary notice.
+;
+; script:
+;   runtara.core/wait-for-signal ~> {"signal": "start"}
+;   runtara.core/wait-for-signal => {"batch": "b-10"}
+;   repeat 10: store/get-order ~> {"poll": true} | store/get-order => {"total": 5}
+;   mail/send ~> {"queued": true}
+;   mail/send => {"id": "m-10"}
+; result: = {"batch": "b-10", "count": 10, "sum": 105, "mail": "m-10"}
+(ns recovery.pmap-fanout-10
+  (:require [runtara.core :as wf] [store :as store] [mail :as mail]))
+
+(def config {:name "Pmap fan-out 10"})
+
+(defn run [data]
+  (let [opened  (wf/wait-for-signal)
+        results ^{:id "fanout" :parallelism 4}
+                (pmap (fn [n]
+                        (let [order (store/get-order {:batch (:batch opened) :item n})]
+                          (+ n (:total order))))
+                      [1 2 3 4 5 6 7 8 9 10])
+        total   (reduce + 0 results)
+        summary (mail/send {:batch (:batch opened) :sum total})]
+    {:batch (:batch opened) :count (count results) :sum total :mail (:id summary)}))

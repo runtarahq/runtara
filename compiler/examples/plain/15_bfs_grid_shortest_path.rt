@@ -1,0 +1,73 @@
+; Shortest path on a 2D obstacle grid via breadth-first search (4-directional
+; moves). Cells are `.` (open), `#` (wall), `S` (start), and `E` (end).
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/15_bfs_grid_shortest_path.rt \
+;     --data '{"grid": ["S..#.", ".#...", ".#.#E", "...#."]}'
+;
+; gives
+;
+;   {"reachable": true, "distance": 6,
+;    "path": [[0, 0], [0, 1], [0, 2], [1, 2], [1, 3], [1, 4], [2, 4]]}
+(ns plain.bfs-grid-shortest-path
+  (:require [runtara.string :as str]))
+
+(def config
+  {:name "BFS grid shortest path"
+   :inputs {:grid {:type :array :required true}}})
+
+(defn- cell-key [[r c]]
+  (str r "," c))
+
+(defn- locate-char [rows target]
+  (first (mapcat (fn [r]
+                   (let [row (nth rows r)]
+                     (keep (fn [c] (when (= (nth row c) target) [r c]))
+                           (range (count row)))))
+                 (range (count rows)))))
+
+(defn- neighbors [rows height width [r c]]
+  (filter (fn [[nr nc]]
+            (and (>= nr 0)
+                 (< nr height)
+                 (>= nc 0)
+                 (< nc width)
+                 (not= (nth (nth rows nr) nc) "#")))
+          [[(dec r) c] [(inc r) c] [r (dec c)] [r (inc c)]]))
+
+(defn- rebuild-path [parent goal]
+  (loop [curr goal
+         acc []]
+    (if (nil? curr)
+      (reverse acc)
+      (recur (get parent (cell-key curr)) (conj acc curr)))))
+
+(defn run [data]
+  (let [rows (mapv str/chars (:grid data))
+        height (count rows)
+        width (if (zero? height) 0 (count (first rows)))
+        start (locate-char rows "S")
+        goal (locate-char rows "E")]
+    (if (or (nil? start) (nil? goal))
+      {:reachable false :distance nil :path []}
+      (loop [queue [start]
+             visited #{(cell-key start)}
+             parent {}]
+        (if (empty? queue)
+          {:reachable false :distance nil :path []}
+          (let [curr (first queue)
+                tail (rest queue)]
+            (if (= curr goal)
+              (let [path (rebuild-path parent goal)]
+                {:reachable true
+                 :distance (dec (count path))
+                 :path path})
+              (let [step (reduce (fn [{:keys [q v p]} nb]
+                                   (let [k (cell-key nb)]
+                                     (if (contains? v k)
+                                       {:q q :v v :p p}
+                                       {:q (conj q nb)
+                                        :v (conj v k)
+                                        :p (assoc p k curr)})))
+                                 {:q tail :v visited :p parent}
+                                 (neighbors rows height width curr))]
+                (recur (:q step) (:v step) (:p step))))))))))

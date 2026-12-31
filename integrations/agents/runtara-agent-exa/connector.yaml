@@ -1,0 +1,136 @@
+# Input to scripts/connector_gen/connector_gen.py; see its README.md.
+agent:
+  id: exa
+  name: Exa
+  description: Exa — web search, page contents, cited answers, research agent runs and Websets.
+  integration_id: exa_api_key
+  error_prefix: EXA
+  rate_limited: true
+spec:
+  url: https://exa.ai/docs/exa-spec.yaml
+  sha256: bbd89f986a44a708d028e5bfd168530e0b34b60941152242bb795d5e22fa19fe
+# The spec's agent-run error is `AgentError`, which the generated code uses.
+model_names:
+  AgentError: AgentRunError
+# POSTs that only read (they bill, but change nothing).
+read_operations:
+  - search
+  - getContents
+  - answer
+# A JSON Schema the caller writes: one free-form object in the step editor.
+input_types:
+  outputSchema:
+    type: object
+    additionalProperties: {}
+# Server-sent events (`Accept`, `Last-Event-ID`) and a beta opt-in header.
+omit_parameters:
+  - Accept
+  - Last-Event-ID
+  - Exa-Beta
+# `stream` answers with server-sent events, which the step does not read; the
+# rest are deprecated and ignored by the API (or replaced: `livecrawl` by
+# `maxAgeHours`, `crawledBeforeDate` by `snapshotAsOf`).
+omit_fields:
+  - stream
+  - context
+  - livecrawl
+  - crawledBeforeDate
+  - startCrawlDate
+  - endCrawlDate
+  - includeText
+  - excludeText
+labels:
+  additionalQueries: Additional queries
+  budget: Budget
+  category: Category
+  compliance: Compliance mode
+  contents: Contents
+  count: Count
+  criteria: Criteria
+  cursor: Cursor
+  dataSources: Data sources
+  decisions: Decisions
+  effort: Effort
+  endPublishedDate: Published before
+  enrichments: Enrichments
+  entity: Entity
+  exclude: Exclude
+  excludeDomains: Exclude domains
+  expand: Expand
+  externalId: External ID
+  extras: Extras
+  format: Format
+  highlights: Highlights
+  ids: Document IDs
+  import: Import
+  includeDomains: Include domains
+  input: Input
+  limit: Limit
+  livecrawlTimeout: Live crawl timeout (ms)
+  maxAgeHours: Max age (hours)
+  maxPeoplePerCompany: Max people per company
+  metadata: Metadata
+  model: Model
+  moderation: Moderation
+  numResults: Number of results
+  objective: Objective
+  outputSchema: Output schema
+  previousRunId: Previous run ID
+  query: Query
+  recall: Recall
+  scope: Scope
+  search: Search
+  snapshotAsOf: Snapshot as of
+  sourceId: Source ID
+  startPublishedDate: Published after
+  subpageTarget: Subpage target
+  subpages: Subpages
+  summary: Summary
+  systemPrompt: System prompt
+  text: Text
+  title: Title
+  type: Search type
+  urls: URLs
+  userIdentifier: End-user ID
+  userLocation: User location
+  webset: Webset ID
+operations:
+  - search
+  - getContents
+  - answer
+  - createAgentRun
+  - getAgentRun
+  - listAgentRuns
+  - cancelAgentRun
+  - listAgentRunEvents
+  - websets-create
+  - websets-get
+  - websets-list
+  - websets-cancel
+  - websets-delete
+  - websets-items-list
+  - websets-items-get
+  - websets-searches-create
+  - websets-searches-get
+  - websets-enrichments-create
+  - websets-enrichments-get
+# Every option of /search; the plain `search` is written by hand (src/custom.rs).
+operation_names:
+  search: searchAdvanced
+custom_capabilities:
+  - function: search
+    input: SearchWebInput
+    outputs: []
+
+# One plain sentence for people where the description is written for
+# developers and its first sentence is not plain (connector_gen README).
+summaries:
+  answer: "Search the web and answer a question, with cited sources."
+  getAgentRun: "Get the details and progress of an Exa agent run."
+  websets-get: "Get an Exa webset with its status, searches and enrichments."
+  websets-searches-get: "Get the details of a search within an Exa webset."
+  createAgentRun: "Start an Exa agent researching a task for you."
+  searchAdvanced: "Search the web with Exa and get the most relevant pages."
+  websets-cancel: "Stop everything a webset is still doing."
+  websets-create: "Start a webset: a collection of web results Exa gathers for you."
+  websets-searches-create: "Run a new search to add results to a webset."

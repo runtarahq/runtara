@@ -1,0 +1,63 @@
+# Input to scripts/connector_gen/connector_gen.py; see its README.md.
+agent:
+  id: chatwoot
+  name: Chatwoot
+  description: >-
+    Chatwoot customer support — contacts, conversations, messages (replies,
+    private notes and input_select questions for a person's decision),
+    assignment, labels, status, inboxes, agents and teams.
+  integration_id: chatwoot_access_token
+  error_prefix: CHATWOOT
+  rate_limited: true
+# Pinned to the v4.20.3 release's spec (MIT).
+spec:
+  url: https://raw.githubusercontent.com/chatwoot/chatwoot/v4.20.3/swagger/swagger.json
+  sha256: eaed01bb0a67e7cbb517e978a18a60f40a9931833017e3c2ce924593cbe9a624
+# Every Application API path starts with the account; the connection's base
+# URL ends with it.
+connection_path_prefix: /api/v1/accounts/{account_id}
+operations:
+  # Contacts
+  - contactList
+  - contactCreate
+  - contactDetails
+  - contactUpdate
+  - contactSearch
+  - contactFilter
+  - contactableInboxesGet
+  - contactInboxCreation
+  - contact-add-labels
+  # Conversations
+  - conversationList
+  - newConversation
+  - conversationFilter
+  - get-details-of-a-conversation
+  - update-conversation
+  - toggle-status-of-a-conversation
+  - toggle-priority-of-a-conversation
+  - assign-a-conversation
+  - conversation-add-labels
+  - list-all-labels-of-a-conversation
+  - update-custom-attributes-of-a-conversation
+  # Messages
+  - list-all-messages
+  - create-a-new-message-in-a-conversation
+  # The account's inboxes, agents, teams and labels
+  - listAllInboxes
+  - get-account-agents
+  - list-all-teams
+  - list-all-labels
+
+# One plain sentence for people where the description is written for
+# developers and its first sentence is not plain (connector_gen README).
+summaries:
+  contactDetails: "Get the details of a contact in your Chatwoot account."
+  contactUpdate: "Change the details of a contact in your Chatwoot account."
+  newConversation: "Start a new conversation with a contact in Chatwoot."
+  contactFilter: "Find contacts that match the conditions you choose."
+  contactList: "List the contacts in your Chatwoot account."
+  contactSearch: "Find contacts by name, email or phone number."
+  conversationFilter: "Find conversations that match the conditions you choose."
+  conversationList: "List the conversations in your Chatwoot account."
+  toggle-status-of-a-conversation: "Open, resolve or snooze a conversation."
+  update-custom-attributes-of-a-conversation: "Set your own extra details on a conversation."

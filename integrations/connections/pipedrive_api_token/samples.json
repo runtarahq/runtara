@@ -1,0 +1,21 @@
+{
+  "samples": [
+    {
+      "api_token": "abc123"
+    },
+    {
+      "api_token": " abc "
+    },
+    {}
+  ],
+  "probes": [
+    {
+      "method": "GET",
+      "path": "/v1/deals"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/persons"
+    }
+  ]
+}

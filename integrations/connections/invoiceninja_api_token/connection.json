@@ -1,0 +1,62 @@
+{
+  "integrationId": "invoiceninja_api_token",
+  "displayName": "Invoice Ninja",
+  "description": "Connect to Invoice Ninja (invoicing.co or your own server) with an API token",
+  "summary": "Manage invoices, clients and payments in Invoice Ninja.",
+  "category": "erp",
+  "authType": "api_key",
+  "fields": [
+    {
+      "name": "url",
+      "displayName": "Invoice Ninja URL",
+      "description": "invoicing.co, or your own server's address",
+      "placeholder": "https://invoicing.co",
+      "default": "\"https://invoicing.co\"",
+      "url": true
+    },
+    {
+      "name": "api_token",
+      "displayName": "API Token",
+      "description": "Settings → Account Management → Integrations → API Tokens",
+      "secret": true,
+      "trim": true,
+      "access": "write"
+    },
+    {
+      "name": "webhook_token",
+      "displayName": "Webhook Token",
+      "description": "For triggers: a secret of your choosing, which each webhook (Settings → Account Management → Integrations → API Webhooks) sends as the header X-Webhook-Token",
+      "optional": true,
+      "secret": true,
+      "trim": true,
+      "access": "write"
+    }
+  ],
+  "values": [
+    {
+      "name": "server",
+      "field": {
+        "from": "url",
+        "default": "https://invoicing.co",
+        "steps": [{"beforeFirst": "#"}, {"beforeFirst": "?"}, {"storeOrigin": {"apiPath": "/api"}}],
+        "error": "Invalid Invoice Ninja URL: use its address, e.g. https://invoicing.co"
+      }
+    }
+  ],
+  "baseUrl": "{server}",
+  "headers": [{"name": "X-Requested-With", "value": "XMLHttpRequest"}],
+  "secrets": [
+    {"field": "api_token", "send": {"inject": {"header": {"name": "X-API-TOKEN", "format": "{}"}}}},
+    {"field": "webhook_token", "verify": null}
+  ],
+  "webhook": {
+    "secretField": "webhook_token",
+    "kind": "token",
+    "header": "x-webhook-token"
+  },
+  "rateLimit": {"requestsPerSecond": 5, "burstSize": 10},
+  "namedEndpoints": [
+    {"name": "test", "url": "{server}/api/v1/ping"}
+  ],
+  "probe": "test"
+}

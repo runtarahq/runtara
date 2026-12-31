@@ -1,0 +1,24 @@
+{
+  "additionalDescriptions": {
+    "en-US": ""
+  },
+  "categoryId": 2,
+  "descriptions": {
+    "en-US": ""
+  },
+  "enabled": true,
+  "linkRewrites": {
+    "en-US": "home"
+  },
+  "metaDescriptions": {
+    "en-US": ""
+  },
+  "metaTitles": {
+    "en-US": ""
+  },
+  "names": {
+    "en-US": "Home"
+  },
+  "parentCategoryId": 1,
+  "redirectType": "404"
+}

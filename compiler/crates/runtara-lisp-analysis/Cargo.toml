@@ -1,0 +1,28 @@
+[package]
+name = "runtara-lisp-analysis"
+description = "Runtara Lisp: formatter, validation, data flow, lints and the language reference"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+# Schema derives on the types an embedder publishes in its own API.
+json-schema = ["dep:schemars", "runtara-lisp/json-schema"]
+utoipa = ["dep:utoipa", "runtara-lisp/utoipa"]
+
+[dependencies]
+runtara-durable-keys.workspace = true
+runtara-lisp = { path = "../runtara-lisp" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
+schemars = { version = "1", optional = true }
+utoipa = { version = "5.3", optional = true }
+
+[dev-dependencies]
+pest = "2.9"
+pest_meta = "2.9"
+pest_vm = "2.9"
+proptest = "1"
+runtara-lisp-rt = { path = "../runtara-lisp-rt" }

@@ -1,0 +1,23 @@
+(ns corpus.manager-approval
+  (:require [runtara.core :as wf]
+            [http :as http]))
+
+(def config
+  {:name "Manager Approval"
+   :inputs {:caseId {:type :string :required true}
+            :webhookUrl {:type :string :required true}}})
+
+(defn run [data {:keys [run]}]
+  (let [decision ^{:id "approval"}
+                 (wf/wait-for-signal
+                   {:timeout-ms 86400000
+                    :response-schema {:decision {:type :string :required true :enum ["approve" "reject"]}
+                                      :reason   {:type :string}}
+                    :action {:key "case_review"
+                             :correlation {:caseId (:caseId data)}
+                             :context {:instanceId (:instanceId run)}}})
+        _        ^{:id "notify-approver"}
+                 (http/http-request
+                   {:url (:webhookUrl data)
+                    :body {:decision (:decision decision) :caseId (:caseId data)}})]
+    decision))

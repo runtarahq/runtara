@@ -1,0 +1,1395 @@
+{
+  "samples": [
+    {
+      "baseUrl": "https://api.sendgrid.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.sendgrid.com/v3/scopes",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "api_key": "SG.x"
+      },
+      "policies": {
+        "api_key": {
+          "rules": [
+            {
+              "destination": {
+                "host": "api.sendgrid.com",
+                "path_prefix": "/v3/mail/send",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sendgrid.com",
+                "path_prefix": "/v3/templates",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sendgrid.com",
+                "path_prefix": "/v3/verified_senders",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sendgrid.com",
+                "path_prefix": "/v3/suppression/bounces",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sendgrid.com",
+                "path_prefix": "/v3/suppression/unsubscribes",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sendgrid.com",
+                "path_prefix": "/v3/asm/suppressions/global",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sendgrid.com",
+                "path_prefix": "/v3/marketing/contacts",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sendgrid.com",
+                "path_prefix": "/v3/marketing/lists",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/v3/mail/send"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/v3/api_keys"
+        }
+      ],
+      "readable": [
+        "api_key"
+      ]
+    },
+    {
+      "baseUrl": "https://api.sendgrid.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.sendgrid.com/v3/scopes",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "api_key": "SG.x",
+        "region": "global"
+      },
+      "policies": {
+        "api_key": {
+          "rules": [
+            {
+              "destination": {
+                "host": "api.sendgrid.com",
+                "path_prefix": "/v3/mail/send",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sendgrid.com",
+                "path_prefix": "/v3/templates",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sendgrid.com",
+                "path_prefix": "/v3/verified_senders",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sendgrid.com",
+                "path_prefix": "/v3/suppression/bounces",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sendgrid.com",
+                "path_prefix": "/v3/suppression/unsubscribes",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sendgrid.com",
+                "path_prefix": "/v3/asm/suppressions/global",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sendgrid.com",
+                "path_prefix": "/v3/marketing/contacts",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sendgrid.com",
+                "path_prefix": "/v3/marketing/lists",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/v3/mail/send"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/v3/api_keys"
+        }
+      ],
+      "readable": [
+        "api_key"
+      ]
+    },
+    {
+      "baseUrl": "https://api.eu.sendgrid.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.eu.sendgrid.com/v3/scopes",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "region": "eu"
+      },
+      "policies": {
+        "api_key": {
+          "rules": [
+            {
+              "destination": {
+                "host": "api.eu.sendgrid.com",
+                "path_prefix": "/v3/mail/send",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.eu.sendgrid.com",
+                "path_prefix": "/v3/templates",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.eu.sendgrid.com",
+                "path_prefix": "/v3/verified_senders",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.eu.sendgrid.com",
+                "path_prefix": "/v3/suppression/bounces",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.eu.sendgrid.com",
+                "path_prefix": "/v3/suppression/unsubscribes",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.eu.sendgrid.com",
+                "path_prefix": "/v3/asm/suppressions/global",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.eu.sendgrid.com",
+                "path_prefix": "/v3/marketing/contacts",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.eu.sendgrid.com",
+                "path_prefix": "/v3/marketing/lists",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/v3/mail/send"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/v3/api_keys"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://api.eu.sendgrid.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.eu.sendgrid.com/v3/scopes",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "region": " EU "
+      },
+      "policies": {
+        "api_key": {
+          "rules": [
+            {
+              "destination": {
+                "host": "api.eu.sendgrid.com",
+                "path_prefix": "/v3/mail/send",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.eu.sendgrid.com",
+                "path_prefix": "/v3/templates",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.eu.sendgrid.com",
+                "path_prefix": "/v3/verified_senders",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.eu.sendgrid.com",
+                "path_prefix": "/v3/suppression/bounces",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.eu.sendgrid.com",
+                "path_prefix": "/v3/suppression/unsubscribes",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.eu.sendgrid.com",
+                "path_prefix": "/v3/asm/suppressions/global",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.eu.sendgrid.com",
+                "path_prefix": "/v3/marketing/contacts",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.eu.sendgrid.com",
+                "path_prefix": "/v3/marketing/lists",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/v3/mail/send"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/v3/api_keys"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://api.sendgrid.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.sendgrid.com/v3/scopes",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "region": ""
+      },
+      "policies": {
+        "api_key": {
+          "rules": [
+            {
+              "destination": {
+                "host": "api.sendgrid.com",
+                "path_prefix": "/v3/mail/send",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sendgrid.com",
+                "path_prefix": "/v3/templates",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sendgrid.com",
+                "path_prefix": "/v3/verified_senders",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sendgrid.com",
+                "path_prefix": "/v3/suppression/bounces",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sendgrid.com",
+                "path_prefix": "/v3/suppression/unsubscribes",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sendgrid.com",
+                "path_prefix": "/v3/asm/suppressions/global",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sendgrid.com",
+                "path_prefix": "/v3/marketing/contacts",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sendgrid.com",
+                "path_prefix": "/v3/marketing/lists",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/v3/mail/send"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/v3/api_keys"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://api.sendgrid.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.sendgrid.com/v3/scopes",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "region": "  "
+      },
+      "policies": {
+        "api_key": {
+          "rules": [
+            {
+              "destination": {
+                "host": "api.sendgrid.com",
+                "path_prefix": "/v3/mail/send",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sendgrid.com",
+                "path_prefix": "/v3/templates",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sendgrid.com",
+                "path_prefix": "/v3/verified_senders",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sendgrid.com",
+                "path_prefix": "/v3/suppression/bounces",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sendgrid.com",
+                "path_prefix": "/v3/suppression/unsubscribes",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sendgrid.com",
+                "path_prefix": "/v3/asm/suppressions/global",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sendgrid.com",
+                "path_prefix": "/v3/marketing/contacts",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sendgrid.com",
+                "path_prefix": "/v3/marketing/lists",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/v3/mail/send"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/v3/api_keys"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://api.sendgrid.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.sendgrid.com/v3/scopes",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "region": null
+      },
+      "policies": {
+        "api_key": {
+          "rules": [
+            {
+              "destination": {
+                "host": "api.sendgrid.com",
+                "path_prefix": "/v3/mail/send",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sendgrid.com",
+                "path_prefix": "/v3/templates",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sendgrid.com",
+                "path_prefix": "/v3/verified_senders",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sendgrid.com",
+                "path_prefix": "/v3/suppression/bounces",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sendgrid.com",
+                "path_prefix": "/v3/suppression/unsubscribes",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sendgrid.com",
+                "path_prefix": "/v3/asm/suppressions/global",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sendgrid.com",
+                "path_prefix": "/v3/marketing/contacts",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sendgrid.com",
+                "path_prefix": "/v3/marketing/lists",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/v3/mail/send"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/v3/api_keys"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "region": "us"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/v3/mail/send"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/v3/api_keys"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "region": 5
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/v3/mail/send"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/v3/api_keys"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://api.sendgrid.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.sendgrid.com/v3/scopes",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "default_from": "a@b.com",
+        "default_from_name": "A"
+      },
+      "policies": {
+        "api_key": {
+          "rules": [
+            {
+              "destination": {
+                "host": "api.sendgrid.com",
+                "path_prefix": "/v3/mail/send",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sendgrid.com",
+                "path_prefix": "/v3/templates",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sendgrid.com",
+                "path_prefix": "/v3/verified_senders",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sendgrid.com",
+                "path_prefix": "/v3/suppression/bounces",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sendgrid.com",
+                "path_prefix": "/v3/suppression/unsubscribes",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sendgrid.com",
+                "path_prefix": "/v3/asm/suppressions/global",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sendgrid.com",
+                "path_prefix": "/v3/marketing/contacts",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.sendgrid.com",
+                "path_prefix": "/v3/marketing/lists",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/v3/mail/send"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/v3/api_keys"
+        }
+      ],
+      "readable": []
+    }
+  ],
+  "type": {
+    "clientSecretField": null,
+    "dto": {
+      "category": "email",
+      "defaultRateLimitConfig": {
+        "burstSize": 10,
+        "maxRetries": 3,
+        "maxWaitMs": 60000,
+        "requestsPerSecond": 5,
+        "retryOnLimit": true
+      },
+      "description": "Connect to Twilio SendGrid v3 API for transactional email, dynamic templates, suppressions, and marketing contacts/lists",
+      "displayName": "SendGrid",
+      "fieldBehaviors": {
+        "api_key": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "default_from": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "default_from_name": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "region": {
+          "clearable": false,
+          "requiresReauthorization": false
+        }
+      },
+      "formDefinition": {
+        "allowUnknownFields": false,
+        "fields": {
+          "api_key": {
+            "access": "write",
+            "control": {
+              "kind": "password"
+            },
+            "description": "SendGrid API key (starts with SG.) from SendGrid Dashboard → Settings → API Keys",
+            "label": "API Key",
+            "order": 0,
+            "placeholder": "SG.your-api-key",
+            "required": true,
+            "secret": true,
+            "section": "credentials",
+            "type": "string"
+          },
+          "default_from": {
+            "access": "read_write",
+            "description": "Optional verified sender email address used by Send Email / Send Template Email when a step does not pass From",
+            "label": "Default From Email",
+            "order": 2,
+            "placeholder": "noreply@example.com",
+            "required": false,
+            "section": "configuration",
+            "type": "string"
+          },
+          "default_from_name": {
+            "access": "read_write",
+            "description": "Optional sender display name paired with Default From Email",
+            "label": "Default From Name",
+            "order": 3,
+            "placeholder": "Acme Support",
+            "required": false,
+            "section": "configuration",
+            "type": "string"
+          },
+          "region": {
+            "access": "read_write",
+            "control": {
+              "kind": "select",
+              "options": [
+                {
+                  "label": "Global",
+                  "value": "global"
+                },
+                {
+                  "label": "Eu",
+                  "value": "eu"
+                }
+              ]
+            },
+            "default": "global",
+            "description": "SendGrid data residency region: global (api.sendgrid.com, default) or eu (api.eu.sendgrid.com)",
+            "enum": [
+              "global",
+              "eu"
+            ],
+            "label": "Region",
+            "order": 1,
+            "required": false,
+            "section": "configuration",
+            "type": "string"
+          }
+        },
+        "schemaVersion": 1,
+        "sections": [
+          {
+            "id": "configuration",
+            "label": "Connection details",
+            "order": 0
+          },
+          {
+            "id": "credentials",
+            "label": "Credentials",
+            "order": 100
+          }
+        ]
+      },
+      "integrationId": "{id}",
+      "sealedFields": [
+        "api_key"
+      ],
+      "summary": "Send email and manage contacts with your SendGrid account.",
+      "testable": true,
+      "testableBeforeSave": true,
+      "trimmedFields": [
+        "api_key"
+      ]
+    },
+    "form": {
+      "allowUnknownFields": false,
+      "fields": {
+        "api_key": {
+          "access": "write",
+          "control": {
+            "kind": "password"
+          },
+          "description": "SendGrid API key (starts with SG.) from SendGrid Dashboard → Settings → API Keys",
+          "label": "API Key",
+          "order": 0,
+          "placeholder": "SG.your-api-key",
+          "required": true,
+          "secret": true,
+          "section": "credentials",
+          "type": "string"
+        },
+        "default_from": {
+          "access": "read_write",
+          "description": "Optional verified sender email address used by Send Email / Send Template Email when a step does not pass From",
+          "label": "Default From Email",
+          "order": 2,
+          "placeholder": "noreply@example.com",
+          "required": false,
+          "section": "configuration",
+          "type": "string"
+        },
+        "default_from_name": {
+          "access": "read_write",
+          "description": "Optional sender display name paired with Default From Email",
+          "label": "Default From Name",
+          "order": 3,
+          "placeholder": "Acme Support",
+          "required": false,
+          "section": "configuration",
+          "type": "string"
+        },
+        "region": {
+          "access": "read_write",
+          "control": {
+            "kind": "select",
+            "options": [
+              {
+                "label": "Global",
+                "value": "global"
+              },
+              {
+                "label": "Eu",
+                "value": "eu"
+              }
+            ]
+          },
+          "default": "global",
+          "description": "SendGrid data residency region: global (api.sendgrid.com, default) or eu (api.eu.sendgrid.com)",
+          "enum": [
+            "global",
+            "eu"
+          ],
+          "label": "Region",
+          "order": 1,
+          "required": false,
+          "section": "configuration",
+          "type": "string"
+        }
+      },
+      "schemaVersion": 1,
+      "sections": [
+        {
+          "id": "configuration",
+          "label": "Connection details",
+          "order": 0
+        },
+        {
+          "id": "credentials",
+          "label": "Credentials",
+          "order": 100
+        }
+      ]
+    },
+    "namedEndpoints": [
+      "test"
+    ],
+    "oauth": null,
+    "rateLimit": {
+      "burstSize": 10,
+      "maxRetries": 3,
+      "maxWaitMs": 60000,
+      "requestsPerSecond": 5,
+      "retryOnLimit": true
+    },
+    "sealable": true,
+    "synthetic": [],
+    "webhook": null
+  }
+}

@@ -1,0 +1,89 @@
+# Input to scripts/connector_gen/connector_gen.py; see its README.md.
+agent:
+  id: invoiceninja
+  name: Invoice Ninja
+  description: >-
+    Invoice Ninja invoicing — clients, invoices, quotes, credits, payments and
+    products; bulk actions (email, mark paid or sent, archive, approve or
+    convert a quote).
+  integration_id: invoiceninja_api_token
+  error_prefix: INVOICENINJA
+  rate_limited: true
+# Pinned to the v5.14.1 release's spec (Elastic License 2.0 code; the spec
+# documents the public API).
+spec:
+  url: https://raw.githubusercontent.com/invoiceninja/invoiceninja/v5.14.1/openapi/api-docs.yaml
+  sha256: c6f67e348bbc0dc5f3032686027b6650b5bea0569ebf0efabe7489e4210e1086
+# Every operation declares the token and X-Requested-With as headers; the
+# connection sends both.
+connection_headers:
+  - X-API-TOKEN
+  - X-Requested-With
+# `index` renames the answer's `data` key, which the generated types read.
+omit_parameters:
+  - index
+# The spec types the amount a payment applies to an invoice or a credit as
+# a string; the API takes and sends a number.
+field_types:
+  InvoicePaymentable:
+    amount: {type: number, description: "The amount applied to the invoice"}
+  CreditPaymentable:
+    amount: {type: number, description: "The amount of the credit applied"}
+operations:
+  # Clients
+  - getClients
+  - storeClient
+  - showClient
+  - updateClient
+  - bulkClients
+  # Invoices
+  - getInvoices
+  - storeInvoice
+  - showInvoice
+  - updateInvoice
+  - bulkInvoices
+  # Quotes
+  - getQuotes
+  - storeQuote
+  - showQuote
+  - updateQuote
+  - bulkQuotes
+  # Credits
+  - getCredits
+  - storeCredit
+  - showCredit
+  # Payments
+  - getPayments
+  - storePayment
+  - showPayment
+  - storeRefund
+  # Products
+  - getProducts
+  - storeProduct
+  - showProduct
+  - updateProduct
+
+# One plain sentence for people where the description is written for
+# developers and its first sentence is not plain (connector_gen README).
+summaries:
+  bulkClients: "Archive, restore, delete or update many clients at once."
+  bulkInvoices: "Apply one action to several invoices at once."
+  bulkQuotes: "Apply one action to several quotes at once."
+  getClients: "List the clients in your Invoice Ninja account, with filters."
+  getInvoices: "List your invoices, with filters to narrow them down."
+  getProducts: "List the products in your company, with optional filters."
+  getQuotes: "List your quotes, with filters to narrow them down."
+  showClient: "Get a client's details from Invoice Ninja."
+  showCredit: "Get the details of a credit note."
+  showInvoice: "Get the details of an invoice."
+  showPayment: "Get the details of a payment."
+  showProduct: "Get the details of a product."
+  showQuote: "Get the details of a quote."
+  storeClient: "Add a new client, with their contacts, to Invoice Ninja."
+  storeInvoice: "Create a new invoice for a client."
+  storeProduct: "Add a new product to your company."
+  storeQuote: "Create a new quote for a client."
+  updateClient: "Change a client's details and contacts."
+  updateInvoice: "Change the details of an existing invoice."
+  updateProduct: "Change the details of a product."
+  updateQuote: "Change the details of an existing quote."

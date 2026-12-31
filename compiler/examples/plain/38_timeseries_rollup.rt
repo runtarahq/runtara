@@ -1,0 +1,58 @@
+; Time-series bucket rollup: group timestamped metric events into `:minutes`,
+; `:hours`, or `:days` buckets in a target timezone via `time/round :floor` and
+; summarize each bucket with `count`, `min`, `max`, `sum`, and `avg`.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/38_timeseries_rollup.rt \
+;     --data '{"unit": "hours", "zone": "Europe/Warsaw",
+;              "events": [{"ts": "2026-05-10T08:15:00Z", "value": 12.5},
+;                         {"ts": "2026-05-10T08:45:00Z", "value": 17.5},
+;                         {"ts": "2026-05-10T09:05:00Z", "value": 9.0},
+;                         {"ts": "2026-05-10T09:50:00Z", "value": 15.0}]}'
+;
+; gives
+;
+;   {"buckets": [{"bucket": "2026-05-10T10:00:00.000+02:00",
+;                 "count": 2, "min": 12.5, "max": 17.5, "sum": 30.0, "avg": 15.0},
+;                {"bucket": "2026-05-10T11:00:00.000+02:00",
+;                 "count": 2, "min": 9.0, "max": 15.0, "sum": 24.0, "avg": 12.0}]}
+(ns plain.timeseries-rollup
+  (:require [runtara.math :as math]
+            [runtara.time :as time]))
+
+(def config
+  {:name "Time-series rollup"
+   :inputs {:unit {:type :string :required true}
+            :zone {:type :string :required false}
+            :events {:type :array :required true}}})
+
+(defn- parse-unit [u]
+  (case u
+    "minutes" :minutes
+    "hours" :hours
+    "days" :days
+    (fail {:code "INVALID_UNIT" :message (str "unsupported rollup unit: " u)})))
+
+(defn run [{:keys [unit zone events] :or {zone "UTC"}}]
+  (let [u (parse-unit unit)
+        parsed (mapv (fn [{:keys [ts value]}]
+                       (let [ms (time/parse ts zone)]
+                         (when (nil? ms)
+                           (fail {:code "INVALID_TS" :message (str "invalid timestamp: " ts)}))
+                         {:bucket (time/round ms u :floor zone)
+                          :value value}))
+                     events)
+        grouped (group-by :bucket parsed)
+        buckets (mapv (fn [b-ms]
+                        (let [vals (mapv :value (get grouped b-ms))
+                              cnt (count vals)
+                              total (reduce + 0 vals)
+                              lo (reduce min (first vals) (rest vals))
+                              hi (reduce max (first vals) (rest vals))]
+                          {:bucket (time/format-iso b-ms zone)
+                           :count cnt
+                           :min lo
+                           :max hi
+                           :sum (math/round total 4)
+                           :avg (math/round (/ total cnt) 4)}))
+                      (sort (keys grouped)))]
+    {:buckets buckets}))

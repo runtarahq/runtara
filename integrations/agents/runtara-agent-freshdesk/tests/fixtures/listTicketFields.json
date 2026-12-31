@@ -1,0 +1,38 @@
+[
+  {
+    "choices": {
+      "2": [
+        "Open",
+        "Being Processed"
+      ],
+      "3": [
+        "Pending",
+        "Awaiting your Reply"
+      ],
+      "4": [
+        "Resolved",
+        "This ticket has been Resolved"
+      ],
+      "5": [
+        "Closed",
+        "This ticket has been Closed"
+      ]
+    },
+    "created_at": "2024-01-01T00:00:00Z",
+    "customers_can_edit": false,
+    "default": true,
+    "description": "Ticket status",
+    "displayed_to_customers": true,
+    "id": 8001,
+    "label": "Status",
+    "label_for_customers": "Status",
+    "name": "status",
+    "portal_cc": false,
+    "position": 1,
+    "required_for_agents": true,
+    "required_for_closure": false,
+    "required_for_customers": false,
+    "type": "default_status",
+    "updated_at": "2024-01-01T00:00:00Z"
+  }
+]

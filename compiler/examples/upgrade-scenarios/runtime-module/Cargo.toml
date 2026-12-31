@@ -1,0 +1,15 @@
+[package]
+name = "upgrade-runtime-module"
+description = "Runtime module wrapping the durable plug with host-signaled shadow-replay interception"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+runtara-lisp-rt = { path = "../../../crates/runtara-lisp-rt" }
+runtara-plug-durable = { path = "../../../crates/runtara-plug-durable" }
+serde_json = "1.0"

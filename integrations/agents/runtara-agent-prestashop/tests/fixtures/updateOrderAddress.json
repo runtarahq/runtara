@@ -1,0 +1,20 @@
+{
+  "address": "16, Main street",
+  "address2": "2nd floor",
+  "addressAlias": "My address",
+  "addressId": 2,
+  "addressType": "delivery_address",
+  "city": "Paris",
+  "company": "Acme",
+  "countryId": 8,
+  "dni": "",
+  "firstName": "John",
+  "homePhone": "0102030405",
+  "lastName": "Doe",
+  "mobilePhone": "",
+  "orderId": 1,
+  "other": "",
+  "postCode": "75002",
+  "stateId": 0,
+  "vatNumber": ""
+}

@@ -1,0 +1,20 @@
+[package]
+name = "runtara-rt-durable"
+description = "The durable Runtara Lisp runtime module: the runtime with the durable plug"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["time"]
+time = ["runtara-lisp-rt/time"]
+
+[dependencies]
+runtara-lisp-rt = { path = "../runtara-lisp-rt", default-features = false }
+runtara-plug-durable = { path = "../runtara-plug-durable" }

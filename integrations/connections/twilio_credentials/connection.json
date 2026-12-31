@@ -1,0 +1,129 @@
+{
+  "integrationId": "twilio_credentials",
+  "displayName": "Twilio",
+  "description": "Connect to Twilio (SMS, WhatsApp, Voice, Lookup, Verify) using Account SID and Auth Token, or an API Key SID and Secret",
+  "summary": "Send text messages and WhatsApp messages, and make calls, with Twilio.",
+  "category": "messaging",
+  "authType": "api_key",
+  "fields": [
+    {
+      "name": "account_sid",
+      "displayName": "Account SID",
+      "description": "Twilio Account SID (AC followed by 32 hex characters) from Twilio Console → Account Info. Also accepts a Test Account SID for zero-cost write testing.",
+      "placeholder": "ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "required": true,
+      "trim": true
+    },
+    {
+      "name": "api_key_sid",
+      "displayName": "API Key SID (Optional)",
+      "description": "Optional API Key SID (SK followed by 32 hex characters) when using a scoped API Key instead of the primary Auth Token. Leave blank to authenticate with Account SID + Auth Token.",
+      "placeholder": "SKxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "optional": true,
+      "trim": true
+    },
+    {
+      "name": "auth_token",
+      "displayName": "Auth Token / API Key Secret",
+      "description": "Primary Auth Token (when API Key SID is blank) or the API Key Secret paired with API Key SID.",
+      "required": true,
+      "secret": true,
+      "trim": true,
+      "access": "write"
+    }
+  ],
+  "values": [
+    {
+      "name": "sid",
+      "field": {
+        "from": "account_sid",
+        "steps": [
+          "trim"
+        ],
+        "matches": "^AC[0-9a-fA-F]{32}$",
+        "error": "Invalid Twilio Account SID: expected `AC` followed by 32 hex characters",
+        "required": true
+      }
+    },
+    {
+      "name": "key",
+      "field": {
+        "from": "api_key_sid",
+        "steps": [
+          "trim"
+        ],
+        "matches": "^SK[0-9a-fA-F]{32}$",
+        "error": "Invalid Twilio API Key SID: expected `SK` followed by 32 hex characters"
+      }
+    },
+    {
+      "name": "key_given",
+      "field": {
+        "from": "api_key_sid",
+        "steps": [
+          "trim"
+        ],
+        "default": " "
+      }
+    },
+    {
+      "name": "key_and_sid",
+      "template": "{key_given}:{sid}"
+    },
+    {
+      "name": "sid_unless_key",
+      "field": {
+        "from": "key_and_sid",
+        "matches": "^(?: :)?(?s:(.*))$",
+        "capture": 1
+      }
+    },
+    {
+      "name": "username",
+      "firstOf": [
+        "key",
+        "sid_unless_key"
+      ]
+    }
+  ],
+  "baseUrl": "https://api.twilio.com/2010-04-01/Accounts/{sid}",
+  "secrets": [
+    {
+      "field": "auth_token",
+      "targets": [
+        {
+          "paths": [
+            "/Messages.json",
+            "/Messages",
+            "/Calls.json",
+            "/Calls",
+            "/IncomingPhoneNumbers.json",
+            "/IncomingPhoneNumbers"
+          ],
+          "inject": {
+            "basic": {
+              "username": "{username}"
+            }
+          },
+          "namedEndpoints": true
+        }
+      ]
+    }
+  ],
+  "namedEndpoints": [
+    {"name": "test", "url": "https://api.twilio.com/2010-04-01/Accounts/{sid}.json"},
+    {
+      "name": "lookups",
+      "url": "https://lookups.twilio.com"
+    },
+    {
+      "name": "verify",
+      "url": "https://verify.twilio.com"
+    }
+  ],
+  "rateLimit": {
+    "burstSize": 20,
+    "requestsPerSecond": 10
+  },
+  "probe": "test"
+}

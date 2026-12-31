@@ -1,0 +1,95 @@
+{
+  "integrationId": "sendgrid_api_key",
+  "displayName": "SendGrid",
+  "description": "Connect to Twilio SendGrid v3 API for transactional email, dynamic templates, suppressions, and marketing contacts/lists",
+  "summary": "Send email and manage contacts with your SendGrid account.",
+  "category": "email",
+  "authType": "api_key",
+  "fields": [
+    {
+      "name": "api_key",
+      "displayName": "API Key",
+      "description": "SendGrid API key (starts with SG.) from SendGrid Dashboard \u2192 Settings \u2192 API Keys",
+      "placeholder": "SG.your-api-key",
+      "required": true,
+      "secret": true,
+      "trim": true,
+      "access": "write"
+    },
+    {
+      "name": "region",
+      "displayName": "Region",
+      "description": "SendGrid data residency region: global (api.sendgrid.com, default) or eu (api.eu.sendgrid.com)",
+      "default": "global",
+      "enumValues": [
+        "global",
+        "eu"
+      ],
+      "optional": true
+    },
+    {
+      "name": "default_from",
+      "displayName": "Default From Email",
+      "description": "Optional verified sender email address used by Send Email / Send Template Email when a step does not pass From",
+      "placeholder": "noreply@example.com",
+      "optional": true,
+      "trim": true
+    },
+    {
+      "name": "default_from_name",
+      "displayName": "Default From Name",
+      "description": "Optional sender display name paired with Default From Email",
+      "placeholder": "Acme Support",
+      "optional": true,
+      "trim": true
+    }
+  ],
+  "values": [
+    {
+      "name": "host",
+      "choose": {
+        "from": "region",
+        "default": "global",
+        "normalize": true,
+        "cases": {
+          "global": "https://api.sendgrid.com",
+          "eu": "https://api.eu.sendgrid.com"
+        },
+        "error": "Invalid SendGrid region: use `global` or `eu`"
+      }
+    }
+  ],
+  "baseUrl": "{host}",
+  "secrets": [
+    {
+      "field": "api_key",
+      "targets": [
+        {
+          "paths": [
+            "/v3/mail/send",
+            "/v3/templates",
+            "/v3/verified_senders",
+            "/v3/suppression/bounces",
+            "/v3/suppression/unsubscribes",
+            "/v3/asm/suppressions/global",
+            "/v3/marketing/contacts",
+            "/v3/marketing/lists"
+          ],
+          "inject": "bearer"
+        }
+      ]
+    }
+  ],
+  "rateLimit": {
+    "burstSize": 10,
+    "requestsPerSecond": 5
+  },
+  "guestFields": [
+    "default_from",
+    "default_from_name"
+  ],
+  "namedEndpoints": [
+    {"name": "test", "url": "{host}/v3/scopes"}
+  ],
+  "probe": "test"
+}

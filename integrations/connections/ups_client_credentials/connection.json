@@ -1,0 +1,92 @@
+{
+  "integrationId": "ups_client_credentials",
+  "displayName": "UPS (OAuth Client Credentials)",
+  "description": "Connect to the UPS APIs with the Client ID and Secret of an app on the UPS Developer Portal",
+  "summary": "Rate, ship and track parcels with UPS.",
+  "category": "ecommerce",
+  "authType": "oauth2_client_credentials",
+  "fields": [
+    {
+      "default": "production",
+      "description": "production, or sandbox for UPS's test environment (the same app credentials work in both)",
+      "displayName": "Environment",
+      "enumValues": [
+        "production",
+        "sandbox"
+      ],
+      "name": "environment",
+      "optional": true
+    },
+    {
+      "description": "The Client ID of your app: developer.ups.com \u2192 Apps \u2192 your app",
+      "displayName": "Client ID",
+      "name": "client_id",
+      "trim": true
+    },
+    {
+      "access": "write",
+      "description": "The Client Secret of the same app",
+      "displayName": "Client Secret",
+      "name": "client_secret",
+      "secret": true,
+      "trim": true
+    }
+  ],
+  "values": [
+    {
+      "name": "host",
+      "choose": {
+        "from": "environment",
+        "default": "production",
+        "normalize": true,
+        "cases": {
+          "production": "https://onlinetools.ups.com",
+          "sandbox": "https://wwwcie.ups.com"
+        },
+        "error": "Invalid UPS environment: use `production` or `sandbox`",
+        "blankIsValue": true
+      }
+    }
+  ],
+  "baseUrl": "{host}",
+  "headers": [
+    {
+      "name": "transId",
+      "value": "{uuid}"
+    },
+    {
+      "name": "transactionSrc",
+      "value": "runtara"
+    }
+  ],
+  "secrets": [
+    {
+      "field": "client_secret",
+      "clientSecret": null
+    }
+  ],
+  "clientCredentials": {
+    "secretField": "client_secret",
+    "tokenUrl": "{host}/security/v1/oauth/token",
+    "body": "form",
+    "bodyFields": [
+      {
+        "name": "grant_type",
+        "value": "client_credentials"
+      }
+    ],
+    "basicUsername": "{client_id}",
+    "headerPrefix": "Bearer ",
+    "cacheKey": [
+      "{host}",
+      "{client_id}"
+    ]
+  },
+  "rateLimit": {
+    "burstSize": 10,
+    "maxRetries": 3,
+    "maxWaitMs": 60000,
+    "requestsPerSecond": 5,
+    "retryOnLimit": true
+  }
+}

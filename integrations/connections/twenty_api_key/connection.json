@@ -1,0 +1,66 @@
+{
+  "integrationId": "twenty_api_key",
+  "displayName": "Twenty",
+  "description": "Connect to a Twenty CRM workspace (Twenty Cloud or your own server) with an API key",
+  "summary": "Work with people, companies and deals in your Twenty CRM.",
+  "category": "crm",
+  "authType": "api_key",
+  "fields": [
+    {
+      "name": "url",
+      "displayName": "API URL",
+      "description": "Twenty Cloud's API, or your own server's address",
+      "placeholder": "https://api.twenty.com",
+      "default": "\"https://api.twenty.com\"",
+      "url": true
+    },
+    {
+      "name": "api_key",
+      "displayName": "API Key",
+      "description": "Settings → APIs & Webhooks → Create API key; the key acts with the role it is given",
+      "secret": true,
+      "trim": true,
+      "access": "write"
+    },
+    {
+      "name": "webhook_secret",
+      "displayName": "Webhook Secret",
+      "description": "For triggers: the secret of the workspace's webhook (Settings → APIs & Webhooks), which signs what it sends",
+      "optional": true,
+      "secret": true,
+      "trim": true,
+      "access": "write"
+    }
+  ],
+  "values": [
+    {
+      "name": "server",
+      "field": {
+        "from": "url",
+        "default": "https://api.twenty.com",
+        "steps": [{"beforeFirst": "#"}, {"beforeFirst": "?"}, {"storeOrigin": {"apiPath": "/rest"}}],
+        "error": "Invalid Twenty URL: use its API's address, e.g. https://api.twenty.com"
+      }
+    }
+  ],
+  "baseUrl": "{server}",
+  "secrets": [
+    {"field": "api_key", "send": {"inject": "bearer"}},
+    {"field": "webhook_secret", "verify": null}
+  ],
+  "webhook": {
+    "secretField": "webhook_secret",
+    "kind": "hmacSha256",
+    "message": "{header:x-twenty-webhook-timestamp}:{body}",
+    "signature": "{header:x-twenty-webhook-signature}",
+    "encoding": "hex",
+    "timestamp": "{header:x-twenty-webhook-timestamp}",
+    "timestampUnit": "milliseconds",
+    "maxAgeSecs": 300
+  },
+  "rateLimit": {"requestsPerSecond": 1, "burstSize": 40},
+  "namedEndpoints": [
+    {"name": "test", "url": "{server}/rest/companies"}
+  ],
+  "probe": "test"
+}

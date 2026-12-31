@@ -1,0 +1,85 @@
+; Kosaraju's algorithm for strongly connected components in a directed graph,
+; implemented with two iterative explicit-stack depth-first searches.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/18_kosaraju_scc.rt \
+;     --data '{"nodes": ["a", "b", "c", "d", "e", "f"],
+;              "edges": [["a", "b"], ["b", "c"], ["c", "a"],
+;                        ["b", "d"], ["d", "e"], ["e", "d"], ["e", "f"]]}'
+;
+; gives
+;
+;   {"count": 3,
+;    "components": [["a", "b", "c"], ["d", "e"], ["f"]]}
+(ns plain.kosaraju-scc)
+
+(def config
+  {:name "Kosaraju strongly connected components"
+   :inputs {:nodes {:type :array :required true}
+            :edges {:type :array :required true}}})
+
+(defn- build-graph [nodes edges]
+  (let [empty-adj (reduce (fn [m n] (assoc m n [])) {} nodes)]
+    (reduce (fn [m [u v]] (update m u #(conj (or % []) v))) empty-adj edges)))
+
+(defn- dfs-finish-order [nodes adj]
+  (reduce (fn [{:keys [visited order]} start]
+            (if (contains? visited start)
+              {:visited visited :order order}
+              (loop [stack [{:node start :phase :enter}]
+                     vis visited
+                     ord order]
+                (if (empty? stack)
+                  {:visited vis :order ord}
+                  (let [top (last stack)
+                        rest-stack (take (dec (count stack)) stack)
+                        u (:node top)]
+                    (if (= (:phase top) :exit)
+                      (recur rest-stack vis (conj ord u))
+                      (if (contains? vis u)
+                        (recur rest-stack vis ord)
+                        (let [vis1 (conj vis u)
+                              nbs (reverse (get adj u []))
+                              pushed (reduce (fn [st nb]
+                                               (if (contains? vis1 nb)
+                                                 st
+                                                 (conj st {:node nb :phase :enter})))
+                                             (conj rest-stack {:node u :phase :exit})
+                                             nbs)]
+                          (recur pushed vis1 ord)))))))))
+          {:visited #{} :order []}
+          nodes))
+
+(defn- dfs-collect [start radj visited]
+  (loop [stack [start]
+         vis visited
+         comp []]
+    (if (empty? stack)
+      {:visited vis :component (sort comp)}
+      (let [u (last stack)
+            rest-stack (take (dec (count stack)) stack)]
+        (if (contains? vis u)
+          (recur rest-stack vis comp)
+          (let [vis1 (conj vis u)
+                pushed (reduce (fn [st nb]
+                                 (if (contains? vis1 nb) st (conj st nb)))
+                               rest-stack
+                               (get radj u []))]
+            (recur pushed vis1 (conj comp u))))))))
+
+(defn run [data]
+  (let [nodes (sort (distinct (:nodes data)))
+        edges (:edges data)
+        adj (build-graph nodes edges)
+        radj (build-graph nodes (mapv (fn [[u v]] [v u]) edges))
+        finish (:order (dfs-finish-order nodes adj))
+        pass2 (reduce (fn [{:keys [visited comps]} node]
+                        (if (contains? visited node)
+                          {:visited visited :comps comps}
+                          (let [res (dfs-collect node radj visited)]
+                            {:visited (:visited res)
+                             :comps (conj comps (:component res))})))
+                      {:visited #{} :comps []}
+                      (reverse finish))
+        components (sort-by first (:comps pass2))]
+    {:count (count components)
+     :components components}))

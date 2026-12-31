@@ -1,0 +1,21 @@
+{
+  "samples": [
+    {
+      "api_token": "shippo_test_abc"
+    },
+    {
+      "api_token": "shippo_live_abc"
+    },
+    {}
+  ],
+  "probes": [
+    {
+      "method": "GET",
+      "path": "/shipments"
+    },
+    {
+      "method": "POST",
+      "path": "/transactions"
+    }
+  ]
+}

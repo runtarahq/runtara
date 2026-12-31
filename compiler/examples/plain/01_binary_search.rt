@@ -1,0 +1,31 @@
+; Binary search: the index of `target` in `items`, which are sorted ascending.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/01_binary_search.rt \
+;     --data '{"items": [1, 3, 5, 7, 9, 11], "target": 7}'
+;
+; gives {"found": true, "index": 3, "steps": 3}; a target that is not there
+; gives {"found": false, "steps": ...}.
+;
+; Each pass of the `loop` halves the range that can still hold the target,
+; so the number of passes grows with the logarithm of the number of items.
+(ns plain.binary-search)
+
+(def config
+  {:name "Binary search"
+   :inputs {:items {:type :array :required true}
+            :target {:type :number :required true}}})
+
+(defn run [data]
+  (let [items (:items data)
+        target (:target data)]
+    (loop [lo 0
+           hi (dec (count items))
+           steps 0]
+      (if (> lo hi)
+        {:found false :steps steps}
+        (let [mid (quot (+ lo hi) 2)
+              value (nth items mid)]
+          (cond
+            (= value target) {:found true :index mid :steps (inc steps)}
+            (< value target) (recur (inc mid) hi (inc steps))
+            :else (recur lo (dec mid) (inc steps))))))))

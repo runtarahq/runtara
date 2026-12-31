@@ -1,0 +1,128 @@
+{
+  "integrationId": "quickbooks_online",
+  "displayName": "QuickBooks Online",
+  "description": "Connect to Intuit QuickBooks Online (Accounting API v3) using OAuth2 authorization",
+  "summary": "Manage invoices, customers and accounts in QuickBooks Online.",
+  "category": "erp",
+  "authType": "oauth2_authorization_code",
+  "fields": [
+    {
+      "description": "Client ID from your Intuit app's keys",
+      "displayName": "Client ID",
+      "name": "client_id",
+      "requiresReauthorization": true,
+      "trim": true
+    },
+    {
+      "access": "write",
+      "description": "Client Secret from your Intuit app's keys",
+      "displayName": "Client Secret",
+      "name": "client_secret",
+      "requiresReauthorization": true,
+      "secret": true,
+      "trim": true
+    },
+    {
+      "default": "sandbox",
+      "description": "Target Intuit environment: 'sandbox' or 'production'",
+      "displayName": "Environment",
+      "enumValues": [
+        "sandbox",
+        "production"
+      ],
+      "name": "environment",
+      "optional": true,
+      "requiresReauthorization": true
+    },
+    {
+      "access": "read",
+      "description": "Populated automatically after OAuth consent",
+      "displayName": "Realm ID (Company ID)",
+      "name": "realm_id",
+      "optional": true
+    },
+    {
+      "default": "com.intuit.quickbooks.accounting",
+      "description": "Space-separated OAuth2 scopes. The default covers the Accounting API. To read Intuit Enterprise Suite dimensions (the 'graphql' endpoint), also add 'app-foundations.custom-dimensions.read' \u2014 and 'app-foundations.custom-dimensions.write' to create or disable dimension values. Those are restricted scopes: enable them first on your app's Permissions page in the Intuit Developer Portal (Silver tier or higher), or consent will fail.",
+      "displayName": "Scopes",
+      "name": "scopes",
+      "optional": true,
+      "requiresReauthorization": true
+    }
+  ],
+  "values": [
+    {
+      "name": "host",
+      "choose": {
+        "from": "environment",
+        "cases": {
+          "sandbox": "https://sandbox-quickbooks.api.intuit.com"
+        },
+        "otherwise": "https://quickbooks.api.intuit.com",
+        "default": "https://quickbooks.api.intuit.com"
+      }
+    },
+    {
+      "name": "realm",
+      "field": {
+        "from": "realm_id",
+        "nonText": "absent"
+      }
+    },
+    {
+      "name": "company_url",
+      "template": "{host}/v3/company/{realm}"
+    },
+    {
+      "name": "no_company_url",
+      "template": "{host}/v3/company/"
+    },
+    {
+      "name": "api_url",
+      "firstOf": [
+        "company_url",
+        "no_company_url"
+      ]
+    }
+  ],
+  "baseUrl": "{api_url}",
+  "secrets": [
+    {
+      "field": "client_secret",
+      "clientSecret": null
+    }
+  ],
+  "oauth": {
+    "authUrl": "https://appcenter.intuit.com/connect/oauth2",
+    "tokenUrl": "https://oauth.platform.intuit.com/oauth2/v1/tokens/bearer",
+    "defaultScopes": "com.intuit.quickbooks.accounting",
+    "tokenEndpointAuth": "http_basic",
+    "refreshTokenRotates": true,
+    "apiUrl": "{host}",
+    "apiAnyPath": true,
+    "extraCallbackParams": [
+      {
+        "field": "realm_id",
+        "queryName": "realmId",
+        "required": true
+      }
+    ],
+    "reauthOnErrorCodes": [
+      "invalid_grant"
+    ],
+    "revocationUrl": "https://developer.api.intuit.com/v2/oauth2/tokens/revoke",
+    "pkceRequired": true
+  },
+  "namedEndpoints": [
+    {"name": "test", "url": "{company_url}/companyinfo/{realm}"},
+    {
+      "name": "graphql",
+      "url": "https://qb.api.intuit.com/graphql"
+    }
+  ],
+  "rateLimit": {
+    "requestsPerSecond": 8,
+    "burstSize": 15
+  },
+  "probe": "test"
+}

@@ -1,0 +1,70 @@
+; First-Fit Decreasing (FFD) bin packing with dual capacity limits (weight and
+; volume), returning each bin's items and average utilization.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/48_bin_packing_ffd.rt \
+;     --data '{"maxWeight": 10, "maxVolume": 10,
+;              "items": [{"id": "I1", "weight": 6, "volume": 4},
+;                        {"id": "I2", "weight": 5, "volume": 5},
+;                        {"id": "I3", "weight": 4, "volume": 6},
+;                        {"id": "I4", "weight": 4, "volume": 3},
+;                        {"id": "I5", "weight": 2, "volume": 2}]}'
+;
+; gives
+;
+;   {"binCount": 3, "avgWeightUtil": 0.7, "avgVolumeUtil": 0.6667,
+;    "bins": [{"items": ["I1", "I3"], "weight": 10, "volume": 10},
+;             {"items": ["I2", "I4"], "weight": 9, "volume": 8},
+;             {"items": ["I5"], "weight": 2, "volume": 2}]}
+;
+; Fails with `OVERSIZED_ITEM` if any item exceeds `maxWeight` or `maxVolume`.
+(ns plain.bin-packing-ffd
+  (:require [runtara.math :as math]))
+
+(def config
+  {:name "Bin packing (FFD)"
+   :inputs {:maxWeight {:type :number :required true}
+            :maxVolume {:type :number :required true}
+            :items {:type :array :required true}}})
+
+(defn- place-item [bins item max-w max-v]
+  (let [n (count bins)
+        idx (loop [i 0]
+              (if (>= i n)
+                nil
+                (let [b (nth bins i)]
+                  (if (and (<= (+ (:weight b) (:weight item)) max-w)
+                           (<= (+ (:volume b) (:volume item)) max-v))
+                    i
+                    (recur (inc i))))))]
+    (if (some? idx)
+      (let [b (nth bins idx)]
+        (assoc bins idx {:items (conj (:items b) (:id item))
+                         :weight (+ (:weight b) (:weight item))
+                         :volume (+ (:volume b) (:volume item))}))
+      (conj bins {:items [(:id item)]
+                  :weight (:weight item)
+                  :volume (:volume item)}))))
+
+(defn run [{:keys [maxWeight maxVolume items]}]
+  (when (or (<= maxWeight 0) (<= maxVolume 0))
+    (fail {:code "INVALID_BIN" :message "bin limits must be positive"}))
+  (let [_ (mapv (fn [{:keys [id weight volume]}]
+                  (when (or (> weight maxWeight) (> volume maxVolume))
+                    (fail {:code "OVERSIZED_ITEM"
+                           :message (str "item " id " exceeds bin capacity")})))
+                items)
+        ordered (sort-by (fn [{:keys [weight volume id]}]
+                           [(- (max (/ weight maxWeight) (/ volume maxVolume)))
+                            (- weight)
+                            id])
+                         items)
+        bins (reduce (fn [bs it] (place-item bs it maxWeight maxVolume)) [] ordered)
+        cnt (count bins)]
+    {:binCount cnt
+     :avgWeightUtil (if (zero? cnt)
+                      0.0
+                      (math/round (/ (reduce + 0 (mapv :weight bins)) (* cnt maxWeight)) 4))
+     :avgVolumeUtil (if (zero? cnt)
+                      0.0
+                      (math/round (/ (reduce + 0 (mapv :volume bins)) (* cnt maxVolume)) 4))
+     :bins bins}))

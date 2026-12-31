@@ -1,0 +1,42 @@
+; Sparse-coordinate Conway's Game of Life stepper: advances a set of live
+; `[x, y]` coordinates by `steps` generations using neighbor frequency counts.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/55_game_of_life.rt \
+;     --data '{"cells": [[0, 1], [1, 1], [2, 1]], "steps": 3}'
+;
+; gives
+;
+;   {"steps": 3, "population": 3, "cells": [[1, 0], [1, 1], [1, 2]]}
+(ns plain.game-of-life)
+
+(def config
+  {:name "Conway's Game of Life"
+   :inputs {:cells {:type :array :required true}
+            :steps {:type :integer :required true}}})
+
+(defn- neighbors [[x y]]
+  [[(dec x) (dec y)] [x (dec y)] [(inc x) (dec y)]
+   [(dec x) y]                    [(inc x) y]
+   [(dec x) (inc y)] [x (inc y)] [(inc x) (inc y)]])
+
+(defn- step-life [live-set]
+  (let [counts (frequencies (mapcat neighbors (vec live-set)))]
+    (set (reduce-kv (fn [acc cell cnt]
+                      (if (or (= cnt 3) (and (= cnt 2) (contains? live-set cell)))
+                        (conj acc cell)
+                        acc))
+                    []
+                    counts))))
+
+(defn run [{:keys [cells steps]}]
+  (when (< steps 0)
+    (fail {:code "NEGATIVE_STEPS" :message "steps must be non-negative"}))
+  (let [final (loop [s 0
+                     live (set cells)]
+                (if (>= s steps)
+                  live
+                  (recur (inc s) (step-life live))))
+        ordered (sort-by (fn [[x y]] [x y]) (vec final))]
+    {:steps steps
+     :population (count ordered)
+     :cells ordered}))

@@ -1,0 +1,58 @@
+; Kahn's topological sort for a directed graph with lexicographic tie-breaking
+; and cycle detection.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/11_topological_sort_kahn.rt \
+;     --data '{"nodes": ["compile", "test", "lint", "package", "deploy"],
+;              "edges": [["lint", "compile"], ["compile", "test"],
+;                        ["compile", "package"], ["test", "deploy"],
+;                        ["package", "deploy"]]}'
+;
+; gives
+;
+;   {"acyclic": true,
+;    "order": ["lint", "compile", "package", "test", "deploy"],
+;    "cycleNodes": []}
+;
+; At each iteration, the lexicographically smallest zero-indegree node is
+; emitted and its outgoing edges decrement neighbors' indegrees. If nodes
+; remain when no zero-indegree node is left, the graph contains a cycle.
+(ns plain.topological-sort-kahn)
+
+(def config
+  {:name "Topological sort (Kahn)"
+   :inputs {:nodes {:type :array :required true}
+            :edges {:type :array :required true}}})
+
+(defn run [data]
+  (let [nodes (sort (distinct (:nodes data)))
+        edges (:edges data)
+        init-indeg (reduce (fn [m n] (assoc m n 0)) {} nodes)
+        init-adj (reduce (fn [m n] (assoc m n [])) {} nodes)
+        state (reduce (fn [{:keys [indeg adj]} [u v]]
+                        {:indeg (update indeg v #(inc (or % 0)))
+                         :adj (update adj u #(conj (or % []) v))})
+                      {:indeg init-indeg :adj init-adj}
+                      edges)
+        indeg0 (:indeg state)
+        adj (:adj state)
+        ready0 (sort (filter #(zero? (get indeg0 % 0)) nodes))]
+    (loop [ready ready0
+           indeg indeg0
+           order []]
+      (if (empty? ready)
+        (let [emitted (set order)
+              remaining (vec (remove #(contains? emitted %) nodes))]
+          {:acyclic (empty? remaining)
+           :order order
+           :cycleNodes remaining})
+        (let [u (first ready)
+              tail (rest ready)
+              indeg1 (dissoc indeg u)
+              step (reduce (fn [{:keys [deg newly]} v]
+                             (let [d (dec (get deg v 0))]
+                               {:deg (assoc deg v d)
+                                :newly (if (zero? d) (conj newly v) newly)}))
+                           {:deg indeg1 :newly []}
+                           (get adj u []))
+              next-ready (sort (concat tail (:newly step)))]
+          (recur next-ready (:deg step) (conj order u)))))))

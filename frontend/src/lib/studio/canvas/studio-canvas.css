@@ -1,0 +1,198 @@
+/*
+ * DSL 4.0 Studio canvas stylesheet for @xyflow/svelte v2.
+ * Loaded only by StudioCanvas so non-studio pages do not pay for it.
+ */
+@import '@xyflow/svelte/dist/style.css';
+
+.studio-flow {
+	--xy-background-color: var(--color-tint);
+	--xy-background-pattern-dots-color: var(--color-border-strong);
+	--xy-node-background-color: #ffffff;
+	--xy-node-color: var(--color-ink);
+	--xy-node-border: 1px solid var(--color-hairline);
+	--xy-node-border-radius: 10px;
+	--xy-node-boxshadow-hover: 0 1px 2px rgba(11, 11, 15, 0.06);
+	--xy-node-boxshadow-selected: none;
+	--xy-edge-stroke: var(--color-border-focus);
+	--xy-edge-stroke-selected: var(--color-brand);
+	--xy-edge-stroke-width: 1.5;
+	--xy-handle-background-color: transparent;
+	--xy-handle-border-color: transparent;
+	--xy-controls-button-background-color: #ffffff;
+	--xy-controls-button-background-color-hover: var(--color-row-2);
+	--xy-controls-button-color: var(--color-secondary);
+	--xy-controls-button-color-hover: var(--color-ink);
+	--xy-controls-button-border-color: var(--color-hairline);
+	--xy-controls-box-shadow: 0 1px 2px rgba(11, 11, 15, 0.06);
+	--xy-attribution-background-color: transparent;
+	font-family: inherit;
+}
+
+.studio-flow .svelte-flow__node-startFinish,
+.studio-flow .svelte-flow__node-stepCard,
+.studio-flow .svelte-flow__node-bindingChip,
+.studio-flow .svelte-flow__node-branchHeader,
+.studio-flow .svelte-flow__node-merge,
+.studio-flow .svelte-flow__node-containerBox,
+.studio-flow .svelte-flow__node-noteCard {
+	padding: 0;
+	width: auto;
+	border: none;
+	background: none;
+	box-shadow: none;
+}
+
+/* Hide connection dots while preserving Svelte Flow edge geometry. */
+.studio-flow .svelte-flow__handle {
+	width: 0;
+	height: 0;
+	min-width: 0;
+	min-height: 0;
+	border: none;
+	background: transparent;
+	opacity: 0;
+	pointer-events: none;
+}
+
+/* Container interiors pass clicks/hovers through to children or pane; headers & interactive slots opt back in.
+   Note cards stay clickable: a click selects the step they annotate. */
+.studio-flow .svelte-flow__node-containerBox {
+	pointer-events: none;
+}
+
+.studio-flow .studio-container-header,
+.studio-flow .studio-slot-interactive {
+	pointer-events: auto;
+}
+
+.studio-flow .studio-node-dimmed {
+	opacity: 0.4;
+}
+
+.studio-flow .studio-node-run-faded {
+	opacity: 0.35;
+}
+
+.studio-flow .studio-slot-handle-anchor {
+	position: absolute;
+	left: var(--slot-x);
+	top: var(--slot-y);
+	width: 0;
+	height: 0;
+	pointer-events: none;
+}
+
+.studio-flow .studio-slot-handle-anchor .svelte-flow__handle {
+	left: 0;
+	top: 0;
+	right: auto;
+	bottom: auto;
+	transform: none;
+}
+
+.studio-flow .studio-slot-lane {
+	left: var(--slot-x);
+	top: var(--slot-y);
+	width: var(--slot-w);
+	height: var(--slot-h);
+}
+
+/* Control edges */
+.studio-flow .svelte-flow__edge-path.studio-edge-default {
+	stroke: var(--color-border-focus);
+	stroke-width: 1.5;
+}
+
+.studio-flow .svelte-flow__edge-path.studio-edge-ink {
+	stroke: var(--color-ink);
+	stroke-width: 1.75;
+}
+
+.studio-flow .svelte-flow__edge-path.studio-edge-faded {
+	stroke: var(--color-border-strong);
+	stroke-width: 1.25;
+	opacity: 0.4;
+}
+
+.studio-flow .svelte-flow__edge-path.studio-edge-error {
+	stroke: var(--color-waiting);
+	stroke-width: 1.5;
+}
+
+.studio-flow .svelte-flow__edge-path.studio-edge-dashed {
+	stroke: var(--color-border-strong);
+	stroke-width: 1.25;
+	stroke-dasharray: 4 3;
+}
+
+/* "+" on a line: in the DOM and focusable, shown only while the line is hovered or focused. */
+.studio-flow [data-edge-insert] {
+	opacity: 0;
+	transition: opacity 120ms ease-out;
+}
+
+.studio-flow [data-edge-label][data-hover='true'] [data-edge-insert],
+.studio-flow [data-edge-label]:hover [data-edge-insert],
+.studio-flow [data-edge-label]:focus-within [data-edge-insert] {
+	opacity: 1;
+}
+
+.studio-flow [data-edge-hit] {
+	pointer-events: stroke;
+}
+
+/* Data flow: one neutral ink, dashed, for the focused step's values only. Never a status colour.
+   Overlay edges never intercept node clicks or hovers. */
+.studio-flow .svelte-flow__edge.studio-dataflow-edge,
+.studio-flow .studio-dataflow-edge {
+	pointer-events: none;
+}
+
+.studio-flow .svelte-flow__edge-path[data-dataflow-path] {
+	stroke: var(--color-secondary);
+	stroke-width: 1.25;
+	stroke-dasharray: 4 4;
+	fill: none;
+}
+
+/* Zoom controls: one row in the bottom-left corner, − + and the zoom (click: fit again). */
+.studio-flow .svelte-flow__controls {
+	border: 1px solid var(--color-hairline);
+	border-radius: 8px;
+	overflow: hidden;
+}
+
+.studio-flow .svelte-flow__controls-button[data-zoom-readout] {
+	width: auto;
+	min-width: 44px;
+	padding: 0 8px;
+}
+
+/* Container parts sized in px to match layout.ts (the root font is 14px, so rem steps do not). */
+.studio-flow [data-studio-box='header'] {
+	height: 44px;
+}
+
+.studio-flow [data-studio-box='slot-header'] {
+	height: 28px;
+}
+
+.studio-flow [data-studio-box='empty-slot'] {
+	height: 76px;
+}
+
+.studio-flow [data-studio-box='empty-body'] {
+	height: 76px;
+	margin-top: 16px;
+}
+
+.studio-flow [data-studio-box='join-bar'] {
+	height: 36px;
+}
+
+.studio-flow [data-studio-box='wait-card'] {
+	top: 16px;
+	left: 24px;
+	width: 220px;
+	height: 76px;
+}

@@ -1,0 +1,298 @@
+{
+  "samples": [
+    {
+      "baseUrl": "https://api.goshippo.com",
+      "deferred": null,
+      "headers": [
+        [
+          "SHIPPO-API-VERSION",
+          "2018-02-08"
+        ]
+      ],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.goshippo.com/addresses",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "api_token": "shippo_test_abc"
+      },
+      "policies": {
+        "api_token": {
+          "rules": [
+            {
+              "destination": {
+                "host": "api.goshippo.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "ShippoToken {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.goshippo.com",
+                "path_prefix": "/addresses",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "ShippoToken {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/shipments"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/transactions"
+        }
+      ],
+      "readable": [
+        "api_token"
+      ]
+    },
+    {
+      "baseUrl": "https://api.goshippo.com",
+      "deferred": null,
+      "headers": [
+        [
+          "SHIPPO-API-VERSION",
+          "2018-02-08"
+        ]
+      ],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.goshippo.com/addresses",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "api_token": "shippo_live_abc"
+      },
+      "policies": {
+        "api_token": {
+          "rules": [
+            {
+              "destination": {
+                "host": "api.goshippo.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "ShippoToken {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.goshippo.com",
+                "path_prefix": "/addresses",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "ShippoToken {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/shipments"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/transactions"
+        }
+      ],
+      "readable": [
+        "api_token"
+      ]
+    },
+    {
+      "baseUrl": "https://api.goshippo.com",
+      "deferred": null,
+      "headers": [
+        [
+          "SHIPPO-API-VERSION",
+          "2018-02-08"
+        ]
+      ],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.goshippo.com/addresses",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {},
+      "policies": {
+        "api_token": {
+          "rules": [
+            {
+              "destination": {
+                "host": "api.goshippo.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "ShippoToken {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.goshippo.com",
+                "path_prefix": "/addresses",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "ShippoToken {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/shipments"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/transactions"
+        }
+      ],
+      "readable": []
+    }
+  ],
+  "type": {
+    "clientSecretField": null,
+    "dto": {
+      "category": "ecommerce",
+      "defaultRateLimitConfig": {
+        "burstSize": 10,
+        "maxRetries": 3,
+        "maxWaitMs": 60000,
+        "requestsPerSecond": 5,
+        "retryOnLimit": true
+      },
+      "description": "Connect to the Shippo shipping API with an API token",
+      "displayName": "Shippo",
+      "fieldBehaviors": {
+        "api_token": {
+          "clearable": false,
+          "requiresReauthorization": false
+        }
+      },
+      "formDefinition": {
+        "allowUnknownFields": false,
+        "fields": {
+          "api_token": {
+            "access": "write",
+            "control": {
+              "kind": "password"
+            },
+            "description": "API token from the API configuration page of the Shippo portal. A test token (starting `shippo_test_`) buys free test labels; a live token buys real ones",
+            "label": "API Token",
+            "order": 0,
+            "required": true,
+            "secret": true,
+            "section": "credentials",
+            "type": "string"
+          }
+        },
+        "schemaVersion": 1,
+        "sections": [
+          {
+            "id": "credentials",
+            "label": "Credentials",
+            "order": 100
+          }
+        ]
+      },
+      "integrationId": "{id}",
+      "sealedFields": [
+        "api_token"
+      ],
+      "summary": "Buy shipping labels and track parcels with Shippo.",
+      "testable": true,
+      "testableBeforeSave": true,
+      "trimmedFields": [
+        "api_token"
+      ]
+    },
+    "form": {
+      "allowUnknownFields": false,
+      "fields": {
+        "api_token": {
+          "access": "write",
+          "control": {
+            "kind": "password"
+          },
+          "description": "API token from the API configuration page of the Shippo portal. A test token (starting `shippo_test_`) buys free test labels; a live token buys real ones",
+          "label": "API Token",
+          "order": 0,
+          "required": true,
+          "secret": true,
+          "section": "credentials",
+          "type": "string"
+        }
+      },
+      "schemaVersion": 1,
+      "sections": [
+        {
+          "id": "credentials",
+          "label": "Credentials",
+          "order": 100
+        }
+      ]
+    },
+    "namedEndpoints": [
+      "test"
+    ],
+    "oauth": null,
+    "rateLimit": {
+      "burstSize": 10,
+      "maxRetries": 3,
+      "maxWaitMs": 60000,
+      "requestsPerSecond": 5,
+      "retryOnLimit": true
+    },
+    "sealable": true,
+    "synthetic": [],
+    "webhook": null
+  }
+}

@@ -1,0 +1,115 @@
+; Pure ASCII Base64 encoder and decoder (RFC-4648 standard alphabet) with
+; padding and character validation.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/50_base64_codec.rt \
+;     --data '{"mode": "roundtrip", "text": "Runtara!"}'
+;
+; gives
+;
+;   {"encoded": "UnVudGFyYSE=", "decoded": "Runtara!", "roundTripOk": true}
+;
+; Fails with `INVALID_BASE64` on malformed length, padding, or illegal symbols.
+(ns plain.base64-codec
+  (:require [runtara.string :as str]))
+
+(def config
+  {:name "Base64 codec"
+   :inputs {:mode {:type :string :required false}
+            :text {:type :string :required true}}})
+
+(defn- ascii-table []
+  (str/chars " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"))
+
+(defn- b64-alphabet []
+  (str/chars "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"))
+
+(defn- char->byte [ch]
+  (let [tbl (ascii-table)
+        n (count tbl)]
+    (cond
+      (= ch "\n") 10
+      (= ch "\r") 13
+      (= ch "\t") 9
+      :else
+      (loop [i 0]
+        (cond
+          (>= i n) (fail {:code "NON_ASCII" :message (str "non-ASCII character: " ch)})
+          (= (nth tbl i) ch) (+ 32 i)
+          :else (recur (inc i)))))))
+
+(defn- byte->char [b]
+  (let [tbl (ascii-table)]
+    (cond
+      (= b 10) "\n"
+      (= b 13) "\r"
+      (= b 9) "\t"
+      (and (>= b 32) (<= b 126)) (nth tbl (- b 32))
+      :else (fail {:code "NON_ASCII" :message (str "decoded byte outside printable ASCII: " b)}))))
+
+(defn- b64-encode [text]
+  (let [bytes (mapv char->byte (str/chars text))
+        alpha (b64-alphabet)
+        n (count bytes)]
+    (loop [i 0
+           out []]
+      (if (>= i n)
+        (str/join "" out)
+        (let [b0 (nth bytes i)
+              has1 (< (inc i) n)
+              has2 (< (+ i 2) n)
+              b1 (if has1 (nth bytes (inc i)) 0)
+              b2 (if has2 (nth bytes (+ i 2)) 0)
+              triple (+ (* b0 65536) (* b1 256) b2)
+              c0 (nth alpha (rem (quot triple 262144) 64))
+              c1 (nth alpha (rem (quot triple 4096) 64))
+              c2 (if has1 (nth alpha (rem (quot triple 64) 64)) "=")
+              c3 (if has2 (nth alpha (rem triple 64)) "=")]
+          (recur (+ i 3) (conj (conj (conj (conj out c0) c1) c2) c3)))))))
+
+(defn- b64-decode [encoded]
+  (let [chars (str/chars encoded)
+        n (count chars)
+        alpha (b64-alphabet)
+        index-map (reduce (fn [m i] (assoc m (nth alpha i) i)) {} (range 64))]
+    (when (not (zero? (rem n 4)))
+      (fail {:code "INVALID_BASE64" :message "Base64 length must be a multiple of 4"}))
+    (loop [i 0
+           bytes []]
+      (if (>= i n)
+        (str/join "" (mapv byte->char bytes))
+        (let [c0 (nth chars i)
+              c1 (nth chars (inc i))
+              c2 (nth chars (+ i 2))
+              c3 (nth chars (+ i 3))
+              v0 (get index-map c0)
+              v1 (get index-map c1)
+              pad2 (= c2 "=")
+              pad3 (= c3 "=")
+              v2 (if pad2 0 (get index-map c2))
+              v3 (if pad3 0 (get index-map c3))]
+          (when (or (nil? v0) (nil? v1) (nil? v2) (nil? v3))
+            (fail {:code "INVALID_BASE64" :message "illegal character in Base64 input"}))
+          (when (and pad2 (not pad3))
+            (fail {:code "INVALID_BASE64" :message "invalid Base64 padding"}))
+          (when (and (or pad2 pad3) (< (+ i 4) n))
+            (fail {:code "INVALID_BASE64" :message "padding allowed only in final quartet"}))
+          (let [triple (+ (* v0 262144) (* v1 4096) (* v2 64) v3)
+                b0 (rem (quot triple 65536) 256)
+                b1 (rem (quot triple 256) 256)
+                b2 (rem triple 256)
+                b-next (cond
+                         pad2 (conj bytes b0)
+                         pad3 (conj (conj bytes b0) b1)
+                         :else (conj (conj (conj bytes b0) b1) b2))]
+            (recur (+ i 4) b-next)))))))
+
+(defn run [{:keys [mode text] :or {mode "roundtrip"}}]
+  (case mode
+    "encode" {:encoded (b64-encode text)}
+    "decode" {:decoded (b64-decode text)}
+    "roundtrip" (let [enc (b64-encode text)
+                      dec (b64-decode enc)]
+                  {:encoded enc
+                   :decoded dec
+                   :roundTripOk (= dec text)})
+    (fail {:code "INVALID_MODE" :message (str "unknown mode: " mode)})))

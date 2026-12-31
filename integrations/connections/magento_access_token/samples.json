@@ -1,0 +1,44 @@
+{
+  "samples": [
+    {
+      "store_url": "https://shop.example.com"
+    },
+    {
+      "store_url": " HTTPS://Shop.Example.com/store/ "
+    },
+    {
+      "store_url": "https://example.com/shop/rest/x/y"
+    },
+    {
+      "store_url": "https://shop.example.com/rest"
+    },
+    {
+      "store_url": "http://shop.example.com:8080/a"
+    },
+    {
+      "store_url": "https://shop.example.com:99999"
+    },
+    {
+      "store_url": "ftp://shop.example.com"
+    },
+    {
+      "store_url": "shop.example.com"
+    },
+    {
+      "store_url": "https://user@shop.example.com"
+    },
+    {
+      "store_url": "https://shop.example.com/a/../b"
+    },
+    {
+      "store_url": ""
+    },
+    {}
+  ],
+  "probes": [
+    {
+      "method": "GET",
+      "path": "/rest/all/V1/products"
+    }
+  ]
+}

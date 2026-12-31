@@ -1,0 +1,1 @@
+<!-- Redirects via +page.ts -->

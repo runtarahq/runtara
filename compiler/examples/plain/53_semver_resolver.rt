@@ -1,0 +1,76 @@
+; Semantic version (`major.minor.patch`) parser, comparator, and range
+; resolver supporting `^`, `~`, `>=`, `<=`, `>`, `<`, and `=` constraints
+; combined by whitespace.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/53_semver_resolver.rt \
+;     --data '{"range": "^1.2.0",
+;              "versions": ["0.9.0", "1.1.5", "1.2.0", "1.4.2", "1.10.0", "2.0.0"]}'
+;
+; gives
+;
+;   {"selected": "1.10.0", "matching": ["1.2.0", "1.4.2", "1.10.0"]}
+;
+; Fails with `INVALID_SEMVER` if any version or constraint is malformed.
+(ns plain.semver-resolver
+  (:require [runtara.string :as str]))
+
+(def config
+  {:name "Semver range resolver"
+   :inputs {:range {:type :string :required true}
+            :versions {:type :array :required true}}})
+
+(defn- parse-semver [raw]
+  (let [parts (str/split (str/trim raw) #"\.")]
+    (when (not= (count parts) 3)
+      (fail {:code "INVALID_SEMVER" :message (str "invalid semver: " raw)}))
+    (let [maj (parse-long (nth parts 0))
+          min-v (parse-long (nth parts 1))
+          pat (parse-long (nth parts 2))]
+      (when (or (nil? maj) (nil? min-v) (nil? pat) (< maj 0) (< min-v 0) (< pat 0))
+        (fail {:code "INVALID_SEMVER" :message (str "invalid semver numbers: " raw)}))
+      {:raw (str/trim raw) :tuple [maj min-v pat]})))
+
+(defn- cmp-tuple [[a1 a2 a3] [b1 b2 b3]]
+  (cond
+    (not= a1 b1) (compare a1 b1)
+    (not= a2 b2) (compare a2 b2)
+    :else (compare a3 b3)))
+
+(defn- satisfies-one? [ver clause]
+  (let [v (:tuple ver)]
+    (cond
+      (str/starts-with? clause ">=")
+      (>= (cmp-tuple v (:tuple (parse-semver (subs clause 2)))) 0)
+      (str/starts-with? clause "<=")
+      (<= (cmp-tuple v (:tuple (parse-semver (subs clause 2)))) 0)
+      (str/starts-with? clause ">")
+      (> (cmp-tuple v (:tuple (parse-semver (subs clause 1)))) 0)
+      (str/starts-with? clause "<")
+      (< (cmp-tuple v (:tuple (parse-semver (subs clause 1)))) 0)
+      (str/starts-with? clause "=")
+      (= (cmp-tuple v (:tuple (parse-semver (subs clause 1)))) 0)
+      (str/starts-with? clause "~")
+      (let [base (:tuple (parse-semver (subs clause 1)))
+            [maj min-v _] base
+            upper [maj (inc min-v) 0]]
+        (and (>= (cmp-tuple v base) 0) (< (cmp-tuple v upper) 0)))
+      (str/starts-with? clause "^")
+      (let [base (:tuple (parse-semver (subs clause 1)))
+            [maj min-v pat] base
+            upper (cond
+                    (> maj 0) [(inc maj) 0 0]
+                    (> min-v 0) [0 (inc min-v) 0]
+                    :else [0 0 (inc pat)])]
+        (and (>= (cmp-tuple v base) 0) (< (cmp-tuple v upper) 0)))
+      :else
+      (= (cmp-tuple v (:tuple (parse-semver clause))) 0))))
+
+(defn run [{:keys [range versions]}]
+  (let [clauses (let [t (str/trim range)]
+                  (if (str/blank? t) [] (str/split t #"\s+")))
+        parsed (mapv parse-semver versions)
+        matched (filter (fn [v] (every? #(satisfies-one? v %) clauses)) parsed)
+        sorted (sort (fn [a b] (cmp-tuple (:tuple a) (:tuple b))) matched)
+        raws (mapv :raw sorted)]
+    {:selected (some-> (last raws) identity)
+     :matching raws}))

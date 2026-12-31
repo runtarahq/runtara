@@ -1,0 +1,23 @@
+{
+  "account_sid": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "amount": null,
+  "channel": "sms",
+  "date_created": "2015-07-30T20:00:00Z",
+  "date_updated": "2015-07-30T20:00:00Z",
+  "lookup": {},
+  "payee": null,
+  "send_code_attempts": [
+    {
+      "attempt_sid": "VLaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "channel": "SMS",
+      "time": "2015-07-30T20:00:00Z"
+    }
+  ],
+  "service_sid": "VAaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "sid": "VEaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "sna": null,
+  "status": "pending",
+  "to": "+15017122661",
+  "url": "https://verify.twilio.com/v2/Services/VAaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/Verifications/VEaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "valid": false
+}

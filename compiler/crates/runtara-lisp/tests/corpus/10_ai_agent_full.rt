@@ -1,0 +1,35 @@
+(ns corpus.support-triage
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "Support Triage"
+   :inputs {:prompt {:type :string :required true}
+            :sessionId {:type :string :required true}
+            :llm {:type :connection :integration "llm" :required true}
+            :crmMcp {:type :connection :integration "mcp" :required true}}})
+
+(defn run [data]
+  (let [reply (wf/ai-agent
+                {:connection (:llm data)
+                 :model "model-a"
+                 :temperature 0.2
+                 :max-iterations 8
+                 :turn-timeout-ms 60000
+                 :system "Triage customer requests and ask before refunds."
+                 :user (:prompt data)
+                 :memory {:agent-id "memory"
+                          :conversation-id (:sessionId data)
+                          :compaction {:max-messages 40 :strategy :sliding-window}}
+                 :mcp {:crm {:connection (:crmMcp data)}}
+                 :tools {:lookup-order {:tool-type :agent
+                                        :description "Look up an order"
+                                        :agent-id "orders"
+                                        :capability-id "get-order"
+                                        :fixed-inputs {:includeItems true}}
+                         :ask-human    {:tool-type :wait-for-signal
+                                        :description "Request human approval"
+                                        :timeout-ms 3600000
+                                        :response-schema {:approved {:type :boolean :required true}}}}
+                 :output-schema {:decision {:type :string :required true :enum ["resolved" "escalated"]}
+                                 :summary  {:type :string :required true}}})]
+    reply))

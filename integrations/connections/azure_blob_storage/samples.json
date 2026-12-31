@@ -1,0 +1,67 @@
+{
+  "samples": [
+    {
+      "account_name": "mystorageacct",
+      "account_key": "c2VjcmV0LWtleQ=="
+    },
+    {
+      "account_name": "mystorageacct"
+    },
+    {},
+    {
+      "account_name": "",
+      "account_key": "c2VjcmV0LWtleQ=="
+    }
+  ],
+  "probes": [
+    {
+      "method": "GET",
+      "path": "/?comp=list"
+    },
+    {
+      "method": "PUT",
+      "path": "/uploads?restype=container"
+    },
+    {
+      "method": "PUT",
+      "path": "/uploads/reports/2026.csv"
+    },
+    {
+      "method": "GET",
+      "path": "/uploads/reports/2026.csv"
+    },
+    {
+      "method": "DELETE",
+      "path": "/uploads/reports/2026.csv"
+    },
+    {
+      "method": "POST",
+      "path": "/uploads/reports/2026.csv"
+    }
+  ],
+  "accepted": [
+    {
+      "params": {
+        "account_name": "mystorageacct",
+        "account_key": "c2VjcmV0LWtleQ==",
+        "endpoint_suffix": "core.usgovcloudapi.net"
+      },
+      "reason": "a sovereign cloud is reached through `endpoint`, the account's whole blob endpoint; `endpoint_suffix` is gone"
+    },
+    {
+      "params": {
+        "account_name": "devstoreaccount1",
+        "account_key": "c2VjcmV0LWtleQ==",
+        "endpoint_override": "http://127.0.0.1:10000"
+      },
+      "reason": "Azurite is `endpoint` with the account's path (http://127.0.0.1:10000/devstoreaccount1); `endpoint_override` is gone"
+    },
+    {
+      "params": {
+        "account_name": "My_Account",
+        "account_key": "c2VjcmV0LWtleQ=="
+      },
+      "reason": "an account name that is no Azure account name sends nothing"
+    }
+  ]
+}

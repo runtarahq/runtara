@@ -1,0 +1,46 @@
+{
+  "integrationId": "mattermost_bot_token",
+  "displayName": "Mattermost",
+  "description": "Connect to a Mattermost server as a bot account",
+  "summary": "Post and read messages in Mattermost as your bot.",
+  "category": "messaging",
+  "authType": "api_key",
+  "fields": [
+    {
+      "name": "url",
+      "displayName": "Mattermost URL",
+      "description": "The server's address, with its path if it is served under one (https://example.com/mattermost); not a team's or a channel's address",
+      "placeholder": "https://chat.example.com",
+      "url": true,
+      "required": true
+    },
+    {
+      "name": "bot_token",
+      "displayName": "Bot Token",
+      "description": "A bot account's access token (Integrations → Bot Accounts; a System Admin enables bot accounts first). The bot reaches the teams and channels it is added to",
+      "secret": true,
+      "trim": true,
+      "access": "write"
+    }
+  ],
+  "values": [
+    {
+      "name": "server",
+      "field": {
+        "from": "url",
+        "steps": [{"beforeFirst": "#"}, {"beforeFirst": "?"}, {"storeOrigin": {"apiPath": "/api"}}],
+        "error": "Invalid Mattermost URL: use the server's address, e.g. https://chat.example.com",
+        "required": true
+      }
+    }
+  ],
+  "baseUrl": "{server}",
+  "secrets": [
+    {"field": "bot_token", "send": {"inject": "bearer"}}
+  ],
+  "rateLimit": {"requestsPerSecond": 10, "burstSize": 20},
+  "namedEndpoints": [
+    {"name": "test", "url": "{server}/api/v4/users/me"}
+  ],
+  "probe": "test"
+}

@@ -1,0 +1,153 @@
+; Infix arithmetic expression tokenizer, Shunting-Yard parser (handling
+; `+`, `-`, `*`, `/`, right-associative `^`, parentheses, and variable names),
+; and RPN evaluator.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/25_infix_expression_eval.rt \
+;     --data '{"expr": "2 + 3 * (x ^ 2 - 1)", "vars": {"x": 4}}'
+;
+; gives
+;
+;   {"rpn": ["2", "3", "x", "2", "^", "1", "-", "*", "+"], "result": 47.0}
+;
+; Fails on mismatched parentheses, unknown variables, invalid characters, or
+; division by zero.
+(ns plain.infix-expression-eval
+  (:require [runtara.math :as math]
+            [runtara.string :as str]))
+
+(def config
+  {:name "Infix expression evaluator"
+   :inputs {:expr {:type :string :required true}
+            :vars {:type :object :required false}}})
+
+(defn- digit? [ch]
+  (contains? #{"0" "1" "2" "3" "4" "5" "6" "7" "8" "9"} ch))
+
+(defn- ident-char? [ch]
+  (let [c (str/lower-case ch)]
+    (or (contains? #{"a" "b" "c" "d" "e" "f" "g" "h" "i" "j" "k" "l" "m"
+                     "n" "o" "p" "q" "r" "s" "t" "u" "v" "w" "x" "y" "z" "_"} c)
+        (digit? ch))))
+
+(defn- tokenize [expr]
+  (let [chars (str/chars expr)
+        n (count chars)]
+    (loop [i 0
+           tokens []]
+      (if (>= i n)
+        tokens
+        (let [ch (nth chars i)]
+          (cond
+            (str/blank? ch) (recur (inc i) tokens)
+            (contains? #{"+" "-" "*" "/" "^" "(" ")"} ch)
+            (recur (inc i) (conj tokens {:kind :op :text ch}))
+            (digit? ch)
+            (let [end (loop [j i]
+                        (if (and (< j n) (or (digit? (nth chars j)) (= (nth chars j) ".")))
+                          (recur (inc j))
+                          j))
+                  text (str/join "" (take (- end i) (drop i chars)))]
+              (recur end (conj tokens {:kind :num :text text})))
+            (ident-char? ch)
+            (let [end (loop [j i]
+                        (if (and (< j n) (ident-char? (nth chars j)))
+                          (recur (inc j))
+                          j))
+                  text (str/join "" (take (- end i) (drop i chars)))]
+              (recur end (conj tokens {:kind :var :text text})))
+            :else
+            (fail {:code "BAD_CHAR" :message (str "unexpected character: " ch)})))))))
+
+(defn- prec [op]
+  (case op
+    "+" 1
+    "-" 1
+    "*" 2
+    "/" 2
+    "^" 3
+    0))
+
+(defn- should-pop? [top op]
+  (and (not= top "(")
+       (or (> (prec top) (prec op))
+           (and (= (prec top) (prec op)) (not= op "^")))))
+
+(defn- to-rpn [tokens]
+  (let [res (reduce (fn [{:keys [out ops]} tok]
+                      (let [kind (:kind tok)
+                            text (:text tok)]
+                        (cond
+                          (or (= kind :num) (= kind :var))
+                          {:out (conj out tok) :ops ops}
+                          (= text "(")
+                          {:out out :ops (conj ops text)}
+                          (= text ")")
+                          (loop [st ops
+                                 o out]
+                            (cond
+                              (empty? st)
+                              (fail {:code "MISMATCHED_PARENS" :message "unmatched ')'"})
+                              (= (last st) "(")
+                              {:out o :ops (take (dec (count st)) st)}
+                              :else
+                              (recur (take (dec (count st)) st)
+                                     (conj o {:kind :op :text (last st)}))))
+                          :else
+                          (loop [st ops
+                                 o out]
+                            (if (and (not (empty? st)) (should-pop? (last st) text))
+                              (recur (take (dec (count st)) st)
+                                     (conj o {:kind :op :text (last st)}))
+                              {:out o :ops (conj st text)})))))
+                    {:out [] :ops []}
+                    tokens)]
+    (loop [st (:ops res)
+           out (:out res)]
+      (if (empty? st)
+        out
+        (let [top (last st)]
+          (when (= top "(")
+            (fail {:code "MISMATCHED_PARENS" :message "unmatched '('"}))
+          (recur (take (dec (count st)) st)
+                 (conj out {:kind :op :text top})))))))
+
+(defn- eval-rpn [rpn vars]
+  (let [final (reduce (fn [stack {:keys [kind text]}]
+                        (case kind
+                          "num" (if-let [v (parse-double text)]
+                                  (conj stack v)
+                                  (fail {:code "BAD_NUMBER" :message (str "invalid number: " text)}))
+                          "var" (if (contains? vars text)
+                                  (conj stack (get vars text))
+                                  (fail {:code "UNKNOWN_VAR" :message (str "unknown variable: " text)}))
+                          (do
+                            (when (< (count stack) 2)
+                              (fail {:code "BAD_EXPR" :message (str "missing operands for " text)}))
+                            (let [n (count stack)
+                                  a (nth stack (- n 2))
+                                  b (nth stack (dec n))
+                                  rest (take (- n 2) stack)
+                                  val (case text
+                                        "+" (+ a b)
+                                        "-" (- a b)
+                                        "*" (* a b)
+                                        "/" (do
+                                              (when (zero? b)
+                                                (fail {:code "DIV_BY_ZERO" :message "division by zero"}))
+                                              (/ a b))
+                                        "^" (math/pow a b)
+                                        (fail {:code "BAD_OP" :message (str "unknown op: " text)}))]
+                              (conj rest val)))))
+                      []
+                      rpn)]
+    (when (not= (count final) 1)
+      (fail {:code "BAD_EXPR" :message "invalid expression"}))
+    (math/round (first final) 6)))
+
+(defn run [data]
+  (let [vars (or (:vars data) {})
+        tokens (tokenize (:expr data))
+        rpn (to-rpn tokens)
+        val (eval-rpn rpn vars)]
+    {:rpn (mapv :text rpn)
+     :result val}))

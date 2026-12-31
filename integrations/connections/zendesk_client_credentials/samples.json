@@ -1,0 +1,107 @@
+{
+  "samples": [
+    {
+      "subdomain": "acme",
+      "client_id": "cid",
+      "client_secret": "s3cret",
+      "scope": "read"
+    },
+    {
+      "subdomain": "acme",
+      "client_id": "cid",
+      "client_secret": "s3cret"
+    },
+    {
+      "subdomain": "acme",
+      "client_id": "cid",
+      "client_secret": "s3cret",
+      "scope": null
+    },
+    {
+      "subdomain": "acme",
+      "client_id": "cid",
+      "client_secret": "s3cret",
+      "scope": "  "
+    },
+    {
+      "subdomain": "acme",
+      "client_id": "cid",
+      "client_secret": "s3cret",
+      "scope": " read write tickets:read "
+    },
+    {
+      "subdomain": " HTTPS://Acme.Zendesk.com/ ",
+      "client_id": "cid",
+      "client_secret": "s3cret"
+    },
+    {
+      "subdomain": "https://acme-2.zendesk.com//",
+      "client_id": "cid",
+      "client_secret": "s3cret"
+    },
+    {
+      "subdomain": "a",
+      "client_id": "cid",
+      "client_secret": "s3cret"
+    },
+    {
+      "subdomain": "evil.com/x",
+      "client_id": "cid",
+      "client_secret": "s3cret"
+    },
+    {
+      "subdomain": "-acme",
+      "client_id": "cid",
+      "client_secret": "s3cret"
+    },
+    {
+      "subdomain": "acme.evil.com",
+      "client_id": "cid",
+      "client_secret": "s3cret"
+    },
+    {
+      "subdomain": "",
+      "client_id": "cid",
+      "client_secret": "s3cret"
+    },
+    {
+      "subdomain": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "client_id": "cid",
+      "client_secret": "s3cret"
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "s3cret"
+    },
+    {
+      "subdomain": "acme",
+      "client_secret": "s3cret"
+    },
+    {
+      "subdomain": "acme",
+      "client_id": "",
+      "client_secret": "s3cret"
+    },
+    {
+      "subdomain": "acme",
+      "client_id": " cid ",
+      "client_secret": "(sealed)"
+    },
+    {
+      "subdomain": "acme",
+      "client_id": "cid",
+      "client_secret": "s3cret",
+      "scope": 5
+    }
+  ],
+  "probes": [
+    {
+      "method": "GET",
+      "path": "/api/v2/tickets.json"
+    },
+    {
+      "method": "POST",
+      "path": "/oauth/tokens"
+    }
+  ]
+}

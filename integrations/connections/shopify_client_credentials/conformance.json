@@ -1,0 +1,1108 @@
+{
+  "samples": [
+    {
+      "baseUrl": "https://acme.myshopify.com",
+      "deferred": {
+        "basicAuth": null,
+        "body": {
+          "json": {
+            "client_id": "cid",
+            "client_secret": "s3cret",
+            "grant_type": "client_credentials",
+            "scope": "read_products,write_orders"
+          }
+        },
+        "defaultTtlSeconds": 86400,
+        "headerName": "X-Shopify-Access-Token",
+        "headerValuePrefix": null,
+        "tokenUrl": "https://acme.myshopify.com/admin/oauth/access_token"
+      },
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://acme.myshopify.com/admin/api/2026-10/shop.json",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "cid",
+        "client_secret": "s3cret",
+        "scope_read_orders": false,
+        "scope_read_products": true,
+        "scope_write_orders": true,
+        "shop_domain": "acme.myshopify.com"
+      },
+      "policies": {
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "acme.myshopify.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "{}",
+                      "name": "X-Shopify-Access-Token"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "acme.myshopify.com",
+                "path": "/admin/oauth/access_token",
+                "scheme": "https"
+              },
+              "inject": {
+                "json_field": {
+                  "pointer": "/client_secret"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin/api/2026-10/products.json"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://acme.myshopify.com",
+      "deferred": {
+        "basicAuth": null,
+        "body": {
+          "json": {
+            "client_id": "cid",
+            "client_secret": "s3cret",
+            "grant_type": "client_credentials"
+          }
+        },
+        "defaultTtlSeconds": 86400,
+        "headerName": "X-Shopify-Access-Token",
+        "headerValuePrefix": null,
+        "tokenUrl": "https://acme.myshopify.com/admin/oauth/access_token"
+      },
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://acme.myshopify.com/admin/api/2026-10/shop.json",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "cid",
+        "client_secret": "s3cret",
+        "shop_domain": "acme.myshopify.com"
+      },
+      "policies": {
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "acme.myshopify.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "{}",
+                      "name": "X-Shopify-Access-Token"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "acme.myshopify.com",
+                "path": "/admin/oauth/access_token",
+                "scheme": "https"
+              },
+              "inject": {
+                "json_field": {
+                  "pointer": "/client_secret"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin/api/2026-10/products.json"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://acme.myshopify.com",
+      "deferred": {
+        "basicAuth": null,
+        "body": {
+          "json": {
+            "client_id": "cid",
+            "client_secret": "s3cret",
+            "grant_type": "client_credentials",
+            "scope": "read_products"
+          }
+        },
+        "defaultTtlSeconds": 86400,
+        "headerName": "X-Shopify-Access-Token",
+        "headerValuePrefix": null,
+        "tokenUrl": "https://acme.myshopify.com/admin/oauth/access_token"
+      },
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://acme.myshopify.com/admin/api/2026-10/shop.json",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "api_version": "2026-10",
+        "client_id": "cid",
+        "client_secret": "s3cret",
+        "scope_read_products": true,
+        "shop_domain": "acme.myshopify.com"
+      },
+      "policies": {
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "acme.myshopify.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "{}",
+                      "name": "X-Shopify-Access-Token"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "acme.myshopify.com",
+                "path": "/admin/oauth/access_token",
+                "scheme": "https"
+              },
+              "inject": {
+                "json_field": {
+                  "pointer": "/client_secret"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin/api/2026-10/products.json"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://shop.example.com",
+      "deferred": {
+        "basicAuth": null,
+        "body": {
+          "json": {
+            "client_id": "cid",
+            "client_secret": "s3cret",
+            "grant_type": "client_credentials"
+          }
+        },
+        "defaultTtlSeconds": 86400,
+        "headerName": "X-Shopify-Access-Token",
+        "headerValuePrefix": null,
+        "tokenUrl": "https://shop.example.com/admin/oauth/access_token"
+      },
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://shop.example.com/admin/api/2026-10/shop.json",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "cid",
+        "client_secret": "s3cret",
+        "shop_domain": "shop.example.com"
+      },
+      "policies": {
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "{}",
+                      "name": "X-Shopify-Access-Token"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "shop.example.com",
+                "path": "/admin/oauth/access_token",
+                "scheme": "https"
+              },
+              "inject": {
+                "json_field": {
+                  "pointer": "/client_secret"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin/api/2026-10/products.json"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://evil.com/x",
+      "deferred": {
+        "basicAuth": null,
+        "body": {
+          "json": {
+            "client_id": "cid",
+            "client_secret": "s3cret",
+            "grant_type": "client_credentials"
+          }
+        },
+        "defaultTtlSeconds": 86400,
+        "headerName": "X-Shopify-Access-Token",
+        "headerValuePrefix": null,
+        "tokenUrl": "https://evil.com/x/admin/oauth/access_token"
+      },
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://evil.com/x/admin/api/2026-10/shop.json",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "cid",
+        "client_secret": "s3cret",
+        "shop_domain": "evil.com/x"
+      },
+      "policies": {
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "evil.com",
+                    "path_prefix": "/x",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "{}",
+                      "name": "X-Shopify-Access-Token"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "evil.com",
+                "path": "/x/admin/oauth/access_token",
+                "scheme": "https"
+              },
+              "inject": {
+                "json_field": {
+                  "pointer": "/client_secret"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin/api/2026-10/products.json"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "cid",
+        "client_secret": "s3cret"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin/api/2026-10/products.json"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://acme.myshopify.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://acme.myshopify.com/admin/api/2026-10/shop.json",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_secret": "s3cret",
+        "shop_domain": "acme.myshopify.com"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin/api/2026-10/products.json"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://acme.myshopify.com",
+      "deferred": {
+        "basicAuth": null,
+        "body": {
+          "json": {
+            "client_id": "cid",
+            "client_secret": "s3cret",
+            "grant_type": "client_credentials"
+          }
+        },
+        "defaultTtlSeconds": 86400,
+        "headerName": "X-Shopify-Access-Token",
+        "headerValuePrefix": null,
+        "tokenUrl": "https://acme.myshopify.com/admin/oauth/access_token"
+      },
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://acme.myshopify.com/admin/api/2026-10/shop.json",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "cid",
+        "client_secret": "s3cret",
+        "scope_read_products": "true",
+        "shop_domain": "acme.myshopify.com"
+      },
+      "policies": {
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "acme.myshopify.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "{}",
+                      "name": "X-Shopify-Access-Token"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "acme.myshopify.com",
+                "path": "/admin/oauth/access_token",
+                "scheme": "https"
+              },
+              "inject": {
+                "json_field": {
+                  "pointer": "/client_secret"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin/api/2026-10/products.json"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://acme.myshopify.com",
+      "deferred": {
+        "basicAuth": null,
+        "body": {
+          "json": {
+            "client_id": "cid",
+            "client_secret": "(sealed)",
+            "grant_type": "client_credentials"
+          }
+        },
+        "defaultTtlSeconds": 86400,
+        "headerName": "X-Shopify-Access-Token",
+        "headerValuePrefix": null,
+        "tokenUrl": "https://acme.myshopify.com/admin/oauth/access_token"
+      },
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://acme.myshopify.com/admin/api/2026-10/shop.json",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "cid",
+        "client_secret": "(sealed)",
+        "shop_domain": "acme.myshopify.com"
+      },
+      "policies": {
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "acme.myshopify.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "{}",
+                      "name": "X-Shopify-Access-Token"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "acme.myshopify.com",
+                "path": "/admin/oauth/access_token",
+                "scheme": "https"
+              },
+              "inject": {
+                "json_field": {
+                  "pointer": "/client_secret"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin/api/2026-10/products.json"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    }
+  ],
+  "type": {
+    "clientSecretField": "client_secret",
+    "dto": {
+      "category": "ecommerce",
+      "defaultRateLimitConfig": {
+        "burstSize": 4,
+        "maxRetries": 3,
+        "maxWaitMs": 60000,
+        "requestsPerSecond": 2,
+        "retryOnLimit": true
+      },
+      "description": "Connect to Shopify Admin API using OAuth2 client credentials (client ID and secret)",
+      "displayName": "Shopify (Client Credentials)",
+      "fieldBehaviors": {
+        "api_version": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "client_id": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "client_secret": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "scope_read_customers": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "scope_read_fulfillments": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "scope_read_inventory": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "scope_read_locations": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "scope_read_orders": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "scope_read_products": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "scope_write_customers": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "scope_write_fulfillments": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "scope_write_inventory": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "scope_write_orders": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "scope_write_products": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "shop_domain": {
+          "clearable": false,
+          "requiresReauthorization": false
+        }
+      },
+      "formDefinition": {
+        "allowUnknownFields": false,
+        "fields": {
+          "api_version": {
+            "access": "read_write",
+            "default": "2026-10",
+            "description": "Shopify Admin API version for requests made through this connection by other agents, such as HTTP (e.g., 2026-10). The Shopify agent always uses the version it was built for.",
+            "label": "API Version",
+            "order": 3,
+            "required": false,
+            "section": "configuration",
+            "type": "string"
+          },
+          "client_id": {
+            "access": "write",
+            "control": {
+              "kind": "password"
+            },
+            "description": "Shopify app Client ID from the app dashboard",
+            "label": "Client ID",
+            "order": 0,
+            "placeholder": "your-client-id",
+            "required": true,
+            "secret": true,
+            "section": "credentials",
+            "type": "string"
+          },
+          "client_secret": {
+            "access": "write",
+            "control": {
+              "kind": "password"
+            },
+            "description": "Shopify app Client Secret from the app dashboard",
+            "label": "Client Secret",
+            "order": 1,
+            "placeholder": "your-client-secret",
+            "required": true,
+            "secret": true,
+            "section": "credentials",
+            "type": "string"
+          },
+          "scope_read_customers": {
+            "access": "read_write",
+            "description": "Read customer data",
+            "label": "Read Customers",
+            "order": 11,
+            "required": false,
+            "section": "configuration",
+            "type": "boolean"
+          },
+          "scope_read_fulfillments": {
+            "access": "read_write",
+            "description": "Read fulfillment data",
+            "label": "Read Fulfillments",
+            "order": 13,
+            "required": false,
+            "section": "configuration",
+            "type": "boolean"
+          },
+          "scope_read_inventory": {
+            "access": "read_write",
+            "description": "Read inventory levels",
+            "label": "Read Inventory",
+            "order": 8,
+            "required": false,
+            "section": "configuration",
+            "type": "boolean"
+          },
+          "scope_read_locations": {
+            "access": "read_write",
+            "description": "Read location data",
+            "label": "Read Locations",
+            "order": 10,
+            "required": false,
+            "section": "configuration",
+            "type": "boolean"
+          },
+          "scope_read_orders": {
+            "access": "read_write",
+            "description": "Read order data",
+            "label": "Read Orders",
+            "order": 6,
+            "required": false,
+            "section": "configuration",
+            "type": "boolean"
+          },
+          "scope_read_products": {
+            "access": "read_write",
+            "description": "Read product data",
+            "label": "Read Products",
+            "order": 4,
+            "required": false,
+            "section": "configuration",
+            "type": "boolean"
+          },
+          "scope_write_customers": {
+            "access": "read_write",
+            "description": "Create and update customers",
+            "label": "Write Customers",
+            "order": 12,
+            "required": false,
+            "section": "configuration",
+            "type": "boolean"
+          },
+          "scope_write_fulfillments": {
+            "access": "read_write",
+            "description": "Create and update fulfillments",
+            "label": "Write Fulfillments",
+            "order": 14,
+            "required": false,
+            "section": "configuration",
+            "type": "boolean"
+          },
+          "scope_write_inventory": {
+            "access": "read_write",
+            "description": "Update inventory levels",
+            "label": "Write Inventory",
+            "order": 9,
+            "required": false,
+            "section": "configuration",
+            "type": "boolean"
+          },
+          "scope_write_orders": {
+            "access": "read_write",
+            "description": "Create and update orders",
+            "label": "Write Orders",
+            "order": 7,
+            "required": false,
+            "section": "configuration",
+            "type": "boolean"
+          },
+          "scope_write_products": {
+            "access": "read_write",
+            "description": "Create and update products",
+            "label": "Write Products",
+            "order": 5,
+            "required": false,
+            "section": "configuration",
+            "type": "boolean"
+          },
+          "shop_domain": {
+            "access": "read_write",
+            "description": "Your Shopify store domain (e.g., mystore.myshopify.com)",
+            "label": "Shop Domain",
+            "order": 2,
+            "placeholder": "mystore.myshopify.com",
+            "required": true,
+            "section": "configuration",
+            "type": "string"
+          }
+        },
+        "schemaVersion": 1,
+        "sections": [
+          {
+            "id": "configuration",
+            "label": "Connection details",
+            "order": 0
+          },
+          {
+            "id": "credentials",
+            "label": "Credentials",
+            "order": 100
+          }
+        ]
+      },
+      "integrationId": "{id}",
+      "sealedFields": [
+        "client_secret"
+      ],
+      "summary": "Manage your Shopify store using your app's client ID and secret.",
+      "testable": true,
+      "testableBeforeSave": false,
+      "trimmedFields": [
+        "client_secret"
+      ]
+    },
+    "form": {
+      "allowUnknownFields": false,
+      "fields": {
+        "api_version": {
+          "access": "read_write",
+          "default": "2026-10",
+          "description": "Shopify Admin API version for requests made through this connection by other agents, such as HTTP (e.g., 2026-10). The Shopify agent always uses the version it was built for.",
+          "label": "API Version",
+          "order": 3,
+          "required": false,
+          "section": "configuration",
+          "type": "string"
+        },
+        "client_id": {
+          "access": "write",
+          "control": {
+            "kind": "password"
+          },
+          "description": "Shopify app Client ID from the app dashboard",
+          "label": "Client ID",
+          "order": 0,
+          "placeholder": "your-client-id",
+          "required": true,
+          "secret": true,
+          "section": "credentials",
+          "type": "string"
+        },
+        "client_secret": {
+          "access": "write",
+          "control": {
+            "kind": "password"
+          },
+          "description": "Shopify app Client Secret from the app dashboard",
+          "label": "Client Secret",
+          "order": 1,
+          "placeholder": "your-client-secret",
+          "required": true,
+          "secret": true,
+          "section": "credentials",
+          "type": "string"
+        },
+        "scope_read_customers": {
+          "access": "read_write",
+          "description": "Read customer data",
+          "label": "Read Customers",
+          "order": 11,
+          "required": false,
+          "section": "configuration",
+          "type": "boolean"
+        },
+        "scope_read_fulfillments": {
+          "access": "read_write",
+          "description": "Read fulfillment data",
+          "label": "Read Fulfillments",
+          "order": 13,
+          "required": false,
+          "section": "configuration",
+          "type": "boolean"
+        },
+        "scope_read_inventory": {
+          "access": "read_write",
+          "description": "Read inventory levels",
+          "label": "Read Inventory",
+          "order": 8,
+          "required": false,
+          "section": "configuration",
+          "type": "boolean"
+        },
+        "scope_read_locations": {
+          "access": "read_write",
+          "description": "Read location data",
+          "label": "Read Locations",
+          "order": 10,
+          "required": false,
+          "section": "configuration",
+          "type": "boolean"
+        },
+        "scope_read_orders": {
+          "access": "read_write",
+          "description": "Read order data",
+          "label": "Read Orders",
+          "order": 6,
+          "required": false,
+          "section": "configuration",
+          "type": "boolean"
+        },
+        "scope_read_products": {
+          "access": "read_write",
+          "description": "Read product data",
+          "label": "Read Products",
+          "order": 4,
+          "required": false,
+          "section": "configuration",
+          "type": "boolean"
+        },
+        "scope_write_customers": {
+          "access": "read_write",
+          "description": "Create and update customers",
+          "label": "Write Customers",
+          "order": 12,
+          "required": false,
+          "section": "configuration",
+          "type": "boolean"
+        },
+        "scope_write_fulfillments": {
+          "access": "read_write",
+          "description": "Create and update fulfillments",
+          "label": "Write Fulfillments",
+          "order": 14,
+          "required": false,
+          "section": "configuration",
+          "type": "boolean"
+        },
+        "scope_write_inventory": {
+          "access": "read_write",
+          "description": "Update inventory levels",
+          "label": "Write Inventory",
+          "order": 9,
+          "required": false,
+          "section": "configuration",
+          "type": "boolean"
+        },
+        "scope_write_orders": {
+          "access": "read_write",
+          "description": "Create and update orders",
+          "label": "Write Orders",
+          "order": 7,
+          "required": false,
+          "section": "configuration",
+          "type": "boolean"
+        },
+        "scope_write_products": {
+          "access": "read_write",
+          "description": "Create and update products",
+          "label": "Write Products",
+          "order": 5,
+          "required": false,
+          "section": "configuration",
+          "type": "boolean"
+        },
+        "shop_domain": {
+          "access": "read_write",
+          "description": "Your Shopify store domain (e.g., mystore.myshopify.com)",
+          "label": "Shop Domain",
+          "order": 2,
+          "placeholder": "mystore.myshopify.com",
+          "required": true,
+          "section": "configuration",
+          "type": "string"
+        }
+      },
+      "schemaVersion": 1,
+      "sections": [
+        {
+          "id": "configuration",
+          "label": "Connection details",
+          "order": 0
+        },
+        {
+          "id": "credentials",
+          "label": "Credentials",
+          "order": 100
+        }
+      ]
+    },
+    "namedEndpoints": [
+      "test"
+    ],
+    "oauth": null,
+    "rateLimit": {
+      "burstSize": 4,
+      "maxRetries": 3,
+      "maxWaitMs": 60000,
+      "requestsPerSecond": 2,
+      "retryOnLimit": true
+    },
+    "sealable": true,
+    "synthetic": [],
+    "webhook": null
+  }
+}

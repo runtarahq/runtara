@@ -1,0 +1,10 @@
+{
+  "customerFirstName": "John",
+  "customerId": 2,
+  "customerLastName": "Doe",
+  "orderDate": "2026-12-08 14:00:00",
+  "orderId": 1,
+  "orderReturnId": 1,
+  "orderReturnStateId": 1,
+  "question": "Wrong size"
+}

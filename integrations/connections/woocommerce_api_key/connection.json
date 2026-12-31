@@ -1,0 +1,81 @@
+{
+  "integrationId": "woocommerce_api_key",
+  "displayName": "WooCommerce",
+  "description": "Connect to a WooCommerce store with a REST API key (consumer key and secret)",
+  "summary": "Manage your WooCommerce store's products, orders and customers.",
+  "category": "ecommerce",
+  "authType": "api_key",
+  "fields": [
+    {
+      "name": "store_url",
+      "displayName": "Store URL",
+      "description": "The site's address, as in WordPress → Settings → General → Site Address: https://shop.example.com, or with the path WordPress lives under (https://example.com/shop). Steps reach the WooCommerce REST API under <store URL>/wp-json/wc/v3, which needs Settings → Permalinks to be anything but Plain. Use HTTPS: WooCommerce accepts a key over HTTPS only",
+      "placeholder": "https://shop.example.com",
+      "url": true
+    },
+    {
+      "name": "consumer_key",
+      "displayName": "Consumer Key",
+      "description": "The Consumer key (ck_…) of a REST API key, from WooCommerce → Settings → Advanced → REST API → Add key. The key's user and its permissions (Read or Read/Write) decide what steps can read and change",
+      "placeholder": "ck_…",
+      "required": true,
+      "trim": true
+    },
+    {
+      "name": "consumer_secret",
+      "displayName": "Consumer Secret",
+      "description": "The Consumer secret (cs_…) WooCommerce shows once, when the key is generated",
+      "required": true,
+      "secret": true,
+      "trim": true,
+      "access": "write"
+    }
+  ],
+  "values": [
+    {
+      "name": "store",
+      "field": {
+        "from": "store_url",
+        "steps": [
+          {
+            "storeOrigin": {
+              "apiPath": "/wp-json"
+            }
+          }
+        ],
+        "error": "Invalid WooCommerce store URL: use the site's address, e.g. https://shop.example.com or https://example.com/shop",
+        "required": true
+      }
+    },
+    {
+      "name": "key",
+      "field": {
+        "from": "consumer_key",
+        "steps": [
+          "trim"
+        ]
+      }
+    }
+  ],
+  "baseUrl": "{store}",
+  "secrets": [
+    {
+      "field": "consumer_secret",
+      "send": {
+        "inject": {
+          "basic": {
+            "username": "{key}"
+          }
+        }
+      }
+    }
+  ],
+  "rateLimit": {
+    "burstSize": 10,
+    "requestsPerSecond": 5
+  },
+  "namedEndpoints": [
+    {"name": "test", "url": "{store}/wp-json/wc/v3/products"}
+  ],
+  "probe": "test"
+}

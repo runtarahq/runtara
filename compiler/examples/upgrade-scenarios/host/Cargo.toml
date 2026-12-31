@@ -1,0 +1,16 @@
+[package]
+name = "upgrade-scenarios-host"
+description = "Mock effects provider and shadow-replay host demonstrating workflow upgrade cases"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+runtara-compiler = { path = "../../../crates/runtara-compiler" }
+runtara-durable-keys = { path = "../../../../crates/runtara-durable-keys" }
+runtara-lisp = { path = "../../../crates/runtara-lisp" }
+runtara-lisp-forms = { path = "../../../crates/runtara-lisp-forms" }
+runtara-plug-durable = { path = "../../../crates/runtara-plug-durable" }
+serde_json = "1.0"
+wasmtime = { version = "50", default-features = false, features = ["cranelift", "runtime"] }
