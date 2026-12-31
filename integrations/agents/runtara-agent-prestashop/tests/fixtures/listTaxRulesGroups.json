@@ -1,0 +1,14 @@
+{
+  "filters": [],
+  "items": [
+    {
+      "enabled": true,
+      "name": "US-AL Rate (4%)",
+      "taxRulesGroupId": 1
+    }
+  ],
+  "limit": 2,
+  "orderBy": "id_tax_rules_group",
+  "sortOrder": "asc",
+  "totalItems": 1
+}

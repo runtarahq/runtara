@@ -1,0 +1,265 @@
+# Self-contained Runtara backend stack for runtara-frontend E2E tests.
+#
+# Uses the published rolling dev image (`ghcr.io/runtarahq/runtara:dev`) by
+# default, with `runtara-executor` running workflows, compiles, validations,
+# and REPL evaluations (aligned with runtara's runner-only architecture).
+#
+#   RUNTARA_IMAGE_TAG=dev docker compose -f e2e/docker-compose.yml up -d --wait
+#   RUNTARA_IMAGE_TAG=local RUNTARA_PULL_POLICY=never docker compose -f e2e/docker-compose.yml up -d --wait
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg18
+    environment:
+      POSTGRES_USER: runtara
+      POSTGRES_PASSWORD: runtara
+      POSTGRES_DB: runtara
+    configs:
+      - source: pg-init
+        target: /docker-entrypoint-initdb.d/10-runtara-init.sql
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -h 127.0.0.1 -U runtara -d runtara']
+      interval: 2s
+      timeout: 5s
+      retries: 20
+    volumes:
+      - postgres_data:/var/lib/postgresql
+
+  db-setup:
+    image: pgvector/pgvector:pg18
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGUSER: runtara
+      PGPASSWORD: runtara
+    configs:
+      - source: db-setup-role
+        target: /db-setup-role.sql
+      - source: db-setup-database
+        target: /db-setup-database.sql
+    entrypoint:
+      - sh
+      - -ec
+      - |
+        psql -v ON_ERROR_STOP=1 -q -d postgres -f /db-setup-role.sql
+        for database in runtara_server runtara; do
+          psql -v ON_ERROR_STOP=1 -q -d "$$database" -f /db-setup-database.sql
+        done
+    restart: 'no'
+
+  valkey:
+    image: valkey/valkey:8-alpine
+    healthcheck:
+      test: ['CMD', 'valkey-cli', 'ping']
+      interval: 2s
+      timeout: 5s
+      retries: 15
+    volumes:
+      - valkey_data:/data
+
+  executor-pki:
+    image: ghcr.io/runtarahq/runtara:${RUNTARA_IMAGE_TAG:-dev}
+    pull_policy: ${RUNTARA_PULL_POLICY:-missing}
+    restart: 'no'
+    user: '0:0'
+    healthcheck:
+      disable: true
+    entrypoint:
+      - sh
+      - -c
+      - |
+        if [ ! -s /pki/server/tls.key ] || [ ! -s /pki/executor/tls.key ]; then
+          runtara-executor init-pki --server-dir /pki/server --executor-dir /pki/executor --replace || exit 1
+        fi
+        chown -R 10001:0 /pki/server /pki/executor
+    volumes:
+      - executor_pki_server:/pki/server
+      - executor_pki_executor:/pki/executor
+
+  executor:
+    image: ghcr.io/runtarahq/runtara:${RUNTARA_IMAGE_TAG:-dev}
+    pull_policy: ${RUNTARA_PULL_POLICY:-missing}
+    depends_on:
+      executor-pki:
+        condition: service_completed_successfully
+    command: ['runtara-executor']
+    healthcheck:
+      test:
+        [
+          'CMD-SHELL',
+          'curl -so /dev/null --max-time 3 -k https://127.0.0.1:7443/; rc=$$?; [ $$rc -ne 7 ] && [ $$rc -ne 28 ]'
+        ]
+      interval: 3s
+      timeout: 5s
+      start_period: 20s
+      retries: 15
+    stop_grace_period: 10s
+    environment:
+      RUNTARA_EXECUTOR_LISTEN: '0.0.0.0:7443'
+      RUNTARA_EXECUTOR_SERVER_URL: 'https://runtara:7444'
+      RUNTARA_EXECUTOR_TLS_DIR: /pki
+      RUNTARA_EXECUTOR_STATE_DIR: /data/executor
+      RUNTARA_EXECUTOR_MAX_RUNS: '${RUNTARA_EXECUTOR_MAX_RUNS:-16}'
+    volumes:
+      - executor_pki_executor:/pki:ro
+
+  runtara:
+    image: ghcr.io/runtarahq/runtara:${RUNTARA_IMAGE_TAG:-dev}
+    pull_policy: ${RUNTARA_PULL_POLICY:-missing}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      db-setup:
+        condition: service_completed_successfully
+      valkey:
+        condition: service_healthy
+      executor-pki:
+        condition: service_completed_successfully
+    environment:
+      AUTH_PROVIDER: local
+      SERVER_HOST: 127.0.0.1
+      SERVER_PORT: '${RUNTARA_API_PORT:-17001}'
+      TENANT_ID: '${RUNTARA_E2E_TENANT_ID:-e2e}'
+      CORS_ALLOWED_ORIGINS: 'http://127.0.0.1:${E2E_FRONTEND_PORT:-14173},http://localhost:${E2E_FRONTEND_PORT:-14173}'
+      RUNTARA_UI_PUBLIC_URL: 'http://127.0.0.1:${E2E_FRONTEND_PORT:-14173}/'
+      OTEL_SDK_DISABLED: 'true'
+      RUNTARA_SERVER_DATABASE_URL: postgres://runtara_server:runtara_server@postgres/runtara_server
+      RUNTARA_DATABASE_URL: postgres://runtara_server:runtara_server@postgres/runtara
+      RUNTARA_REQUIRE_ROW_SECURITY: 'true'
+      RUNTARA_DATABASE_CONNECTION_GUARD: 'off'
+      RUNTARA_PROXY_ALLOW_HTTP_HOSTS: 'postgres,127.0.0.1,localhost'
+      RUNTARA_SEAL_PRIVATE_CIDRS: '10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.0/8'
+      VALKEY_HOST: valkey
+      VALKEY_PORT: '6379'
+      RUNTARA_SEAL_WRAPPING_KEY: '${RUNTARA_SEAL_WRAPPING_KEY:-}'
+      RUNTARA_SHUTDOWN_GRACE_MS: '3000'
+      RUNTARA_RUNNER: executor
+      RUNTARA_EXECUTOR_TLS_DIR: /pki
+      RUNTARA_RUN_CHANNEL_LISTEN: '0.0.0.0:7444'
+      RUNTARA_RUN_CHANNEL_ENDPOINT: 'https://runtara:7444'
+      RUNTARA_EXECUTOR_WARM_COMPILERS: 'true'
+      RUNTARA_EXECUTOR_PREWARM: 'true'
+      RUST_LOG: '${RUNTARA_LOG:-info}'
+    stop_grace_period: 10s
+    healthcheck:
+      test: ['CMD-SHELL', 'curl -fsS "http://127.0.0.1:$${SERVER_PORT}/health" || exit 1']
+      interval: 3s
+      timeout: 5s
+      start_period: 30s
+      retries: 20
+    entrypoint:
+      - sh
+      - -c
+      - |
+        if [ -z "$${RUNTARA_SEAL_WRAPPING_KEY}" ] && [ "$${RUNTARA_SEAL_MODE:-in_process}" = in_process ]; then
+          key_file=/data/seal-wrapping.key
+          if [ ! -s "$$key_file" ]; then
+            (umask 077 && head -c 32 /dev/urandom | base64 > "$$key_file")
+          fi
+          RUNTARA_SEAL_WRAPPING_KEY="$$(cat "$$key_file")"
+          export RUNTARA_SEAL_WRAPPING_KEY
+        fi
+        exec runtara-server
+    ports:
+      - '127.0.0.1:${RUNTARA_API_PORT:-17001}:8080'
+    volumes:
+      - runtara_data:/data
+      - executor_pki_server:/pki:ro
+
+  proxy:
+    image: alpine/socat
+    depends_on:
+      runtara:
+        condition: service_healthy
+    network_mode: 'service:runtara'
+    command: ['TCP-LISTEN:8080,fork,reuseaddr', 'TCP:127.0.0.1:${RUNTARA_API_PORT:-17001}']
+
+configs:
+  pg-init:
+    content: |
+      CREATE ROLE runtara_objects LOGIN PASSWORD 'runtara_objects'
+        NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+      CREATE DATABASE runtara_server OWNER runtara;
+      CREATE DATABASE runtara_objects OWNER runtara_objects;
+      REVOKE CONNECT, TEMPORARY ON DATABASE runtara_server, runtara FROM PUBLIC;
+
+      \c runtara_server
+      CREATE EXTENSION IF NOT EXISTS "pg_trgm";
+      CREATE EXTENSION IF NOT EXISTS "vector";
+      CREATE EXTENSION IF NOT EXISTS "fuzzystrmatch";
+
+      \c runtara_objects
+      CREATE EXTENSION IF NOT EXISTS "pg_trgm";
+      CREATE EXTENSION IF NOT EXISTS "vector";
+      CREATE EXTENSION IF NOT EXISTS "fuzzystrmatch";
+      ALTER SCHEMA public OWNER TO runtara_objects;
+      REVOKE ALL ON SCHEMA public FROM PUBLIC;
+
+  db-setup-role:
+    content: |
+      DO $$$$
+      BEGIN
+          IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'runtara_server') THEN
+              CREATE ROLE runtara_server LOGIN PASSWORD 'runtara_server'
+                  NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+          END IF;
+      END
+      $$$$;
+      ALTER DATABASE runtara_server OWNER TO runtara_server;
+      ALTER DATABASE runtara OWNER TO runtara_server;
+
+  db-setup-database:
+    content: |
+      CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+      CREATE EXTENSION IF NOT EXISTS "pg_trgm";
+      CREATE EXTENSION IF NOT EXISTS "vector";
+      CREATE EXTENSION IF NOT EXISTS "fuzzystrmatch";
+
+      DO $$$$
+      DECLARE
+          statement TEXT;
+      BEGIN
+          FOR statement IN
+              SELECT format('ALTER TABLE %s OWNER TO runtara_server', c.oid::regclass)
+                FROM pg_class c
+               WHERE c.relnamespace = 'public'::regnamespace
+                 AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+                 AND c.relowner <> 'runtara_server'::regrole
+          LOOP
+              EXECUTE statement;
+          END LOOP;
+          FOR statement IN
+              SELECT format('ALTER SEQUENCE %s OWNER TO runtara_server', c.oid::regclass)
+                FROM pg_class c
+               WHERE c.relnamespace = 'public'::regnamespace
+                 AND c.relkind = 'S'
+                 AND c.relowner <> 'runtara_server'::regrole
+              UNION ALL
+              SELECT format('ALTER ROUTINE %s OWNER TO runtara_server', p.oid::regprocedure)
+                FROM pg_proc p
+               WHERE p.pronamespace = 'public'::regnamespace
+                 AND p.proowner <> 'runtara_server'::regrole
+                 AND NOT EXISTS (SELECT 1 FROM pg_depend d
+                                  WHERE d.objid = p.oid AND d.deptype = 'e')
+              UNION ALL
+              SELECT format('ALTER TYPE %s OWNER TO runtara_server', t.oid::regtype)
+                FROM pg_type t
+               WHERE t.typnamespace = 'public'::regnamespace
+                 AND t.typowner <> 'runtara_server'::regrole
+                 AND t.typtype IN ('e', 'd', 'r')
+                 AND NOT EXISTS (SELECT 1 FROM pg_depend d
+                                  WHERE d.objid = t.oid AND d.deptype = 'e')
+          LOOP
+              EXECUTE statement;
+          END LOOP;
+      END
+      $$$$;
+
+volumes:
+  postgres_data:
+  valkey_data:
+  runtara_data:
+  executor_pki_server:
+  executor_pki_executor:

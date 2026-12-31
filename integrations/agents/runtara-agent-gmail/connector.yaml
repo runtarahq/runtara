@@ -1,0 +1,100 @@
+# Input to scripts/connector_gen/connector_gen.py; see its README.md.
+agent:
+  id: gmail
+  name: Gmail
+  description: >-
+    Gmail through the Gmail API — send, reply and draft (with attachments),
+    search and read messages and threads, labels, trash, attachments, and the
+    mailbox's history of changes for polling.
+  integration_id: google_oauth
+  error_prefix: GMAIL
+  rate_limited: true
+labels:
+  id: ID
+  threadId: Thread ID
+  messageId: Message ID
+  labelIds: Label IDs
+  addLabelIds: Add Label IDs
+  removeLabelIds: Remove Label IDs
+  historyId: History ID
+  startHistoryId: Start History ID
+  labelId: Label ID
+  q: Query
+  includeSpamTrash: Include Spam and Trash
+  pageToken: Page Token
+  nextPageToken: Next Page Token
+  maxResults: Max Results
+  resultSizeEstimate: Result Size Estimate
+  sizeEstimate: Size Estimate
+  internalDate: Internal Date
+  emailAddress: Email Address
+  messagesTotal: Messages Total
+  threadsTotal: Threads Total
+# A message is composed as MIME and sent base64url-encoded (`raw`), and read
+# back from a tree of MIME parts; see src/custom.rs.
+custom_capabilities:
+  - function: send_email
+    input: SendEmailInput
+    outputs: [EmailAttachment]
+  - function: reply_to_message
+    input: ReplyToMessageInput
+    outputs: []
+  - function: create_draft
+    input: CreateDraftInput
+    outputs: []
+  - function: get_message_content
+    input: GetMessageContentInput
+    outputs: [MessageContent, MessageContentAttachment]
+# Google publishes Gmail as a Discovery document, not OpenAPI; `openapi.yaml`
+# is derived from it by `discovery_to_openapi.py` (the methods used, as the
+# authenticated user, `me`). The google_oauth connection serves Gmail, Sheets
+# and Drive; Gmail's requests go to its `gmail` endpoint.
+specs:
+  - name: Gmail
+    path: openapi.yaml
+    sha256: 34c1de0bd34f80d4323227fb92248e6dce8ca227c40036d9308d7058dab2743f
+    endpoint: gmail
+    operations:
+      - listMessages
+      - getMessage
+      - modifyMessage
+      - batchModifyMessages
+      - trashMessage
+      - untrashMessage
+      - getAttachment
+      - listThreads
+      - getThread
+      - modifyThread
+      - trashThread
+      - untrashThread
+      - listLabels
+      - getLabel
+      - createLabel
+      - updateLabel
+      - deleteLabel
+      - listDrafts
+      - getDraft
+      - sendDraft
+      - deleteDraft
+      - listHistory
+      - getProfile
+
+# One plain sentence for people where the description is written for
+# developers and its first sentence is not plain (connector_gen README).
+summaries:
+  deleteLabel: "Permanently delete a Gmail label and remove it from all emails."
+  sendDraft: "Send a saved Gmail draft to its recipients."
+  batchModifyMessages: "Add or remove labels on several emails at once."
+  createLabel: "Create a new Gmail label."
+  deleteDraft: "Permanently delete a Gmail draft."
+  getAttachment: "Get an attachment from an email."
+  getDraft: "Get a Gmail draft with its contents."
+  getLabel: "Get a Gmail label with its message counts."
+  getMessage: "Get an email from your Gmail account."
+  getThread: "Get a Gmail conversation with all its emails."
+  modifyMessage: "Add or remove labels on an email."
+  trashMessage: "Move an email to the trash."
+  trashThread: "Move a whole conversation to the trash."
+  untrashMessage: "Take an email back out of the trash."
+  untrashThread: "Take a whole conversation back out of the trash."
+  updateLabel: "Rename a Gmail label or change how it shows."

@@ -1,0 +1,13 @@
+{
+  "samples": [
+    {"api_token": "token"},
+    {"url": "https://billing.example.com/api/v1/clients?per_page=1", "api_token": "token", "webhook_token": "hook"},
+    {"url": "https://billing.example.com/", "api_token": "token"},
+    {"url": "ftp://billing.example.com", "api_token": "token"},
+    {}
+  ],
+  "probes": [
+    {"method": "GET", "path": "/api/v1/invoices?per_page=1"},
+    {"method": "POST", "path": "/api/v1/invoices/bulk"}
+  ]
+}

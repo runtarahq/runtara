@@ -1,0 +1,23 @@
+[package]
+name = "runtara-kvm-guest"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+description = "The guest runtime (runtime.elf): runs one compiled workflow in the VM"
+
+# Built for the engine's TARGET, statically: scripts/build-sandbox.sh.
+[[bin]]
+name = "runtime"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+dlmalloc = { version = "0.2", features = ["global"] }
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http2"] }
+runtara-kvm-engine = { path = "../engine" }
+tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros"] }
+wasmtime = { workspace = true }
+wasmtime-wasi = { workspace = true }
+wasmtime-wasi-http = { workspace = true }

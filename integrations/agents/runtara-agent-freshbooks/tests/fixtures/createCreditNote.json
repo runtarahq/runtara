@@ -1,0 +1,50 @@
+{
+  "response": {
+    "result": {
+      "credit_note": {
+        "accounting_systemid": "zDmNq",
+        "amount": {
+          "amount": "5.00",
+          "code": "USD"
+        },
+        "city": "Springfield",
+        "clientid": 205103,
+        "code": "",
+        "country": "",
+        "create_date": "2026-12-01",
+        "credit_number": "0000001",
+        "credit_type": "prepayment",
+        "creditid": 2509,
+        "currency_code": "USD",
+        "current_organization": "Probe Org Ltd",
+        "description": "",
+        "display_status": "created",
+        "dispute_status": null,
+        "ext_archive": 0,
+        "fname": "Probe",
+        "id": 2509,
+        "language": "en",
+        "last_order_status": null,
+        "lname": "Client",
+        "notes": "Probe credit",
+        "organization": "Probe Org Ltd",
+        "paid": {
+          "amount": "5.00",
+          "code": "USD"
+        },
+        "payment_status": "paid",
+        "payment_type": null,
+        "province": "",
+        "sentid": 1,
+        "status": "created",
+        "street": "",
+        "street2": "",
+        "template": "clean-grouped",
+        "terms": null,
+        "vat_name": "",
+        "vat_number": "",
+        "vis_state": 0
+      }
+    }
+  }
+}

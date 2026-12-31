@@ -1,0 +1,21 @@
+[package]
+name = "runtara-connection-freshbooks-oauth"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "The hooks of the `freshbooks_oauth` connection type"
+
+[lib]
+path = "src/lib.rs"
+
+# Built for wasm32-wasip2 as runtara_connection_freshbooks_oauth.wasm.
+[[bin]]
+name = "runtara_connection_freshbooks_oauth"
+path = "src/main.rs"
+
+[dependencies]
+runtara-connection-hook = { workspace = true }
+serde_json = { workspace = true }

@@ -1,0 +1,73 @@
+; Sliding-window minimum, maximum, and moving average computed in one linear
+; pass using monotonic index deques.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/13_sliding_window_stats.rt \
+;     --data '{"values": [4, 2, 7, 1, 5, 3, 6], "window": 3}'
+;
+; gives
+;
+;   {"windows": [{"index": 0, "min": 2, "max": 7, "avg": 4.3333},
+;                {"index": 1, "min": 1, "max": 7, "avg": 3.3333},
+;                {"index": 2, "min": 1, "max": 7, "avg": 4.3333},
+;                {"index": 3, "min": 1, "max": 5, "avg": 3.0},
+;                {"index": 4, "min": 3, "max": 6, "avg": 4.6667}]}
+;
+; `min-dq` keeps candidate indices with strictly increasing values, `max-dq`
+; keeps strictly decreasing values, and a running sum tracks the mean.
+; Fails with `INVALID_WINDOW` when `window` is <= 0 or larger than `values`.
+(ns plain.sliding-window-stats
+  (:require [runtara.math :as math]))
+
+(def config
+  {:name "Sliding window stats"
+   :inputs {:values {:type :array :required true}
+            :window {:type :integer :required true}}})
+
+(defn- drop-expired [dq min-idx]
+  (loop [q dq]
+    (if (and (not (empty? q)) (< (first q) min-idx))
+      (recur (rest q))
+      q)))
+
+(defn- push-min-dq [dq values idx]
+  (let [v (nth values idx)]
+    (loop [q dq]
+      (if (and (not (empty? q)) (>= (nth values (last q)) v))
+        (recur (take (dec (count q)) q))
+        (conj q idx)))))
+
+(defn- push-max-dq [dq values idx]
+  (let [v (nth values idx)]
+    (loop [q dq]
+      (if (and (not (empty? q)) (<= (nth values (last q)) v))
+        (recur (take (dec (count q)) q))
+        (conj q idx)))))
+
+(defn run [data]
+  (let [values (:values data)
+        k (:window data)
+        n (count values)
+        _ (when (or (<= k 0) (> k n))
+            (fail {:code "INVALID_WINDOW"
+                   :message "window must be between 1 and the number of values"}))]
+    (loop [i 0
+           min-dq []
+           max-dq []
+           win-sum 0
+           out []]
+      (if (>= i n)
+        {:windows out}
+        (let [v (nth values i)
+              min-start (inc (- i k))
+              sum1 (+ win-sum v)
+              sum2 (if (>= i k) (- sum1 (nth values (- i k))) sum1)
+              min1 (push-min-dq (drop-expired min-dq min-start) values i)
+              max1 (push-max-dq (drop-expired max-dq min-start) values i)
+              out1 (if (>= i (dec k))
+                     (conj out
+                           {:index min-start
+                            :min (nth values (first min1))
+                            :max (nth values (first max1))
+                            :avg (math/round (/ sum2 k) 4)})
+                     out)]
+          (recur (inc i) min1 max1 sum2 out1))))))

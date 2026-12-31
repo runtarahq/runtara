@@ -1,0 +1,46 @@
+{
+  "integrationId": "shippo_api_token",
+  "displayName": "Shippo",
+  "description": "Connect to the Shippo shipping API with an API token",
+  "summary": "Buy shipping labels and track parcels with Shippo.",
+  "category": "ecommerce",
+  "authType": "api_key",
+  "fields": [
+    {
+      "name": "api_token",
+      "displayName": "API Token",
+      "description": "API token from the API configuration page of the Shippo portal. A test token (starting `shippo_test_`) buys free test labels; a live token buys real ones",
+      "secret": true,
+      "trim": true,
+      "access": "write"
+    }
+  ],
+  "baseUrl": "https://api.goshippo.com",
+  "headers": [
+    {
+      "name": "SHIPPO-API-VERSION",
+      "value": "2018-02-08"
+    }
+  ],
+  "secrets": [
+    {
+      "field": "api_token",
+      "send": {
+        "inject": {
+          "header": {
+            "name": "Authorization",
+            "format": "ShippoToken {}"
+          }
+        }
+      }
+    }
+  ],
+  "rateLimit": {
+    "burstSize": 10,
+    "requestsPerSecond": 5
+  },
+  "namedEndpoints": [
+    {"name": "test", "url": "https://api.goshippo.com/addresses"}
+  ],
+  "probe": "test"
+}

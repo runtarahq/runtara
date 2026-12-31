@@ -1,0 +1,52 @@
+; Double-entry accounting journal validator and trial balance generator: every
+; journal entry must balance (sum of debits equals sum of credits), otherwise
+; the workflow fails with `UNBALANCED_ENTRY`.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/47_double_entry_ledger.rt \
+;     --data '{"entries": [{"id": "J1",
+;                           "lines": [{"account": "cash", "debit": 1000, "credit": 0},
+;                                     {"account": "revenue", "debit": 0, "credit": 1000}]},
+;                          {"id": "J2",
+;                           "lines": [{"account": "supplies", "debit": 250, "credit": 0},
+;                                     {"account": "cash", "debit": 0, "credit": 250}]}]}'
+;
+; gives
+;
+;   {"balanced": true, "entryCount": 2,
+;    "totalDebits": 1250, "totalCredits": 1250,
+;    "trialBalance": [{"account": "cash", "debit": 1000, "credit": 250, "net": 750},
+;                     {"account": "revenue", "debit": 0, "credit": 1000, "net": -1000},
+;                     {"account": "supplies", "debit": 250, "credit": 0, "net": 250}]}
+(ns plain.double-entry-ledger)
+
+(def config
+  {:name "Double-entry ledger"
+   :inputs {:entries {:type :array :required true}}})
+
+(defn- validate-entry [{:keys [id lines]}]
+  (let [debits (reduce + 0 (mapv :debit lines))
+        credits (reduce + 0 (mapv :credit lines))]
+    (when (or (empty? lines) (not= debits credits))
+      (fail {:code "UNBALANCED_ENTRY"
+             :message (str "entry " id " is unbalanced: debits=" debits " credits=" credits)}))
+    {:debits debits :credits credits}))
+
+(defn run [{:keys [entries]}]
+  (let [_ (try
+            (fn [] (mapv validate-entry entries))
+            (fn [err] (fail err)))
+        all-lines (mapcat :lines entries)
+        grouped (group-by :account all-lines)
+        trial (mapv (fn [acct]
+                      (let [ls (get grouped acct)
+                            d (reduce + 0 (mapv :debit ls))
+                            c (reduce + 0 (mapv :credit ls))]
+                        {:account acct :debit d :credit c :net (- d c)}))
+                    (sort (keys grouped)))
+        tot-d (reduce + 0 (mapv :debit trial))
+        tot-c (reduce + 0 (mapv :credit trial))]
+    {:balanced (= tot-d tot-c)
+     :entryCount (count entries)
+     :totalDebits tot-d
+     :totalCredits tot-c
+     :trialBalance trial}))

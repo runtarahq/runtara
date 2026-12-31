@@ -1,0 +1,442 @@
+{
+  "samples": [
+    {
+      "baseUrl": "https://mycompany.odoo.com/json/2",
+      "deferred": null,
+      "headers": [
+        [
+          "X-Odoo-Database",
+          "mycompany"
+        ]
+      ],
+      "namedEndpoints": [],
+      "oauth": null,
+      "params": {
+        "api_key": "key",
+        "database": "mycompany",
+        "url": "https://mycompany.odoo.com"
+      },
+      "policies": {
+        "api_key": {
+          "rules": [
+            {
+              "destination": {
+                "host": "mycompany.odoo.com",
+                "path_prefix": "/json/2",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/res.partner/search_read"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/sale.order/action_confirm"
+        }
+      ],
+      "readable": [
+        "api_key"
+      ]
+    },
+    {
+      "baseUrl": "https://mycompany.odoo.com/json/2",
+      "deferred": null,
+      "headers": [
+        [
+          "X-Odoo-Database",
+          "mycompany"
+        ]
+      ],
+      "namedEndpoints": [],
+      "oauth": null,
+      "params": {
+        "api_key": "key",
+        "database": " mycompany ",
+        "url": "https://MyCompany.odoo.com/odoo/contacts?view_type=list#id=7"
+      },
+      "policies": {
+        "api_key": {
+          "rules": [
+            {
+              "destination": {
+                "host": "mycompany.odoo.com",
+                "path_prefix": "/json/2",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/res.partner/search_read"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/sale.order/action_confirm"
+        }
+      ],
+      "readable": [
+        "api_key"
+      ]
+    },
+    {
+      "baseUrl": "https://erp.example.com/json/2",
+      "deferred": null,
+      "headers": [
+        [
+          "X-Odoo-Database",
+          "production"
+        ]
+      ],
+      "namedEndpoints": [],
+      "oauth": null,
+      "params": {
+        "api_key": "key",
+        "database": "production",
+        "url": "https://erp.example.com/"
+      },
+      "policies": {
+        "api_key": {
+          "rules": [
+            {
+              "destination": {
+                "host": "erp.example.com",
+                "path_prefix": "/json/2",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/res.partner/search_read"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/sale.order/action_confirm"
+        }
+      ],
+      "readable": [
+        "api_key"
+      ]
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [],
+      "oauth": null,
+      "params": {
+        "api_key": "key",
+        "database": "bad name",
+        "url": "https://erp.example.com"
+      },
+      "policies": {
+        "api_key": {
+          "rules": [
+            {
+              "destination": {
+                "host": "erp.example.com",
+                "path_prefix": "/json/2",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/res.partner/search_read"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/sale.order/action_confirm"
+        }
+      ],
+      "readable": [
+        "api_key"
+      ]
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [
+        [
+          "X-Odoo-Database",
+          "production"
+        ]
+      ],
+      "namedEndpoints": [],
+      "oauth": null,
+      "params": {
+        "api_key": "key",
+        "database": "production",
+        "url": "erp.example.com"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/res.partner/search_read"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/sale.order/action_confirm"
+        }
+      ],
+      "readable": [
+        "api_key"
+      ]
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [],
+      "oauth": null,
+      "params": {
+        "url": "https://mycompany.odoo.com"
+      },
+      "policies": {
+        "api_key": {
+          "rules": [
+            {
+              "destination": {
+                "host": "mycompany.odoo.com",
+                "path_prefix": "/json/2",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/res.partner/search_read"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/sale.order/action_confirm"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [],
+      "oauth": null,
+      "params": {},
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/res.partner/search_read"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/sale.order/action_confirm"
+        }
+      ],
+      "readable": []
+    }
+  ],
+  "type": {
+    "clientSecretField": null,
+    "dto": {
+      "category": "erp",
+      "description": "Connect to Odoo 19 or later through its External JSON-2 API, with a user's API key",
+      "displayName": "Odoo",
+      "fieldBehaviors": {
+        "api_key": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "database": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "url": {
+          "clearable": false,
+          "requiresReauthorization": false
+        }
+      },
+      "formDefinition": {
+        "allowUnknownFields": false,
+        "fields": {
+          "api_key": {
+            "access": "write",
+            "control": {
+              "kind": "password"
+            },
+            "description": "An API key of the Odoo user steps act as (a dedicated user is best): Preferences → Account Security → New API Key. Odoo lets a key last at most three months, so make a new one before it expires",
+            "label": "API Key",
+            "order": 2,
+            "required": true,
+            "secret": true,
+            "section": "credentials",
+            "type": "string"
+          },
+          "database": {
+            "access": "read_write",
+            "description": "The database's name: on Odoo Online usually the name in its address (mycompany for mycompany.odoo.com); on your own server, as the database manager lists it",
+            "label": "Database",
+            "order": 1,
+            "placeholder": "mycompany",
+            "required": true,
+            "section": "configuration",
+            "type": "string"
+          },
+          "url": {
+            "access": "read_write",
+            "description": "Your Odoo's address: https://mycompany.odoo.com, or your own server's. On Odoo Online the external API needs a Custom plan",
+            "format": "url",
+            "label": "Odoo URL",
+            "order": 0,
+            "placeholder": "https://mycompany.odoo.com",
+            "required": true,
+            "section": "configuration",
+            "type": "string"
+          }
+        },
+        "schemaVersion": 1,
+        "sections": [
+          {
+            "id": "configuration",
+            "label": "Connection details",
+            "order": 0
+          },
+          {
+            "id": "credentials",
+            "label": "Credentials",
+            "order": 100
+          }
+        ]
+      },
+      "integrationId": "{id}",
+      "sealedFields": [
+        "api_key"
+      ],
+      "trimmedFields": [
+        "api_key"
+      ],
+      "summary": "Read and update records in your Odoo database.",
+      "testable": false,
+      "testableBeforeSave": false
+    },
+    "form": {
+      "allowUnknownFields": false,
+      "fields": {
+        "api_key": {
+          "access": "write",
+          "control": {
+            "kind": "password"
+          },
+          "description": "An API key of the Odoo user steps act as (a dedicated user is best): Preferences → Account Security → New API Key. Odoo lets a key last at most three months, so make a new one before it expires",
+          "label": "API Key",
+          "order": 2,
+          "required": true,
+          "secret": true,
+          "section": "credentials",
+          "type": "string"
+        },
+        "database": {
+          "access": "read_write",
+          "description": "The database's name: on Odoo Online usually the name in its address (mycompany for mycompany.odoo.com); on your own server, as the database manager lists it",
+          "label": "Database",
+          "order": 1,
+          "placeholder": "mycompany",
+          "required": true,
+          "section": "configuration",
+          "type": "string"
+        },
+        "url": {
+          "access": "read_write",
+          "description": "Your Odoo's address: https://mycompany.odoo.com, or your own server's. On Odoo Online the external API needs a Custom plan",
+          "format": "url",
+          "label": "Odoo URL",
+          "order": 0,
+          "placeholder": "https://mycompany.odoo.com",
+          "required": true,
+          "section": "configuration",
+          "type": "string"
+        }
+      },
+      "schemaVersion": 1,
+      "sections": [
+        {
+          "id": "configuration",
+          "label": "Connection details",
+          "order": 0
+        },
+        {
+          "id": "credentials",
+          "label": "Credentials",
+          "order": 100
+        }
+      ]
+    },
+    "namedEndpoints": [],
+    "oauth": null,
+    "rateLimit": null,
+    "sealable": true,
+    "synthetic": [],
+    "webhook": null
+  }
+}

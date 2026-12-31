@@ -1,0 +1,15 @@
+(ns upgrade.different-wake
+  (:require [runtara.core :as wf]
+            [billing :as billing]
+            [shipping :as shipping]))
+
+(def config {:name "Different wake point v2"})
+
+(defn run [data]
+  (let [charge   ^{:id "charge-deposit"} (billing/charge {:amount (:amount data)})
+        ;; New signal wait inserted before the original delay: shadow suspends cleanly,
+        ;; but the wake set differs (`wait-approval` instead of `wait-followup`) -> WARN.
+        approval ^{:id "wait-approval"} (wf/wait-for-signal {:topic "manager-approval"})
+        _        ^{:id "wait-followup"} (wf/delay 86400000)
+        ship     ^{:id "create-shipment"} (shipping/create {:charge (:chargeId charge) :by (:approver approval)})]
+    {:charge (:chargeId charge) :approvedBy (:approver approval) :shipment (:trackingId ship)}))

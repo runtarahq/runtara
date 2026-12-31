@@ -1,0 +1,18 @@
+(ns upgrade.in-progress-step
+  (:require [runtara.core :as wf]
+            [mail :as mail]
+            [store :as store]))
+
+(def config {:name "In-progress multi-effect step v2"})
+
+(defn run [data]
+  ;; 1. New effect in an untaken branch before `order`: previously shifted global site
+  ;;    indices and broke in-progress `order_e0`/`order_e1`; per-group ordinals keep them stable.
+  ;; 2. In v2, `region` became a required input on `store/get-order` (nil in v1's input):
+  ;;    `before_effect` replays `order_e0` BEFORE `required::check`, so the in-progress step
+  ;;    replays cleanly and finishes with v2's post-wait calculation.
+  (let [_     (if (:audit data)
+                ^{:id "audit-mail"} (mail/send {:to "audit@example.test" :subject "Audit"})
+                nil)
+        order ^{:id "order" :confirm-delay-ms 5000} (store/get-order {:id (:id data) :region (:region data)})]
+    {:version 2 :total (* 2 (:total order))}))

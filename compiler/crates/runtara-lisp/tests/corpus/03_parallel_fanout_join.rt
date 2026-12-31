@@ -1,0 +1,13 @@
+(ns corpus.parallel-enrichment
+  (:require [runtara.core :as wf]
+            [crm :as crm]
+            [warehouse :as warehouse]))
+
+(def config
+  {:name "Parallel Enrichment"
+   :inputs {:orderId {:type :string :required true}}})
+
+(defn run [data]
+  (let [order (future (crm/get-order {:id (:orderId data)})) stock (future (warehouse/reserve {:sku (:orderId data)}))]
+    {:order @order
+     :stock @stock}))

@@ -1,0 +1,65 @@
+; Finite-state machine (FSM) runner for an order lifecycle with transition
+; table lookup, guard predicates, and structured transition history.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/54_state_machine_runner.rt \
+;     --data '{"initial": "draft",
+;              "context": {"paid": true, "items": 2},
+;              "events": ["submit", "approve", "ship", "deliver"]}'
+;
+; gives
+;
+;   {"finalState": "delivered",
+;    "history": [{"from": "draft", "event": "submit", "to": "submitted"},
+;                {"from": "submitted", "event": "approve", "to": "approved"},
+;                {"from": "approved", "event": "ship", "to": "shipped"},
+;                {"from": "shipped", "event": "deliver", "to": "delivered"}]}
+;
+; Fails with `INVALID_TRANSITION` or `GUARD_FAILED` if an event is disallowed.
+(ns plain.state-machine-runner)
+
+(def config
+  {:name "State machine runner"
+   :inputs {:initial {:type :string :required true}
+            :context {:type :object :required false}
+            :events {:type :array :required true}}})
+
+(defn- transitions []
+  {"draft" {"submit" {:to "submitted" :guard :has-items}
+            "cancel" {:to "cancelled" :guard :none}}
+   "submitted" {"approve" {:to "approved" :guard :is-paid}
+                "reject" {:to "draft" :guard :none}
+                "cancel" {:to "cancelled" :guard :none}}
+   "approved" {"ship" {:to "shipped" :guard :is-paid}
+               "cancel" {:to "cancelled" :guard :none}}
+   "shipped" {"deliver" {:to "delivered" :guard :none}}
+   "delivered" {}
+   "cancelled" {}})
+
+(defn- guard-passes? [guard ctx]
+  (case guard
+    "none" true
+    "has-items" (> (get ctx :items 0) 0)
+    "is-paid" (boolean (get ctx :paid false))
+    false))
+
+(defn run [{:keys [initial context events] :or {context {}}}]
+  (let [table (transitions)
+        _ (when-not (contains? table initial)
+            (fail {:code "UNKNOWN_STATE" :message (str "unknown initial state: " initial)}))
+        res (try
+              (fn []
+                (reduce (fn [{:keys [state history]} ev]
+                          (if-let [spec (get-in table [state ev])]
+                            (do
+                              (when-not (guard-passes? (:guard spec) context)
+                                (fail {:code "GUARD_FAILED"
+                                       :message (str "guard " (:guard spec) " failed for " state " --" ev "--> " (:to spec))}))
+                              {:state (:to spec)
+                               :history (conj history {:from state :event ev :to (:to spec)})})
+                            (fail {:code "INVALID_TRANSITION"
+                                   :message (str "event " ev " not allowed in state " state)})))
+                        {:state initial :history []}
+                        events))
+              (fn [err] (fail err)))]
+    {:finalState (:state res)
+     :history (:history res)}))

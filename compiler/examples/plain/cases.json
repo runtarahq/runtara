@@ -1,0 +1,345 @@
+{
+ "01_binary_search.rt": [
+  {"data": {"items": [1, 3, 5, 7, 9, 11], "target": 7}, "result": {"found": true, "index": 3, "steps": 3}},
+  {"data": {"items": [1, 3, 5, 7, 9, 11], "target": 1}, "result": {"found": true, "index": 0, "steps": 2}},
+  {"data": {"items": [1, 3, 5, 7, 9, 11], "target": 4}, "result": {"found": false, "steps": 3}},
+  {"data": {"items": [], "target": 1}, "result": {"found": false, "steps": 0}},
+  {"data": {"items": [4], "target": 4}, "result": {"found": true, "index": 0, "steps": 1}},
+  {"data": {"items": [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 38, 40, 42, 44, 46, 48, 50, 52, 54, 56, 58, 60, 62, 64, 66, 68, 70, 72, 74, 76, 78, 80, 82, 84, 86, 88, 90, 92, 94, 96, 98, 100, 102, 104, 106, 108, 110, 112, 114, 116, 118, 120, 122, 124, 126, 128, 130, 132, 134, 136, 138, 140, 142, 144, 146, 148, 150, 152, 154, 156, 158, 160, 162, 164, 166, 168, 170, 172, 174, 176, 178, 180, 182, 184, 186, 188, 190, 192, 194, 196, 198], "target": 124}, "result": {"found": true, "index": 62, "steps": 6}}
+ ],
+ "02_stable_sort.rt": [
+  {"data": {"items": [{"name": "a", "group": "x", "score": 2}, {"name": "b", "group": "y", "score": 5}, {"name": "c", "group": "x", "score": 2}, {"name": "d", "group": "x", "score": 5}, {"name": "e", "group": "w", "score": 2}]}, "result": {"names": ["d", "b", "e", "a", "c"], "sorted": [{"group": "x", "name": "d", "score": 5}, {"group": "y", "name": "b", "score": 5}, {"group": "w", "name": "e", "score": 2}, {"group": "x", "name": "a", "score": 2}, {"group": "x", "name": "c", "score": 2}]}},
+  {"data": {"items": []}, "result": {"names": [], "sorted": []}},
+  {"data": {"items": [{"name": "only", "group": "x", "score": 1}]}, "result": {"names": ["only"], "sorted": [{"group": "x", "name": "only", "score": 1}]}}
+ ],
+ "03_group_and_aggregate.rt": [
+  {"data": {"lines": [{"sku": "B-2", "warehouse": "north", "qty": 3, "price": 1.1}, {"sku": "A-1", "warehouse": "south", "qty": 1, "price": 20}, {"sku": "B-2", "warehouse": "north", "qty": 2, "price": 1.1}, {"sku": "A-1", "warehouse": "north", "qty": 4, "price": 19.5}, {"sku": "B-2", "warehouse": "south", "qty": 10, "price": 1}]}, "result": {"bySku": [{"amount": 98.0, "lines": 2, "qty": 5, "sku": "A-1"}, {"amount": 15.5, "lines": 3, "qty": 15, "sku": "B-2"}], "bySkuAndWarehouse": [{"amount": 78.0, "lines": 1, "qty": 4, "sku": "A-1", "warehouse": "north"}, {"amount": 20.0, "lines": 1, "qty": 1, "sku": "A-1", "warehouse": "south"}, {"amount": 5.5, "lines": 2, "qty": 5, "sku": "B-2", "warehouse": "north"}, {"amount": 10.0, "lines": 1, "qty": 10, "sku": "B-2", "warehouse": "south"}]}},
+  {"data": {"lines": []}, "result": {"bySku": [], "bySkuAndWarehouse": []}}
+ ],
+ "04_hash_join_diff.rt": [
+  {"data": {"store": [{"sku": "A-1", "qty": 5}, {"sku": "B-2", "qty": 0}, {"sku": "C-3", "qty": 7}, {"sku": "A-1", "qty": 2}], "erp": [{"sku": "B-2", "qty": 4}, {"sku": "A-1", "qty": 7}, {"sku": "D-4", "qty": 1}]}, "result": {"matched": 1, "mismatched": [{"delta": 4, "erp": 4, "sku": "B-2", "store": 0}], "onlyInErp": [{"qty": 1, "sku": "D-4"}], "onlyInStore": [{"qty": 7, "sku": "C-3"}]}},
+  {"data": {"store": [], "erp": []}, "result": {"matched": 0, "mismatched": [], "onlyInErp": [], "onlyInStore": []}},
+  {"data": {"store": [{"sku": "A-1", "qty": 1}], "erp": []}, "result": {"matched": 0, "mismatched": [], "onlyInErp": [], "onlyInStore": [{"qty": 1, "sku": "A-1"}]}}
+ ],
+ "05_tree_walk_with_cycles.rt": [
+  {"data": {"root": "cart", "qty": 2, "parts": {"cart": [{"part": "wheel", "qty": 4}, {"part": "deck", "qty": 1}], "wheel": [{"part": "tyre", "qty": 1}, {"part": "bolt", "qty": 5}], "deck": [{"part": "board", "qty": 3}, {"part": "bolt", "qty": 8}, {"part": "cart", "qty": 1}]}}, "result": {"cycles": [["cart", "deck", "cart"]], "levels": 3, "totals": [{"part": "board", "qty": 6}, {"part": "bolt", "qty": 56}, {"part": "tyre", "qty": 8}]}},
+  {"data": {"root": "x", "parts": {}}, "result": {"cycles": [], "levels": 1, "totals": [{"part": "x", "qty": 1}]}},
+  {"data": {"root": "a", "parts": {"a": [{"part": "a", "qty": 1}]}}, "result": {"cycles": [["a", "a"]], "levels": 1, "totals": []}},
+  {"data": {"root": "a", "parts": {"a": [{"part": "b", "qty": 2}], "b": [{"part": "c", "qty": 2}], "c": [{"part": "d", "qty": 2}], "d": [{"part": "b", "qty": 1}, {"part": "e", "qty": 3}]}}, "result": {"cycles": [["a", "b", "c", "d", "b"]], "levels": 5, "totals": [{"part": "e", "qty": 24}]}}
+ ],
+ "06_levenshtein_distance.rt": [
+  {"data": {"a": "kitten", "b": "sitting"}, "result": {"distance": 3, "similarity": 0.5714}},
+  {"data": {"a": "", "b": ""}, "result": {"distance": 0, "similarity": 1}},
+  {"data": {"a": "", "b": "abc"}, "result": {"distance": 3, "similarity": 0.0}},
+  {"data": {"a": "a👍b", "b": "ab"}, "result": {"distance": 1, "similarity": 0.6667}},
+  {"data": {"a": "same", "b": "same"}, "result": {"distance": 0, "similarity": 1.0}}
+ ],
+ "07_largest_remainder_allocation.rt": [
+  {"data": {"total": 1000, "weights": [{"id": "line-1", "weight": 4999}, {"id": "line-2", "weight": 4999}, {"id": "line-3", "weight": 2500}, {"id": "line-4", "weight": 0}]}, "result": {"shares": [{"id": "line-1", "share": 400}, {"id": "line-2", "share": 400}, {"id": "line-3", "share": 200}, {"id": "line-4", "share": 0}], "total": 1000}},
+  {"data": {"total": 100, "weights": [{"id": "a", "weight": 1}, {"id": "b", "weight": 1}, {"id": "c", "weight": 1}]}, "result": {"shares": [{"id": "a", "share": 34}, {"id": "b", "share": 33}, {"id": "c", "share": 33}], "total": 100}},
+  {"data": {"total": 0, "weights": [{"id": "a", "weight": 1}]}, "result": {"shares": [{"id": "a", "share": 0}], "total": 0}},
+  {"data": {"total": 5, "weights": [{"id": "a", "weight": 0}]}, "error": {"code": "NO_WEIGHT", "message": "the weights are all 0"}}
+ ],
+ "08_greedy_fifo_allocation.rt": [
+  {"data": {"lots": [{"lot": "L2", "sku": "A-1", "qty": 5, "received": "2026-03-04"}, {"lot": "L1", "sku": "A-1", "qty": 4, "received": "2026-03-01"}, {"lot": "L3", "sku": "B-2", "qty": 2, "received": "2026-03-02"}], "orders": [{"order": "O1", "sku": "A-1", "qty": 6, "placed": "2026-03-05"}, {"order": "O2", "sku": "B-2", "qty": 3, "placed": "2026-03-06"}, {"order": "O3", "sku": "A-1", "qty": 5, "placed": "2026-03-07"}]}, "result": {"allocations": [{"lot": "L1", "order": "O1", "qty": 4}, {"lot": "L2", "order": "O1", "qty": 2}, {"lot": "L3", "order": "O2", "qty": 2}, {"lot": "L2", "order": "O3", "qty": 3}], "backorders": [{"order": "O2", "qty": 1, "sku": "B-2"}, {"order": "O3", "qty": 2, "sku": "A-1"}], "remaining": []}},
+  {"data": {"lots": [], "orders": []}, "result": {"allocations": [], "backorders": [], "remaining": []}},
+  {"data": {"lots": [{"lot": "L", "sku": "A", "qty": 3, "received": "2026-01-01"}], "orders": []}, "result": {"allocations": [], "backorders": [], "remaining": [{"lot": "L", "qty": 3, "sku": "A"}]}},
+  {"data": {"lots": [], "orders": [{"order": "O", "sku": "A", "qty": 3, "placed": "2026-01-01"}]}, "result": {"allocations": [], "backorders": [{"order": "O", "qty": 3, "sku": "A"}], "remaining": []}}
+ ],
+ "09_merge_intervals.rt": [
+  {"data": {"intervals": [[1, 3], [8, 10], [2, 6], [15, 18], [10, 12]]}, "result": {"covered": 12, "gaps": [[6, 8], [12, 15]], "merged": [[1, 6], [8, 12], [15, 18]]}},
+  {"data": {"intervals": []}, "result": {"covered": 0, "gaps": [], "merged": []}},
+  {"data": {"intervals": [[5, 9]]}, "result": {"covered": 4, "gaps": [], "merged": [[5, 9]]}},
+  {"data": {"intervals": [[10, 4], [2, 5], [1, 2]]}, "result": {"covered": 9, "gaps": [], "merged": [[1, 10]]}}
+ ],
+ "10_quickselect_percentiles.rt": [
+  {"data": {"values": [42, 7, 19, 3, 88, 14, 27, 61, 5, 33]}, "result": {"count": 10, "max": 88, "mean": 29.9, "min": 3, "p50": 19, "p90": 61, "p95": 88}},
+  {"data": {"values": [5, 5, 5, 1, 9]}, "result": {"count": 5, "max": 9, "mean": 5.0, "min": 1, "p50": 5, "p90": 9, "p95": 9}},
+  {"data": {"values": [42]}, "result": {"count": 1, "max": 42, "mean": 42.0, "min": 42, "p50": 42, "p90": 42, "p95": 42}},
+  {"data": {"values": []}, "error": {"code": "EMPTY", "message": "values must not be empty"}}
+ ],
+ "11_topological_sort_kahn.rt": [
+  {"data": {"nodes": ["compile", "test", "lint", "package", "deploy"], "edges": [["lint", "compile"], ["compile", "test"], ["compile", "package"], ["test", "deploy"], ["package", "deploy"]]}, "result": {"acyclic": true, "cycleNodes": [], "order": ["lint", "compile", "package", "test", "deploy"]}},
+  {"data": {"nodes": ["a", "b", "c", "d"], "edges": [["a", "b"], ["c", "d"]]}, "result": {"acyclic": true, "cycleNodes": [], "order": ["a", "b", "c", "d"]}},
+  {"data": {"nodes": ["a", "b", "c", "d"], "edges": [["a", "b"], ["b", "c"], ["c", "b"], ["a", "d"]]}, "result": {"acyclic": false, "cycleNodes": ["b", "c"], "order": ["a", "d"]}},
+  {"data": {"nodes": [], "edges": []}, "result": {"acyclic": true, "cycleNodes": [], "order": []}}
+ ],
+ "12_longest_increasing_subsequence.rt": [
+  {"data": {"items": [10, 9, 2, 5, 3, 7, 101, 18]}, "result": {"length": 4, "subsequence": [2, 3, 7, 18]}},
+  {"data": {"items": [5, 4, 3, 2, 1]}, "result": {"length": 1, "subsequence": [1]}},
+  {"data": {"items": [7, 7, 7, 7]}, "result": {"length": 1, "subsequence": [7]}},
+  {"data": {"items": []}, "result": {"length": 0, "subsequence": []}}
+ ],
+ "13_sliding_window_stats.rt": [
+  {"data": {"values": [4, 2, 7, 1, 5, 3, 6], "window": 3}, "result": {"windows": [{"avg": 4.3333, "index": 0, "max": 7, "min": 2}, {"avg": 3.3333, "index": 1, "max": 7, "min": 1}, {"avg": 4.3333, "index": 2, "max": 7, "min": 1}, {"avg": 3.0, "index": 3, "max": 5, "min": 1}, {"avg": 4.6667, "index": 4, "max": 6, "min": 3}]}},
+  {"data": {"values": [10, 20, 30], "window": 1}, "result": {"windows": [{"avg": 10.0, "index": 0, "max": 10, "min": 10}, {"avg": 20.0, "index": 1, "max": 20, "min": 20}, {"avg": 30.0, "index": 2, "max": 30, "min": 30}]}},
+  {"data": {"values": [5, -2, 8], "window": 3}, "result": {"windows": [{"avg": 3.6667, "index": 0, "max": 8, "min": -2}]}},
+  {"data": {"values": [1, 2], "window": 3}, "error": {"code": "INVALID_WINDOW", "message": "window must be between 1 and the number of values"}},
+  {"data": {"values": [1, 2], "window": 0}, "error": {"code": "INVALID_WINDOW", "message": "window must be between 1 and the number of values"}}
+ ],
+ "14_dijkstra_shortest_path.rt": [
+  {"data": {"start": "A", "target": "E", "edges": [{"from": "A", "to": "B", "weight": 4}, {"from": "A", "to": "C", "weight": 2}, {"from": "C", "to": "B", "weight": 1}, {"from": "B", "to": "D", "weight": 5}, {"from": "C", "to": "D", "weight": 8}, {"from": "C", "to": "E", "weight": 10}, {"from": "D", "to": "E", "weight": 2}]}, "result": {"distance": 10, "path": ["A", "C", "B", "D", "E"], "reachable": true}},
+  {"data": {"start": "A", "target": "Z", "edges": [{"from": "A", "to": "B", "weight": 3}]}, "result": {"distance": null, "path": [], "reachable": false}},
+  {"data": {"start": "A", "target": "A", "edges": []}, "result": {"distance": 0, "path": ["A"], "reachable": true}},
+  {"data": {"start": "A", "target": "B", "edges": [{"from": "A", "to": "B", "weight": -1}]}, "error": {"code": "NEGATIVE_WEIGHT", "message": "negative edge weight on A -> B"}}
+ ],
+ "15_bfs_grid_shortest_path.rt": [
+  {"data": {"grid": ["S..#.", ".#...", ".#.#E", "...#."]}, "result": {"distance": 6, "path": [[0, 0], [0, 1], [0, 2], [1, 2], [1, 3], [1, 4], [2, 4]], "reachable": true}},
+  {"data": {"grid": ["S#.", ".#.", ".#E"]}, "result": {"distance": null, "path": [], "reachable": false}},
+  {"data": {"grid": ["SE"]}, "result": {"distance": 1, "path": [[0, 0], [0, 1]], "reachable": true}},
+  {"data": {"grid": ["S"]}, "result": {"distance": null, "path": [], "reachable": false}}
+ ],
+ "16_union_find_components.rt": [
+  {"data": {"nodes": ["a", "b", "c", "d", "e", "f"], "edges": [["a", "b"], ["b", "c"], ["d", "e"], ["a", "c"]]}, "result": {"componentCount": 3, "components": [["a", "b", "c"], ["d", "e"], ["f"]], "redundantEdges": 1, "sizeCounts": {"1": 1, "2": 1, "3": 1}}},
+  {"data": {"nodes": ["x", "y", "z"], "edges": []}, "result": {"componentCount": 3, "components": [["x"], ["y"], ["z"]], "redundantEdges": 0, "sizeCounts": {"1": 3}}},
+  {"data": {"nodes": ["a", "b"], "edges": [["a", "b"], ["b", "a"], ["a", "a"]]}, "result": {"componentCount": 1, "components": [["a", "b"]], "redundantEdges": 2, "sizeCounts": {"2": 1}}},
+  {"data": {"nodes": [], "edges": []}, "result": {"componentCount": 0, "components": [], "redundantEdges": 0, "sizeCounts": {}}}
+ ],
+ "17_kruskal_mst.rt": [
+  {"data": {"nodes": ["A", "B", "C", "D"], "edges": [{"from": "A", "to": "B", "weight": 1}, {"from": "B", "to": "C", "weight": 3}, {"from": "A", "to": "C", "weight": 4}, {"from": "C", "to": "D", "weight": 2}, {"from": "B", "to": "D", "weight": 5}]}, "result": {"connected": true, "edges": [{"from": "A", "to": "B", "weight": 1}, {"from": "C", "to": "D", "weight": 2}, {"from": "B", "to": "C", "weight": 3}], "totalWeight": 6}},
+  {"data": {"nodes": ["A", "B", "C", "D"], "edges": [{"from": "A", "to": "B", "weight": 2}, {"from": "C", "to": "D", "weight": 5}]}, "result": {"connected": false, "edges": [{"from": "A", "to": "B", "weight": 2}, {"from": "C", "to": "D", "weight": 5}], "totalWeight": 7}},
+  {"data": {"nodes": ["A"], "edges": []}, "result": {"connected": true, "edges": [], "totalWeight": 0}},
+  {"data": {"nodes": ["A", "B"], "edges": [{"from": "A", "to": "B", "weight": 7}, {"from": "A", "to": "B", "weight": 2}]}, "result": {"connected": true, "edges": [{"from": "A", "to": "B", "weight": 2}], "totalWeight": 2}}
+ ],
+ "18_kosaraju_scc.rt": [
+  {"data": {"nodes": ["a", "b", "c", "d", "e", "f"], "edges": [["a", "b"], ["b", "c"], ["c", "a"], ["b", "d"], ["d", "e"], ["e", "d"], ["e", "f"]]}, "result": {"components": [["a", "b", "c"], ["d", "e"], ["f"]], "count": 3}},
+  {"data": {"nodes": ["a", "b", "c"], "edges": [["a", "b"], ["b", "c"]]}, "result": {"components": [["a"], ["b"], ["c"]], "count": 3}},
+  {"data": {"nodes": ["a", "b", "c"], "edges": [["a", "b"], ["b", "c"], ["c", "a"]]}, "result": {"components": [["a", "b", "c"]], "count": 1}},
+  {"data": {"nodes": [], "edges": []}, "result": {"components": [], "count": 0}}
+ ],
+ "19_knapsack_zero_one.rt": [
+  {"data": {"capacity": 7, "items": [{"id": "tent", "weight": 3, "value": 4}, {"id": "stove", "weight": 4, "value": 5}, {"id": "map", "weight": 2, "value": 3}, {"id": "lamp", "weight": 5, "value": 6}]}, "result": {"chosen": ["tent", "stove"], "maxValue": 9, "totalWeight": 7}},
+  {"data": {"capacity": 0, "items": [{"id": "a", "weight": 1, "value": 10}]}, "result": {"chosen": [], "maxValue": 0, "totalWeight": 0}},
+  {"data": {"capacity": 3, "items": [{"id": "a", "weight": 5, "value": 10}, {"id": "b", "weight": 4, "value": 8}]}, "result": {"chosen": [], "maxValue": 0, "totalWeight": 0}},
+  {"data": {"capacity": 5, "items": [{"id": "a", "weight": 2, "value": 4}, {"id": "b", "weight": 3, "value": 7}]}, "result": {"chosen": ["a", "b"], "maxValue": 11, "totalWeight": 5}}
+ ],
+ "20_coin_change.rt": [
+  {"data": {"amount": 11, "coins": [1, 2, 5]}, "result": {"breakdown": {"1": 1, "5": 2}, "combinations": 11, "minCoins": 3, "possible": true}},
+  {"data": {"amount": 3, "coins": [2, 5]}, "result": {"breakdown": {}, "combinations": 0, "minCoins": null, "possible": false}},
+  {"data": {"amount": 0, "coins": [1, 5]}, "result": {"breakdown": {}, "combinations": 1, "minCoins": 0, "possible": true}},
+  {"data": {"amount": 5, "coins": [0, 2]}, "error": {"code": "INVALID_COIN", "message": "all coin denominations must be positive"}},
+  {"data": {"amount": -1, "coins": [1]}, "error": {"code": "NEGATIVE_AMOUNT", "message": "amount must be non-negative"}}
+ ],
+ "21_lcs_and_diff.rt": [
+  {"data": {"a": "ABCBDAB", "b": "BDCABA"}, "result": {"diff": [{"op": "del", "value": "A"}, {"op": "keep", "value": "B"}, {"op": "add", "value": "D"}, {"op": "keep", "value": "C"}, {"op": "add", "value": "A"}, {"op": "keep", "value": "B"}, {"op": "del", "value": "D"}, {"op": "keep", "value": "A"}, {"op": "del", "value": "B"}], "lcs": "BCBA", "lcsLength": 4}},
+  {"data": {"a": "same", "b": "same"}, "result": {"diff": [{"op": "keep", "value": "s"}, {"op": "keep", "value": "a"}, {"op": "keep", "value": "m"}, {"op": "keep", "value": "e"}], "lcs": "same", "lcsLength": 4}},
+  {"data": {"a": "ab", "b": "cd"}, "result": {"diff": [{"op": "add", "value": "c"}, {"op": "add", "value": "d"}, {"op": "del", "value": "a"}, {"op": "del", "value": "b"}], "lcs": "", "lcsLength": 0}},
+  {"data": {"a": "", "b": ""}, "result": {"diff": [], "lcs": "", "lcsLength": 0}}
+ ],
+ "22_word_wrap_dp.rt": [
+  {"data": {"text": "Runtara Lisp compiles pure workflows into WebAssembly modules cleanly", "width": 20}, "result": {"lines": ["Runtara Lisp", "compiles pure", "workflows into", "WebAssembly modules", "cleanly"], "raggedness": 150}},
+  {"data": {"text": "short line", "width": 20}, "result": {"lines": ["short line"], "raggedness": 0}},
+  {"data": {"text": "   ", "width": 10}, "result": {"lines": [], "raggedness": 0}},
+  {"data": {"text": "superlongword ok", "width": 8}, "error": {"code": "WORD_TOO_LONG", "message": "word exceeds line width: superlongword"}}
+ ],
+ "23_weighted_interval_scheduling.rt": [
+  {"data": {"jobs": [{"id": "J1", "start": 1, "end": 4, "profit": 5}, {"id": "J2", "start": 3, "end": 5, "profit": 6}, {"id": "J3", "start": 0, "end": 6, "profit": 5}, {"id": "J4", "start": 4, "end": 7, "profit": 4}, {"id": "J5", "start": 3, "end": 8, "profit": 11}, {"id": "J6", "start": 5, "end": 9, "profit": 2}, {"id": "J7", "start": 6, "end": 10, "profit": 8}]}, "result": {"maxProfit": 14, "selected": ["J2", "J7"]}},
+  {"data": {"jobs": [{"id": "A", "start": 0, "end": 2, "profit": 3}, {"id": "B", "start": 2, "end": 4, "profit": 4}, {"id": "C", "start": 4, "end": 6, "profit": 5}]}, "result": {"maxProfit": 12, "selected": ["A", "B", "C"]}},
+  {"data": {"jobs": []}, "result": {"maxProfit": 0, "selected": []}}
+ ],
+ "24_rpn_calculator.rt": [
+  {"data": {"expr": "3 4 2 * 1 5 - / +"}, "result": {"result": 1.0}},
+  {"data": {"expr": "5 dup * neg"}, "result": {"result": -25.0}},
+  {"data": {"expr": "10 2 swap /"}, "result": {"result": 0.2}},
+  {"data": {"expr": "8 0 /"}, "error": {"code": "DIV_BY_ZERO", "message": "division by zero"}},
+  {"data": {"expr": "4 +"}, "error": {"code": "STACK_UNDERFLOW", "message": "operator + requires 2 operands"}}
+ ],
+ "25_infix_expression_eval.rt": [
+  {"data": {"expr": "2 + 3 * (x ^ 2 - 1)", "vars": {"x": 4}}, "result": {"result": 47.0, "rpn": ["2", "3", "x", "2", "^", "1", "-", "*", "+"]}},
+  {"data": {"expr": "2 ^ 3 ^ 2", "vars": {}}, "result": {"result": 512.0, "rpn": ["2", "3", "2", "^", "^"]}},
+  {"data": {"expr": "(1 + 2"}, "error": {"code": "MISMATCHED_PARENS", "message": "unmatched '('"}},
+  {"data": {"expr": "a + 1", "vars": {}}, "error": {"code": "UNKNOWN_VAR", "message": "unknown variable: a"}}
+ ],
+ "26_csv_parser.rt": [
+  {"data": {"csv": "id,name,note\n1,\"Ada, Lovelace\",\"Loves \"\"math\"\"\"\n2,Grace,Compiler"}, "result": {"headers": ["id", "name", "note"], "rows": [{"id": "1", "name": "Ada, Lovelace", "note": "Loves \"math\""}, {"id": "2", "name": "Grace", "note": "Compiler"}]}},
+  {"data": {"csv": "a,b\r\n1,\r\n,2\r\n"}, "result": {"headers": ["a", "b"], "rows": [{"a": "1", "b": ""}, {"a": "", "b": "2"}]}},
+  {"data": {"csv": "only_header,col2"}, "result": {"headers": ["only_header", "col2"], "rows": []}},
+  {"data": {"csv": ""}, "result": {"headers": [], "rows": []}}
+ ],
+ "27_glob_matcher.rt": [
+  {"data": {"pattern": "src/*/test_?.rt", "paths": ["src/core/test_a.rt", "src/core/test_ab.rt", "src/a/b/test_1.rt", "docs/test_a.rt", "src//test_x.rt"]}, "result": {"allMatched": false, "anyMatched": true, "matchCount": 3, "matches": ["src/core/test_a.rt", "src/a/b/test_1.rt", "src//test_x.rt"]}},
+  {"data": {"pattern": "*.rt", "paths": ["a.rt", "b.rt"]}, "result": {"allMatched": true, "anyMatched": true, "matchCount": 2, "matches": ["a.rt", "b.rt"]}},
+  {"data": {"pattern": "exact", "paths": ["other"]}, "result": {"allMatched": false, "anyMatched": false, "matchCount": 0, "matches": []}},
+  {"data": {"pattern": "", "paths": ["", "a"]}, "result": {"allMatched": false, "anyMatched": true, "matchCount": 1, "matches": [""]}}
+ ],
+ "28_template_renderer.rt": [
+  {"data": {"template": "Hello {{user.name}}, order {{order.id}} is {{order.status}}.", "context": {"user": {"name": "Ada"}, "order": {"id": "ORD-42", "status": "shipped"}}, "strict": true}, "result": {"missing": [], "rendered": "Hello Ada, order ORD-42 is shipped."}},
+  {"data": {"template": "{{ a }} + {{ a }} = {{ b }}", "context": {"a": 2}, "strict": false}, "result": {"missing": ["b"], "rendered": "2 + 2 = "}},
+  {"data": {"template": "Hi {{missing.key}}!", "context": {}, "strict": true}, "error": {"code": "MISSING_KEY", "message": "missing template key: missing.key"}},
+  {"data": {"template": "Plain text only", "context": {}}, "result": {"missing": [], "rendered": "Plain text only"}}
+ ],
+ "29_primes_and_factorization.rt": [
+  {"data": {"n": 30}, "result": {"factorExponents": {"2": 1, "3": 1, "5": 1}, "factors": [2, 3, 5], "goldbachPair": [7, 23], "isPrime": false, "primeCount": 10, "primes": [2, 3, 5, 7, 11, 13, 17, 19, 23, 29]}},
+  {"data": {"n": 13}, "result": {"factorExponents": {"13": 1}, "factors": [13], "goldbachPair": null, "isPrime": true, "primeCount": 6, "primes": [2, 3, 5, 7, 11, 13]}},
+  {"data": {"n": 1}, "result": {"factorExponents": {}, "factors": [], "goldbachPair": null, "isPrime": false, "primeCount": 0, "primes": []}},
+  {"data": {"n": 2}, "result": {"factorExponents": {"2": 1}, "factors": [2], "goldbachPair": null, "isPrime": true, "primeCount": 1, "primes": [2]}}
+ ],
+ "30_bigint_combinatorics.rt": [
+  {"data": {"n": 30, "k": 15}, "result": {"catalan": "3814986502092304", "choose": "155117520", "factorial": "265252859812191058636308480000000", "factorialFitsI64": false, "factorialIsInteger": true, "factorialLiteral": "265252859812191058636308480000000N"}},
+  {"data": {"n": 0, "k": 0}, "result": {"catalan": "1", "choose": "1", "factorial": "1", "factorialFitsI64": false, "factorialIsInteger": true, "factorialLiteral": "1N"}},
+  {"data": {"n": 5, "k": 8}, "result": {"catalan": "42", "choose": "0", "factorial": "120", "factorialFitsI64": false, "factorialIsInteger": true, "factorialLiteral": "120N"}},
+  {"data": {"n": -1, "k": 0}, "error": {"code": "NEGATIVE_INPUT", "message": "n and k must be non-negative"}}
+ ],
+ "31_modular_arithmetic.rt": [
+  {"data": {"base": 7, "exp": 256, "mod": 1000000007, "a": 17, "invMod": 3120}, "result": {"bezoutX": -367, "bezoutY": 2, "gcd": 1, "inverse": 2753, "powMod": "699853951"}},
+  {"data": {"base": 2, "exp": 10, "mod": 1000, "a": 3, "invMod": 11}, "result": {"bezoutX": 4, "bezoutY": -1, "gcd": 1, "inverse": 4, "powMod": "24"}},
+  {"data": {"base": 5, "exp": 0, "mod": 7, "a": 6, "invMod": 9}, "error": {"code": "NOT_COPRIME", "message": "6 and 9 are not coprime (gcd=3)"}},
+  {"data": {"base": 2, "exp": -1, "mod": 7, "a": 3, "invMod": 7}, "error": {"code": "NEGATIVE_EXP", "message": "exponent must be non-negative"}}
+ ],
+ "32_rational_arithmetic.rt": [
+  {"data": {"initial": {"num": 1, "den": 6}, "ops": [{"op": "+", "num": 1, "den": 3}, {"op": "*", "num": 3, "den": 2}, {"op": "-", "num": 1, "den": 4}, {"op": "/", "num": 1, "den": 2}]}, "result": {"decimal": 1.0, "den": 1, "formatted": "1", "num": 1}},
+  {"data": {"initial": {"num": -6, "den": -9}, "ops": [{"op": "-", "num": 5, "den": 3}]}, "result": {"decimal": -1.0, "den": 1, "formatted": "-1", "num": -1}},
+  {"data": {"initial": {"num": 0, "den": 5}, "ops": []}, "result": {"decimal": 0.0, "den": 1, "formatted": "0", "num": 0}},
+  {"data": {"initial": {"num": 1, "den": 2}, "ops": [{"op": "/", "num": 0, "den": 3}]}, "error": {"code": "ZERO_DENOMINATOR", "message": "division by zero rational"}}
+ ],
+ "33_matrix_ops.rt": [
+  {"data": {"a": [[2, 1, 3], [0, 4, 1], [1, 2, 2]], "b": [[1, 0, 2], [3, 1, 0], [0, 2, 1]]}, "result": {"determinantA": 1.0, "product": [[5, 7, 7], [12, 6, 1], [7, 6, 4]], "traceA": 8, "transposeA": [[2, 0, 1], [1, 4, 2], [3, 1, 2]]}},
+  {"data": {"a": [[1, 2, 3], [4, 5, 6]], "b": [[7, 8], [9, 10], [11, 12]]}, "result": {"determinantA": null, "product": [[58, 64], [139, 154]], "traceA": null, "transposeA": [[1, 4], [2, 5], [3, 6]]}},
+  {"data": {"a": [[1, 2], [2, 4]], "b": [[1, 0], [0, 1]]}, "result": {"determinantA": 0.0, "product": [[1, 2], [2, 4]], "traceA": 5, "transposeA": [[1, 2], [2, 4]]}},
+  {"data": {"a": [[1, 2]], "b": [[1, 2]]}, "error": {"code": "DIM_MISMATCH", "message": "cannot multiply 1x2 by 1x..."}}
+ ],
+ "34_business_days.rt": [
+  {"data": {"start": "2026-04-02", "days": 4, "zone": "Europe/Warsaw", "holidays": ["2026-04-06"]}, "result": {"calendarDays": 7, "endDate": "2026-04-09", "skipped": 3, "weekday": "Thursday"}},
+  {"data": {"start": "2026-04-07", "days": -3, "zone": "UTC", "holidays": ["2026-04-06"]}, "result": {"calendarDays": -6, "endDate": "2026-04-01", "skipped": 3, "weekday": "Wednesday"}},
+  {"data": {"start": "2026-04-02", "days": 0}, "result": {"calendarDays": 0, "endDate": "2026-04-02", "skipped": 0, "weekday": "Thursday"}},
+  {"data": {"start": "not-a-date", "days": 2}, "error": {"code": "INVALID_DATE", "message": "invalid start date: not-a-date"}}
+ ],
+ "35_sla_working_hours.rt": [
+  {"data": {"start": "2026-03-27T15:30:00+01:00", "slaMinutes": 180, "startHour": 9, "endHour": 17, "zone": "Europe/Warsaw", "holidays": []}, "result": {"deadline": "2026-03-30T10:30:00.000+02:00", "elapsedHours": 66}},
+  {"data": {"start": "2026-03-27T10:00:00Z", "slaMinutes": 90, "startHour": 9, "endHour": 17, "zone": "UTC", "holidays": []}, "result": {"deadline": "2026-03-27T11:30:00.000Z", "elapsedHours": 1}},
+  {"data": {"start": "2026-03-27T18:00:00Z", "slaMinutes": 60, "startHour": 9, "endHour": 17, "zone": "UTC", "holidays": ["2026-03-30"]}, "result": {"deadline": "2026-03-31T10:00:00.000Z", "elapsedHours": 88}},
+  {"data": {"start": "bad-ts", "slaMinutes": 30}, "error": {"code": "INVALID_START", "message": "invalid timestamp: bad-ts"}}
+ ],
+ "36_recurrence_expander.rt": [
+  {"data": {"start": "2024-01-31T09:00:00Z", "frequency": "monthly", "interval": 1, "until": "2024-05-31T23:59:59Z", "zone": "UTC", "limit": 10}, "result": {"count": 5, "occurrences": ["2024-01-31T09:00:00.000Z", "2024-02-29T09:00:00.000Z", "2024-03-31T09:00:00.000Z", "2024-04-30T09:00:00.000Z", "2024-05-31T09:00:00.000Z"]}},
+  {"data": {"start": "2026-01-01T10:00:00Z", "frequency": "weekly", "interval": 2, "until": "2026-02-15T00:00:00Z", "limit": 3}, "result": {"count": 3, "occurrences": ["2026-01-01T10:00:00.000Z", "2026-01-15T10:00:00.000Z", "2026-01-29T10:00:00.000Z"]}},
+  {"data": {"start": "2026-05-01T00:00:00Z", "frequency": "daily", "until": "2026-04-01T00:00:00Z"}, "result": {"count": 0, "occurrences": []}},
+  {"data": {"start": "2026-01-01T00:00:00Z", "frequency": "hourly", "until": "2026-01-02T00:00:00Z"}, "error": {"code": "UNKNOWN_FREQUENCY", "message": "unsupported frequency: hourly"}}
+ ],
+ "37_meeting_slot_finder.rt": [
+  {"data": {"windowStart": "2026-06-01T08:00:00Z", "windowEnd": "2026-06-01T17:00:00Z", "durationMinutes": 60, "zone": "UTC", "calendars": [[{"start": "2026-06-01T11:00:00+02:00", "end": "2026-06-01T12:30:00+02:00"}], [{"start": "2026-06-01T07:00:00-04:00", "end": "2026-06-01T09:00:00-04:00"}, {"start": "2026-06-01T14:00:00Z", "end": "2026-06-01T15:30:00Z"}]]}, "result": {"slots": [{"end": "2026-06-01T09:00:00.000Z", "minutes": 60, "start": "2026-06-01T08:00:00.000Z"}, {"end": "2026-06-01T14:00:00.000Z", "minutes": 60, "start": "2026-06-01T13:00:00.000Z"}, {"end": "2026-06-01T17:00:00.000Z", "minutes": 90, "start": "2026-06-01T15:30:00.000Z"}]}},
+  {"data": {"windowStart": "2026-06-01T08:00:00Z", "windowEnd": "2026-06-01T10:00:00Z", "durationMinutes": 30, "calendars": [[{"start": "2026-06-01T08:00:00Z", "end": "2026-06-01T10:00:00Z"}]]}, "result": {"slots": []}},
+  {"data": {"windowStart": "2026-06-01T08:00:00Z", "windowEnd": "2026-06-01T09:00:00Z", "durationMinutes": 60, "calendars": [[], []]}, "result": {"slots": [{"end": "2026-06-01T09:00:00.000Z", "minutes": 60, "start": "2026-06-01T08:00:00.000Z"}]}}
+ ],
+ "38_timeseries_rollup.rt": [
+  {"data": {"unit": "hours", "zone": "Europe/Warsaw", "events": [{"ts": "2026-05-10T08:15:00Z", "value": 12.5}, {"ts": "2026-05-10T08:45:00Z", "value": 17.5}, {"ts": "2026-05-10T09:05:00Z", "value": 9.0}, {"ts": "2026-05-10T09:50:00Z", "value": 15.0}]}, "result": {"buckets": [{"avg": 15.0, "bucket": "2026-05-10T10:00:00.000+02:00", "count": 2, "max": 17.5, "min": 12.5, "sum": 30.0}, {"avg": 12.0, "bucket": "2026-05-10T11:00:00.000+02:00", "count": 2, "max": 15.0, "min": 9.0, "sum": 24.0}]}},
+  {"data": {"unit": "days", "zone": "UTC", "events": [{"ts": "2026-05-10T23:59:00Z", "value": 4}]}, "result": {"buckets": [{"avg": 4.0, "bucket": "2026-05-10T00:00:00.000Z", "count": 1, "max": 4, "min": 4, "sum": 4.0}]}},
+  {"data": {"unit": "minutes", "events": []}, "result": {"buckets": []}},
+  {"data": {"unit": "weeks", "events": []}, "error": {"code": "INVALID_UNIT", "message": "unsupported rollup unit: weeks"}}
+ ],
+ "39_json_patch.rt": [
+  {"data": {"doc": {"user": {"name": "Ada", "role": "guest"}, "tags": ["a"]}, "ops": [{"op": "test", "path": "/user/role", "value": "guest"}, {"op": "replace", "path": "/user/role", "value": "admin"}, {"op": "add", "path": "/user/active", "value": true}, {"op": "copy", "from": "/user/name", "path": "/owner"}, {"op": "remove", "path": "/tags"}]}, "result": {"applied": 5, "doc": {"owner": "Ada", "user": {"active": true, "name": "Ada", "role": "admin"}}}},
+  {"data": {"doc": {"a": 1, "b": 2}, "ops": [{"op": "move", "from": "/a", "path": "/c"}]}, "result": {"applied": 1, "doc": {"b": 2, "c": 1}}},
+  {"data": {"doc": {"x": 1}, "ops": [{"op": "test", "path": "/x", "value": 99}]}, "error": {"code": "TEST_FAILED", "message": "test failed at /x"}},
+  {"data": {"doc": {}, "ops": [{"op": "replace", "path": "/missing", "value": 1}]}, "error": {"code": "MISSING_PATH", "message": "path not found: /missing"}}
+ ],
+ "40_deep_merge_and_diff.rt": [
+  {"data": {"base": {"db": {"host": "localhost", "port": 5432}, "debug": true, "legacy": 1}, "override": {"db": {"port": 6432, "tls": true}, "debug": false}}, "result": {"diff": {"added": [{"path": "db.tls", "value": true}], "changed": [{"from": 5432, "path": "db.port", "to": 6432}, {"from": true, "path": "debug", "to": false}], "removed": []}, "merged": {"db": {"host": "localhost", "port": 6432, "tls": true}, "debug": false, "legacy": 1}}},
+  {"data": {"base": {"x": {"a": 1}}, "override": {"x": "scalar"}}, "result": {"diff": {"added": [], "changed": [{"from": {"a": 1}, "path": "x", "to": "scalar"}], "removed": []}, "merged": {"x": "scalar"}}},
+  {"data": {"base": {"a": 1}, "override": {"a": 1}}, "result": {"diff": {"added": [], "changed": [], "removed": []}, "merged": {"a": 1}}},
+  {"data": {"base": {}, "override": {}}, "result": {"diff": {"added": [], "changed": [], "removed": []}, "merged": {}}}
+ ],
+ "41_lru_cache.rt": [
+  {"data": {"capacity": 2, "ops": [{"op": "put", "key": "a", "value": 1}, {"op": "put", "key": "b", "value": 2}, {"op": "get", "key": "a"}, {"op": "put", "key": "c", "value": 3}, {"op": "get", "key": "b"}, {"op": "get", "key": "c"}]}, "result": {"entries": {"a": 1, "c": 3}, "evictions": ["b"], "hits": 2, "misses": 1, "order": ["a", "c"], "results": [1, null, 3]}},
+  {"data": {"capacity": 2, "ops": [{"op": "put", "key": "a", "value": 1}, {"op": "put", "key": "a", "value": 9}, {"op": "get", "key": "a"}]}, "result": {"entries": {"a": 9}, "evictions": [], "hits": 1, "misses": 0, "order": ["a"], "results": [9]}},
+  {"data": {"capacity": 1, "ops": [{"op": "put", "key": "x", "value": 10}, {"op": "put", "key": "y", "value": 20}, {"op": "get", "key": "x"}]}, "result": {"entries": {"y": 20}, "evictions": ["x"], "hits": 0, "misses": 1, "order": ["y"], "results": [null]}},
+  {"data": {"capacity": 0, "ops": []}, "error": {"code": "INVALID_CAPACITY", "message": "capacity must be positive"}}
+ ],
+ "42_bloom_filter.rt": [
+  {"data": {"size": 64, "hashes": 3, "insert": ["alpha", "beta", "gamma"], "probe": ["alpha", "gamma", "delta", "omega"]}, "result": {"bitsSet": 9, "fillRatio": 0.1406, "probes": [{"item": "alpha", "maybePresent": true}, {"item": "gamma", "maybePresent": true}, {"item": "delta", "maybePresent": false}, {"item": "omega", "maybePresent": false}]}},
+  {"data": {"size": 32, "hashes": 2, "insert": [], "probe": ["a", "b"]}, "result": {"bitsSet": 0, "fillRatio": 0.0, "probes": [{"item": "a", "maybePresent": false}, {"item": "b", "maybePresent": false}]}},
+  {"data": {"size": 0, "hashes": 2, "insert": [], "probe": []}, "error": {"code": "INVALID_PARAMS", "message": "size and hashes must be positive"}}
+ ],
+ "43_trie_autocomplete.rt": [
+  {"data": {"entries": [{"word": "compile", "score": 90}, {"word": "compiler", "score": 95}, {"word": "compact", "score": 70}, {"word": "compute", "score": 85}, {"word": "combine", "score": 60}], "prefix": "Comp", "limit": 3}, "result": {"prefix": "comp", "suggestions": [{"score": 95, "word": "compiler"}, {"score": 90, "word": "compile"}, {"score": 85, "word": "compute"}], "totalMatches": 4}},
+  {"data": {"entries": [{"word": "alpha", "score": 10}], "prefix": "zz", "limit": 5}, "result": {"prefix": "zz", "suggestions": [], "totalMatches": 0}},
+  {"data": {"entries": [], "prefix": "a"}, "result": {"prefix": "a", "suggestions": [], "totalMatches": 0}}
+ ],
+ "44_progressive_tax.rt": [
+  {"data": {"income": 85000, "deduction": 10000, "brackets": [{"upTo": 20000, "rate": 0.1}, {"upTo": 50000, "rate": 0.2}, {"upTo": null, "rate": 0.3}]}, "result": {"breakdown": [{"from": 0, "rate": 0.1, "tax": 2000.0, "taxable": 20000, "to": 20000}, {"from": 20000, "rate": 0.2, "tax": 6000.0, "taxable": 30000, "to": 50000}, {"from": 50000, "rate": 0.3, "tax": 7500.0, "taxable": 25000, "to": null}], "effectiveRate": 0.1824, "marginalRate": 0.3, "taxableIncome": 75000, "totalTax": 15500.0}},
+  {"data": {"income": 8000, "deduction": 10000, "brackets": [{"upTo": 20000, "rate": 0.1}]}, "result": {"breakdown": [], "effectiveRate": 0.0, "marginalRate": 0.0, "taxExempt": true, "taxableIncome": 0, "totalTax": 0.0}},
+  {"data": {"income": 15000, "brackets": [{"upTo": 20000, "rate": 0.1}]}, "result": {"breakdown": [{"from": 0, "rate": 0.1, "tax": 1500.0, "taxable": 15000, "to": 20000}], "effectiveRate": 0.1, "marginalRate": 0.1, "taxableIncome": 15000, "totalTax": 1500.0}}
+ ],
+ "45_loan_amortization.rt": [
+  {"data": {"principalCents": 100000, "annualRate": 0.06, "months": 6}, "result": {"monthlyPaymentCents": 16960, "schedule": [{"balanceCents": 83540, "interestCents": 500, "month": 1, "paymentCents": 16960, "principalCents": 16460}, {"balanceCents": 66998, "interestCents": 418, "month": 2, "paymentCents": 16960, "principalCents": 16542}, {"balanceCents": 50373, "interestCents": 335, "month": 3, "paymentCents": 16960, "principalCents": 16625}, {"balanceCents": 33665, "interestCents": 252, "month": 4, "paymentCents": 16960, "principalCents": 16708}, {"balanceCents": 16873, "interestCents": 168, "month": 5, "paymentCents": 16960, "principalCents": 16792}, {"balanceCents": 0, "interestCents": 84, "month": 6, "paymentCents": 16957, "principalCents": 16873}], "totalInterestCents": 1757, "totalPaidCents": 101757}},
+  {"data": {"principalCents": 100, "annualRate": 0.0, "months": 3}, "result": {"monthlyPaymentCents": 33, "schedule": [{"balanceCents": 67, "interestCents": 0, "month": 1, "paymentCents": 33, "principalCents": 33}, {"balanceCents": 34, "interestCents": 0, "month": 2, "paymentCents": 33, "principalCents": 33}, {"balanceCents": 0, "interestCents": 0, "month": 3, "paymentCents": 34, "principalCents": 34}], "totalInterestCents": 0, "totalPaidCents": 100}},
+  {"data": {"principalCents": 1000, "annualRate": 0.05, "months": 0}, "error": {"code": "INVALID_LOAN", "message": "principalCents and months must be positive and annualRate non-negative"}}
+ ],
+ "46_pricing_promotions.rt": [
+  {"data": {"items": [{"sku": "A", "qty": 3, "unitCents": 1000}, {"sku": "B", "qty": 2, "unitCents": 2500}], "promotions": [{"id": "B2G1-A", "kind": "bxgy", "sku": "A", "buy": 2, "free": 1, "stackable": true}, {"id": "SAVE10PCT", "kind": "percent", "percent": 10, "stackable": false}, {"id": "TIER50", "kind": "tiered", "minCents": 5000, "discountCents": 600, "stackable": true}]}, "result": {"applied": [{"discountCents": 1000, "id": "B2G1-A"}, {"discountCents": 600, "id": "TIER50"}], "discountCents": 1600, "subtotalCents": 8000, "totalCents": 6400}},
+  {"data": {"items": [{"sku": "A", "qty": 2, "unitCents": 5000}], "promotions": [{"id": "FLAT500", "kind": "fixed", "discountCents": 500, "stackable": true}, {"id": "VIP25", "kind": "percent", "percent": 25, "stackable": false}]}, "result": {"applied": [{"discountCents": 2500, "id": "VIP25"}], "discountCents": 2500, "subtotalCents": 10000, "totalCents": 7500}},
+  {"data": {"items": [], "promotions": [{"id": "FLAT500", "kind": "fixed", "discountCents": 500, "stackable": true}]}, "result": {"applied": [], "discountCents": 0, "subtotalCents": 0, "totalCents": 0}}
+ ],
+ "47_double_entry_ledger.rt": [
+  {"data": {"entries": [{"id": "J1", "lines": [{"account": "cash", "debit": 1000, "credit": 0}, {"account": "revenue", "debit": 0, "credit": 1000}]}, {"id": "J2", "lines": [{"account": "supplies", "debit": 250, "credit": 0}, {"account": "cash", "debit": 0, "credit": 250}]}]}, "result": {"balanced": true, "entryCount": 2, "totalCredits": 1250, "totalDebits": 1250, "trialBalance": [{"account": "cash", "credit": 250, "debit": 1000, "net": 750}, {"account": "revenue", "credit": 1000, "debit": 0, "net": -1000}, {"account": "supplies", "credit": 0, "debit": 250, "net": 250}]}},
+  {"data": {"entries": [{"id": "BAD1", "lines": [{"account": "cash", "debit": 100, "credit": 0}, {"account": "revenue", "debit": 0, "credit": 90}]}]}, "error": {"code": "UNBALANCED_ENTRY", "message": "entry BAD1 is unbalanced: debits=100 credits=90"}},
+  {"data": {"entries": []}, "result": {"balanced": true, "entryCount": 0, "totalCredits": 0, "totalDebits": 0, "trialBalance": []}}
+ ],
+ "48_bin_packing_ffd.rt": [
+  {"data": {"maxWeight": 10, "maxVolume": 10, "items": [{"id": "I1", "weight": 6, "volume": 4}, {"id": "I2", "weight": 5, "volume": 5}, {"id": "I3", "weight": 4, "volume": 6}, {"id": "I4", "weight": 4, "volume": 3}, {"id": "I5", "weight": 2, "volume": 2}]}, "result": {"avgVolumeUtil": 0.6667, "avgWeightUtil": 0.7, "binCount": 3, "bins": [{"items": ["I1", "I3"], "volume": 10, "weight": 10}, {"items": ["I2", "I4"], "volume": 8, "weight": 9}, {"items": ["I5"], "volume": 2, "weight": 2}]}},
+  {"data": {"maxWeight": 10, "maxVolume": 10, "items": []}, "result": {"avgVolumeUtil": 0.0, "avgWeightUtil": 0.0, "binCount": 0, "bins": []}},
+  {"data": {"maxWeight": 10, "maxVolume": 10, "items": [{"id": "BIG", "weight": 12, "volume": 1}]}, "error": {"code": "OVERSIZED_ITEM", "message": "item BIG exceeds bin capacity"}}
+ ],
+ "49_run_length_encoding.rt": [
+  {"data": {"mode": "roundtrip", "text": "aaabbbbcc11\\dd"}, "result": {"decoded": "aaabbbbcc11\\dd", "encoded": "3a4b2c2\\1\\\\2d", "roundTripOk": true}},
+  {"data": {"mode": "roundtrip", "text": ""}, "result": {"decoded": "", "encoded": "", "roundTripOk": true}},
+  {"data": {"mode": "encode", "text": "abcd"}, "result": {"encoded": "abcd"}},
+  {"data": {"mode": "decode", "text": "3a\\"}, "error": {"code": "MALFORMED_RLE", "message": "trailing escape character"}},
+  {"data": {"mode": "decode", "text": "12"}, "error": {"code": "MALFORMED_RLE", "message": "dangling count at end of RLE string"}}
+ ],
+ "50_base64_codec.rt": [
+  {"data": {"mode": "roundtrip", "text": "Runtara!"}, "result": {"decoded": "Runtara!", "encoded": "UnVudGFyYSE=", "roundTripOk": true}},
+  {"data": {"mode": "roundtrip", "text": "AB"}, "result": {"decoded": "AB", "encoded": "QUI=", "roundTripOk": true}},
+  {"data": {"mode": "roundtrip", "text": "A"}, "result": {"decoded": "A", "encoded": "QQ==", "roundTripOk": true}},
+  {"data": {"mode": "roundtrip", "text": ""}, "result": {"decoded": "", "encoded": "", "roundTripOk": true}},
+  {"data": {"mode": "decode", "text": "ABC"}, "error": {"code": "INVALID_BASE64", "message": "Base64 length must be a multiple of 4"}},
+  {"data": {"mode": "decode", "text": "AB$="}, "error": {"code": "INVALID_BASE64", "message": "illegal character in Base64 input"}}
+ ],
+ "51_luhn_and_iban.rt": [
+  {"data": {"luhn": "7992 7398 713", "iban": "GB82 WEST 1234 5698 7654 32"}, "result": {"ibanMod97": 1, "ibanValid": true, "luhnValid": true}},
+  {"data": {"luhn": "7992 7398 714", "iban": "GB82 WEST 1234 5698 7654 33"}, "result": {"ibanMod97": 28, "ibanValid": false, "luhnValid": false}},
+  {"data": {"iban": "de89 3704 0044 0532 0130 00"}, "result": {"ibanMod97": 1, "ibanValid": true, "luhnValid": null}},
+  {"data": {"luhn": "00"}, "result": {"ibanMod97": null, "ibanValid": null, "luhnValid": true}}
+ ],
+ "52_huffman_codes.rt": [
+  {"data": {"text": "abracadabra"}, "result": {"avgBitsPerSymbol": 2.0909, "codes": {"a": "0", "b": "110", "c": "1110", "d": "1111", "r": "10"}, "encoded": "01101001110011110110100", "totalBits": 23}},
+  {"data": {"text": "aaaa"}, "result": {"avgBitsPerSymbol": 1.0, "codes": {"a": "0"}, "encoded": "0000", "totalBits": 4}},
+  {"data": {"text": "abcd"}, "result": {"avgBitsPerSymbol": 2.0, "codes": {"a": "00", "b": "01", "c": "10", "d": "11"}, "encoded": "00011011", "totalBits": 8}},
+  {"data": {"text": ""}, "result": {"avgBitsPerSymbol": 0.0, "codes": {}, "encoded": "", "totalBits": 0}}
+ ],
+ "53_semver_resolver.rt": [
+  {"data": {"range": "^1.2.0", "versions": ["0.9.0", "1.1.5", "1.2.0", "1.4.2", "1.10.0", "2.0.0"]}, "result": {"matching": ["1.2.0", "1.4.2", "1.10.0"], "selected": "1.10.0"}},
+  {"data": {"range": "~1.2.0", "versions": ["1.2.0", "1.2.9", "1.3.0"]}, "result": {"matching": ["1.2.0", "1.2.9"], "selected": "1.2.9"}},
+  {"data": {"range": ">=1.0.0 <2.0.0", "versions": ["0.5.0", "2.0.0"]}, "result": {"matching": [], "selected": null}},
+  {"data": {"range": "^1.0", "versions": ["1.0.0"]}, "error": {"code": "INVALID_SEMVER", "message": "invalid semver: 1.0"}}
+ ],
+ "54_state_machine_runner.rt": [
+  {"data": {"initial": "draft", "context": {"paid": true, "items": 2}, "events": ["submit", "approve", "ship", "deliver"]}, "result": {"finalState": "delivered", "history": [{"event": "submit", "from": "draft", "to": "submitted"}, {"event": "approve", "from": "submitted", "to": "approved"}, {"event": "ship", "from": "approved", "to": "shipped"}, {"event": "deliver", "from": "shipped", "to": "delivered"}]}},
+  {"data": {"initial": "draft", "context": {"paid": false, "items": 1}, "events": ["submit", "approve"]}, "error": {"code": "GUARD_FAILED", "message": "guard is-paid failed for submitted --approve--> approved"}},
+  {"data": {"initial": "draft", "context": {"paid": true, "items": 1}, "events": ["ship"]}, "error": {"code": "INVALID_TRANSITION", "message": "event ship not allowed in state draft"}},
+  {"data": {"initial": "draft", "events": []}, "result": {"finalState": "draft", "history": []}}
+ ],
+ "55_game_of_life.rt": [
+  {"data": {"cells": [[0, 1], [1, 1], [2, 1]], "steps": 3}, "result": {"cells": [[1, 0], [1, 1], [1, 2]], "population": 3, "steps": 3}},
+  {"data": {"cells": [[0, 0], [0, 1], [1, 0], [1, 1]], "steps": 5}, "result": {"cells": [[0, 0], [0, 1], [1, 0], [1, 1]], "population": 4, "steps": 5}},
+  {"data": {"cells": [[1, 0], [2, 1], [0, 2], [1, 2], [2, 2]], "steps": 4}, "result": {"cells": [[1, 3], [2, 1], [2, 3], [3, 2], [3, 3]], "population": 5, "steps": 4}},
+  {"data": {"cells": [], "steps": 2}, "result": {"cells": [], "population": 0, "steps": 2}}
+ ],
+ "56_sudoku_solver.rt": [
+  {"data": {"grid": [[1, 0, 0, 4], [0, 0, 1, 0], [0, 1, 0, 0], [4, 0, 0, 1]]}, "result": {"grid": [[1, 2, 3, 4], [3, 4, 1, 2], [2, 1, 4, 3], [4, 3, 2, 1]], "solved": true}},
+  {"data": {"grid": [[5, 3, 0, 0, 7, 0, 0, 0, 0], [6, 0, 0, 1, 9, 5, 0, 0, 0], [0, 9, 8, 0, 0, 0, 0, 6, 0], [8, 0, 0, 0, 6, 0, 0, 0, 3], [4, 0, 0, 8, 0, 3, 0, 0, 1], [7, 0, 0, 0, 2, 0, 0, 0, 6], [0, 6, 0, 0, 0, 0, 2, 8, 0], [0, 0, 0, 4, 1, 9, 0, 0, 5], [0, 0, 0, 0, 8, 0, 0, 7, 9]]}, "result": {"grid": [[5, 3, 4, 6, 7, 8, 9, 1, 2], [6, 7, 2, 1, 9, 5, 3, 4, 8], [1, 9, 8, 3, 4, 2, 5, 6, 7], [8, 5, 9, 7, 6, 1, 4, 2, 3], [4, 2, 6, 8, 5, 3, 7, 9, 1], [7, 1, 3, 9, 2, 4, 8, 5, 6], [9, 6, 1, 5, 3, 7, 2, 8, 4], [2, 8, 7, 4, 1, 9, 6, 3, 5], [3, 4, 5, 2, 8, 6, 1, 7, 9]], "solved": true}},
+  {"data": {"grid": [[1, 0, 0, 4], [0, 0, 1, 0], [0, 1, 0, 0], [4, 0, 0, 2]]}, "result": {"grid": null, "solved": false}}
+ ],
+ "57_stack_vm.rt": [
+  {"data": {"maxSteps": 200, "program": [["PUSH", 1], ["STORE", "acc"], ["PUSH", 5], ["STORE", "n"], ["LOAD", "n"], ["JZ", 15], ["LOAD", "acc"], ["LOAD", "n"], ["MUL"], ["STORE", "acc"], ["LOAD", "n"], ["PUSH", 1], ["SUB"], ["STORE", "n"], ["JMP", 4], ["LOAD", "acc"], ["HALT"]]}, "result": {"halted": true, "memory": {"acc": 120, "n": 0}, "stack": [120], "steps": 63, "top": 120}},
+  {"data": {"maxSteps": 10, "program": [["PUSH", 1], ["JMP", 0]]}, "error": {"code": "BUDGET_EXCEEDED", "message": "exceeded maxSteps=10"}},
+  {"data": {"program": [["ADD"], ["HALT"]]}, "error": {"code": "STACK_UNDERFLOW", "message": "ADD requires 2 stack values"}},
+  {"data": {"program": [["PUSH", 7], ["DUP"], ["ADD"], ["HALT"]]}, "result": {"halted": true, "memory": {}, "stack": [14], "steps": 4, "top": 14}}
+ ],
+ "58_rule_ast_evaluator.rt": [
+  {"data": {"record": {"tier": "gold", "order": {"total": 250.5, "country": "PL"}, "flagged": false}, "rule": {"op": "and", "args": [{"op": "in", "path": ["tier"], "values": ["gold", "platinum"]}, {"op": "gte", "path": ["order", "total"], "value": 100}, {"op": "not", "arg": {"op": "eq", "path": ["flagged"], "value": true}}]}}, "result": {"evaluatedNodes": 5, "matched": true}},
+  {"data": {"record": {"score": 3.5}, "rule": {"op": "or", "args": [{"op": "is-string", "path": ["score"]}, {"op": "is-double", "path": ["score"]}]}}, "result": {"evaluatedNodes": 3, "matched": true}},
+  {"data": {"record": {}, "rule": {"op": "exists", "path": ["missing"]}}, "result": {"evaluatedNodes": 1, "matched": false}},
+  {"data": {"record": {}, "rule": {"op": "bogus", "path": ["a"]}}, "error": {"code": "UNKNOWN_OP", "message": "unknown rule op: bogus"}}
+ ]
+}

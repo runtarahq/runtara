@@ -1,0 +1,68 @@
+{
+  "samples": [
+    {
+      "client_id": "cid",
+      "client_secret": "secret"
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "secret",
+      "region": null
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "secret",
+      "region": "  "
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "secret",
+      "region": "us"
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "secret",
+      "region": "eu"
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "secret",
+      "region": "uk"
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "secret",
+      "region": "sg"
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "secret",
+      "region": "odp"
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "secret",
+      "region": " ODP "
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "secret",
+      "region": "mars"
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "secret",
+      "region": 42
+    },
+    {
+      "client_id": "cid",
+      "region": "odp"
+    },
+    {
+      "oauth_app": "workday",
+      "region": "odp"
+    },
+    {}
+  ],
+  "probes": []
+}

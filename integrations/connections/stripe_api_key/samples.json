@@ -1,0 +1,24 @@
+{
+  "samples": [
+    {
+      "secret_key": "sk_test_abc"
+    },
+    {
+      "secret_key": "  sk_live_abc  "
+    },
+    {},
+    {
+      "secret_key": null
+    }
+  ],
+  "probes": [
+    {
+      "method": "GET",
+      "path": "/v1/customers"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/charges"
+    }
+  ]
+}

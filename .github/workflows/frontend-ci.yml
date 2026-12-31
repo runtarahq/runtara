@@ -1,0 +1,162 @@
+name: Frontend CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'frontend/**'
+      - 'crates/runtara-validation-wasm/**'
+      - 'compiler/crates/runtara-rt-plain/**'
+      - '.github/workflows/frontend-ci.yml'
+      - '.github/workflows/frontend-inputs.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'frontend/**'
+      - 'crates/runtara-validation-wasm/**'
+      - 'compiler/crates/runtara-rt-plain/**'
+      - '.github/workflows/frontend-ci.yml'
+      - '.github/workflows/frontend-inputs.yml'
+
+concurrency:
+  group: frontend-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # Build the validation WASM from this exact commit so frontend checks test
+  # against the in-tree validator rather than a stale dev release (and keeps
+  # this PR workflow strictly contents: read).
+  validator:
+    name: Build validation WASM
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TERM_COLOR: always
+      WASM_PACK_VERSION: "0.13.1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          target: wasm32-unknown-unknown
+          cache: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: frontend-inputs
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack@${{ env.WASM_PACK_VERSION }}
+      - name: Build validation WASM package
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/validation-wasm-pack
+        run: |
+          out="${GITHUB_WORKSPACE}/target/frontend-inputs"
+          mkdir -p "$out"
+          wasm-pack build crates/runtara-validation-wasm \
+              --target web --release \
+              --out-dir "$out/pkg" --out-name runtara_validation
+          rm -f "$out/pkg/.gitignore"
+          cargo build --profile lisp-module --target wasm32-unknown-unknown -p runtara-rt-plain
+          cp "$CARGO_TARGET_DIR/wasm32-unknown-unknown/lisp-module/runtara_rt_plain.wasm" "$out/pkg/"
+          (cd "$out/pkg" && npm pkg set 'files[]=runtara_rt_plain.wasm' && npm pkg set version="0.0.0-build-${GITHUB_SHA::12}" && npm pack --pack-destination "$out")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frontend-inputs
+          path: target/frontend-inputs/runtara-validation-wasm-*.tgz
+          if-no-files-found: error
+          retention-days: 1
+
+  checks:
+    name: Frontend (${{ matrix.check.name }})
+    needs: [validator]
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: frontend
+    strategy:
+      fail-fast: false
+      matrix:
+        check:
+          - { name: lint, cmd: 'npm run lint' }
+          - { name: format, cmd: 'npm run format:check' }
+          - { name: typecheck, cmd: 'npm run check' }
+          - { name: unit, cmd: 'npx playwright install chromium --with-deps && npm test' }
+          - { name: build, cmd: 'npm run build' }
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: frontend/.node-version
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontend-inputs
+          path: frontend/.dev-inputs
+
+      - run: npm ci --no-audit --no-fund
+
+      - name: Install in-tree validation WASM
+        run: |
+          tgz="$(find .dev-inputs -maxdepth 1 -name 'runtara-validation-wasm-*.tgz' | head -n 1)"
+          [ -f "$tgz" ] || { echo "::error::validation wasm tarball missing"; exit 1; }
+          npm install --no-save --no-audit --no-fund "$tgz"
+          npx svelte-kit sync
+
+      - name: ${{ matrix.check.name }}
+        run: ${{ matrix.check.cmd }}
+
+  image:
+    name: Frontend (Docker image)
+    needs: [validator]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontend-inputs
+          path: frontend/.dev-inputs
+
+      - name: Build
+        working-directory: frontend
+        run: |
+          tgz="$(find .dev-inputs -maxdepth 1 -name 'runtara-validation-wasm-*.tgz' | head -n 1)"
+          [ -f "$tgz" ] || { echo "::error::validation wasm tarball missing"; exit 1; }
+          docker build -t runtara-frontend:ci --build-arg VERSION=0.0.0-ci \
+              --build-arg "VALIDATION_WASM=${tgz}" .
+
+      - name: Refuses oidc without an authority
+        run: |
+          if docker run --rm runtara-frontend:ci; then
+              echo "::error::started with RUNTARA_UI_AUTH_MODE=oidc and no RUNTARA_UI_OIDC_AUTHORITY"
+              exit 1
+          fi
+
+      - name: Serves the console with its rendered config
+        run: |
+          docker run -d --name console -p 8080:8080 \
+            -e RUNTARA_UI_AUTH_MODE=local \
+            -e RUNTARA_UI_API_BASE_URL=http://localhost:7001 \
+            -e RUNTARA_UI_TENANT_ID=ci \
+            runtara-frontend:ci
+          for _ in $(seq 1 30); do
+              curl -fsS http://localhost:8080/healthz >/dev/null && break
+              sleep 1
+          done
+          curl -fsS http://localhost:8080/config.js | tee /dev/stderr \
+            | grep -F '"authMode":"local","apiBaseUrl":"http://localhost:7001","tenantId":"ci"'
+          headers=$(curl -fsSI http://localhost:8080/workflows)
+          echo "$headers"
+          echo "$headers" | grep -i '^content-security-policy:.*connect-src .self. http://localhost:7001'
+          curl -fsS http://localhost:8080/workflows | grep -F '<script src="/config.js"></script>'
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/_app/immutable/missing.js)" = 404
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/api/runtime/missing)" = 404
+
+      - name: Container log
+        if: always()
+        run: docker logs console || true

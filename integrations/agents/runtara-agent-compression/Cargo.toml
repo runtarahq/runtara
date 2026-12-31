@@ -1,0 +1,30 @@
+[package]
+name = "runtara-agent-compression"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Compression agent — ZIP archive operations as a WebAssembly Component"
+keywords = ["wasm", "component", "agent", "compression"]
+categories = ["wasm"]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wit-bindgen = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+base64 = { workspace = true }
+# ZIP with the pure-Rust deflate backend only. `default-features = false` drops
+# the optional bzip2 / zstd / lzma backends, which are the crate's only C
+# dependencies and are unreachable from these capabilities — the agent
+# constructs `CompressionMethod::Stored` and `::Deflated` and nothing else.
+# What remains (flate2 -> miniz_oxide) compiles to wasm32-wasip2, which is why
+# this agent no longer forwards to a native host handler.
+zip = { version = "9.1", default-features = false, features = ["deflate"] }
+runtara-agent-macro = { workspace = true }
+runtara-dsl = { workspace = true }
+runtara-agent-kit = { workspace = true }
+strum = { version = "0.26", features = ["derive"] }

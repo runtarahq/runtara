@@ -1,0 +1,345 @@
+{
+  "samples": [
+    {
+      "baseUrl": "https://api.stripe.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.stripe.com/v1/balance",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "secret_key": "sk_test_abc"
+      },
+      "policies": {
+        "secret_key": {
+          "rules": [
+            {
+              "destination": {
+                "host": "api.stripe.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.stripe.com",
+                "path_prefix": "/v1/balance",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/v1/customers"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/v1/charges"
+        }
+      ],
+      "readable": [
+        "secret_key"
+      ]
+    },
+    {
+      "baseUrl": "https://api.stripe.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.stripe.com/v1/balance",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "secret_key": "  sk_live_abc  "
+      },
+      "policies": {
+        "secret_key": {
+          "rules": [
+            {
+              "destination": {
+                "host": "api.stripe.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.stripe.com",
+                "path_prefix": "/v1/balance",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/v1/customers"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/v1/charges"
+        }
+      ],
+      "readable": [
+        "secret_key"
+      ]
+    },
+    {
+      "baseUrl": "https://api.stripe.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.stripe.com/v1/balance",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {},
+      "policies": {
+        "secret_key": {
+          "rules": [
+            {
+              "destination": {
+                "host": "api.stripe.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.stripe.com",
+                "path_prefix": "/v1/balance",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/v1/customers"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/v1/charges"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://api.stripe.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.stripe.com/v1/balance",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "secret_key": null
+      },
+      "policies": {
+        "secret_key": {
+          "rules": [
+            {
+              "destination": {
+                "host": "api.stripe.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.stripe.com",
+                "path_prefix": "/v1/balance",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/v1/customers"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/v1/charges"
+        }
+      ],
+      "readable": []
+    }
+  ],
+  "type": {
+    "clientSecretField": null,
+    "dto": {
+      "category": "payment",
+      "defaultRateLimitConfig": {
+        "burstSize": 40,
+        "maxRetries": 3,
+        "maxWaitMs": 60000,
+        "requestsPerSecond": 20,
+        "retryOnLimit": true
+      },
+      "description": "Connect to Stripe API for payments, invoices, and subscriptions",
+      "displayName": "Stripe",
+      "fieldBehaviors": {
+        "secret_key": {
+          "clearable": false,
+          "requiresReauthorization": false
+        }
+      },
+      "formDefinition": {
+        "allowUnknownFields": false,
+        "fields": {
+          "secret_key": {
+            "access": "write",
+            "control": {
+              "kind": "password"
+            },
+            "description": "Stripe secret API key (starts with sk_live_ or sk_test_)",
+            "label": "Secret Key",
+            "order": 0,
+            "placeholder": "sk_test_xxxxxxxxxxxxxxxxxxxx",
+            "required": true,
+            "secret": true,
+            "section": "credentials",
+            "type": "string"
+          }
+        },
+        "schemaVersion": 1,
+        "sections": [
+          {
+            "id": "credentials",
+            "label": "Credentials",
+            "order": 100
+          }
+        ]
+      },
+      "integrationId": "{id}",
+      "sealedFields": [
+        "secret_key"
+      ],
+      "summary": "Take payments and manage invoices and subscriptions in Stripe.",
+      "testable": true,
+      "testableBeforeSave": true,
+      "trimmedFields": [
+        "secret_key"
+      ]
+    },
+    "form": {
+      "allowUnknownFields": false,
+      "fields": {
+        "secret_key": {
+          "access": "write",
+          "control": {
+            "kind": "password"
+          },
+          "description": "Stripe secret API key (starts with sk_live_ or sk_test_)",
+          "label": "Secret Key",
+          "order": 0,
+          "placeholder": "sk_test_xxxxxxxxxxxxxxxxxxxx",
+          "required": true,
+          "secret": true,
+          "section": "credentials",
+          "type": "string"
+        }
+      },
+      "schemaVersion": 1,
+      "sections": [
+        {
+          "id": "credentials",
+          "label": "Credentials",
+          "order": 100
+        }
+      ]
+    },
+    "namedEndpoints": [
+      "test"
+    ],
+    "oauth": null,
+    "rateLimit": {
+      "burstSize": 40,
+      "maxRetries": 3,
+      "maxWaitMs": 60000,
+      "requestsPerSecond": 20,
+      "retryOnLimit": true
+    },
+    "sealable": true,
+    "synthetic": [],
+    "webhook": null
+  }
+}

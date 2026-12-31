@@ -1,0 +1,76 @@
+{
+  "samples": [
+    {
+      "store_url": "https://shop.example.com",
+      "consumer_key": "ck_abc"
+    },
+    {
+      "store_url": " HTTPS://Shop.Example.com/store/ ",
+      "consumer_key": "ck_abc"
+    },
+    {
+      "store_url": "https://example.com/shop/wp-json/x/y",
+      "consumer_key": "ck_abc"
+    },
+    {
+      "store_url": "https://shop.example.com/wp-json",
+      "consumer_key": "ck_abc"
+    },
+    {
+      "store_url": "http://shop.example.com:8080/a",
+      "consumer_key": "ck_abc"
+    },
+    {
+      "store_url": "https://shop.example.com:99999",
+      "consumer_key": "ck_abc"
+    },
+    {
+      "store_url": "ftp://shop.example.com",
+      "consumer_key": "ck_abc"
+    },
+    {
+      "store_url": "shop.example.com",
+      "consumer_key": "ck_abc"
+    },
+    {
+      "store_url": "https://user@shop.example.com",
+      "consumer_key": "ck_abc"
+    },
+    {
+      "store_url": "https://shop.example.com/a/../b",
+      "consumer_key": "ck_abc"
+    },
+    {
+      "store_url": "",
+      "consumer_key": "ck_abc"
+    },
+    {
+      "consumer_key": "ck_abc"
+    },
+    {
+      "store_url": "https://shop.example.com",
+      "consumer_key": "  ck_abc \n"
+    },
+    {
+      "store_url": "https://shop.example.com",
+      "consumer_key": "ck:abc"
+    },
+    {
+      "store_url": "https://shop.example.com",
+      "consumer_key": "ck abc"
+    },
+    {
+      "store_url": "https://shop.example.com",
+      "consumer_key": "  "
+    },
+    {
+      "store_url": "https://shop.example.com"
+    }
+  ],
+  "probes": [
+    {
+      "method": "GET",
+      "path": "/wp-json/wc/v3/orders"
+    }
+  ]
+}

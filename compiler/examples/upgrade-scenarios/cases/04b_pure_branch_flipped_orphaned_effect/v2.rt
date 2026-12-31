@@ -1,0 +1,17 @@
+(ns upgrade.pure-branch-flip
+  (:require [runtara.core :as wf]
+            [crm :as crm]
+            [shipping :as shipping]))
+
+(def config {:name "Pure branch flip v2"})
+
+(defn run [data]
+  ;; Pure threshold raised from 100 to 500: for total=150, v1 ran `add-vip-tag`,
+  ;; while v2 skips that arm and parks at the same delay with an orphaned v1 side effect.
+  (let [vip? (>= (:total data) 500)
+        _    (if vip?
+               ^{:id "add-vip-tag"} (crm/add-vip-tag {:customer (:customer data)})
+               nil)
+        _    ^{:id "wait-ship"} (wf/delay 86400000)
+        ship ^{:id "create-shipment"} (shipping/create {:customer (:customer data)})]
+    {:vip vip? :shipment (:trackingId ship)}))

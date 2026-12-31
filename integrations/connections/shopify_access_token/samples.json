@@ -1,0 +1,51 @@
+{
+  "samples": [
+    {
+      "shop_domain": "mystore.myshopify.com",
+      "access_token": "shpat_x"
+    },
+    {
+      "shop_domain": "mystore.myshopify.com",
+      "api_version": "2025-01"
+    },
+    {
+      "shop_domain": "my-store-2.myshopify.com"
+    },
+    {},
+    {
+      "shop_domain": "shop.example.com"
+    }
+  ],
+  "probes": [
+    {
+      "method": "GET",
+      "path": "/admin/api/2026-10/shop.json"
+    }
+  ],
+  "accepted": [
+    {
+      "params": {
+        "shop_domain": "MyStore.myshopify.com"
+      },
+      "reason": "the host is lower-cased: the same host"
+    },
+    {
+      "params": {
+        "shop_domain": "mystore.myshopify.com/"
+      },
+      "reason": "a trailing slash is dropped: the same host"
+    },
+    {
+      "params": {
+        "shop_domain": " mystore.myshopify.com "
+      },
+      "reason": "compiled sends to `https:// mystore\u2026` (no host); the declaration trims the address"
+    },
+    {
+      "params": {
+        "shop_domain": ""
+      },
+      "reason": "compiled sends to `https://`; the declaration refuses an empty host"
+    }
+  ]
+}

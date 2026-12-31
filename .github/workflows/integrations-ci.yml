@@ -1,0 +1,88 @@
+name: Integrations CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'integrations/**'
+      - 'crates/runtara-agent-*/**'
+      - 'crates/runtara-dsl/**'
+      - 'crates/runtara-http/**'
+      - 'crates/runtara-connections/**'
+      - 'crates/runtara-workflow-*/**'
+      - 'crates/runtara-component-host/**'
+      - 'crates/runtara-environment/**'
+      - 'crates/runtara-test-runner/**'
+      - 'scripts/connector_gen/**'
+      - '.github/workflows/integrations-ci.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'integrations/**'
+      - 'crates/runtara-agent-*/**'
+      - 'crates/runtara-dsl/**'
+      - 'crates/runtara-http/**'
+      - 'crates/runtara-connections/**'
+      - 'crates/runtara-workflow-*/**'
+      - 'crates/runtara-component-host/**'
+      - 'crates/runtara-environment/**'
+      - 'crates/runtara-test-runner/**'
+      - 'scripts/connector_gen/**'
+      - '.github/workflows/integrations-ci.yml'
+
+concurrency:
+  group: integrations-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Integrations (lint, test, build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: integrations
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          components: rustfmt, clippy
+          target: wasm32-wasip2
+          cache: false
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: integrations -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Clippy (host)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check generated agents
+        run: |
+          pip install -r ../scripts/connector_gen/requirements.txt
+          python ../scripts/connector_gen/connector_gen.py check $(dirname agents/*/connector.yaml)
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+      - name: Build the archive
+        run: scripts/build.sh dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runtara-integrations
+          path: integrations/dist/
+          retention-days: 7

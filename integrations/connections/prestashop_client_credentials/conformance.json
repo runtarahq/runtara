@@ -1,0 +1,3411 @@
+{
+  "samples": [
+    {
+      "baseUrl": "https://shop.example.com",
+      "deferred": {
+        "basicAuth": null,
+        "body": {
+          "form": [
+            [
+              "grant_type",
+              "client_credentials"
+            ],
+            [
+              "client_id",
+              "cid"
+            ],
+            [
+              "client_secret",
+              "s3cret"
+            ],
+            [
+              "scope",
+              "product_read"
+            ]
+          ]
+        },
+        "defaultTtlSeconds": 86400,
+        "headerName": "Authorization",
+        "headerValuePrefix": "Bearer ",
+        "tokenUrl": "https://shop.example.com/admin-api/access_token"
+      },
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://shop.example.com/admin-api/languages",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "cid",
+        "client_secret": "s3cret",
+        "scope": "product_read",
+        "store_url": "https://shop.example.com"
+      },
+      "policies": {
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/products",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/categories",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/customers",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/addresses",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/order-returns",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/order-return-states",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/order-messages",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/languages",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/carriers",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/countries",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/tax-rules-groups",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/manufacturers",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/suppliers",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "shop.example.com",
+                "path": "/admin-api/access_token",
+                "scheme": "https"
+              },
+              "inject": {
+                "form_field": {
+                  "name": "client_secret"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/products"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/products/1"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/admin-api/api-clients"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/modules"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://shop.example.com",
+      "deferred": {
+        "basicAuth": null,
+        "body": {
+          "form": [
+            [
+              "grant_type",
+              "client_credentials"
+            ],
+            [
+              "client_id",
+              "cid"
+            ],
+            [
+              "client_secret",
+              "s3cret"
+            ],
+            [
+              "scope",
+              "product_read product_write category_read category_write customer_read customer_write address_read address_write order_return_read order_return_write order_return_state_read order_message_read order_message_write carrier_read country_read tax_rules_group_read manufacturer_read supplier_read"
+            ]
+          ]
+        },
+        "defaultTtlSeconds": 86400,
+        "headerName": "Authorization",
+        "headerValuePrefix": "Bearer ",
+        "tokenUrl": "https://shop.example.com/admin-api/access_token"
+      },
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://shop.example.com/admin-api/languages",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "cid",
+        "client_secret": "s3cret",
+        "store_url": "https://shop.example.com"
+      },
+      "policies": {
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/products",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/categories",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/customers",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/addresses",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/order-returns",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/order-return-states",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/order-messages",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/languages",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/carriers",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/countries",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/tax-rules-groups",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/manufacturers",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/suppliers",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "shop.example.com",
+                "path": "/admin-api/access_token",
+                "scheme": "https"
+              },
+              "inject": {
+                "form_field": {
+                  "name": "client_secret"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/products"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/products/1"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/admin-api/api-clients"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/modules"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://shop.example.com",
+      "deferred": {
+        "basicAuth": null,
+        "body": {
+          "form": [
+            [
+              "grant_type",
+              "client_credentials"
+            ],
+            [
+              "client_id",
+              "cid"
+            ],
+            [
+              "client_secret",
+              "s3cret"
+            ],
+            [
+              "scope",
+              "product_read product_write category_read category_write customer_read customer_write address_read address_write order_return_read order_return_write order_return_state_read order_message_read order_message_write carrier_read country_read tax_rules_group_read manufacturer_read supplier_read"
+            ]
+          ]
+        },
+        "defaultTtlSeconds": 86400,
+        "headerName": "Authorization",
+        "headerValuePrefix": "Bearer ",
+        "tokenUrl": "https://shop.example.com/admin-api/access_token"
+      },
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://shop.example.com/admin-api/languages",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "cid",
+        "client_secret": "s3cret",
+        "scope": null,
+        "store_url": "https://shop.example.com"
+      },
+      "policies": {
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/products",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/categories",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/customers",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/addresses",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/order-returns",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/order-return-states",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/order-messages",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/languages",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/carriers",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/countries",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/tax-rules-groups",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/manufacturers",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/suppliers",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "shop.example.com",
+                "path": "/admin-api/access_token",
+                "scheme": "https"
+              },
+              "inject": {
+                "form_field": {
+                  "name": "client_secret"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/products"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/products/1"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/admin-api/api-clients"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/modules"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://shop.example.com",
+      "deferred": {
+        "basicAuth": null,
+        "body": {
+          "form": [
+            [
+              "grant_type",
+              "client_credentials"
+            ],
+            [
+              "client_id",
+              "cid"
+            ],
+            [
+              "client_secret",
+              "s3cret"
+            ],
+            [
+              "scope",
+              "product_read product_write category_read category_write customer_read customer_write address_read address_write order_return_read order_return_write order_return_state_read order_message_read order_message_write carrier_read country_read tax_rules_group_read manufacturer_read supplier_read"
+            ]
+          ]
+        },
+        "defaultTtlSeconds": 86400,
+        "headerName": "Authorization",
+        "headerValuePrefix": "Bearer ",
+        "tokenUrl": "https://shop.example.com/admin-api/access_token"
+      },
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://shop.example.com/admin-api/languages",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "cid",
+        "client_secret": "s3cret",
+        "scope": "   ",
+        "store_url": "https://shop.example.com"
+      },
+      "policies": {
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/products",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/categories",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/customers",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/addresses",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/order-returns",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/order-return-states",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/order-messages",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/languages",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/carriers",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/countries",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/tax-rules-groups",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/manufacturers",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/suppliers",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "shop.example.com",
+                "path": "/admin-api/access_token",
+                "scheme": "https"
+              },
+              "inject": {
+                "form_field": {
+                  "name": "client_secret"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/products"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/products/1"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/admin-api/api-clients"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/modules"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://shop.example.com",
+      "deferred": {
+        "basicAuth": null,
+        "body": {
+          "form": [
+            [
+              "grant_type",
+              "client_credentials"
+            ],
+            [
+              "client_id",
+              "cid"
+            ],
+            [
+              "client_secret",
+              "s3cret"
+            ],
+            [
+              "scope",
+              "product_read category_read"
+            ]
+          ]
+        },
+        "defaultTtlSeconds": 86400,
+        "headerName": "Authorization",
+        "headerValuePrefix": "Bearer ",
+        "tokenUrl": "https://shop.example.com/admin-api/access_token"
+      },
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://shop.example.com/admin-api/languages",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "cid",
+        "client_secret": "s3cret",
+        "scope": " product_read category_read ",
+        "store_url": "https://shop.example.com"
+      },
+      "policies": {
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/products",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/categories",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/customers",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/addresses",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/order-returns",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/order-return-states",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/order-messages",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/languages",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/carriers",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/countries",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/tax-rules-groups",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/manufacturers",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/suppliers",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "shop.example.com",
+                "path": "/admin-api/access_token",
+                "scheme": "https"
+              },
+              "inject": {
+                "form_field": {
+                  "name": "client_secret"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/products"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/products/1"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/admin-api/api-clients"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/modules"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://shop.example.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://shop.example.com/admin-api/languages",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "cid",
+        "client_secret": "s3cret",
+        "scope": 5,
+        "store_url": "https://shop.example.com"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/products"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/products/1"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/admin-api/api-clients"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/modules"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://shop.example.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://shop.example.com/admin-api/languages",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "cid",
+        "client_secret": "s3cret",
+        "scope": true,
+        "store_url": "https://shop.example.com"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/products"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/products/1"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/admin-api/api-clients"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/modules"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://shop.example.com",
+      "deferred": {
+        "basicAuth": null,
+        "body": {
+          "form": [
+            [
+              "grant_type",
+              "client_credentials"
+            ],
+            [
+              "client_id",
+              "cid"
+            ],
+            [
+              "client_secret",
+              "s3cret"
+            ],
+            [
+              "scope",
+              "product_read product_write category_read category_write customer_read customer_write address_read address_write order_return_read order_return_write order_return_state_read order_message_read order_message_write carrier_read country_read tax_rules_group_read manufacturer_read supplier_read"
+            ]
+          ]
+        },
+        "defaultTtlSeconds": 86400,
+        "headerName": "Authorization",
+        "headerValuePrefix": "Bearer ",
+        "tokenUrl": "https://shop.example.com/admin-api/access_token"
+      },
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://shop.example.com/admin-api/languages",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": " cid ",
+        "client_secret": "s3cret",
+        "store_url": " HTTPS://Shop.Example.com/ "
+      },
+      "policies": {
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/products",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/categories",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/customers",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/addresses",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/order-returns",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/order-return-states",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/order-messages",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/languages",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/carriers",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/countries",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/tax-rules-groups",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/manufacturers",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/suppliers",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "shop.example.com",
+                "path": "/admin-api/access_token",
+                "scheme": "https"
+              },
+              "inject": {
+                "form_field": {
+                  "name": "client_secret"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/products"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/products/1"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/admin-api/api-clients"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/modules"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://example.com/shop",
+      "deferred": {
+        "basicAuth": null,
+        "body": {
+          "form": [
+            [
+              "grant_type",
+              "client_credentials"
+            ],
+            [
+              "client_id",
+              "cid"
+            ],
+            [
+              "client_secret",
+              "s3cret"
+            ],
+            [
+              "scope",
+              "product_read product_write category_read category_write customer_read customer_write address_read address_write order_return_read order_return_write order_return_state_read order_message_read order_message_write carrier_read country_read tax_rules_group_read manufacturer_read supplier_read"
+            ]
+          ]
+        },
+        "defaultTtlSeconds": 86400,
+        "headerName": "Authorization",
+        "headerValuePrefix": "Bearer ",
+        "tokenUrl": "https://example.com/shop/admin-api/access_token"
+      },
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://example.com/shop/admin-api/languages",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "cid",
+        "client_secret": "s3cret",
+        "store_url": "https://example.com/shop"
+      },
+      "policies": {
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "example.com",
+                    "path_prefix": "/shop/admin-api/products",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "example.com",
+                    "path_prefix": "/shop/admin-api/categories",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "example.com",
+                    "path_prefix": "/shop/admin-api/customers",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "example.com",
+                    "path_prefix": "/shop/admin-api/addresses",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "example.com",
+                    "path_prefix": "/shop/admin-api/order-returns",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "example.com",
+                    "path_prefix": "/shop/admin-api/order-return-states",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "example.com",
+                    "path_prefix": "/shop/admin-api/order-messages",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "example.com",
+                    "path_prefix": "/shop/admin-api/languages",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "example.com",
+                    "path_prefix": "/shop/admin-api/carriers",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "example.com",
+                    "path_prefix": "/shop/admin-api/countries",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "example.com",
+                    "path_prefix": "/shop/admin-api/tax-rules-groups",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "example.com",
+                    "path_prefix": "/shop/admin-api/manufacturers",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "example.com",
+                    "path_prefix": "/shop/admin-api/suppliers",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "example.com",
+                "path": "/shop/admin-api/access_token",
+                "scheme": "https"
+              },
+              "inject": {
+                "form_field": {
+                  "name": "client_secret"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/products"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/products/1"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/admin-api/api-clients"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/modules"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://example.com/shop",
+      "deferred": {
+        "basicAuth": null,
+        "body": {
+          "form": [
+            [
+              "grant_type",
+              "client_credentials"
+            ],
+            [
+              "client_id",
+              "cid"
+            ],
+            [
+              "client_secret",
+              "s3cret"
+            ],
+            [
+              "scope",
+              "product_read product_write category_read category_write customer_read customer_write address_read address_write order_return_read order_return_write order_return_state_read order_message_read order_message_write carrier_read country_read tax_rules_group_read manufacturer_read supplier_read"
+            ]
+          ]
+        },
+        "defaultTtlSeconds": 86400,
+        "headerName": "Authorization",
+        "headerValuePrefix": "Bearer ",
+        "tokenUrl": "https://example.com/shop/admin-api/access_token"
+      },
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://example.com/shop/admin-api/languages",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "cid",
+        "client_secret": "s3cret",
+        "store_url": "https://example.com/shop/admin-api/products/1"
+      },
+      "policies": {
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "example.com",
+                    "path_prefix": "/shop/admin-api/products",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "example.com",
+                    "path_prefix": "/shop/admin-api/categories",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "example.com",
+                    "path_prefix": "/shop/admin-api/customers",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "example.com",
+                    "path_prefix": "/shop/admin-api/addresses",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "example.com",
+                    "path_prefix": "/shop/admin-api/order-returns",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "example.com",
+                    "path_prefix": "/shop/admin-api/order-return-states",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "example.com",
+                    "path_prefix": "/shop/admin-api/order-messages",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "example.com",
+                    "path_prefix": "/shop/admin-api/languages",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "example.com",
+                    "path_prefix": "/shop/admin-api/carriers",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "example.com",
+                    "path_prefix": "/shop/admin-api/countries",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "example.com",
+                    "path_prefix": "/shop/admin-api/tax-rules-groups",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "example.com",
+                    "path_prefix": "/shop/admin-api/manufacturers",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "example.com",
+                    "path_prefix": "/shop/admin-api/suppliers",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "example.com",
+                "path": "/shop/admin-api/access_token",
+                "scheme": "https"
+              },
+              "inject": {
+                "form_field": {
+                  "name": "client_secret"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/products"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/products/1"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/admin-api/api-clients"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/modules"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://example.com/shop",
+      "deferred": {
+        "basicAuth": null,
+        "body": {
+          "form": [
+            [
+              "grant_type",
+              "client_credentials"
+            ],
+            [
+              "client_id",
+              "cid"
+            ],
+            [
+              "client_secret",
+              "s3cret"
+            ],
+            [
+              "scope",
+              "product_read product_write category_read category_write customer_read customer_write address_read address_write order_return_read order_return_write order_return_state_read order_message_read order_message_write carrier_read country_read tax_rules_group_read manufacturer_read supplier_read"
+            ]
+          ]
+        },
+        "defaultTtlSeconds": 86400,
+        "headerName": "Authorization",
+        "headerValuePrefix": "Bearer ",
+        "tokenUrl": "https://example.com/shop/admin-api/access_token"
+      },
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://example.com/shop/admin-api/languages",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "cid",
+        "client_secret": "s3cret",
+        "store_url": "https://example.com/shop/admin-api"
+      },
+      "policies": {
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "example.com",
+                    "path_prefix": "/shop/admin-api/products",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "example.com",
+                    "path_prefix": "/shop/admin-api/categories",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "example.com",
+                    "path_prefix": "/shop/admin-api/customers",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "example.com",
+                    "path_prefix": "/shop/admin-api/addresses",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "example.com",
+                    "path_prefix": "/shop/admin-api/order-returns",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "example.com",
+                    "path_prefix": "/shop/admin-api/order-return-states",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "example.com",
+                    "path_prefix": "/shop/admin-api/order-messages",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "example.com",
+                    "path_prefix": "/shop/admin-api/languages",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "example.com",
+                    "path_prefix": "/shop/admin-api/carriers",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "example.com",
+                    "path_prefix": "/shop/admin-api/countries",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "example.com",
+                    "path_prefix": "/shop/admin-api/tax-rules-groups",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "example.com",
+                    "path_prefix": "/shop/admin-api/manufacturers",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "example.com",
+                    "path_prefix": "/shop/admin-api/suppliers",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "example.com",
+                "path": "/shop/admin-api/access_token",
+                "scheme": "https"
+              },
+              "inject": {
+                "form_field": {
+                  "name": "client_secret"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/products"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/products/1"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/admin-api/api-clients"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/modules"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "http://localhost:8080",
+      "deferred": {
+        "basicAuth": null,
+        "body": {
+          "form": [
+            [
+              "grant_type",
+              "client_credentials"
+            ],
+            [
+              "client_id",
+              "cid"
+            ],
+            [
+              "client_secret",
+              "s3cret"
+            ],
+            [
+              "scope",
+              "product_read product_write category_read category_write customer_read customer_write address_read address_write order_return_read order_return_write order_return_state_read order_message_read order_message_write carrier_read country_read tax_rules_group_read manufacturer_read supplier_read"
+            ]
+          ]
+        },
+        "defaultTtlSeconds": 86400,
+        "headerName": "Authorization",
+        "headerValuePrefix": "Bearer ",
+        "tokenUrl": "http://localhost:8080/admin-api/access_token"
+      },
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "http://localhost:8080/admin-api/languages",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "cid",
+        "client_secret": "s3cret",
+        "store_url": "http://localhost:8080"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/products"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/products/1"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/admin-api/api-clients"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/modules"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "cid",
+        "client_secret": "s3cret",
+        "store_url": "ftp://shop.example.com"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/products"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/products/1"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/admin-api/api-clients"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/modules"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "cid",
+        "client_secret": "s3cret",
+        "store_url": "shop.example.com"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/products"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/products/1"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/admin-api/api-clients"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/modules"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "cid",
+        "client_secret": "s3cret",
+        "store_url": "https://shop.example.com:0"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/products"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/products/1"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/admin-api/api-clients"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/modules"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "cid",
+        "client_secret": "s3cret",
+        "store_url": "https://shop.example.com/a?b"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/products"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/products/1"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/admin-api/api-clients"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/modules"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "cid",
+        "client_secret": "s3cret",
+        "store_url": ""
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/products"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/products/1"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/admin-api/api-clients"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/modules"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "cid",
+        "client_secret": "s3cret"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/products"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/products/1"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/admin-api/api-clients"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/modules"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://shop.example.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://shop.example.com/admin-api/languages",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "",
+        "client_secret": "s3cret",
+        "store_url": "https://shop.example.com"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/products"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/products/1"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/admin-api/api-clients"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/modules"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://shop.example.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://shop.example.com/admin-api/languages",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_secret": "s3cret",
+        "store_url": "https://shop.example.com"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/products"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/products/1"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/admin-api/api-clients"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/modules"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://shop.example.com",
+      "deferred": {
+        "basicAuth": null,
+        "body": {
+          "form": [
+            [
+              "grant_type",
+              "client_credentials"
+            ],
+            [
+              "client_id",
+              "cid"
+            ],
+            [
+              "client_secret",
+              "(sealed)"
+            ],
+            [
+              "scope",
+              "product_read product_write category_read category_write customer_read customer_write address_read address_write order_return_read order_return_write order_return_state_read order_message_read order_message_write carrier_read country_read tax_rules_group_read manufacturer_read supplier_read"
+            ]
+          ]
+        },
+        "defaultTtlSeconds": 86400,
+        "headerName": "Authorization",
+        "headerValuePrefix": "Bearer ",
+        "tokenUrl": "https://shop.example.com/admin-api/access_token"
+      },
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://shop.example.com/admin-api/languages",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "cid",
+        "client_secret": "(sealed)",
+        "store_url": "https://shop.example.com"
+      },
+      "policies": {
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/products",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/categories",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/customers",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/addresses",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/order-returns",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/order-return-states",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/order-messages",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/languages",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/carriers",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/countries",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/tax-rules-groups",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/manufacturers",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "path_prefix": "/admin-api/suppliers",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "shop.example.com",
+                "path": "/admin-api/access_token",
+                "scheme": "https"
+              },
+              "inject": {
+                "form_field": {
+                  "name": "client_secret"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/products"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/products/1"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/admin-api/api-clients"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin-api/modules"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    }
+  ],
+  "type": {
+    "clientSecretField": "client_secret",
+    "dto": {
+      "category": "ecommerce",
+      "defaultRateLimitConfig": {
+        "burstSize": 10,
+        "maxRetries": 3,
+        "maxWaitMs": 60000,
+        "requestsPerSecond": 5,
+        "retryOnLimit": true
+      },
+      "description": "Connect to a PrestaShop 9 store's Admin API with an OAuth2 API client",
+      "displayName": "PrestaShop",
+      "fieldBehaviors": {
+        "client_id": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "client_secret": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "scope": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "store_url": {
+          "clearable": false,
+          "requiresReauthorization": false
+        }
+      },
+      "formDefinition": {
+        "allowUnknownFields": false,
+        "fields": {
+          "client_id": {
+            "access": "read_write",
+            "description": "The Client ID of an API client from Advanced Parameters → Admin API → Add new API Client",
+            "label": "Client ID",
+            "order": 1,
+            "required": true,
+            "section": "configuration",
+            "type": "string"
+          },
+          "client_secret": {
+            "access": "write",
+            "control": {
+              "kind": "password"
+            },
+            "description": "The Client Secret of the same API client (shown once when created)",
+            "label": "Client Secret",
+            "order": 2,
+            "required": true,
+            "secret": true,
+            "section": "credentials",
+            "type": "string"
+          },
+          "scope": {
+            "access": "read_write",
+            "default": "product_read product_write category_read category_write customer_read customer_write address_read address_write order_return_read order_return_write order_return_state_read order_message_read order_message_write carrier_read country_read tax_rules_group_read manufacturer_read supplier_read",
+            "description": "Space-separated scopes requested from /admin-api/access_token. PrestaShop requires scopes to be listed explicitly and rejects any scope not enabled on the API client; narrow this if your client has a smaller set of scopes",
+            "label": "Scope",
+            "order": 3,
+            "required": false,
+            "section": "configuration",
+            "type": "string"
+          },
+          "store_url": {
+            "access": "read_write",
+            "description": "The store's address: https://shop.example.com, or with the path PrestaShop lives under (https://example.com/shop). Steps reach the Admin API under <store URL>/admin-api",
+            "format": "url",
+            "label": "Store URL",
+            "order": 0,
+            "placeholder": "https://shop.example.com",
+            "required": true,
+            "section": "configuration",
+            "type": "string"
+          }
+        },
+        "schemaVersion": 1,
+        "sections": [
+          {
+            "id": "configuration",
+            "label": "Connection details",
+            "order": 0
+          },
+          {
+            "id": "credentials",
+            "label": "Credentials",
+            "order": 100
+          }
+        ]
+      },
+      "integrationId": "{id}",
+      "sealedFields": [
+        "client_secret"
+      ],
+      "summary": "Manage your PrestaShop store's products, orders and customers.",
+      "testable": true,
+      "testableBeforeSave": false,
+      "trimmedFields": [
+        "client_secret"
+      ]
+    },
+    "form": {
+      "allowUnknownFields": false,
+      "fields": {
+        "client_id": {
+          "access": "read_write",
+          "description": "The Client ID of an API client from Advanced Parameters → Admin API → Add new API Client",
+          "label": "Client ID",
+          "order": 1,
+          "required": true,
+          "section": "configuration",
+          "type": "string"
+        },
+        "client_secret": {
+          "access": "write",
+          "control": {
+            "kind": "password"
+          },
+          "description": "The Client Secret of the same API client (shown once when created)",
+          "label": "Client Secret",
+          "order": 2,
+          "required": true,
+          "secret": true,
+          "section": "credentials",
+          "type": "string"
+        },
+        "scope": {
+          "access": "read_write",
+          "default": "product_read product_write category_read category_write customer_read customer_write address_read address_write order_return_read order_return_write order_return_state_read order_message_read order_message_write carrier_read country_read tax_rules_group_read manufacturer_read supplier_read",
+          "description": "Space-separated scopes requested from /admin-api/access_token. PrestaShop requires scopes to be listed explicitly and rejects any scope not enabled on the API client; narrow this if your client has a smaller set of scopes",
+          "label": "Scope",
+          "order": 3,
+          "required": false,
+          "section": "configuration",
+          "type": "string"
+        },
+        "store_url": {
+          "access": "read_write",
+          "description": "The store's address: https://shop.example.com, or with the path PrestaShop lives under (https://example.com/shop). Steps reach the Admin API under <store URL>/admin-api",
+          "format": "url",
+          "label": "Store URL",
+          "order": 0,
+          "placeholder": "https://shop.example.com",
+          "required": true,
+          "section": "configuration",
+          "type": "string"
+        }
+      },
+      "schemaVersion": 1,
+      "sections": [
+        {
+          "id": "configuration",
+          "label": "Connection details",
+          "order": 0
+        },
+        {
+          "id": "credentials",
+          "label": "Credentials",
+          "order": 100
+        }
+      ]
+    },
+    "namedEndpoints": [
+      "test"
+    ],
+    "oauth": null,
+    "rateLimit": {
+      "burstSize": 10,
+      "maxRetries": 3,
+      "maxWaitMs": 60000,
+      "requestsPerSecond": 5,
+      "retryOnLimit": true
+    },
+    "sealable": true,
+    "synthetic": [],
+    "webhook": null
+  }
+}

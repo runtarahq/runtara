@@ -1,0 +1,9 @@
+[package]
+name = "repo-checks"
+description = "Checks of this repository's own conventions. Not published."
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false

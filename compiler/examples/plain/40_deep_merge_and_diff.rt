@@ -1,0 +1,82 @@
+; Iterative deep merge and structural diff (`added`, `removed`, `changed`) of
+; nested map objects using explicit stacks (no recursion).
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/40_deep_merge_and_diff.rt \
+;     --data '{"base": {"db": {"host": "localhost", "port": 5432},
+;                       "debug": true, "legacy": 1},
+;              "override": {"db": {"port": 6432, "tls": true}, "debug": false}}'
+;
+; gives
+;
+;   {"merged": {"db": {"host": "localhost", "port": 6432, "tls": true},
+;               "debug": false, "legacy": 1},
+;    "diff": {"added": [{"path": "db.tls", "value": true}],
+;             "removed": [],
+;             "changed": [{"path": "db.port", "from": 5432, "to": 6432},
+;                         {"path": "debug", "from": true, "to": false}]}}
+(ns plain.deep-merge-and-diff
+  (:require [runtara.string :as str]))
+
+(def config
+  {:name "Deep merge and diff"
+   :inputs {:base {:type :object :required true}
+            :override {:type :object :required true}}})
+
+(defn- deep-merge [base override]
+  (loop [stack [{:path [] :a base :b override}]
+         result base]
+    (if (empty? stack)
+      result
+      (let [{:keys [path a b]} (last stack)
+            rest-stack (take (dec (count stack)) stack)
+            step (reduce-kv (fn [{:keys [st res]} k bv]
+                              (let [p (conj path k)
+                                    av (get a k)]
+                                (if (and (map? av) (map? bv))
+                                  {:st (conj st {:path p :a av :b bv}) :res res}
+                                  {:st st :res (assoc-in res p bv)})))
+                            {:st rest-stack :res result}
+                            b)]
+        (recur (:st step) (:res step))))))
+
+(defn- deep-diff [base merged]
+  (loop [stack [{:path [] :a base :b merged}]
+         added []
+         removed []
+         changed []]
+    (if (empty? stack)
+      {:added (sort-by :path added)
+       :removed (sort-by :path removed)
+       :changed (sort-by :path changed)}
+      (let [{:keys [path a b]} (last stack)
+            rest-stack (take (dec (count stack)) stack)
+            all-keys (sort (distinct (concat (keys a) (keys b))))
+            step (reduce (fn [{:keys [st add rem chg]} k]
+                           (let [p (conj path k)
+                                 pstr (str/join "." p)
+                                 in-a (contains? a k)
+                                 in-b (contains? b k)
+                                 av (get a k)
+                                 bv (get b k)]
+                             (cond
+                               (and (not in-a) in-b)
+                               {:st st :add (conj add {:path pstr :value bv}) :rem rem :chg chg}
+                               (and in-a (not in-b))
+                               {:st st :add add :rem (conj rem {:path pstr :value av}) :chg chg}
+                               (and (map? av) (map? bv))
+                               {:st (conj st {:path p :a av :b bv}) :add add :rem rem :chg chg}
+                               (not= av bv)
+                               {:st st :add add :rem rem :chg (conj chg {:path pstr :from av :to bv})}
+                               :else
+                               {:st st :add add :rem rem :chg chg})))
+                         {:st rest-stack :add added :rem removed :chg changed}
+                         all-keys)]
+        (recur (:st step) (:add step) (:rem step) (:chg step))))))
+
+(defn run [data]
+  (let [base (:base data)
+        override (:override data)
+        merged (deep-merge base override)
+        diff (deep-diff base merged)]
+    {:merged merged
+     :diff diff}))

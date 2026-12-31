@@ -1,0 +1,58 @@
+; Fixed-rate loan amortization schedule in exact integer cents, adjusting the
+; final payment so the closing balance lands on exactly 0 cents.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/45_loan_amortization.rt \
+;     --data '{"principalCents": 100000, "annualRate": 0.06, "months": 6}'
+;
+; gives
+;
+;   {"monthlyPaymentCents": 16960, "totalPaidCents": 101757,
+;    "totalInterestCents": 1757, "schedule": [...]}
+;
+; Fails with `INVALID_LOAN` when `principalCents <= 0`, `months <= 0`, or
+; `annualRate < 0`.
+(ns plain.loan-amortization
+  (:require [runtara.math :as math]))
+
+(def config
+  {:name "Loan amortization schedule"
+   :inputs {:principalCents {:type :integer :required true}
+            :annualRate {:type :number :required true}
+            :months {:type :integer :required true}}})
+
+(defn- monthly-payment [principal rate months]
+  (if (zero? rate)
+    (int (math/round (/ principal months) 0))
+    (let [factor (math/pow (+ 1.0 rate) months)]
+      (int (math/round (/ (* principal rate factor) (- factor 1.0)) 0)))))
+
+(defn run [{:keys [principalCents annualRate months]}]
+  (when (or (<= principalCents 0) (<= months 0) (< annualRate 0))
+    (fail {:code "INVALID_LOAN"
+           :message "principalCents and months must be positive and annualRate non-negative"}))
+  (let [r (/ annualRate 12.0)
+        pmt (monthly-payment principalCents r months)]
+    (loop [m 1
+           bal principalCents
+           total-int 0
+           total-paid 0
+           sched []]
+      (if (> m months)
+        {:monthlyPaymentCents pmt
+         :totalPaidCents total-paid
+         :totalInterestCents total-int
+         :schedule sched}
+        (let [interest (int (math/round (* bal r) 0))
+              last? (= m months)
+              principal-part (if last? bal (min bal (- pmt interest)))
+              payment (+ principal-part interest)
+              next-bal (- bal principal-part)]
+          (recur (inc m)
+                 next-bal
+                 (+ total-int interest)
+                 (+ total-paid payment)
+                 (conj sched {:month m
+                              :paymentCents payment
+                              :principalCents principal-part
+                              :interestCents interest
+                              :balanceCents next-bal})))))))

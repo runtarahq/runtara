@@ -1,0 +1,22 @@
+[package]
+name = "runtara-connection-xero-oauth"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "The hooks of the `xero_oauth` connection type"
+
+[lib]
+path = "src/lib.rs"
+
+# Built for wasm32-wasip2 as runtara_connection_xero_oauth.wasm.
+[[bin]]
+name = "runtara_connection_xero_oauth"
+path = "src/main.rs"
+
+[dependencies]
+runtara-connection-hook = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }

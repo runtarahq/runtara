@@ -1,0 +1,139 @@
+{
+  "integrationId": "prestashop_client_credentials",
+  "displayName": "PrestaShop",
+  "description": "Connect to a PrestaShop 9 store's Admin API with an OAuth2 API client",
+  "summary": "Manage your PrestaShop store's products, orders and customers.",
+  "category": "ecommerce",
+  "authType": "oauth2_client_credentials",
+  "fields": [
+    {
+      "description": "The store's address: https://shop.example.com, or with the path PrestaShop lives under (https://example.com/shop). Steps reach the Admin API under <store URL>/admin-api",
+      "displayName": "Store URL",
+      "name": "store_url",
+      "placeholder": "https://shop.example.com",
+      "required": true,
+      "url": true
+    },
+    {
+      "description": "The Client ID of an API client from Advanced Parameters → Admin API → Add new API Client",
+      "displayName": "Client ID",
+      "name": "client_id",
+      "required": true,
+      "trim": true
+    },
+    {
+      "access": "write",
+      "description": "The Client Secret of the same API client (shown once when created)",
+      "displayName": "Client Secret",
+      "name": "client_secret",
+      "required": true,
+      "secret": true,
+      "trim": true
+    },
+    {
+      "default": "product_read product_write category_read category_write customer_read customer_write address_read address_write order_return_read order_return_write order_return_state_read order_message_read order_message_write carrier_read country_read tax_rules_group_read manufacturer_read supplier_read",
+      "description": "Space-separated scopes requested from /admin-api/access_token. PrestaShop requires scopes to be listed explicitly and rejects any scope not enabled on the API client; narrow this if your client has a smaller set of scopes",
+      "displayName": "Scope",
+      "name": "scope",
+      "optional": true,
+      "trim": true
+    }
+  ],
+  "values": [
+    {
+      "name": "store",
+      "field": {
+        "from": "store_url",
+        "steps": [
+          {
+            "storeOrigin": {
+              "apiPath": "/admin-api"
+            }
+          }
+        ],
+        "error": "Invalid PrestaShop store URL: use the store's address, e.g. https://shop.example.com or https://example.com/shop"
+      }
+    },
+    {
+      "name": "client",
+      "field": {
+        "from": "client_id",
+        "steps": [
+          "trim"
+        ]
+      }
+    },
+    {
+      "name": "scopes",
+      "field": {
+        "from": "scope",
+        "steps": [
+          "trim"
+        ],
+        "default": "product_read product_write category_read category_write customer_read customer_write address_read address_write order_return_read order_return_write order_return_state_read order_message_read order_message_write carrier_read country_read tax_rules_group_read manufacturer_read supplier_read"
+      }
+    }
+  ],
+  "baseUrl": "{store}",
+  "secrets": [
+    {
+      "field": "client_secret",
+      "clientSecret": null
+    }
+  ],
+  "clientCredentials": {
+    "secretField": "client_secret",
+    "tokenUrl": "{store}/admin-api/access_token",
+    "body": "form",
+    "bodyFields": [
+      {
+        "name": "grant_type",
+        "value": "client_credentials"
+      },
+      {
+        "name": "client_id",
+        "value": "{client}"
+      },
+      {
+        "name": "client_secret",
+        "value": "{secret}"
+      },
+      {
+        "name": "scope",
+        "value": "{scopes}"
+      }
+    ],
+    "headerPrefix": "Bearer ",
+    "cacheKey": [
+      "{store}",
+      "{client}",
+      "{scopes}"
+    ],
+    "apiPaths": [
+      "/admin-api/products",
+      "/admin-api/categories",
+      "/admin-api/customers",
+      "/admin-api/addresses",
+      "/admin-api/order-returns",
+      "/admin-api/order-return-states",
+      "/admin-api/order-messages",
+      "/admin-api/languages",
+      "/admin-api/carriers",
+      "/admin-api/countries",
+      "/admin-api/tax-rules-groups",
+      "/admin-api/manufacturers",
+      "/admin-api/suppliers"
+    ]
+  },
+  "rateLimit": {
+    "burstSize": 10,
+    "maxRetries": 3,
+    "maxWaitMs": 60000,
+    "requestsPerSecond": 5,
+    "retryOnLimit": true
+  },
+  "namedEndpoints": [
+    {"name": "test", "url": "{store}/admin-api/languages"}
+  ],
+  "probe": "test"
+}

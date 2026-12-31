@@ -1,0 +1,33 @@
+; Nested branches: an outer future runs a loop whose passes spawn inner futures and a
+; chunked pmap, beside a sibling future that waits for a signal. Suspensions happen
+; inside the outer signal, the inner futures, and the pmap across loop passes.
+;
+; script:
+;   runtara.core/wait-for-signal ~> {"signal": "go"}
+;   runtara.core/wait-for-signal => {"base": 10}
+;   repeat 6: store/get-order ~> {"poll": true} | store/get-order => {"v": 2}
+;   repeat 9: mail/send ~> {"queued": true} | mail/send => {"id": "ok", "n": 1}
+;   echo/e ~> {"queued": "summary"}
+; result: = {"base": 10, "loops": 3, "sum": 21}
+(ns recovery.nested-branches
+  (:require [runtara.core :as wf] [store :as store] [mail :as mail] [echo :as echo]))
+
+(def config {:name "Nested branches"})
+
+(defn run [data]
+  (let [gate    (future (wf/wait-for-signal))
+        batches (future
+                  ^{:id "rounds"}
+                  (loop [round 0 total 0]
+                    (if (= round 3)
+                      total
+                      (let [a     (future (store/get-order {:round round :side "a"}))
+                            b     (future (store/get-order {:round round :side "b"}))
+                            items ^{:id "fan" :parallelism 2}
+                                  (pmap (fn [i]
+                                          (:n (mail/send {:round round :item i})))
+                                        [1 2 3])]
+                        (recur (inc round)
+                               (+ total (:v @a) (:v @b) (reduce + 0 items)))))))
+        done    (echo/e {:base (:base @gate) :loops 3 :sum @batches})]
+    (:echo done)))

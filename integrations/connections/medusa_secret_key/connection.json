@@ -1,0 +1,46 @@
+{
+  "integrationId": "medusa_secret_key",
+  "displayName": "Medusa",
+  "description": "Connect to a Medusa store's Admin API with a secret API key",
+  "summary": "Manage your Medusa store's products, orders and customers.",
+  "category": "ecommerce",
+  "authType": "api_key",
+  "fields": [
+    {
+      "name": "url",
+      "displayName": "Medusa URL",
+      "description": "The Medusa server's address (its backend, not the storefront)",
+      "placeholder": "https://api.shop.example.com",
+      "url": true,
+      "required": true
+    },
+    {
+      "name": "secret_key",
+      "displayName": "Secret API Key",
+      "description": "A secret API key (Settings → Secret API Keys), which begins sk_",
+      "secret": true,
+      "trim": true,
+      "access": "write"
+    }
+  ],
+  "values": [
+    {
+      "name": "server",
+      "field": {
+        "from": "url",
+        "steps": [{"beforeFirst": "#"}, {"beforeFirst": "?"}, {"beforeFirst": "/admin/"}, {"storeOrigin": {"apiPath": "/app"}}],
+        "error": "Invalid Medusa URL: use the server's address, e.g. https://api.shop.example.com",
+        "required": true
+      }
+    }
+  ],
+  "baseUrl": "{server}",
+  "secrets": [
+    {"field": "secret_key", "send": {"inject": {"header": {"name": "Authorization", "format": "Basic {}"}}}}
+  ],
+  "rateLimit": {"requestsPerSecond": 10, "burstSize": 20},
+  "namedEndpoints": [
+    {"name": "test", "url": "{server}/admin/users/me"}
+  ],
+  "probe": "test"
+}

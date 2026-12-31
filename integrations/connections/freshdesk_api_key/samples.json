@@ -1,0 +1,849 @@
+{
+  "samples": [
+    {
+      "subdomain": "acme",
+      "api_key": "key"
+    },
+    {
+      "subdomain": "ACME",
+      "api_key": "key"
+    },
+    {
+      "subdomain": " acme ",
+      "api_key": "key"
+    },
+    {
+      "subdomain": "acme.freshdesk.com",
+      "api_key": "key"
+    },
+    {
+      "subdomain": "https://acme.freshdesk.com",
+      "api_key": "key"
+    },
+    {
+      "subdomain": "https://acme.freshdesk.com/",
+      "api_key": "key"
+    },
+    {
+      "subdomain": "https://acme.freshdesk.com/a/tickets",
+      "api_key": "key"
+    },
+    {
+      "subdomain": "HTTPS://Acme.Freshdesk.com/a/tickets/1?x=1",
+      "api_key": "key"
+    },
+    {
+      "subdomain": "acme.freshdesk.com/a",
+      "api_key": "key"
+    },
+    {
+      "subdomain": "acme/a/tickets",
+      "api_key": "key"
+    },
+    {
+      "subdomain": "http://acme.freshdesk.com",
+      "api_key": "key"
+    },
+    {
+      "subdomain": "acme.myfreshworks.com",
+      "api_key": "key"
+    },
+    {
+      "subdomain": "myfreshworks.com",
+      "api_key": "key"
+    },
+    {
+      "subdomain": "https://acme.myfreshworks.com/crm",
+      "api_key": "key"
+    },
+    {
+      "subdomain": "evil.com",
+      "api_key": "key"
+    },
+    {
+      "subdomain": "evil.com/acme.freshdesk.com",
+      "api_key": "key"
+    },
+    {
+      "subdomain": "acme.freshdesk.com.evil.com",
+      "api_key": "key"
+    },
+    {
+      "subdomain": "acme.freshdesk.com@evil.com",
+      "api_key": "key"
+    },
+    {
+      "subdomain": "acme:443",
+      "api_key": "key"
+    },
+    {
+      "subdomain": "-acme",
+      "api_key": "key"
+    },
+    {
+      "subdomain": "acme-",
+      "api_key": "key"
+    },
+    {
+      "subdomain": "a-b-c",
+      "api_key": "key"
+    },
+    {
+      "subdomain": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "api_key": "key"
+    },
+    {
+      "subdomain": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "api_key": "key"
+    },
+    {
+      "subdomain": "",
+      "api_key": "key"
+    },
+    {
+      "subdomain": "   ",
+      "api_key": "key"
+    },
+    {
+      "subdomain": "freshdesk.com",
+      "api_key": "key"
+    },
+    {
+      "subdomain": "x.y.freshdesk.com",
+      "api_key": "key"
+    },
+    {
+      "subdomain": "acme..freshdesk.com",
+      "api_key": "key"
+    },
+    {
+      "subdomain": "acme.freshdesk.com//x",
+      "api_key": "key"
+    },
+    {
+      "subdomain": "https://https://acme",
+      "api_key": "key"
+    },
+    {
+      "subdomain": "acme#x",
+      "api_key": "key"
+    },
+    {
+      "subdomain": "acmé",
+      "api_key": "key"
+    },
+    {
+      "subdomain": "acme_1",
+      "api_key": "key"
+    },
+    {
+      "subdomain": "123",
+      "api_key": "key"
+    },
+    {
+      "subdomain": "acme"
+    },
+    {
+      "api_key": "key"
+    },
+    {
+      "subdomain": null,
+      "api_key": "key"
+    },
+    {},
+    {
+      "subdomain": 123,
+      "api_key": "key"
+    },
+    {
+      "subdomain": "acme\nx",
+      "api_key": "key"
+    },
+    {
+      "subdomain": "acme.freshdesk.com/a\nb",
+      "api_key": "key"
+    }
+  ],
+  "probes": [
+    {
+      "method": "GET",
+      "path": "/api/v2/tickets"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/tickets/1"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/tickets/123/conversations"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/tickets/1/reply"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/tickets/1/notes"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/tickets/1/forward"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/tickets/1/time_entries"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/contacts"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/contacts/5"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/contacts/5/make_agent"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/contacts/merge"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/companies"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/companies/7"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/companies/7/contacts"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/search/tickets"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/search/contacts"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/search/companies"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/search/agents"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/groups"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/groups/1"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/ticket_fields"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/ticket_fields/1"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/agents/me"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/agents"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/agents/1"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/roles"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/settings/helpdesk"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/account"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/automations/1/rules"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/tickets"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/tickets/1"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/tickets/123/conversations"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/tickets/1/reply"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/tickets/1/notes"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/tickets/1/forward"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/tickets/1/time_entries"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/contacts"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/contacts/5"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/contacts/5/make_agent"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/contacts/merge"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/companies"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/companies/7"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/companies/7/contacts"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/search/tickets"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/search/contacts"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/search/companies"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/search/agents"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/groups"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/groups/1"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/ticket_fields"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/ticket_fields/1"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/agents/me"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/agents"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/agents/1"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/roles"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/settings/helpdesk"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/account"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/automations/1/rules"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/tickets"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/tickets/1"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/tickets/123/conversations"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/tickets/1/reply"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/tickets/1/notes"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/tickets/1/forward"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/tickets/1/time_entries"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/contacts"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/contacts/5"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/contacts/5/make_agent"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/contacts/merge"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/companies"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/companies/7"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/companies/7/contacts"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/search/tickets"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/search/contacts"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/search/companies"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/search/agents"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/groups"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/groups/1"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/ticket_fields"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/ticket_fields/1"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/agents/me"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/agents"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/agents/1"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/roles"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/settings/helpdesk"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/account"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/automations/1/rules"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v2/tickets"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v2/tickets/1"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v2/tickets/123/conversations"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v2/tickets/1/reply"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v2/tickets/1/notes"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v2/tickets/1/forward"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v2/tickets/1/time_entries"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v2/contacts"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v2/contacts/5"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v2/contacts/5/make_agent"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v2/contacts/merge"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v2/companies"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v2/companies/7"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v2/companies/7/contacts"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v2/search/tickets"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v2/search/contacts"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v2/search/companies"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v2/search/agents"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v2/groups"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v2/groups/1"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v2/ticket_fields"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v2/ticket_fields/1"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v2/agents/me"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v2/agents"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v2/agents/1"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v2/roles"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v2/settings/helpdesk"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v2/account"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v2/automations/1/rules"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v2/tickets"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v2/tickets/1"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v2/tickets/123/conversations"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v2/tickets/1/reply"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v2/tickets/1/notes"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v2/tickets/1/forward"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v2/tickets/1/time_entries"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v2/contacts"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v2/contacts/5"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v2/contacts/5/make_agent"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v2/contacts/merge"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v2/companies"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v2/companies/7"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v2/companies/7/contacts"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v2/search/tickets"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v2/search/contacts"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v2/search/companies"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v2/search/agents"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v2/groups"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v2/groups/1"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v2/ticket_fields"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v2/ticket_fields/1"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v2/agents/me"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v2/agents"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v2/agents/1"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v2/roles"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v2/settings/helpdesk"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v2/account"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v2/automations/1/rules"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/tickets/"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/tickets/abc"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/tickets/1a"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/tickets/-1"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/tickets/1/"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/tickets//1"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/tickets/../agents"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/tickets/%2e%2e/agents"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/tickets/1%2Freply"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/tickets/1;x"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/ticketsx"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/Tickets"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/tickets"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2"
+    },
+    {
+      "method": "GET",
+      "path": "/"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/tickets?page=2"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/tickets#x"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/agents/me/"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/agents/meh"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/search/tickets/1"
+    },
+    {
+      "method": "GET",
+      "path": "https://acme.freshdesk.com/api/v2/tickets"
+    },
+    {
+      "method": "GET",
+      "path": "https://evil.example/api/v2/tickets"
+    },
+    {
+      "method": "GET",
+      "path": "https://acme.freshdesk.com//api/v2/tickets"
+    },
+    {
+      "method": "get",
+      "path": "/api/v2/tickets"
+    },
+    {
+      "method": "Post",
+      "path": "/api/v2/tickets/1/reply"
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "samples": [
+    {"url": "https://chat.example.com", "bot_token": "token"},
+    {"url": "https://example.com/mattermost", "bot_token": "token"},
+    {"url": "https://chat.example.com/api/v4/users/me", "bot_token": "token"},
+    {"bot_token": "token"},
+    {}
+  ],
+  "probes": [
+    {"method": "POST", "path": "/api/v4/posts"},
+    {"method": "GET", "path": "/api/v4/users/username/approver"}
+  ]
+}

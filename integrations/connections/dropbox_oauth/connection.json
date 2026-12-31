@@ -1,0 +1,61 @@
+{
+  "integrationId": "dropbox_oauth",
+  "displayName": "Dropbox",
+  "description": "Connect to the Dropbox API with OAuth 2.0 authorization",
+  "summary": "Store and read files in Dropbox after signing in to it.",
+  "category": "file_storage",
+  "authType": "oauth2_authorization_code",
+  "fields": [
+    {
+      "description": "App key of your Dropbox scoped app (Dropbox App Console → Settings)",
+      "displayName": "App Key (Client ID)",
+      "name": "client_id",
+      "requiresReauthorization": true,
+      "trim": true
+    },
+    {
+      "access": "write",
+      "description": "App secret of your Dropbox scoped app (Dropbox App Console → Settings)",
+      "displayName": "App Secret (Client Secret)",
+      "name": "client_secret",
+      "requiresReauthorization": true,
+      "secret": true,
+      "trim": true
+    },
+    {
+      "default": "account_info.read files.metadata.read files.content.read files.content.write sharing.read sharing.write",
+      "description": "Space-separated OAuth2 scopes. Every scope listed here must be enabled on your Dropbox app's Permissions tab (click Submit to save). The default covers files, folders, sharing and account info.",
+      "displayName": "Scopes",
+      "name": "scopes",
+      "optional": true,
+      "requiresReauthorization": true
+    }
+  ],
+  "secrets": [
+    {
+      "field": "client_secret",
+      "clientSecret": null
+    }
+  ],
+  "oauth": {
+    "authUrl": "https://www.dropbox.com/oauth2/authorize",
+    "tokenUrl": "https://api.dropboxapi.com/oauth2/token",
+    "defaultScopes": "account_info.read files.metadata.read files.content.read files.content.write sharing.read sharing.write",
+    "tokenEndpointAuth": "http_basic",
+    "apiUrl": "https://api.dropboxapi.com",
+    "authorizeParams": "token_access_type=offline",
+    "reauthOnErrorCodes": [
+      "invalid_grant"
+    ]
+  },
+  "namedEndpoints": [
+    {
+      "name": "content",
+      "url": "https://content.dropboxapi.com"
+    }
+  ],
+  "rateLimit": {
+    "requestsPerSecond": 5,
+    "burstSize": 10
+  }
+}

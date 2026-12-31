@@ -1,0 +1,31 @@
+; A paged import: read pages until there is no next one, echo each record to a sink, and
+; keep running totals. Each page is a pass of a loop; the store is slow on some pages.
+;
+; script:
+;   store/get-order => {"items": [1, 2, 3], "next": 2}
+;   store/get-order ~> {"poll": 2}
+;   store/get-order => {"items": [4, 5], "next": 3}
+;   store/get-order => {"items": [], "next": 4}
+;   store/get-order ~> {"poll": 4}
+;   store/get-order ~> {"poll": 4}
+;   store/get-order => {"items": [6, 7, 8, 9], "next": 5}
+;   store/get-order ~> {"poll": 5}
+;   store/get-order => {"items": [10], "next": null}
+; result: = {"pages": 5, "records": 10, "sum": 110}
+(ns recovery.paged-import
+  (:require [runtara.core :as wf] [store :as store] [echo :as echo]))
+
+(def config {:name "Paged import"})
+
+(defn run [data]
+  ^{:id "pages"}
+  (loop [page 1 pages 0 records 0 sum 0]
+    (if (nil? page)
+      {:pages pages :records records :sum sum}
+      (let [batch   (store/get-order {:page page})
+            written ^{:id "write"}
+                    (mapv (fn [item] (:n (:echo (echo/e {:n (* 2 item)})))) (:items batch))]
+        (recur (:next batch)
+               (inc pages)
+               (+ records (count written))
+               (reduce + sum written))))))

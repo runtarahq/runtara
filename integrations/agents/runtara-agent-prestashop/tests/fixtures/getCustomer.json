@@ -1,0 +1,23 @@
+{
+  "allowedOutstandingAmount": 0.0,
+  "apeCode": "",
+  "birthday": "1970-01-15",
+  "companyName": "",
+  "customerId": 2,
+  "defaultGroupId": 3,
+  "email": "john@example.com",
+  "enabled": true,
+  "firstName": "John",
+  "genderId": 1,
+  "groupIds": [
+    3
+  ],
+  "guest": false,
+  "lastName": "Doe",
+  "maxPaymentDays": 0,
+  "newsletterSubscribed": false,
+  "partnerOffersSubscribed": false,
+  "riskId": 0,
+  "siretCode": "",
+  "website": ""
+}

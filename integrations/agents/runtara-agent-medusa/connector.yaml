@@ -1,0 +1,128 @@
+# Input to scripts/connector_gen/connector_gen.py; see its README.md.
+agent:
+  id: medusa
+  name: Medusa
+  description: >-
+    Medusa commerce through the Admin API — orders (fulfil, ship, deliver,
+    complete, cancel, edit), draft orders, products and variants, inventory
+    levels, customers and payments (capture, refund); lists filtered as the
+    API filters them.
+  integration_id: medusa_secret_key
+  error_prefix: MEDUSA
+  rate_limited: true
+# Pinned to the v2.23.2 release's Admin API spec (MIT).
+spec:
+  url: https://raw.githubusercontent.com/medusajs/medusa/v2.23.2/www/apps/api-reference/specs/admin/openapi.full.yaml
+  sha256: 1967acf383b324c20ed636a9844d50f0350b71572f0a673d6f8aead2ae4ba1ca
+# An order refers to its customer, items, fulfillments, payments…, each a
+# record of its own: typed, every operation's output repeats them all.
+opaque_records: true
+# The operationIds are the paths' (GetOrdersId).
+operation_names:
+  GetOrdersId: getOrder
+  PostOrdersId: updateOrder
+  PostOrdersIdCancel: cancelOrder
+  PostOrdersIdComplete: completeOrder
+  PostOrdersIdFulfillments: createOrderFulfillment
+  PostOrdersIdFulfillmentsFulfillment_idShipments: createShipment
+  PostOrdersIdFulfillmentsFulfillment_idMarkAsDelivered: markDelivered
+  PostDraftOrders: createDraftOrder
+  GetDraftOrdersId: getDraftOrder
+  PostDraftOrdersIdConvertToOrder: convertDraftOrder
+  GetProductsId: getProduct
+  PostProducts: createProduct
+  PostProductsId: updateProduct
+  GetProductsIdVariants: listProductVariants
+  PostProductsIdVariantsVariant_id: updateProductVariant
+  GetInventoryItemsIdLocationLevels: listInventoryLevels
+  PostInventoryItemsIdLocationLevelsLocation_id: updateInventoryLevel
+  GetStockLocations: listStockLocations
+  GetCustomersId: getCustomer
+  PostCustomers: createCustomer
+  PostCustomersId: updateCustomer
+  GetPaymentsId: getPayment
+  PostPaymentsIdCapture: capturePayment
+  PostPaymentsIdRefund: refundPayment
+# The spec requires fields the API does not.
+optional_fields:
+  PostCustomers: [company_name, first_name, last_name, phone, metadata]
+  PostCustomersId: [email, company_name, first_name, last_name, phone, metadata]
+  # Medusa needs a region and an email or a customer.
+  PostDraftOrders: [sales_channel_id, email, customer_id, currency_code, shipping_methods, metadata]
+  PostOrdersIdFulfillments: [metadata]
+  PostOrdersIdFulfillmentsFulfillment_idShipments: [metadata]
+# The lists of orders, draft orders, products, customers, inventory items and
+# payments are written by hand (src/custom.rs): their filters are a value, a
+# list or an object of operators ($gt, $in, …), which a generated input cannot
+# take. The generated lists that are left take no filters of that kind.
+omit_parameters:
+  - "location_id"
+  - "id"
+  - "created_at"
+  - "updated_at"
+  - "deleted_at"
+  - "ean"
+  - "upc"
+  - "barcode"
+  - "sku"
+  - "name"
+  - "address_id"
+  - "sales_channel_id"
+operations:
+  - GetOrdersId
+  - PostOrdersId
+  - PostOrdersIdCancel
+  - PostOrdersIdComplete
+  - PostOrdersIdFulfillments
+  - PostOrdersIdFulfillmentsFulfillment_idShipments
+  - PostOrdersIdFulfillmentsFulfillment_idMarkAsDelivered
+  - PostDraftOrders
+  - GetDraftOrdersId
+  - PostDraftOrdersIdConvertToOrder
+  - GetProductsId
+  - PostProducts
+  - PostProductsId
+  - GetProductsIdVariants
+  - PostProductsIdVariantsVariant_id
+  - GetInventoryItemsIdLocationLevels
+  - PostInventoryItemsIdLocationLevelsLocation_id
+  - GetStockLocations
+  - GetCustomersId
+  - PostCustomers
+  - PostCustomersId
+  - GetPaymentsId
+  - PostPaymentsIdCapture
+  - PostPaymentsIdRefund
+custom_capabilities:
+  - function: list_orders
+    input: ListOrdersFilteredInput
+    outputs: [MedusaPage]
+  - function: list_draft_orders
+    input: ListDraftOrdersFilteredInput
+    outputs: [MedusaPage]
+  - function: list_products
+    input: ListProductsFilteredInput
+    outputs: [MedusaPage]
+  - function: list_customers
+    input: ListCustomersFilteredInput
+    outputs: [MedusaPage]
+  - function: list_inventory_items
+    input: ListInventoryItemsFilteredInput
+    outputs: [MedusaPage]
+  - function: list_payments
+    input: ListPaymentsFilteredInput
+    outputs: [MedusaPage]
+
+# One plain sentence for people where the description is written for
+# developers and its first sentence is not plain (connector_gen README).
+summaries:
+  convertDraftOrder: "Finalise a draft order and turn it into a real order."
+  getCustomer: "Get a customer's details from your Medusa store."
+  getDraftOrder: "Get the details of a draft order."
+  getOrder: "Get the details of an order."
+  getPayment: "Get the details of a payment."
+  getProduct: "Get the details of a product."
+  updateInventoryLevel: "Change an inventory item's stock at a location."
+  listInventoryLevels: "List how much stock of an item you have at each location."
+  listProductVariants: "List the variants of a product, such as sizes or colors."
+  listStockLocations: "List the places you keep stock."

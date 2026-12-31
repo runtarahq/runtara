@@ -1,0 +1,28 @@
+{
+  "integrationId": "hubspot_access_token",
+  "displayName": "HubSpot (Access Token)",
+  "description": "Connect to HubSpot CRM using a static access token from a developer project app",
+  "summary": "Work with your HubSpot CRM using an app's access token.",
+  "category": "crm",
+  "authType": "api_key",
+  "fields": [
+    {
+      "name": "access_token",
+      "displayName": "Access Token",
+      "description": "Static access token from your HubSpot developer project app",
+      "placeholder": "pat-eu1-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
+      "secret": true,
+      "trim": true,
+      "access": "write"
+    }
+  ],
+  "baseUrl": "https://api.hubapi.com",
+  "secrets": [
+    {"field": "access_token", "send": {"inject": "bearer"}}
+  ],
+  "rateLimit": {"requestsPerSecond": 8, "burstSize": 15},
+  "namedEndpoints": [
+    {"name": "test", "url": "https://api.hubapi.com/account-info/v3/details"}
+  ],
+  "probe": "test"
+}

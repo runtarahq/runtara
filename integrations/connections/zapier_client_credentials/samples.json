@@ -1,0 +1,53 @@
+{
+  "samples": [
+    {
+      "client_id": "cid",
+      "client_secret": "s3cret"
+    },
+    {
+      "client_id": " cid ",
+      "client_secret": "s3cret"
+    },
+    {
+      "client_id": " cid ",
+      "client_secret": " s3cret "
+    },
+    {
+      "client_id": "",
+      "client_secret": "s3cret"
+    },
+    {
+      "client_id": "   ",
+      "client_secret": "s3cret"
+    },
+    {
+      "client_secret": "s3cret"
+    },
+    {
+      "client_id": "cid",
+      "client_secret": ""
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "(sealed)"
+    }
+  ],
+  "probes": [
+    {
+      "method": "GET",
+      "path": "/tables/v2/tables"
+    },
+    {
+      "method": "POST",
+      "path": "/actions/v2/runs"
+    },
+    {
+      "method": "GET",
+      "path": "/v2/authentications"
+    },
+    {
+      "method": "POST",
+      "path": "/connections/x"
+    }
+  ]
+}

@@ -1,0 +1,79 @@
+; Minimum-raggedness word wrapping via dynamic programming: split words into
+; lines of at most `width` characters minimizing the sum of squared slack on
+; every line except the last.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/22_word_wrap_dp.rt \
+;     --data '{"text": "Runtara Lisp compiles pure workflows into WebAssembly modules cleanly",
+;              "width": 20}'
+;
+; gives
+;
+;   {"lines": ["Runtara Lisp",
+;              "compiles pure",
+;              "workflows into",
+;              "WebAssembly modules",
+;              "cleanly"],
+;    "raggedness": 150}
+;
+; Fails with `INVALID_WIDTH` when `width <= 0`, or `WORD_TOO_LONG` when any
+; word is longer than `width`.
+(ns plain.word-wrap-dp
+  (:require [runtara.math :as math]
+            [runtara.string :as str]))
+
+(def config
+  {:name "Word wrap DP"
+   :inputs {:text {:type :string :required true}
+            :width {:type :integer :required true}}})
+
+(defn- word-len [w]
+  (count (str/chars w)))
+
+(defn run [data]
+  (let [width (:width data)
+        _ (when (<= width 0)
+            (fail {:code "INVALID_WIDTH" :message "width must be positive"}))
+        trimmed (str/trim (:text data))
+        words (if (str/blank? trimmed) [] (str/split trimmed #"\s+"))
+        lens (mapv word-len words)
+        _ (when-let [too-long (first (filter #(> (word-len %) width) words))]
+            (fail {:code "WORD_TOO_LONG"
+                   :message (str "word exceeds line width: " too-long)}))
+        n (count words)]
+    (if (zero? n)
+      {:lines [] :raggedness 0}
+      (let [dp (loop [i (dec n)
+                      costs (assoc (mapv (fn [_] nil) (range (inc n))) n 0)
+                      breaks (mapv (fn [_] n) (range n))]
+                 (if (< i 0)
+                   {:costs costs :breaks breaks}
+                   (let [best (loop [j i
+                                     line-len 0
+                                     best-cost nil
+                                     best-break (inc i)]
+                                (if (>= j n)
+                                  {:cost best-cost :break best-break}
+                                  (let [next-len (if (= j i)
+                                                   (nth lens j)
+                                                   (+ line-len 1 (nth lens j)))]
+                                    (if (> next-len width)
+                                      {:cost best-cost :break best-break}
+                                      (let [slack (- width next-len)
+                                            penalty (if (= j (dec n)) 0 (int (math/pow slack 2)))
+                                            total (+ penalty (nth costs (inc j)))]
+                                        (if (or (nil? best-cost) (< total best-cost))
+                                          (recur (inc j) next-len total (inc j))
+                                          (recur (inc j) next-len best-cost best-break)))))))]
+                     (recur (dec i)
+                            (assoc costs i (:cost best))
+                            (assoc breaks i (:break best))))))
+            breaks (:breaks dp)
+            lines (loop [i 0
+                         acc []]
+                    (if (>= i n)
+                      acc
+                      (let [nxt (nth breaks i)
+                            line (str/join " " (take (- nxt i) (drop i words)))]
+                        (recur nxt (conj acc line)))))]
+        {:lines lines
+         :raggedness (first (:costs dp))}))))

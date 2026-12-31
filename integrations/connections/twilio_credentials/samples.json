@@ -1,0 +1,74 @@
+{
+  "samples": [
+    {
+      "account_sid": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "account_sid": " ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa "
+    },
+    {
+      "account_sid": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "api_key_sid": "SKBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+    },
+    {
+      "account_sid": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "api_key_sid": " SKBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB\n"
+    },
+    {
+      "account_sid": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "api_key_sid": ""
+    },
+    {
+      "account_sid": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "api_key_sid": "  "
+    },
+    {
+      "account_sid": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "api_key_sid": null
+    },
+    {
+      "account_sid": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "api_key_sid": "SK123"
+    },
+    {
+      "account_sid": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "api_key_sid": "SKBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBx"
+    },
+    {
+      "account_sid": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "api_key_sid": 5
+    },
+    {
+      "account_sid": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "api_key_sid": "ABSENT"
+    },
+    {
+      "account_sid": "AC123",
+      "api_key_sid": "SKBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+    },
+    {
+      "account_sid": "ACgggggggggggggggggggggggggggggggg"
+    },
+    {
+      "account_sid": "ACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    },
+    {
+      "account_sid": 5
+    },
+    {}
+  ],
+  "probes": [
+    {
+      "method": "POST",
+      "path": "/Messages.json"
+    },
+    {
+      "method": "GET",
+      "path": "/Keys.json"
+    },
+    {
+      "method": "GET",
+      "path": "https://lookups.twilio.com/v2/PhoneNumbers/+15005550006"
+    }
+  ]
+}

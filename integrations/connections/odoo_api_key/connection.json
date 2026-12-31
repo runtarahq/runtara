@@ -1,0 +1,62 @@
+{
+  "integrationId": "odoo_api_key",
+  "displayName": "Odoo",
+  "description": "Connect to Odoo 19 or later through its External JSON-2 API, with a user's API key",
+  "summary": "Read and update records in your Odoo database.",
+  "category": "erp",
+  "authType": "api_key",
+  "fields": [
+    {
+      "name": "url",
+      "displayName": "Odoo URL",
+      "description": "Your Odoo's address: https://mycompany.odoo.com, or your own server's. On Odoo Online the external API needs a Custom plan",
+      "placeholder": "https://mycompany.odoo.com",
+      "url": true
+    },
+    {
+      "name": "database",
+      "displayName": "Database",
+      "description": "The database's name: on Odoo Online usually the name in its address (mycompany for mycompany.odoo.com); on your own server, as the database manager lists it",
+      "placeholder": "mycompany",
+      "trim": true,
+      "required": true
+    },
+    {
+      "name": "api_key",
+      "displayName": "API Key",
+      "description": "An API key of the Odoo user steps act as (a dedicated user is best): Preferences → Account Security → New API Key. Odoo lets a key last at most three months, so make a new one before it expires",
+      "secret": true,
+      "trim": true,
+      "access": "write"
+    }
+  ],
+  "values": [
+    {
+      "name": "instance",
+      "field": {
+        "from": "url",
+        "steps": [{"beforeFirst": "#"}, {"beforeFirst": "?"}, {"storeOrigin": {"apiPath": "/odoo"}}],
+        "error": "Invalid Odoo URL: use its address, e.g. https://mycompany.odoo.com",
+        "required": true
+      }
+    },
+    {
+      "name": "db",
+      "field": {
+        "from": "database",
+        "steps": ["trim"],
+        "matches": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$",
+        "error": "Invalid Odoo database name: letters, digits, '_', '.' and '-'",
+        "required": true
+      }
+    }
+  ],
+  "baseUrl": "{instance}/json/2",
+  "headers": [
+    {"name": "X-Odoo-Database", "value": "{db}"}
+  ],
+  "secrets": [
+    {"field": "api_key", "send": {"inject": "bearer"}}
+  ],
+  "rateLimitOptOut": "Odoo documents no rate limit: an instance's limits are its host's (Odoo Online, odoo.sh or a company's own server)"
+}

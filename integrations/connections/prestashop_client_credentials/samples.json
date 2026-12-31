@@ -1,0 +1,131 @@
+{
+  "samples": [
+    {
+      "store_url": "https://shop.example.com",
+      "client_id": "cid",
+      "client_secret": "s3cret",
+      "scope": "product_read"
+    },
+    {
+      "store_url": "https://shop.example.com",
+      "client_id": "cid",
+      "client_secret": "s3cret"
+    },
+    {
+      "store_url": "https://shop.example.com",
+      "client_id": "cid",
+      "client_secret": "s3cret",
+      "scope": null
+    },
+    {
+      "store_url": "https://shop.example.com",
+      "client_id": "cid",
+      "client_secret": "s3cret",
+      "scope": "   "
+    },
+    {
+      "store_url": "https://shop.example.com",
+      "client_id": "cid",
+      "client_secret": "s3cret",
+      "scope": " product_read category_read "
+    },
+    {
+      "store_url": "https://shop.example.com",
+      "client_id": "cid",
+      "client_secret": "s3cret",
+      "scope": 5
+    },
+    {
+      "store_url": "https://shop.example.com",
+      "client_id": "cid",
+      "client_secret": "s3cret",
+      "scope": true
+    },
+    {
+      "store_url": " HTTPS://Shop.Example.com/ ",
+      "client_id": " cid ",
+      "client_secret": "s3cret"
+    },
+    {
+      "store_url": "https://example.com/shop",
+      "client_id": "cid",
+      "client_secret": "s3cret"
+    },
+    {
+      "store_url": "https://example.com/shop/admin-api/products/1",
+      "client_id": "cid",
+      "client_secret": "s3cret"
+    },
+    {
+      "store_url": "https://example.com/shop/admin-api",
+      "client_id": "cid",
+      "client_secret": "s3cret"
+    },
+    {
+      "store_url": "http://localhost:8080",
+      "client_id": "cid",
+      "client_secret": "s3cret"
+    },
+    {
+      "store_url": "ftp://shop.example.com",
+      "client_id": "cid",
+      "client_secret": "s3cret"
+    },
+    {
+      "store_url": "shop.example.com",
+      "client_id": "cid",
+      "client_secret": "s3cret"
+    },
+    {
+      "store_url": "https://shop.example.com:0",
+      "client_id": "cid",
+      "client_secret": "s3cret"
+    },
+    {
+      "store_url": "https://shop.example.com/a?b",
+      "client_id": "cid",
+      "client_secret": "s3cret"
+    },
+    {
+      "store_url": "",
+      "client_id": "cid",
+      "client_secret": "s3cret"
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "s3cret"
+    },
+    {
+      "store_url": "https://shop.example.com",
+      "client_id": "",
+      "client_secret": "s3cret"
+    },
+    {
+      "store_url": "https://shop.example.com",
+      "client_secret": "s3cret"
+    },
+    {
+      "store_url": "https://shop.example.com",
+      "client_id": "cid",
+      "client_secret": "(sealed)"
+    }
+  ],
+  "probes": [
+    {
+      "method": "GET",
+      "path": "/admin-api/products"
+    },
+    {
+      "method": "GET",
+      "path": "/admin-api/products/1"
+    },
+    {
+      "method": "POST",
+      "path": "/admin-api/api-clients"
+    },
+    {
+      "method": "GET",
+      "path": "/admin-api/modules"
+    }
+  ]
+}

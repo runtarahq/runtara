@@ -1,0 +1,51 @@
+; Group and aggregate: order lines into one total for each SKU and warehouse,
+; and one for each SKU over all its warehouses.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/03_group_and_aggregate.rt \
+;     --data '{"lines": [{"sku": "B-2", "warehouse": "north", "qty": 3, "price": 1.1},
+;                        {"sku": "A-1", "warehouse": "south", "qty": 1, "price": 20},
+;                        {"sku": "B-2", "warehouse": "north", "qty": 2, "price": 1.1},
+;                        {"sku": "A-1", "warehouse": "north", "qty": 4, "price": 19.5},
+;                        {"sku": "B-2", "warehouse": "south", "qty": 10, "price": 1}]}'
+;
+; gives
+;
+;   {"bySkuAndWarehouse": [
+;      {"sku": "A-1", "warehouse": "north", "lines": 1, "qty": 4, "amount": 78.0},
+;      {"sku": "A-1", "warehouse": "south", "lines": 1, "qty": 1, "amount": 20.0},
+;      {"sku": "B-2", "warehouse": "north", "lines": 2, "qty": 5, "amount": 5.5},
+;      {"sku": "B-2", "warehouse": "south", "lines": 1, "qty": 10, "amount": 10.0}],
+;    "bySku": [
+;      {"sku": "A-1", "lines": 2, "qty": 5, "amount": 98.0},
+;      {"sku": "B-2", "lines": 3, "qty": 15, "amount": 15.5}]}
+;
+; A group's key is the vector of what it is grouped by, and the totals are
+; sorted by the same vector, so the order of the lines does not show in the
+; result. An amount is rounded to two places once, after it is summed.
+(ns plain.group-and-aggregate
+  (:require [runtara.math :as math]))
+
+(def config
+  {:name "Group and aggregate"
+   :inputs {:lines {:type :array :required true}}})
+
+(defn- sum [numbers]
+  (reduce + 0 numbers))
+
+; What a group of lines comes to, with the keys of `common`, which the lines
+; of a group share.
+(defn- total-of [common lines]
+  (merge (select-keys (first lines) common)
+         {:lines (count lines)
+          :qty (sum (mapv :qty lines))
+          :amount (math/round (sum (mapv (fn [{:keys [qty price]}] (* qty price)) lines)) 2)}))
+
+(defn run [data]
+  (let [lines (:lines data)
+        by-pair (group-by (fn [{:keys [sku warehouse]}] [sku warehouse]) lines)
+        by-sku (group-by :sku lines)]
+    {:bySkuAndWarehouse
+     (sort-by (fn [{:keys [sku warehouse]}] [sku warehouse])
+              (mapv (fn [group] (total-of [:sku :warehouse] group)) (vals by-pair)))
+     :bySku
+     (sort-by :sku (mapv (fn [group] (total-of [:sku] group)) (vals by-sku)))}))

@@ -1,0 +1,56 @@
+; Merge overlapping or touching intervals, then measure the total covered span
+; and the gaps between the merged intervals.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/09_merge_intervals.rt \
+;     --data '{"intervals": [[1, 3], [8, 10], [2, 6], [15, 18], [10, 12]]}'
+;
+; gives
+;
+;   {"merged": [[1, 6], [8, 12], [15, 18]],
+;    "gaps": [[6, 8], [12, 15]],
+;    "covered": 12}
+;
+; Intervals are sorted by start and end, then folded left to right: each next
+; interval either extends the last merged interval (when its start is at or
+; before the current end) or opens a new disjoint interval.
+(ns plain.merge-intervals)
+
+(def config
+  {:name "Merge intervals"
+   :inputs {:intervals {:type :array :required true}}})
+
+(defn- merge-sorted [sorted]
+  (reduce (fn [acc [s e]]
+            (if-let [prev (last acc)]
+              (let [[ps pe] prev]
+                (if (<= s pe)
+                  (assoc acc (dec (count acc)) [ps (max pe e)])
+                  (conj acc [s e])))
+              [[s e]]))
+          []
+          sorted))
+
+(defn- compute-gaps [merged]
+  (if (<= (count merged) 1)
+    []
+    (loop [i 1
+           gaps []]
+      (if (>= i (count merged))
+        gaps
+        (let [[_ prev-end] (nth merged (dec i))
+              [curr-start _] (nth merged i)]
+          (recur (inc i)
+                 (if (< prev-end curr-start)
+                   (conj gaps [prev-end curr-start])
+                   gaps)))))))
+
+(defn run [data]
+  (let [normalized (mapv (fn [[a b]] (if (<= a b) [a b] [b a]))
+                         (:intervals data))
+        sorted (sort-by (fn [[s e]] [s e]) normalized)
+        merged (merge-sorted sorted)
+        gaps (compute-gaps merged)
+        covered (reduce (fn [sum [s e]] (+ sum (- e s))) 0 merged)]
+    {:merged merged
+     :gaps gaps
+     :covered covered}))

@@ -1,0 +1,18 @@
+{
+  "samples": [
+    {
+      "client_id": "cid",
+      "client_secret": "secret",
+      "scopes": "oauth crm.objects.contacts.read"
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "secret"
+    },
+    {
+      "oauth_app": "hubspot"
+    },
+    {}
+  ],
+  "probes": []
+}

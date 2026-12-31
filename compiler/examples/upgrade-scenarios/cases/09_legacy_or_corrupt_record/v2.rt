@@ -1,0 +1,14 @@
+(ns upgrade.corrupt-record
+  (:require [runtara.core :as wf]
+            [billing :as billing]))
+
+(def config {:name "Corrupt or legacy record v2"})
+
+(defn run [data]
+  ;; Even wrapped in `(try ...)`, a legacy v0 / corrupt record aborts with status 3
+  ;; (`RECORD_FORMAT_INCOMPATIBLE`) instead of being caught or silently re-run.
+  (let [charge (try
+                 (fn [] ^{:id "charge-deposit"} (billing/charge {:amount (:amount data)}))
+                 (fn [e] {:chargeId "swallowed-error"}))
+        _      ^{:id "wait-settle"} (wf/delay 86400000)]
+    {:charge (:chargeId charge)}))

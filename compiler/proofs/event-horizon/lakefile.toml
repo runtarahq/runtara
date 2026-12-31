@@ -1,0 +1,6 @@
+name = "event_horizon"
+version = "0.1.0"
+defaultTargets = ["EventHorizon"]
+
+[[lean_lib]]
+name = "EventHorizon"

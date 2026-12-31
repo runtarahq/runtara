@@ -1,0 +1,1623 @@
+{
+  "samples": [
+    {
+      "baseUrl": "https://shop.example.com",
+      "deferred": {
+        "basicAuth": null,
+        "body": {
+          "json": {
+            "client_id": "SWIAX",
+            "client_secret": "s3cret",
+            "grant_type": "client_credentials"
+          }
+        },
+        "defaultTtlSeconds": 86400,
+        "headerName": "Authorization",
+        "headerValuePrefix": "Bearer ",
+        "tokenUrl": "https://shop.example.com/api/oauth/token"
+      },
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://shop.example.com/api/_info/version",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "SWIAX",
+        "client_secret": "s3cret",
+        "store_url": "https://shop.example.com"
+      },
+      "policies": {
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "shop.example.com",
+                "path": "/api/oauth/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "json_field": {
+                  "pointer": "/client_secret"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/product"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/oauth/token"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://shop.example.com",
+      "deferred": {
+        "basicAuth": null,
+        "body": {
+          "json": {
+            "client_id": "SWIAX",
+            "client_secret": "s3cret",
+            "grant_type": "client_credentials"
+          }
+        },
+        "defaultTtlSeconds": 86400,
+        "headerName": "Authorization",
+        "headerValuePrefix": "Bearer ",
+        "tokenUrl": "https://shop.example.com/api/oauth/token"
+      },
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://shop.example.com/api/_info/version",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": " SWIAX ",
+        "client_secret": "s3cret",
+        "store_url": " HTTPS://Shop.Example.com/ "
+      },
+      "policies": {
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "shop.example.com",
+                "path": "/api/oauth/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "json_field": {
+                  "pointer": "/client_secret"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/product"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/oauth/token"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://example.com/shop",
+      "deferred": {
+        "basicAuth": null,
+        "body": {
+          "json": {
+            "client_id": "SWIAX",
+            "client_secret": "s3cret",
+            "grant_type": "client_credentials"
+          }
+        },
+        "defaultTtlSeconds": 86400,
+        "headerName": "Authorization",
+        "headerValuePrefix": "Bearer ",
+        "tokenUrl": "https://example.com/shop/api/oauth/token"
+      },
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://example.com/shop/api/_info/version",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "SWIAX",
+        "client_secret": "s3cret",
+        "store_url": "https://example.com/shop"
+      },
+      "policies": {
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "example.com",
+                    "path_prefix": "/shop",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "example.com",
+                "path": "/shop/api/oauth/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "json_field": {
+                  "pointer": "/client_secret"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/product"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/oauth/token"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://example.com/shop",
+      "deferred": {
+        "basicAuth": null,
+        "body": {
+          "json": {
+            "client_id": "SWIAX",
+            "client_secret": "s3cret",
+            "grant_type": "client_credentials"
+          }
+        },
+        "defaultTtlSeconds": 86400,
+        "headerName": "Authorization",
+        "headerValuePrefix": "Bearer ",
+        "tokenUrl": "https://example.com/shop/api/oauth/token"
+      },
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://example.com/shop/api/_info/version",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "SWIAX",
+        "client_secret": "s3cret",
+        "store_url": "https://example.com/shop/admin"
+      },
+      "policies": {
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "example.com",
+                    "path_prefix": "/shop",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "example.com",
+                "path": "/shop/api/oauth/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "json_field": {
+                  "pointer": "/client_secret"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/product"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/oauth/token"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://example.com/shop",
+      "deferred": {
+        "basicAuth": null,
+        "body": {
+          "json": {
+            "client_id": "SWIAX",
+            "client_secret": "s3cret",
+            "grant_type": "client_credentials"
+          }
+        },
+        "defaultTtlSeconds": 86400,
+        "headerName": "Authorization",
+        "headerValuePrefix": "Bearer ",
+        "tokenUrl": "https://example.com/shop/api/oauth/token"
+      },
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://example.com/shop/api/_info/version",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "SWIAX",
+        "client_secret": "s3cret",
+        "store_url": "https://example.com/shop/admin#/sw/dashboard/index"
+      },
+      "policies": {
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "example.com",
+                    "path_prefix": "/shop",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "example.com",
+                "path": "/shop/api/oauth/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "json_field": {
+                  "pointer": "/client_secret"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/product"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/oauth/token"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://example.com/shop",
+      "deferred": {
+        "basicAuth": null,
+        "body": {
+          "json": {
+            "client_id": "SWIAX",
+            "client_secret": "s3cret",
+            "grant_type": "client_credentials"
+          }
+        },
+        "defaultTtlSeconds": 86400,
+        "headerName": "Authorization",
+        "headerValuePrefix": "Bearer ",
+        "tokenUrl": "https://example.com/shop/api/oauth/token"
+      },
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://example.com/shop/api/_info/version",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "SWIAX",
+        "client_secret": "s3cret",
+        "store_url": "https://example.com/shop/admin/#/sw/dashboard/index"
+      },
+      "policies": {
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "example.com",
+                    "path_prefix": "/shop",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "example.com",
+                "path": "/shop/api/oauth/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "json_field": {
+                  "pointer": "/client_secret"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/product"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/oauth/token"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://example.com/shop",
+      "deferred": {
+        "basicAuth": null,
+        "body": {
+          "json": {
+            "client_id": "SWIAX",
+            "client_secret": "s3cret",
+            "grant_type": "client_credentials"
+          }
+        },
+        "defaultTtlSeconds": 86400,
+        "headerName": "Authorization",
+        "headerValuePrefix": "Bearer ",
+        "tokenUrl": "https://example.com/shop/api/oauth/token"
+      },
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://example.com/shop/api/_info/version",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "SWIAX",
+        "client_secret": "s3cret",
+        "store_url": "https://example.com/shop/api/_info/version"
+      },
+      "policies": {
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "example.com",
+                    "path_prefix": "/shop",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "example.com",
+                "path": "/shop/api/oauth/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "json_field": {
+                  "pointer": "/client_secret"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/product"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/oauth/token"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://example.com/shop",
+      "deferred": {
+        "basicAuth": null,
+        "body": {
+          "json": {
+            "client_id": "SWIAX",
+            "client_secret": "s3cret",
+            "grant_type": "client_credentials"
+          }
+        },
+        "defaultTtlSeconds": 86400,
+        "headerName": "Authorization",
+        "headerValuePrefix": "Bearer ",
+        "tokenUrl": "https://example.com/shop/api/oauth/token"
+      },
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://example.com/shop/api/_info/version",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "SWIAX",
+        "client_secret": "s3cret",
+        "store_url": "https://example.com/shop/api"
+      },
+      "policies": {
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "example.com",
+                    "path_prefix": "/shop",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "example.com",
+                "path": "/shop/api/oauth/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "json_field": {
+                  "pointer": "/client_secret"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/product"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/oauth/token"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://example.com/shop",
+      "deferred": {
+        "basicAuth": null,
+        "body": {
+          "json": {
+            "client_id": "SWIAX",
+            "client_secret": "s3cret",
+            "grant_type": "client_credentials"
+          }
+        },
+        "defaultTtlSeconds": 86400,
+        "headerName": "Authorization",
+        "headerValuePrefix": "Bearer ",
+        "tokenUrl": "https://example.com/shop/api/oauth/token"
+      },
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://example.com/shop/api/_info/version",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "SWIAX",
+        "client_secret": "s3cret",
+        "store_url": "https://example.com/shop/admin/api"
+      },
+      "policies": {
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "example.com",
+                    "path_prefix": "/shop",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "example.com",
+                "path": "/shop/api/oauth/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "json_field": {
+                  "pointer": "/client_secret"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/product"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/oauth/token"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "http://localhost:8000",
+      "deferred": {
+        "basicAuth": null,
+        "body": {
+          "json": {
+            "client_id": "SWIAX",
+            "client_secret": "s3cret",
+            "grant_type": "client_credentials"
+          }
+        },
+        "defaultTtlSeconds": 86400,
+        "headerName": "Authorization",
+        "headerValuePrefix": "Bearer ",
+        "tokenUrl": "http://localhost:8000/api/oauth/token"
+      },
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "http://localhost:8000/api/_info/version",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "SWIAX",
+        "client_secret": "s3cret",
+        "store_url": "http://localhost:8000"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/product"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/oauth/token"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "SWIAX",
+        "client_secret": "s3cret",
+        "store_url": "https://shop.example.com#x"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/product"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/oauth/token"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "SWIAX",
+        "client_secret": "s3cret",
+        "store_url": "https://shop.example.com/#/sw"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/product"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/oauth/token"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "SWIAX",
+        "client_secret": "s3cret",
+        "store_url": "https://shop.example.com/superadmin#/sw"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/product"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/oauth/token"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://shop.example.com",
+      "deferred": {
+        "basicAuth": null,
+        "body": {
+          "json": {
+            "client_id": "SWIAX",
+            "client_secret": "s3cret",
+            "grant_type": "client_credentials"
+          }
+        },
+        "defaultTtlSeconds": 86400,
+        "headerName": "Authorization",
+        "headerValuePrefix": "Bearer ",
+        "tokenUrl": "https://shop.example.com/api/oauth/token"
+      },
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://shop.example.com/api/_info/version",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "SWIAX",
+        "client_secret": "s3cret",
+        "store_url": "https://shop.example.com/admin#a#b"
+      },
+      "policies": {
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "shop.example.com",
+                "path": "/api/oauth/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "json_field": {
+                  "pointer": "/client_secret"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/product"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/oauth/token"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "SWIAX",
+        "client_secret": "s3cret",
+        "store_url": "ftp://shop.example.com"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/product"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/oauth/token"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "SWIAX",
+        "client_secret": "s3cret",
+        "store_url": "shop.example.com"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/product"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/oauth/token"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "SWIAX",
+        "client_secret": "s3cret",
+        "store_url": "https://shop.example.com:99999"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/product"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/oauth/token"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "SWIAX",
+        "client_secret": "s3cret",
+        "store_url": "https://shop.example.com/a/../b"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/product"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/oauth/token"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "SWIAX",
+        "client_secret": "s3cret",
+        "store_url": "https://user@shop.example.com"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/product"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/oauth/token"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "SWIAX",
+        "client_secret": "s3cret",
+        "store_url": ""
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/product"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/oauth/token"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "SWIAX",
+        "client_secret": "s3cret"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/product"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/oauth/token"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://shop.example.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://shop.example.com/api/_info/version",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "  ",
+        "client_secret": "s3cret",
+        "store_url": "https://shop.example.com"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/product"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/oauth/token"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://shop.example.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://shop.example.com/api/_info/version",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_secret": "s3cret",
+        "store_url": "https://shop.example.com"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/product"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/oauth/token"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://shop.example.com",
+      "deferred": {
+        "basicAuth": null,
+        "body": {
+          "json": {
+            "client_id": "SWIAX",
+            "client_secret": "(sealed)",
+            "grant_type": "client_credentials"
+          }
+        },
+        "defaultTtlSeconds": 86400,
+        "headerName": "Authorization",
+        "headerValuePrefix": "Bearer ",
+        "tokenUrl": "https://shop.example.com/api/oauth/token"
+      },
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://shop.example.com/api/_info/version",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "SWIAX",
+        "client_secret": "(sealed)",
+        "store_url": "https://shop.example.com"
+      },
+      "policies": {
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "shop.example.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "shop.example.com",
+                "path": "/api/oauth/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "json_field": {
+                  "pointer": "/client_secret"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/product"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/oauth/token"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    }
+  ],
+  "type": {
+    "clientSecretField": "client_secret",
+    "dto": {
+      "category": "ecommerce",
+      "defaultRateLimitConfig": {
+        "burstSize": 10,
+        "maxRetries": 3,
+        "maxWaitMs": 60000,
+        "requestsPerSecond": 5,
+        "retryOnLimit": true
+      },
+      "description": "Connect to a Shopware 6 store's Admin API with an integration's access key",
+      "displayName": "Shopware",
+      "fieldBehaviors": {
+        "client_id": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "client_secret": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "store_url": {
+          "clearable": false,
+          "requiresReauthorization": false
+        }
+      },
+      "formDefinition": {
+        "allowUnknownFields": false,
+        "fields": {
+          "client_id": {
+            "access": "read_write",
+            "description": "The Access key ID (SWIA…) of an integration, from Settings → System → Integrations → Add integration. Its role (Administrator, or roles of the store's own) decides what steps can read and change",
+            "label": "Access Key ID",
+            "order": 1,
+            "placeholder": "SWIA…",
+            "required": true,
+            "section": "configuration",
+            "type": "string"
+          },
+          "client_secret": {
+            "access": "write",
+            "control": {
+              "kind": "password"
+            },
+            "description": "The integration's Secret access key, which Shopware shows once, when the integration is created",
+            "label": "Secret Access Key",
+            "order": 2,
+            "required": true,
+            "secret": true,
+            "section": "credentials",
+            "type": "string"
+          },
+          "store_url": {
+            "access": "read_write",
+            "description": "The store's address: https://shop.example.com, or with the path Shopware lives under (https://example.com/shop). The Administration's address (…/admin) works too. Steps reach the Admin API under <store URL>/api",
+            "format": "url",
+            "label": "Store URL",
+            "order": 0,
+            "placeholder": "https://shop.example.com",
+            "required": true,
+            "section": "configuration",
+            "type": "string"
+          }
+        },
+        "schemaVersion": 1,
+        "sections": [
+          {
+            "id": "configuration",
+            "label": "Connection details",
+            "order": 0
+          },
+          {
+            "id": "credentials",
+            "label": "Credentials",
+            "order": 100
+          }
+        ]
+      },
+      "integrationId": "{id}",
+      "sealedFields": [
+        "client_secret"
+      ],
+      "summary": "Manage your Shopware store's products, orders and customers.",
+      "testable": true,
+      "testableBeforeSave": false,
+      "trimmedFields": [
+        "client_secret"
+      ]
+    },
+    "form": {
+      "allowUnknownFields": false,
+      "fields": {
+        "client_id": {
+          "access": "read_write",
+          "description": "The Access key ID (SWIA…) of an integration, from Settings → System → Integrations → Add integration. Its role (Administrator, or roles of the store's own) decides what steps can read and change",
+          "label": "Access Key ID",
+          "order": 1,
+          "placeholder": "SWIA…",
+          "required": true,
+          "section": "configuration",
+          "type": "string"
+        },
+        "client_secret": {
+          "access": "write",
+          "control": {
+            "kind": "password"
+          },
+          "description": "The integration's Secret access key, which Shopware shows once, when the integration is created",
+          "label": "Secret Access Key",
+          "order": 2,
+          "required": true,
+          "secret": true,
+          "section": "credentials",
+          "type": "string"
+        },
+        "store_url": {
+          "access": "read_write",
+          "description": "The store's address: https://shop.example.com, or with the path Shopware lives under (https://example.com/shop). The Administration's address (…/admin) works too. Steps reach the Admin API under <store URL>/api",
+          "format": "url",
+          "label": "Store URL",
+          "order": 0,
+          "placeholder": "https://shop.example.com",
+          "required": true,
+          "section": "configuration",
+          "type": "string"
+        }
+      },
+      "schemaVersion": 1,
+      "sections": [
+        {
+          "id": "configuration",
+          "label": "Connection details",
+          "order": 0
+        },
+        {
+          "id": "credentials",
+          "label": "Credentials",
+          "order": 100
+        }
+      ]
+    },
+    "namedEndpoints": [
+      "test"
+    ],
+    "oauth": null,
+    "rateLimit": {
+      "burstSize": 10,
+      "maxRetries": 3,
+      "maxWaitMs": 60000,
+      "requestsPerSecond": 5,
+      "retryOnLimit": true
+    },
+    "sealable": true,
+    "synthetic": [],
+    "webhook": null
+  }
+}

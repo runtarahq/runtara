@@ -1,0 +1,84 @@
+{
+  "integrationId": "chatwoot_access_token",
+  "displayName": "Chatwoot",
+  "description": "Connect to a Chatwoot account (Chatwoot Cloud or your own) with an access token",
+  "summary": "Handle conversations and contacts in your Chatwoot inbox.",
+  "category": "messaging",
+  "authType": "api_key",
+  "fields": [
+    {
+      "name": "url",
+      "displayName": "Chatwoot URL",
+      "description": "Chatwoot Cloud's address, or your own server's",
+      "placeholder": "https://app.chatwoot.com",
+      "default": "\"https://app.chatwoot.com\"",
+      "url": true
+    },
+    {
+      "name": "account_id",
+      "displayName": "Account ID",
+      "description": "The account's number, as in the dashboard's address: /app/accounts/<ID>/…",
+      "placeholder": "1",
+      "trim": true,
+      "required": true
+    },
+    {
+      "name": "access_token",
+      "displayName": "Access Token",
+      "description": "The access token of the user steps act as (Profile Settings → Access Token), or an agent bot's (Settings → Agent Bots), which reaches conversations and messages only",
+      "secret": true,
+      "trim": true,
+      "access": "write"
+    },
+    {
+      "name": "webhook_secret",
+      "displayName": "Webhook Secret",
+      "description": "For triggers: the secret of the account's webhook (Settings → Integrations → Webhooks), which signs what it sends",
+      "optional": true,
+      "secret": true,
+      "trim": true,
+      "access": "write"
+    }
+  ],
+  "values": [
+    {
+      "name": "instance",
+      "field": {
+        "from": "url",
+        "default": "https://app.chatwoot.com",
+        "steps": [{"beforeFirst": "#"}, {"beforeFirst": "?"}, {"storeOrigin": {"apiPath": "/app"}}],
+        "error": "Invalid Chatwoot URL: use its address, e.g. https://app.chatwoot.com"
+      }
+    },
+    {
+      "name": "account",
+      "field": {
+        "from": "account_id",
+        "steps": ["trim"],
+        "matches": "^[0-9]{1,12}$",
+        "error": "The account ID is the number in the dashboard's address",
+        "required": true
+      }
+    }
+  ],
+  "baseUrl": "{instance}/api/v1/accounts/{account}",
+  "secrets": [
+    {"field": "access_token", "send": {"inject": "bearer"}},
+    {"field": "webhook_secret", "verify": null}
+  ],
+  "webhook": {
+    "secretField": "webhook_secret",
+    "kind": "hmacSha256",
+    "message": "{header:x-chatwoot-timestamp}.{body}",
+    "signature": "{header:x-chatwoot-signature}",
+    "signaturePrefix": "sha256=",
+    "encoding": "hex",
+    "timestamp": "{header:x-chatwoot-timestamp}",
+    "maxAgeSecs": 300
+  },
+  "rateLimit": {"requestsPerSecond": 20, "burstSize": 40},
+  "namedEndpoints": [
+    {"name": "test", "url": "{instance}/api/v1/profile"}
+  ],
+  "probe": "test"
+}

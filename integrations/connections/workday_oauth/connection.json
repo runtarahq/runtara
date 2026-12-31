@@ -1,0 +1,111 @@
+{
+  "integrationId": "workday_oauth",
+  "displayName": "Workday",
+  "description": "Connect to the Workday REST APIs via the Workday Cloud Platform API Gateway with OAuth 2.0",
+  "summary": "Read and update workers and other records in Workday.",
+  "category": "erp",
+  "authType": "oauth2_authorization_code",
+  "fields": [
+    {
+      "default": "us",
+      "description": "Workday Cloud Platform region from your Developer Site Profile: us (United States), eu (Germany), uk (United Kingdom), sg (Singapore), or odp (Personal Developer / Open Access Beta)",
+      "displayName": "Region",
+      "enumValues": [
+        "us",
+        "eu",
+        "uk",
+        "sg",
+        "odp"
+      ],
+      "name": "region",
+      "optional": true,
+      "requiresReauthorization": true
+    },
+    {
+      "description": "Client ID of your API Client from the Workday Developer Site Console (Console \u2192 API Clients). Configure the required Functional Area scopes on the API Client in Workday.",
+      "displayName": "Client ID",
+      "name": "client_id",
+      "requiresReauthorization": true,
+      "trim": true
+    },
+    {
+      "access": "write",
+      "description": "Client Secret of the same API Client (shown once at creation or via Manage Client Secret)",
+      "displayName": "Client Secret",
+      "name": "client_secret",
+      "requiresReauthorization": true,
+      "secret": true,
+      "trim": true
+    }
+  ],
+  "values": [
+    {
+      "name": "gateway",
+      "choose": {
+        "from": "region",
+        "default": "us",
+        "normalize": true,
+        "cases": {
+          "us": "https://api.us.wcp.workday.com",
+          "eu": "https://api.eu.wcp.workday.com",
+          "uk": "https://api.uk.wcp.workday.com",
+          "sg": "https://api.sg.wcp.workday.com",
+          "odp": "https://api.odp.wcp.workday.com"
+        },
+        "error": "Invalid Workday region: use `us`, `eu`, `uk`, `sg`, or `odp`"
+      }
+    }
+  ],
+  "baseUrl": "{gateway}",
+  "secrets": [
+    {
+      "field": "client_secret",
+      "clientSecret": null
+    }
+  ],
+  "oauth": {
+    "authUrl": "{gateway}/auth/v1/authorize",
+    "tokenUrl": "{gateway}/auth/v1/token",
+    "tokenEndpointAuth": "http_basic",
+    "refreshTokenRotates": true,
+    "apiUrl": "{gateway}",
+    "apiTargets": [
+      {
+        "path": "/staffing/v7"
+      },
+      {
+        "path": "/wql/v1"
+      },
+      {
+        "path": "/absenceManagement/v5"
+      },
+      {
+        "path": "/businessProcess/v1"
+      },
+      {
+        "path": "/expense/v1"
+      },
+      {
+        "path": "/accountsPayable/v1"
+      },
+      {
+        "path": "/customerAccounts/v1"
+      },
+      {
+        "path": "/procurement/v5"
+      }
+    ],
+    "reauthOnErrorCodes": [
+      "invalid_grant"
+    ],
+    "defaultTokenTtlSeconds": 3600
+  },
+  "rateLimit": {
+    "requestsPerSecond": 5,
+    "burstSize": 10
+  },
+  "namedEndpoints": [
+    {"name": "test", "url": "{gateway}/staffing/v7/workers"}
+  ],
+  "probe": "test"
+}

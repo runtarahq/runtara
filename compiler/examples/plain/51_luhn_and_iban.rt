@@ -1,0 +1,77 @@
+; Payment identifier validators: Luhn check-digit verification and IBAN mod-97
+; validation using arbitrary-precision `BigInt` (`1N`) arithmetic on the
+; rearranged alphanumeric expansion.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/51_luhn_and_iban.rt \
+;     --data '{"luhn": "7992 7398 713", "iban": "GB82 WEST 1234 5698 7654 32"}'
+;
+; gives
+;
+;   {"luhnValid": true, "ibanValid": true, "ibanMod97": 1}
+(ns plain.luhn-and-iban
+  (:require [runtara.string :as str]))
+
+(def config
+  {:name "Luhn and IBAN validator"
+   :inputs {:luhn {:type :string :required false}
+            :iban {:type :string :required false}}})
+
+(defn- digit-val [ch]
+  (case ch
+    "0" 0 "1" 1 "2" 2 "3" 3 "4" 4
+    "5" 5 "6" 6 "7" 7 "8" 8 "9" 9
+    nil))
+
+(defn- letter-val [ch]
+  (case ch
+    "A" 10 "B" 11 "C" 12 "D" 13 "E" 14 "F" 15 "G" 16 "H" 17 "I" 18
+    "J" 19 "K" 20 "L" 21 "M" 22 "N" 23 "O" 24 "P" 25 "Q" 26 "R" 27
+    "S" 28 "T" 29 "U" 30 "V" 31 "W" 32 "X" 33 "Y" 34 "Z" 35
+    nil))
+
+(defn- check-luhn [raw]
+  (let [clean (str/replace (str/replace raw " " "") "-" "")
+        chars (str/chars clean)
+        digits (mapv digit-val chars)]
+    (if (or (< (count digits) 2) (some nil? digits))
+      false
+      (let [rev (reverse digits)
+            total (reduce + 0
+                          (map-indexed (fn [idx d]
+                                         (if (odd? idx)
+                                           (let [dbl (* 2 d)]
+                                             (if (> dbl 9) (- dbl 9) dbl))
+                                           d))
+                                       rev))]
+        (zero? (rem total 10))))))
+
+(defn- check-iban [raw]
+  (let [clean (str/upper-case (str/replace (str/replace raw " " "") "-" ""))
+        chars (str/chars clean)
+        n (count chars)]
+    (if (< n 15)
+      {:valid false :mod97 nil}
+      (let [rearranged (vec (concat (drop 4 chars) (take 4 chars)))
+            expanded (mapv (fn [ch]
+                             (if-let [d (digit-val ch)]
+                               {:ok true :text (str d)}
+                               (if-let [l (letter-val ch)]
+                                 {:ok true :text (str l)}
+                                 {:ok false :text ""})))
+                           rearranged)]
+        (if (not (every? :ok expanded))
+          {:valid false :mod97 nil}
+          (let [digit-chars (str/chars (str/join "" (mapv :text expanded)))
+                big-num (reduce (fn [acc ch]
+                                  (+ (* acc 10N) (digit-val ch)))
+                                0N
+                                digit-chars)
+                r (int (rem big-num 97N))]
+            {:valid (= r 1) :mod97 r}))))))
+
+(defn run [{:keys [luhn iban]}]
+  (let [luhn-ok (when (some? luhn) (check-luhn luhn))
+        iban-res (when (some? iban) (check-iban iban))]
+    {:luhnValid luhn-ok
+     :ibanValid (when iban-res (:valid iban-res))
+     :ibanMod97 (when iban-res (:mod97 iban-res))}))

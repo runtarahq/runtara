@@ -1,0 +1,24 @@
+; A sync in passes: for each of thirty pages, read the stock and the prices of the page at
+; once, then write the page. Both reads are slow, so the run suspends inside the parallel
+; form on every pass; it resumes from the form in the pass it was in, not from the start.
+;
+; script:
+;   repeat 60: store/get-order ~> {"poll": true} | store/get-order => {"lines": 2}
+;   repeat 30: mail/send ~> {"queued": true} | mail/send => {"id": "w"}
+; result: = {"pages": 30, "lines": 120, "written": 30}
+(ns recovery.branches-each-pass
+  (:require [runtara.core :as wf] [store :as store] [mail :as mail]))
+
+(def config {:name "Branches each pass"})
+
+(defn run [data]
+  ^{:id "pages"}
+  (loop [page 0 lines 0 written 0]
+    (if (= page 30)
+      {:pages page :lines lines :written written}
+      (let [stock  (future (store/get-order {:stock page}))
+            prices (future (store/get-order {:prices page}))
+            write  (mail/send {:page page :lines (+ (:lines @stock) (:lines @prices))})]
+        (recur (inc page)
+               (+ lines (:lines @stock) (:lines @prices))
+               (if (:id write) (inc written) written))))))

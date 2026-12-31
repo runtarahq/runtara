@@ -1,0 +1,20 @@
+{
+  "filters": [],
+  "items": [
+    {
+      "carrierId": 1,
+      "delay": "Pick up in-store",
+      "enabled": true,
+      "free": true,
+      "logoUrl": null,
+      "moduleName": "",
+      "name": "Click and collect",
+      "position": 0
+    }
+  ],
+  "limit": 2,
+  "offset": null,
+  "orderBy": "position",
+  "sortOrder": "asc",
+  "totalItems": 4
+}

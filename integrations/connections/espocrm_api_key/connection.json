@@ -1,0 +1,64 @@
+{
+  "integrationId": "espocrm_api_key",
+  "displayName": "EspoCRM",
+  "description": "Connect to an EspoCRM instance with an API user's key",
+  "summary": "Read and update contacts, accounts and deals in your EspoCRM.",
+  "category": "crm",
+  "authType": "api_key",
+  "fields": [
+    {
+      "name": "url",
+      "displayName": "EspoCRM URL",
+      "description": "The instance's address, with its path if it is served under one",
+      "placeholder": "https://crm.example.com",
+      "url": true,
+      "required": true
+    },
+    {
+      "name": "api_key",
+      "displayName": "API Key",
+      "description": "An API user's key (Administration → API Users; authentication method API Key). The user's role decides what it may read and change",
+      "secret": true,
+      "trim": true,
+      "access": "write"
+    },
+    {
+      "name": "webhook_secret",
+      "displayName": "Webhook Secret",
+      "description": "For triggers: the secret key of the webhook (Administration → Webhooks), which signs what it sends",
+      "optional": true,
+      "secret": true,
+      "trim": true,
+      "access": "write"
+    }
+  ],
+  "values": [
+    {
+      "name": "instance",
+      "field": {
+        "from": "url",
+        "steps": [{"beforeFirst": "#"}, {"beforeFirst": "?"}, {"storeOrigin": {"apiPath": "/api"}}],
+        "error": "Invalid EspoCRM URL: use the instance's address, e.g. https://crm.example.com",
+        "required": true
+      }
+    }
+  ],
+  "baseUrl": "{instance}",
+  "secrets": [
+    {"field": "api_key", "send": {"inject": {"header": {"name": "X-Api-Key", "format": "{}"}}}},
+    {"field": "webhook_secret", "verify": null}
+  ],
+  "webhook": {
+    "secretField": "webhook_secret",
+    "kind": "hmacSha256",
+    "message": "{body}",
+    "signature": "{header:signature}",
+    "encoding": "hex",
+    "wrapped": {"encoding": "base64", "after": ":"}
+  },
+  "rateLimit": {"requestsPerSecond": 5, "burstSize": 10},
+  "namedEndpoints": [
+    {"name": "test", "url": "{instance}/api/v1/App/user"}
+  ],
+  "probe": "test"
+}

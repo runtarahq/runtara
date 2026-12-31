@@ -1,0 +1,12 @@
+(ns corpus.group-active-orders
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "Group Active Orders"
+   :inputs {:orders {:type :array :required true}}})
+
+(defn run [data]
+  (let [active  (filter (fn [o] (= (:active o) true)) (:orders data))
+        grouped (group-by (fn [o] (:statusCode o)) active)]
+    {:totalGroups (count grouped)
+     :firstOkId   (get-in grouped ["200" 0 :id])}))

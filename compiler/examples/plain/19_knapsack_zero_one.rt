@@ -1,0 +1,58 @@
+; 0/1 Knapsack dynamic programming: maximize total value within an integer
+; weight capacity and reconstruct the chosen item IDs.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/19_knapsack_zero_one.rt \
+;     --data '{"capacity": 7,
+;              "items": [{"id": "tent", "weight": 3, "value": 4},
+;                        {"id": "stove", "weight": 4, "value": 5},
+;                        {"id": "map", "weight": 2, "value": 3},
+;                        {"id": "lamp", "weight": 5, "value": 6}]}'
+;
+; gives
+;
+;   {"maxValue": 9, "totalWeight": 7, "chosen": ["tent", "stove"]}
+(ns plain.knapsack-zero-one)
+
+(def config
+  {:name "0/1 Knapsack"
+   :inputs {:capacity {:type :integer :required true}
+            :items {:type :array :required true}}})
+
+(defn- build-row [prev-row weight value capacity]
+  (mapv (fn [w]
+          (let [skip (nth prev-row w)]
+            (if (> weight w)
+              skip
+              (max skip (+ value (nth prev-row (- w weight)))))))
+        (range (inc capacity))))
+
+(defn- traceback [table items capacity]
+  (loop [i (count items)
+         w capacity
+         chosen []
+         used-weight 0]
+    (if (or (zero? i) (zero? w))
+      {:chosen (reverse chosen) :used used-weight}
+      (let [cur (nth (nth table i) w)
+            above (nth (nth table (dec i)) w)]
+        (if (= cur above)
+          (recur (dec i) w chosen used-weight)
+          (let [item (nth items (dec i))]
+            (recur (dec i)
+                   (- w (:weight item))
+                   (conj chosen (:id item))
+                   (+ used-weight (:weight item)))))))))
+
+(defn run [data]
+  (let [capacity (:capacity data)
+        items (:items data)
+        zero-row (mapv (fn [_] 0) (range (inc capacity)))
+        table (reduce (fn [rows {:keys [weight value]}]
+                        (conj rows (build-row (last rows) weight value capacity)))
+                      [zero-row]
+                      items)
+        max-val (nth (last table) capacity)
+        picked (traceback table items capacity)]
+    {:maxValue max-val
+     :totalWeight (:used picked)
+     :chosen (:chosen picked)}))

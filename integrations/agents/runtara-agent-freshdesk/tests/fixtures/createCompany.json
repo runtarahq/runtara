@@ -1,0 +1,16 @@
+{
+  "account_tier": null,
+  "created_at": "2026-06-08T09:40:00Z",
+  "custom_fields": {},
+  "description": "Regional freight carrier",
+  "domains": [
+    "beta.example.com"
+  ],
+  "health_score": null,
+  "id": 5002,
+  "industry": "Logistics",
+  "name": "Beta Logistics",
+  "note": null,
+  "renewal_date": null,
+  "updated_at": "2026-06-08T09:40:00Z"
+}

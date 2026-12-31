@@ -1,0 +1,21 @@
+(ns corpus.tier-pricing
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "Tier Pricing"
+   :inputs {:status {:type :string :required true}
+            :amount {:type :number :required true}}})
+
+(defn run [data]
+  (let [tier (cond
+               (>= (:amount data) 1000) "enterprise"
+               (and (>= (:amount data) 100) (< (:amount data) 1000)) "pro"
+               :else "starter")]
+    (case (:status data)
+      "paid" (if (= tier "enterprise")
+               {:tier tier :discount 0.2}
+               {:tier tier :discount 0.05})
+      "pending" {:tier tier :discount 0.0}
+      (fail {:category "permanent"
+             :code "INVALID_STATUS"
+             :message (str "Unknown status: " (:status data))}))))

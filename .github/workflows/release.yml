@@ -99,10 +99,51 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # The vendor agents + connection types under ./integrations/ (wasm32-wasip2).
+  # Built in parallel with core components and server binaries, then staged into
+  # each platform bundle.
+  integrations:
+    name: Build Integrations
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          target: wasm32-wasip2
+          cache: false
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: integrations -> target
+          shared-key: release-integrations
+
+      - name: Build integrations archive
+        working-directory: integrations
+        env:
+          VERSION: ${{ github.sha }}
+          RUNTARA_REV: ${{ github.sha }}
+        run: |
+          VERSION="${GITHUB_SHA::12}" scripts/build.sh dist
+
+      - name: Upload integrations archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-integrations
+          path: |
+            integrations/dist/runtara-integrations-*.tar.gz
+            integrations/dist/runtara-integrations-*.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 1
+
   bundle:
     name: Build Bundle (${{ matrix.os }}-${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
-    needs: [components]
+    needs: [components, integrations]
     strategy:
       fail-fast: false
       # A release builds linux x86_64 and aarch64; the dev snapshot only
@@ -147,12 +188,21 @@ jobs:
           name: release-components
           path: target/wasm32-wasip2/release
 
+      - name: Download integrations archive
+        uses: actions/download-artifact@v4
+        with:
+          name: release-integrations
+          path: target/integrations-dist
+
       - name: Build bundle
         run: |
-          ./scripts/build-bundle.sh \
-            --skip-components \
-            --output-dir target/bundle \
-            --version "${{ steps.get_version.outputs.version }}"
+          archive="$(find target/integrations-dist -maxdepth 1 -name 'runtara-integrations-*.tar.gz' | head -n 1)"
+          [ -f "$archive" ] || { echo "::error::integrations archive not found"; exit 1; }
+          RUNTARA_INTEGRATIONS_ARCHIVE="$archive" \
+            ./scripts/build-bundle.sh \
+              --skip-components \
+              --output-dir target/bundle \
+              --version "${{ steps.get_version.outputs.version }}"
 
       # openapi.json for the release, from the dump_openapi binary the bundle
       # build above already compiled (`cargo build --release -p runtara-server`
@@ -224,10 +274,192 @@ jobs:
           "${bundle_dir}/bin/runtara-server" publish-release "${bundle_dir}/agents" \
               --release "${GITHUB_REF#refs/tags/v}"
 
+  # The KVM runner + sandbox (runners/kvm), built on Ubuntu 22.04 so it runs
+  # anywhere glibc is 2.35 or newer.
+  runner-kvm:
+    name: Build Runner KVM (linux-x86_64)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          target: x86_64-unknown-linux-musl
+          cache: false
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: runners/kvm -> target
+          shared-key: release-runner-kvm
+
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - name: Build runner and sandbox
+        working-directory: runners/kvm
+        run: |
+          cargo build --release --locked
+          scripts/build-sandbox.sh dist/sandbox
+
+      - name: Package runner-kvm
+        working-directory: runners/kvm
+        env:
+          VERSION: runtara-runner-kvm-${{ github.sha }}
+        run: |
+          set -euo pipefail
+          pkg="runtara-runner-kvm-${GITHUB_SHA::12}"
+          mkdir -p "dist/${pkg}"
+          install -m 0555 target/release/runtara-runner-kvm target/release/runtara-runner-kvm-helper "dist/${pkg}/"
+          install -m 0444 deploy/runtara-runner-kvm-helper.service "dist/${pkg}/"
+          install -m 0444 LICENSE LICENSE-APACHE NOTICE "dist/${pkg}/"
+          printf 'RUNTARA_REF=%s\n' "${GITHUB_SHA}" > "dist/${pkg}/revisions.env"
+          chmod 0444 "dist/${pkg}/revisions.env"
+          install -d "dist/${pkg}/sandbox"
+          install -m 0555 dist/sandbox/{shim,launch,runtime.elf,compile} "dist/${pkg}/sandbox/"
+          install -m 0444 dist/sandbox/SHA256SUMS "dist/${pkg}/sandbox/"
+          (cd "dist/${pkg}" && sha256sum $(find . -type f ! -name SHA256SUMS -printf '%P\n' | sort) > SHA256SUMS)
+          cd dist
+          tarball="${pkg}.tar.gz"
+          tar --sort=name --owner=0 --group=0 --numeric-owner \
+            --mtime="@$(git log -1 --format=%ct)" -czf "${tarball}" "${pkg}"
+          sha256sum "${tarball}" > "${tarball}.sha256"
+          [[ $(tar -tzf "${tarball}" | cut -d/ -f1 | sort -u) == "${pkg}" ]]
+          mkdir unpacked && tar -xzf "${tarball}" -C unpacked
+          (cd "unpacked/${pkg}" && sha256sum --check SHA256SUMS && ./runtara-runner-kvm --version)
+          (cd "unpacked/${pkg}/sandbox" && sha256sum --check SHA256SUMS)
+
+      - name: Upload runner-kvm artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: runner-kvm
+          path: |
+            runners/kvm/dist/runtara-runner-kvm-*.tar.gz
+            runners/kvm/dist/runtara-runner-kvm-*.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 1
+
+  # The console (frontend/), built against this exact run's frontend-inputs
+  # validation WASM and packaged as both a static tarball and a multi-arch OCI
+  # image (ghcr.io/runtarahq/runtara/frontend).
+  frontend:
+    name: Build Frontend
+    runs-on: ubuntu-24.04
+    needs: [frontend-inputs]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: frontend/.node-version
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontend-inputs
+          path: frontend/.dev-inputs
+
+      - name: Install dependencies and in-tree validation WASM
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          tgz="$(find .dev-inputs -maxdepth 1 -name 'runtara-validation-wasm-*.tgz' | head -n 1)"
+          [ -f "$tgz" ] || { echo "::error::validation wasm tarball missing"; exit 1; }
+          npm install --no-save --no-audit --no-fund "$tgz"
+          npx svelte-kit sync
+
+      - name: Build console
+        working-directory: frontend
+        env:
+          VITE_RUNTARA_VERSION: build-${{ github.sha }}
+          VITE_RUNTARA_COMMIT: ${{ github.sha }}
+          VITE_RUNTARA_BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          VITE_RUNTARA_VERSION="build-${GITHUB_SHA::12}" npm run build
+
+      - name: Package frontend dist/
+        working-directory: frontend
+        run: |
+          commit="${GITHUB_SHA::12}"
+          mkdir -p release
+          tar -czf release/runtara-frontend-dev.tar.gz -C dist .
+          cp release/runtara-frontend-dev.tar.gz "release/runtara-frontend-${commit}.tar.gz"
+          (cd release && for f in runtara-frontend-*.tar.gz; do sha256sum "$f" > "$f.sha256"; done)
+          cat release/*.sha256
+
+      - name: Upload frontend release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-release
+          path: |
+            frontend/release/runtara-frontend-*.tar.gz
+            frontend/release/runtara-frontend-*.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 1
+
+  frontend-docker:
+    name: Build Frontend Docker Image
+    runs-on: ubuntu-latest
+    needs: [frontend-inputs]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontend-inputs
+          path: frontend/.dev-inputs
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Resolve validator path and commit tag
+        id: meta
+        working-directory: frontend
+        run: |
+          tgz="$(find .dev-inputs -maxdepth 1 -name 'runtara-validation-wasm-*.tgz' | head -n 1)"
+          [ -f "$tgz" ] || { echo "::error::validation wasm tarball missing"; exit 1; }
+          echo "wasm=${tgz}" >> "$GITHUB_OUTPUT"
+          echo "commit=${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+          echo "version=build-${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push frontend image
+        id: image
+        uses: docker/build-push-action@v6
+        with:
+          context: frontend
+          file: frontend/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository }}/frontend:dev
+            ghcr.io/${{ github.repository }}/frontend:${{ steps.meta.outputs.commit }}
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
+            COMMIT=${{ github.sha }}
+            BUILD_NUMBER=${{ github.run_number }}
+            VALIDATION_WASM=${{ steps.meta.outputs.wasm }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.meta.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+
+      - name: Attest frontend image
+        continue-on-error: true
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ghcr.io/${{ github.repository }}/frontend
+          subject-digest: ${{ steps.image.outputs.digest }}
+          push-to-registry: true
+
   release:
     name: Create Release
     runs-on: ubuntu-latest
-    needs: [bundle, frontend-inputs]
+    needs: [bundle, frontend-inputs, frontend, runner-kvm]
 
     steps:
       - name: Checkout code
@@ -262,10 +494,22 @@ jobs:
           name: frontend-inputs
           path: artifacts
 
+      - name: Download frontend release
+        uses: actions/download-artifact@v4
+        with:
+          name: frontend-release
+          path: artifacts
+
+      - name: Download runner-kvm release
+        uses: actions/download-artifact@v4
+        with:
+          name: runner-kvm
+          path: artifacts
+
       # Each file twice: under the build's commit, which a release promotes
       # (renamed to its version, unchanged), and under the fixed `dev` name
       # that follows main (releases/download/dev/runtara-dev-x86_64-linux.tar.gz,
-      # runtara-validation-wasm-dev.tgz, openapi.json).
+      # runtara-validation-wasm-dev.tgz, openapi.json, runtara-frontend-dev.tar.gz).
       - name: Name the build's files by its commit
         working-directory: artifacts
         env:
@@ -300,6 +544,8 @@ jobs:
             artifacts/runtara-${{ steps.get_version.outputs.commit }}-*-linux.tar.gz
             artifacts/runtara-validation-wasm-${{ steps.get_version.outputs.commit }}.tgz
             artifacts/openapi-${{ steps.get_version.outputs.commit }}.json
+            artifacts/runtara-frontend-${{ steps.get_version.outputs.commit }}.tar.gz
+            artifacts/runtara-runner-kvm-${{ steps.get_version.outputs.commit }}.tar.gz
 
       # The rolling `dev` pre-release, updated in place: the build's files
       # beside the earlier builds', the `dev` names replaced, and the tag
@@ -323,7 +569,7 @@ jobs:
               artifacts/openapi*.json
               scripts/install.sh
           )
-          notes="Builds of main, each under its commit (runtara-COMMIT-ARCH-linux.tar.gz, the newest 10 and every one of the last 7 days), and the newest under the dev names. Newest: ${COMMIT_SHA}. A release is one of these builds, promoted unchanged.
+          notes="Builds of main, each under its commit (runtara-COMMIT-ARCH-linux.tar.gz, runtara-frontend-COMMIT.tar.gz, runtara-runner-kvm-COMMIT.tar.gz — the newest 10 and every one of the last 7 days), and the newest under the dev names. Newest: ${COMMIT_SHA}. A release is one of these builds, promoted unchanged.
 
           Install the newest: \`curl -fsSL https://install.runtara.com | sh -s -- --version dev\`"
           if gh release view dev >/dev/null 2>&1; then
@@ -338,10 +584,10 @@ jobs:
           release=$(gh api "repos/${REPO}/releases/tags/dev" --jq .id)
           gh api --paginate "repos/${REPO}/releases/${release}/assets?per_page=100" --jq '.[] | [.id, .name, .created_at] | @tsv' > assets.tsv
           cutoff=$(date -u -d '7 days ago' +%Y-%m-%dT%H:%M:%SZ)
-          keep=$(sed -nE 's/^[0-9]+\t(runtara-|runtara-validation-wasm-|openapi-)([0-9a-f]{12})[-.][^\t]*\t(.*)$/\3 \2/p' assets.tsv \
+          keep=$(sed -nE 's/^[0-9]+\t(runtara-runner-kvm-|runtara-frontend-|runtara-validation-wasm-|runtara-|openapi-)([0-9a-f]{12})[-.][^\t]*\t(.*)$/\3 \2/p' assets.tsv \
               | sort -r | awk -v cutoff="${cutoff}" '!seen[$2]++ { n++; if (n <= 10 || ($1 >= cutoff && n <= 100)) print $2 }')
           while IFS=$'\t' read -r id name _; do
-              commit=$(sed -nE 's/^(runtara-|runtara-validation-wasm-|openapi-)([0-9a-f]{12})[-.].*$/\2/p' <<< "${name}")
+              commit=$(sed -nE 's/^(runtara-runner-kvm-|runtara-frontend-|runtara-validation-wasm-|runtara-|openapi-)([0-9a-f]{12})[-.].*$/\2/p' <<< "${name}")
               [ -n "${commit}" ] || continue
               grep -qx "${commit}" <<< "${keep}" && continue
               echo "removing ${name}"

@@ -1,0 +1,4 @@
+[toolchain]
+# runtara's channel (its rust-toolchain.toml), so its crates build here.
+channel = "1.99.1"
+components = ["rustfmt", "clippy"]

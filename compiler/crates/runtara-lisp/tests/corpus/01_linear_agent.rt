@@ -1,0 +1,15 @@
+(ns corpus.fetch-customer
+  (:require [runtara.core :as wf]
+            [crm :as crm]))
+
+(def config
+  {:name "Fetch Customer"
+   :execution-timeout-ms 30000
+   :inputs {:customerId {:type :string :required true}
+            :crm {:type :connection :integration "crm" :required true}}})
+
+(defn run [data]
+  (let [customer ^{:connection (:crm data) :timeout-ms 5000}
+                 (crm/get-order {:id (:customerId data)})]
+    {:id (:customerId data)
+     :name (:name customer)}))

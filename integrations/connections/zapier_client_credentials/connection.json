@@ -1,0 +1,98 @@
+{
+  "integrationId": "zapier_client_credentials",
+  "displayName": "Zapier (OAuth Client Credentials)",
+  "description": "Connect to the Zapier public APIs (Tables, Stored Actions, Trigger Inboxes) using SDK OAuth client credentials",
+  "summary": "Use Zapier Tables and stored actions from your workflows.",
+  "category": "api",
+  "authType": "oauth2_client_credentials",
+  "fields": [
+    {
+      "description": "Client ID from Zapier SDK credentials (zapier.com/app/assets/connections/sdk-credentials or `npx @zapier/zapier-sdk-cli create-client-credentials`)",
+      "displayName": "Client ID",
+      "name": "client_id",
+      "required": true,
+      "trim": true
+    },
+    {
+      "access": "write",
+      "description": "Client Secret paired with the Client ID (shown once at creation)",
+      "displayName": "Client Secret",
+      "name": "client_secret",
+      "required": true,
+      "secret": true,
+      "trim": true
+    }
+  ],
+  "values": [
+    {
+      "name": "client",
+      "field": {
+        "from": "client_id",
+        "steps": [
+          "trim"
+        ]
+      }
+    }
+  ],
+  "baseUrl": "https://api.zapier.com",
+  "secrets": [
+    {
+      "field": "client_secret",
+      "clientSecret": null
+    }
+  ],
+  "clientCredentials": {
+    "secretField": "client_secret",
+    "tokenUrl": "https://zapier.com/oauth/token",
+    "body": "form",
+    "bodyFields": [
+      {
+        "name": "grant_type",
+        "value": "client_credentials"
+      },
+      {
+        "name": "client_id",
+        "value": "{client}"
+      },
+      {
+        "name": "client_secret",
+        "value": "{secret}"
+      },
+      {
+        "name": "scope",
+        "value": "external"
+      },
+      {
+        "name": "audience",
+        "value": "zapier.com"
+      }
+    ],
+    "headerPrefix": "Bearer ",
+    "cacheKey": [
+      "https://api.zapier.com",
+      "{client}"
+    ],
+    "defaultTtlSeconds": 36000,
+    "apiPaths": [
+      "/actions/v1/stored-actions",
+      "/actions/v2/runs",
+      "/tables/v2/tables",
+      "/trigger-inbox/v1/inboxes"
+    ],
+    "trimSecret": true
+  },
+  "rateLimit": {
+    "burstSize": 3,
+    "maxRetries": 3,
+    "maxWaitMs": 60000,
+    "requestsPerSecond": 1,
+    "retryOnLimit": true
+  },
+  "requires": [
+    "client_id"
+  ],
+  "namedEndpoints": [
+    {"name": "test", "url": "https://api.zapier.com/tables/v2/tables"}
+  ],
+  "probe": "test"
+}

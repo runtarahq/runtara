@@ -1,0 +1,55 @@
+; Prefix trie builder and case-insensitive top-k ranked autocomplete search,
+; sorting matches by score descending then word ascending.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/43_trie_autocomplete.rt \
+;     --data '{"entries": [{"word": "compile", "score": 90},
+;                          {"word": "compiler", "score": 95},
+;                          {"word": "compact", "score": 70},
+;                          {"word": "compute", "score": 85},
+;                          {"word": "combine", "score": 60}],
+;              "prefix": "Comp", "limit": 3}'
+;
+; gives
+;
+;   {"prefix": "comp",
+;    "totalMatches": 4,
+;    "suggestions": [{"word": "compiler", "score": 95},
+;                    {"word": "compile", "score": 90},
+;                    {"word": "compute", "score": 85}]}
+(ns plain.trie-autocomplete
+  (:require [runtara.string :as str]))
+
+(def config
+  {:name "Trie autocomplete"
+   :inputs {:entries {:type :array :required true}
+            :prefix {:type :string :required true}
+            :limit {:type :integer :required false}}})
+
+(defn- insert-entry [trie {:keys [word score]}]
+  (let [chars (str/chars (str/lower-case word))
+        path (conj (vec (mapcat (fn [c] [:children c]) chars)) :entry)]
+    (assoc-in trie path {:word word :score score})))
+
+(defn- collect-entries [node]
+  (if (nil? node)
+    []
+    (loop [stack [node]
+           out []]
+      (if (empty? stack)
+        out
+        (let [curr (last stack)
+              rest-stack (take (dec (count stack)) stack)
+              out1 (if-let [e (:entry curr)] (conj out e) out)
+              children (vals (get curr :children {}))]
+          (recur (vec (concat rest-stack children)) out1))))))
+
+(defn run [{:keys [entries prefix limit] :or {limit 5}}]
+  (let [trie (reduce insert-entry {} entries)
+        norm-prefix (str/lower-case prefix)
+        prefix-path (vec (mapcat (fn [c] [:children c]) (str/chars norm-prefix)))
+        subtree (if (empty? prefix-path) trie (get-in trie prefix-path))
+        all-matches (collect-entries subtree)
+        ranked (sort-by (fn [{:keys [score word]}] [(- score) word]) all-matches)]
+    {:prefix norm-prefix
+     :totalMatches (count ranked)
+     :suggestions (vec (take limit ranked))}))

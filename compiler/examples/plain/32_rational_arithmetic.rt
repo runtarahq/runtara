@@ -1,0 +1,63 @@
+; Exact reduced rational arithmetic (`+`, `-`, `*`, `/`) keeping numerators and
+; denominators in lowest terms with positive denominators.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/32_rational_arithmetic.rt \
+;     --data '{"initial": {"num": 1, "den": 6},
+;              "ops": [{"op": "+", "num": 1, "den": 3},
+;                      {"op": "*", "num": 3, "den": 2},
+;                      {"op": "-", "num": 1, "den": 4},
+;                      {"op": "/", "num": 1, "den": 2}]}'
+;
+; gives
+;
+;   {"num": 1, "den": 1, "formatted": "1", "decimal": 1.0}
+;
+; Fails with `ZERO_DENOMINATOR` on a zero denominator or division by zero.
+(ns plain.rational-arithmetic
+  (:require [runtara.math :as math]))
+
+(def config
+  {:name "Rational arithmetic"
+   :inputs {:initial {:type :object :required true}
+            :ops {:type :array :required true}}})
+
+(defn- gcd [a b]
+  (loop [x (abs a)
+         y (abs b)]
+    (if (zero? y) x (recur y (rem x y)))))
+
+(defn- normalize [{:keys [num den]}]
+  (when (zero? den)
+    (fail {:code "ZERO_DENOMINATOR" :message "denominator must not be zero"}))
+  (let [sign (if (< den 0) -1 1)
+        n (* sign num)
+        d (* sign den)
+        g (gcd n d)]
+    {:num (quot n g)
+     :den (quot d g)}))
+
+(defn- apply-op [acc {:keys [op num den]}]
+  (let [rhs (normalize {:num num :den den})
+        a (:num acc)
+        b (:den acc)
+        c (:num rhs)
+        d (:den rhs)]
+    (case op
+      "+" (normalize {:num (+ (* a d) (* c b)) :den (* b d)})
+      "-" (normalize {:num (- (* a d) (* c b)) :den (* b d)})
+      "*" (normalize {:num (* a c) :den (* b d)})
+      "/" (do
+            (when (zero? c)
+              (fail {:code "ZERO_DENOMINATOR" :message "division by zero rational"}))
+            (normalize {:num (* a d) :den (* b c)}))
+      (fail {:code "UNKNOWN_OP" :message (str "unknown rational op: " op)}))))
+
+(defn run [data]
+  (let [start (normalize (:initial data))
+        res (reduce apply-op start (:ops data))
+        n (:num res)
+        d (:den res)]
+    {:num n
+     :den d
+     :formatted (if (= d 1) (str n) (str n "/" d))
+     :decimal (math/round (/ n d) 6)}))

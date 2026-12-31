@@ -1,0 +1,63 @@
+; Stateful RFC-4180 CSV parser handling quoted fields, escaped quotes (`""`),
+; embedded commas and newlines, and CRLF or LF line endings, returning row maps
+; keyed by the header row.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/26_csv_parser.rt \
+;     --data '{"csv": "id,name,note\n1,\"Ada, Lovelace\",\"Loves \"\"math\"\"\"\n2,Grace,Compiler"}'
+;
+; gives
+;
+;   {"headers": ["id", "name", "note"],
+;    "rows": [{"id": "1", "name": "Ada, Lovelace", "note": "Loves \"math\""},
+;             {"id": "2", "name": "Grace", "note": "Compiler"}]}
+(ns plain.csv-parser
+  (:require [runtara.string :as str]))
+
+(def config
+  {:name "RFC-4180 CSV parser"
+   :inputs {:csv {:type :string :required true}}})
+
+(defn- parse-rows [text]
+  (let [chars (str/chars text)
+        n (count chars)]
+    (if (zero? n)
+      []
+      (loop [i 0
+             in-quotes false
+             field []
+             row []
+             rows []]
+        (if (>= i n)
+          (let [final-row (conj row (str/join "" field))]
+            (if (and (= (count final-row) 1) (= (first final-row) "") (not (empty? rows)))
+              rows
+              (conj rows final-row)))
+          (let [ch (nth chars i)
+                nxt (if (< (inc i) n) (nth chars (inc i)) nil)]
+            (if in-quotes
+              (if (= ch "\"")
+                (if (= nxt "\"")
+                  (recur (+ i 2) true (conj field "\"") row rows)
+                  (recur (inc i) false field row rows))
+                (recur (inc i) true (conj field ch) row rows))
+              (case ch
+                "\"" (recur (inc i) true field row rows)
+                "," (recur (inc i) false [] (conj row (str/join "" field)) rows)
+                "\r" (if (= nxt "\n")
+                       (recur (+ i 2) false [] [] (conj rows (conj row (str/join "" field))))
+                       (recur (inc i) false [] [] (conj rows (conj row (str/join "" field)))))
+                "\n" (recur (inc i) false [] [] (conj rows (conj row (str/join "" field))))
+                (recur (inc i) false (conj field ch) row rows)))))))))
+
+(defn run [data]
+  (let [raw-rows (parse-rows (:csv data))]
+    (if (empty? raw-rows)
+      {:headers [] :rows []}
+      (let [headers (mapv str/trim (first raw-rows))
+            body (rest raw-rows)
+            rows (mapv (fn [r]
+                         (let [padded (mapv (fn [idx] (if (< idx (count r)) (nth r idx) ""))
+                                            (range (count headers)))]
+                           (zipmap headers padded)))
+                       body)]
+        {:headers headers :rows rows}))))

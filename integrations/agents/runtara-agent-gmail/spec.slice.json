@@ -1,0 +1,1830 @@
+{
+  "components": {
+    "schemas": {
+      "BatchModifyMessagesRequest": {
+        "properties": {
+          "addClassificationLabels": {
+            "description": "A list of Classification Label values to add. If a Classification Label with the same label ID is already applied to the message, fields with existing field IDs will be updated and fields with new field IDs will be added. There's a limit of 20 Classification Label values per request. If the message is already classified and the final total number of Classification Label values exceeds the maximum allowed number of Classification Label values per message, the modification fails.",
+            "items": {
+              "$ref": "#/components/schemas/ClassificationLabelValue"
+            },
+            "type": "array",
+            "x-runtara-label": "Add Classification Labels"
+          },
+          "addLabelIds": {
+            "description": "A list of label IDs to add to messages.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "x-runtara-label": "Add Label IDs"
+          },
+          "ids": {
+            "description": "The IDs of the messages to modify. There is a limit of 1000 ids per request.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "x-runtara-label": "IDs"
+          },
+          "removeClassificationLabelIds": {
+            "description": "A list of Classification Label values to remove from messages.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "x-runtara-label": "Remove Classification Label IDs"
+          },
+          "removeLabelIds": {
+            "description": "A list of label IDs to remove from messages.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "x-runtara-label": "Remove Label IDs"
+          }
+        },
+        "type": "object"
+      },
+      "ClassificationLabelFieldValue": {
+        "description": "Field values for a classification label.",
+        "properties": {
+          "fieldId": {
+            "description": "Required. The field ID for the Classification Label Value. Maps to the ID field of the Google Drive `Label.Field` object.",
+            "type": "string",
+            "x-runtara-label": "Field ID"
+          },
+          "selection": {
+            "description": "Selection choice ID for the selection option. Should only be set if the field type is `SELECTION` in the Google Drive `Label.Field` object. Maps to the id field of the Google Drive `Label.Field.SelectionOptions` resource.",
+            "type": "string",
+            "x-runtara-label": "Selection"
+          }
+        },
+        "type": "object"
+      },
+      "ClassificationLabelValue": {
+        "description": "Classification Labels applied to the email message. Classification Labels are different from Gmail inbox labels. Only used for Google Workspace accounts. [Learn more about classification labels](https://support.google.com/a/answer/9292382).",
+        "properties": {
+          "fields": {
+            "description": "Field values for the given classification label ID.",
+            "items": {
+              "$ref": "#/components/schemas/ClassificationLabelFieldValue"
+            },
+            "type": "array",
+            "x-runtara-label": "Fields"
+          },
+          "labelId": {
+            "description": "Required. The canonical or raw alphanumeric classification label ID. Maps to the ID field of the Google Drive Label resource.",
+            "type": "string",
+            "x-runtara-label": "Label ID"
+          }
+        },
+        "type": "object"
+      },
+      "Draft": {
+        "description": "A draft email in the user's mailbox.",
+        "properties": {
+          "id": {
+            "description": "The immutable ID of the draft.",
+            "type": "string",
+            "x-runtara-label": "ID"
+          },
+          "message": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Message"
+              }
+            ],
+            "description": "The message content of the draft.",
+            "x-runtara-label": "Message"
+          }
+        },
+        "type": "object"
+      },
+      "DraftReference": {
+        "description": "The draft to send.",
+        "properties": {
+          "id": {
+            "description": "The ID of the draft to send.",
+            "type": "string",
+            "x-runtara-label": "ID"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "History": {
+        "description": "A record of a change to the user's mailbox. Each history change may affect multiple messages in multiple ways.",
+        "properties": {
+          "id": {
+            "description": "The mailbox sequence ID.",
+            "type": "string",
+            "x-runtara-label": "ID"
+          },
+          "labelsAdded": {
+            "description": "Labels added to messages in this history record.",
+            "items": {
+              "$ref": "#/components/schemas/HistoryLabelAdded"
+            },
+            "type": "array",
+            "x-runtara-label": "Labels Added"
+          },
+          "labelsRemoved": {
+            "description": "Labels removed from messages in this history record.",
+            "items": {
+              "$ref": "#/components/schemas/HistoryLabelRemoved"
+            },
+            "type": "array",
+            "x-runtara-label": "Labels Removed"
+          },
+          "messages": {
+            "description": "List of messages changed in this history record. The fields for specific change types, such as `messagesAdded` may duplicate messages in this field. We recommend using the specific change-type fields instead of this.",
+            "items": {
+              "$ref": "#/components/schemas/Message"
+            },
+            "type": "array",
+            "x-runtara-label": "Messages"
+          },
+          "messagesAdded": {
+            "description": "Messages added to the mailbox in this history record.",
+            "items": {
+              "$ref": "#/components/schemas/HistoryMessageAdded"
+            },
+            "type": "array",
+            "x-runtara-label": "Messages Added"
+          },
+          "messagesDeleted": {
+            "description": "Messages deleted (not Trashed) from the mailbox in this history record.",
+            "items": {
+              "$ref": "#/components/schemas/HistoryMessageDeleted"
+            },
+            "type": "array",
+            "x-runtara-label": "Messages Deleted"
+          }
+        },
+        "type": "object"
+      },
+      "HistoryLabelAdded": {
+        "properties": {
+          "labelIds": {
+            "description": "Label IDs added to the message.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "x-runtara-label": "Label IDs"
+          },
+          "message": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Message"
+              }
+            ],
+            "x-runtara-label": "Message"
+          }
+        },
+        "type": "object"
+      },
+      "HistoryLabelRemoved": {
+        "properties": {
+          "labelIds": {
+            "description": "Label IDs removed from the message.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "x-runtara-label": "Label IDs"
+          },
+          "message": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Message"
+              }
+            ],
+            "x-runtara-label": "Message"
+          }
+        },
+        "type": "object"
+      },
+      "HistoryMessageAdded": {
+        "properties": {
+          "message": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Message"
+              }
+            ],
+            "x-runtara-label": "Message"
+          }
+        },
+        "type": "object"
+      },
+      "HistoryMessageDeleted": {
+        "properties": {
+          "message": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Message"
+              }
+            ],
+            "x-runtara-label": "Message"
+          }
+        },
+        "type": "object"
+      },
+      "Label": {
+        "description": "Labels are used to categorize messages and threads within the user's mailbox. The maximum number of labels supported for a user's mailbox is 10,000.",
+        "properties": {
+          "color": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/LabelColor"
+              }
+            ],
+            "description": "The color to assign to the label. Color is only available for labels that have their `type` set to `user`.",
+            "x-runtara-label": "Color"
+          },
+          "id": {
+            "description": "The immutable ID of the label.",
+            "type": "string",
+            "x-runtara-label": "ID"
+          },
+          "labelListVisibility": {
+            "description": "The visibility of the label in the label list in the Gmail web interface.",
+            "enum": [
+              "labelShow",
+              "labelShowIfUnread",
+              "labelHide"
+            ],
+            "type": "string",
+            "x-runtara-label": "Label List Visibility"
+          },
+          "messageListVisibility": {
+            "description": "The visibility of messages with this label in the message list in the Gmail web interface.",
+            "enum": [
+              "show",
+              "hide"
+            ],
+            "type": "string",
+            "x-runtara-label": "Message List Visibility"
+          },
+          "messagesTotal": {
+            "description": "The total number of messages with the label.",
+            "format": "int32",
+            "type": "integer",
+            "x-runtara-label": "Messages Total"
+          },
+          "messagesUnread": {
+            "description": "The number of unread messages with the label.",
+            "format": "int32",
+            "type": "integer",
+            "x-runtara-label": "Messages Unread"
+          },
+          "name": {
+            "description": "The display name of the label.",
+            "type": "string",
+            "x-runtara-label": "Name"
+          },
+          "threadsTotal": {
+            "description": "The total number of threads with the label.",
+            "format": "int32",
+            "type": "integer",
+            "x-runtara-label": "Threads Total"
+          },
+          "threadsUnread": {
+            "description": "The number of unread threads with the label.",
+            "format": "int32",
+            "type": "integer",
+            "x-runtara-label": "Threads Unread"
+          },
+          "type": {
+            "description": "The owner type for the label. User labels are created by the user and can be modified and deleted by the user and can be applied to any message or thread. System labels are internally created and cannot be added, modified, or deleted. System labels may be able to be applied to or removed from messages and threads under some circumstances but this is not guaranteed. For example, users can apply and remove the `INBOX` and `UNREAD` labels from messages and threads, but cannot apply or remove the `DRAFTS` or `SENT` labels from messages or threads.",
+            "enum": [
+              "system",
+              "user"
+            ],
+            "type": "string",
+            "x-runtara-label": "Type"
+          }
+        },
+        "type": "object"
+      },
+      "LabelColor": {
+        "properties": {
+          "backgroundColor": {
+            "description": "The background color represented as hex string #RRGGBB (ex #000000). This field is required in order to set the color of a label. Only the following predefined set of color values are allowed: \\#000000, #434343, #666666, #999999, #cccccc, #efefef, #f3f3f3, #ffffff, \\#fb4c2f, #ffad47, #fad165, #16a766, #43d692, #4a86e8, #a479e2, #f691b3, \\#f6c5be, #ffe6c7, #fef1d1, #b9e4d0, #c6f3de, #c9daf8, #e4d7f5, #fcdee8, \\#efa093, #ffd6a2, #fce8b3, #89d3b2, #a0eac9, #a4c2f4, #d0bcf1, #fbc8d9, \\#e66550, #ffbc6b, #fcda83, #44b984, #68dfa9, #6d9eeb, #b694e8, #f7a7c0, \\#cc3a21, #eaa041, #f2c960, #149e60, #3dc789, #3c78d8, #8e63ce, #e07798, \\#ac2b16, #cf8933, #d5ae49, #0b804b, #2a9c68, #285bac, #653e9b, #b65775, \\#822111, #a46a21, #aa8831, #076239, #1a764d, #1c4587, #41236d, #83334c, \\#464646, #e7e7e7, #0d3472, #b6cff5, #0d3b44, #98d7e4, #3d188e, #e3d7ff, \\#711a36, #fbd3e0, #8a1c0a, #f2b2a8, #7a2e0b, #ffc8af, #7a4706, #ffdeb5, \\#594c05, #fbe983, #684e07, #fdedc1, #0b4f30, #b3efd3, #04502e, #a2dcc1, \\#c2c2c2, #4986e7, #2da2bb, #b99aff, #994a64, #f691b2, #ff7537, #ffad46, \\#662e37, #ebdbde, #cca6ac, #094228, #42d692, #16a765, #757575, #1e53b8, \\#007286, #7858c3, #c2185b, #d93025, #54240e, #633e04, #521d28, #202124, \\#083018",
+            "type": "string",
+            "x-runtara-label": "Background Color"
+          },
+          "textColor": {
+            "description": "The text color of the label, represented as hex string. This field is required in order to set the color of a label. Only the following predefined set of color values are allowed: \\#000000, #434343, #666666, #999999, #cccccc, #efefef, #f3f3f3, #ffffff, \\#fb4c2f, #ffad47, #fad165, #16a766, #43d692, #4a86e8, #a479e2, #f691b3, \\#f6c5be, #ffe6c7, #fef1d1, #b9e4d0, #c6f3de, #c9daf8, #e4d7f5, #fcdee8, \\#efa093, #ffd6a2, #fce8b3, #89d3b2, #a0eac9, #a4c2f4, #d0bcf1, #fbc8d9, \\#e66550, #ffbc6b, #fcda83, #44b984, #68dfa9, #6d9eeb, #b694e8, #f7a7c0, \\#cc3a21, #eaa041, #f2c960, #149e60, #3dc789, #3c78d8, #8e63ce, #e07798, \\#ac2b16, #cf8933, #d5ae49, #0b804b, #2a9c68, #285bac, #653e9b, #b65775, \\#822111, #a46a21, #aa8831, #076239, #1a764d, #1c4587, #41236d, #83334c, \\#464646, #e7e7e7, #0d3472, #b6cff5, #0d3b44, #98d7e4, #3d188e, #e3d7ff, \\#711a36, #fbd3e0, #8a1c0a, #f2b2a8, #7a2e0b, #ffc8af, #7a4706, #ffdeb5, \\#594c05, #fbe983, #684e07, #fdedc1, #0b4f30, #b3efd3, #04502e, #a2dcc1, \\#c2c2c2, #4986e7, #2da2bb, #b99aff, #994a64, #f691b2, #ff7537, #ffad46, \\#662e37, #ebdbde, #cca6ac, #094228, #42d692, #16a765, #757575, #1e53b8, \\#007286, #7858c3, #c2185b, #d93025, #54240e, #633e04, #521d28, #202124, \\#083018",
+            "type": "string",
+            "x-runtara-label": "Text Color"
+          }
+        },
+        "type": "object"
+      },
+      "LabelInput": {
+        "description": "A label's writable fields.",
+        "properties": {
+          "color": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/LabelColor"
+              }
+            ],
+            "x-runtara-label": "Color"
+          },
+          "labelListVisibility": {
+            "description": "Whether the label is shown in the label list.",
+            "enum": [
+              "labelShow",
+              "labelShowIfUnread",
+              "labelHide"
+            ],
+            "type": "string",
+            "x-runtara-label": "Label List Visibility"
+          },
+          "messageListVisibility": {
+            "description": "Whether messages with this label are shown in the message list.",
+            "enum": [
+              "show",
+              "hide"
+            ],
+            "type": "string",
+            "x-runtara-label": "Message List Visibility"
+          },
+          "name": {
+            "description": "The display name of the label.",
+            "type": "string",
+            "x-runtara-label": "Name"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "ListDraftsResponse": {
+        "properties": {
+          "drafts": {
+            "description": "List of drafts. Note that the `Message` property in each `Draft` resource only contains an `id` and a `threadId`. The [`messages.get`](https://developers.google.com/workspace/gmail/api/v1/reference/users/messages/get) method can fetch additional message details.",
+            "items": {
+              "$ref": "#/components/schemas/Draft"
+            },
+            "type": "array",
+            "x-runtara-label": "Drafts"
+          },
+          "nextPageToken": {
+            "description": "Token to retrieve the next page of results in the list.",
+            "type": "string",
+            "x-runtara-label": "Next Page Token"
+          },
+          "resultSizeEstimate": {
+            "description": "Estimated total number of results.",
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "Result Size Estimate"
+          }
+        },
+        "type": "object"
+      },
+      "ListHistoryResponse": {
+        "properties": {
+          "history": {
+            "description": "List of history records. Any `messages` contained in the response will typically only have `id` and `threadId` fields populated.",
+            "items": {
+              "$ref": "#/components/schemas/History"
+            },
+            "type": "array",
+            "x-runtara-label": "History"
+          },
+          "historyId": {
+            "description": "The ID of the mailbox's current history record.",
+            "type": "string",
+            "x-runtara-label": "History ID"
+          },
+          "nextPageToken": {
+            "description": "Page token to retrieve the next page of results in the list.",
+            "type": "string",
+            "x-runtara-label": "Next Page Token"
+          }
+        },
+        "type": "object"
+      },
+      "ListLabelsResponse": {
+        "properties": {
+          "labels": {
+            "description": "List of labels. Note that each label resource only contains an `id`, `name`, `messageListVisibility`, `labelListVisibility`, and `type`. The [`labels.get`](https://developers.google.com/workspace/gmail/api/v1/reference/users/labels/get) method can fetch additional label details.",
+            "items": {
+              "$ref": "#/components/schemas/Label"
+            },
+            "type": "array",
+            "x-runtara-label": "Labels"
+          }
+        },
+        "type": "object"
+      },
+      "ListMessagesResponse": {
+        "properties": {
+          "messages": {
+            "description": "List of messages. Note that each message resource contains only an `id` and a `threadId`. Additional message details can be fetched using the messages.get method.",
+            "items": {
+              "$ref": "#/components/schemas/Message"
+            },
+            "type": "array",
+            "x-runtara-label": "Messages"
+          },
+          "nextPageToken": {
+            "description": "Token to retrieve the next page of results in the list.",
+            "type": "string",
+            "x-runtara-label": "Next Page Token"
+          },
+          "resultSizeEstimate": {
+            "description": "Estimated total number of results.",
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "Result Size Estimate"
+          }
+        },
+        "type": "object"
+      },
+      "ListThreadsResponse": {
+        "properties": {
+          "nextPageToken": {
+            "description": "Page token to retrieve the next page of results in the list.",
+            "type": "string",
+            "x-runtara-label": "Next Page Token"
+          },
+          "resultSizeEstimate": {
+            "description": "Estimated total number of results.",
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "Result Size Estimate"
+          },
+          "threads": {
+            "description": "List of threads. Note that each thread resource does not contain a list of `messages`. The list of `messages` for a given thread can be fetched using the [`threads.get`](https://developers.google.com/workspace/gmail/api/v1/reference/users/threads/get) method.",
+            "items": {
+              "$ref": "#/components/schemas/Thread"
+            },
+            "type": "array",
+            "x-runtara-label": "Threads"
+          }
+        },
+        "type": "object"
+      },
+      "Message": {
+        "description": "An email message.",
+        "properties": {
+          "classificationLabelValues": {
+            "description": "Classification Label values on the message. Available Classification Label schemas can be queried using the Google Drive Labels API. Each classification label ID must be unique. If duplicate IDs are provided, only one will be retained, and the selection is arbitrary. Only used for Google Workspace accounts. There's a limit of 20 Classification Label values per request. If the Classification Label values exceeds the maximum allowed number, the request fails.",
+            "items": {
+              "$ref": "#/components/schemas/ClassificationLabelValue"
+            },
+            "type": "array",
+            "x-runtara-label": "Classification Label Values"
+          },
+          "historyId": {
+            "description": "The ID of the last history record that modified this message.",
+            "type": "string",
+            "x-runtara-label": "History ID"
+          },
+          "id": {
+            "description": "The immutable ID of the message.",
+            "type": "string",
+            "x-runtara-label": "ID"
+          },
+          "internalDate": {
+            "description": "The internal message creation timestamp (epoch ms), which determines ordering in the inbox. For normal SMTP-received email, this represents the time the message was originally accepted by Google, which is more reliable than the `Date` header. However, for API-migrated mail, it can be configured by client to be based on the `Date` header.",
+            "type": "string",
+            "x-runtara-label": "Internal Date"
+          },
+          "labelIds": {
+            "description": "List of IDs of labels applied to this message.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "x-runtara-label": "Label IDs"
+          },
+          "payload": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/MessagePart"
+              }
+            ],
+            "description": "The parsed email structure in the message parts.",
+            "x-runtara-label": "Payload"
+          },
+          "raw": {
+            "description": "The entire email message in an RFC 2822 formatted and base64url encoded string. Returned in `messages.get` and `drafts.get` responses when the `format=RAW` parameter is supplied. @required gmail.users.drafts.create gmail.users.drafts.update",
+            "type": "string",
+            "x-runtara-label": "Raw"
+          },
+          "sizeEstimate": {
+            "description": "Estimated size in bytes of the message.",
+            "format": "int32",
+            "type": "integer",
+            "x-runtara-label": "Size Estimate"
+          },
+          "snippet": {
+            "description": "A short part of the message text.",
+            "type": "string",
+            "x-runtara-label": "Snippet"
+          },
+          "threadId": {
+            "description": "The ID of the thread the message belongs to. To add a message or draft to a thread, the following criteria must be met: 1. The requested `threadId` must be specified on the `Message` or `Draft.Message` you supply with your request. 2. The `References` and `In-Reply-To` headers must be set in compliance with the [RFC 2822](https://tools.ietf.org/html/rfc2822) standard. 3. The `Subject` headers must match.",
+            "type": "string",
+            "x-runtara-label": "Thread ID"
+          }
+        },
+        "type": "object"
+      },
+      "MessagePart": {
+        "description": "A single MIME message part.",
+        "properties": {
+          "body": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/MessagePartBody"
+              }
+            ],
+            "description": "The message part body for this part, which may be empty for container MIME message parts.",
+            "x-runtara-label": "Body"
+          },
+          "filename": {
+            "description": "The filename of the attachment. Only present if this message part represents an attachment.",
+            "type": "string",
+            "x-runtara-label": "Filename"
+          },
+          "headers": {
+            "description": "List of headers on this message part. For the top-level message part, representing the entire message payload, it will contain the standard RFC 2822 email headers such as `To`, `From`, and `Subject`.",
+            "items": {
+              "$ref": "#/components/schemas/MessagePartHeader"
+            },
+            "type": "array",
+            "x-runtara-label": "Headers"
+          },
+          "mimeType": {
+            "description": "The MIME type of the message part.",
+            "type": "string",
+            "x-runtara-label": "Mime Type"
+          },
+          "partId": {
+            "description": "The immutable ID of the message part.",
+            "type": "string",
+            "x-runtara-label": "Part ID"
+          },
+          "parts": {
+            "description": "The child MIME message parts of this part. This only applies to container MIME message parts, for example `multipart/*`. For non- container MIME message part types, such as `text/plain`, this field is empty. For more information, see RFC 1521.",
+            "items": {
+              "additionalProperties": true,
+              "description": "A child part, shaped as its parent: partId, mimeType, filename, headers, body and parts.",
+              "type": "object"
+            },
+            "type": "array",
+            "x-runtara-label": "Parts"
+          }
+        },
+        "type": "object"
+      },
+      "MessagePartBody": {
+        "description": "The body of a single MIME message part.",
+        "properties": {
+          "attachmentId": {
+            "description": "When present, contains the ID of an external attachment that can be retrieved in a separate `messages.attachments.get` request. When not present, the entire content of the message part body is contained in the data field.",
+            "type": "string",
+            "x-runtara-label": "Attachment ID"
+          },
+          "data": {
+            "description": "The body data of a MIME message part as a base64url encoded string. May be empty for MIME container types that have no message body or when the body data is sent as a separate attachment. An attachment ID is present if the body data is contained in a separate attachment.",
+            "type": "string",
+            "x-runtara-label": "Data"
+          },
+          "size": {
+            "description": "Number of bytes for the message part data (encoding notwithstanding).",
+            "format": "int32",
+            "type": "integer",
+            "x-runtara-label": "Size"
+          }
+        },
+        "type": "object"
+      },
+      "MessagePartHeader": {
+        "properties": {
+          "name": {
+            "description": "The name of the header before the `:` separator. For example, `To`.",
+            "type": "string",
+            "x-runtara-label": "Name"
+          },
+          "value": {
+            "description": "The value of the header after the `:` separator. For example, `someuser@example.com`.",
+            "type": "string",
+            "x-runtara-label": "Value"
+          }
+        },
+        "type": "object"
+      },
+      "ModifyMessageRequest": {
+        "properties": {
+          "addClassificationLabels": {
+            "description": "A list of classification label values to add. If a Classification Label with the same label ID is already applied to the message, fields with existing field IDs will be updated and fields with new field IDs will be added. There's a limit of 20 Classification Label values per request. If the message is already classified and the final total number of Classification Label values exceeds the maximum allowed number of Classification Label values per message, the modification fails.",
+            "items": {
+              "$ref": "#/components/schemas/ClassificationLabelValue"
+            },
+            "type": "array",
+            "x-runtara-label": "Add Classification Labels"
+          },
+          "addLabelIds": {
+            "description": "A list of IDs of labels to add to this message. You can add up to 100 labels with each update.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "x-runtara-label": "Add Label IDs"
+          },
+          "removeClassificationLabelIds": {
+            "description": "A list of Classification Label values to remove from this message.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "x-runtara-label": "Remove Classification Label IDs"
+          },
+          "removeLabelIds": {
+            "description": "A list IDs of labels to remove from this message. You can remove up to 100 labels with each update.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "x-runtara-label": "Remove Label IDs"
+          }
+        },
+        "type": "object"
+      },
+      "ModifyThreadRequest": {
+        "properties": {
+          "addLabelIds": {
+            "description": "A list of IDs of labels to add to this thread. You can add up to 100 labels with each update.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "x-runtara-label": "Add Label IDs"
+          },
+          "removeLabelIds": {
+            "description": "A list of IDs of labels to remove from this thread. You can remove up to 100 labels with each update.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "x-runtara-label": "Remove Label IDs"
+          }
+        },
+        "type": "object"
+      },
+      "Profile": {
+        "description": "Profile for a Gmail user.",
+        "properties": {
+          "emailAddress": {
+            "description": "The user's email address.",
+            "type": "string",
+            "x-runtara-label": "Email Address"
+          },
+          "historyId": {
+            "description": "The ID of the mailbox's current history record.",
+            "type": "string",
+            "x-runtara-label": "History ID"
+          },
+          "messagesTotal": {
+            "description": "The total number of messages in the mailbox.",
+            "format": "int32",
+            "type": "integer",
+            "x-runtara-label": "Messages Total"
+          },
+          "threadsTotal": {
+            "description": "The total number of threads in the mailbox.",
+            "format": "int32",
+            "type": "integer",
+            "x-runtara-label": "Threads Total"
+          }
+        },
+        "type": "object"
+      },
+      "Thread": {
+        "description": "A collection of messages representing a conversation.",
+        "properties": {
+          "historyId": {
+            "description": "The ID of the last history record that modified this thread.",
+            "type": "string",
+            "x-runtara-label": "History ID"
+          },
+          "id": {
+            "description": "The unique ID of the thread.",
+            "type": "string",
+            "x-runtara-label": "ID"
+          },
+          "messages": {
+            "description": "The list of messages in the thread.",
+            "items": {
+              "$ref": "#/components/schemas/Message"
+            },
+            "type": "array",
+            "x-runtara-label": "Messages"
+          },
+          "snippet": {
+            "description": "A short part of the message text.",
+            "type": "string",
+            "x-runtara-label": "Snippet"
+          }
+        },
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "description": "Derived by discovery_to_openapi.py from Google's Gmail API Discovery document, revision 20261210: the methods runtara-agent-gmail uses.",
+    "title": "Gmail API",
+    "version": "v1"
+  },
+  "openapi": "3.0.3",
+  "paths": {
+    "/gmail/v1/users/me/drafts": {
+      "get": {
+        "description": "Lists the drafts in the user's mailbox. For more information, see [Create and send draft emails](https://developers.google.com/workspace/gmail/api/guides/drafts).",
+        "operationId": "listDrafts",
+        "parameters": [
+          {
+            "description": "Include drafts from `SPAM` and `TRASH` in the results.",
+            "in": "query",
+            "name": "includeSpamTrash",
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            },
+            "x-runtara-default": "false",
+            "x-runtara-label": "Include Spam and Trash"
+          },
+          {
+            "description": "Maximum number of drafts to return. This field defaults to 100. The maximum allowed value for this field is 500.",
+            "in": "query",
+            "name": "maxResults",
+            "schema": {
+              "default": 100,
+              "format": "int64",
+              "type": "integer"
+            },
+            "x-runtara-default": "100",
+            "x-runtara-label": "Max Results"
+          },
+          {
+            "description": "Page token to retrieve a specific page of results in the list.",
+            "in": "query",
+            "name": "pageToken",
+            "schema": {
+              "type": "string"
+            },
+            "x-runtara-label": "Page Token"
+          },
+          {
+            "description": "Only return draft messages matching the specified query. Supports the same query format as the Gmail search box. For example, `\"from:someuser@example.com rfc822msgid: is:unread\"`.",
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "type": "string"
+            },
+            "x-runtara-label": "Query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListDraftsResponse"
+                }
+              }
+            },
+            "description": "Successful response"
+          }
+        },
+        "summary": "List Drafts",
+        "tags": [
+          "drafts"
+        ],
+        "x-runtara-endpoint": "gmail",
+        "x-runtara-summary": "List Drafts"
+      }
+    },
+    "/gmail/v1/users/me/drafts/send": {
+      "post": {
+        "description": "Sends the specified, existing draft to the recipients in the `To`, `Cc`, and `Bcc` headers. For more information, see [Create and send draft emails](https://developers.google.com/workspace/gmail/api/guides/drafts).",
+        "operationId": "sendDraft",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DraftReference"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            },
+            "description": "Successful response"
+          }
+        },
+        "summary": "Send Draft",
+        "tags": [
+          "drafts"
+        ],
+        "x-runtara-endpoint": "gmail",
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Send Draft"
+      }
+    },
+    "/gmail/v1/users/me/drafts/{id}": {
+      "delete": {
+        "description": "Immediately and permanently deletes the specified draft. Does not simply trash it. For more information, see [Create and send draft emails](https://developers.google.com/workspace/gmail/api/guides/drafts).",
+        "operationId": "deleteDraft",
+        "parameters": [
+          {
+            "description": "The ID of the draft to delete.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "x-runtara-label": "ID"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful response"
+          }
+        },
+        "summary": "Delete Draft",
+        "tags": [
+          "drafts"
+        ],
+        "x-runtara-endpoint": "gmail",
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Delete Draft"
+      },
+      "get": {
+        "description": "Gets the specified draft. For more information, see [Create and send draft emails](https://developers.google.com/workspace/gmail/api/guides/drafts).",
+        "operationId": "getDraft",
+        "parameters": [
+          {
+            "description": "The ID of the draft to retrieve.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "x-runtara-label": "ID"
+          },
+          {
+            "description": "The format to return the draft in.",
+            "in": "query",
+            "name": "format",
+            "schema": {
+              "default": "full",
+              "enum": [
+                "minimal",
+                "full",
+                "raw",
+                "metadata"
+              ],
+              "type": "string"
+            },
+            "x-runtara-default": "\"full\"",
+            "x-runtara-label": "Format"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Draft"
+                }
+              }
+            },
+            "description": "Successful response"
+          }
+        },
+        "summary": "Get Draft",
+        "tags": [
+          "drafts"
+        ],
+        "x-runtara-endpoint": "gmail",
+        "x-runtara-summary": "Get Draft"
+      }
+    },
+    "/gmail/v1/users/me/history": {
+      "get": {
+        "description": "Lists the history of all changes to the given mailbox. History results are returned in chronological order (increasing `historyId`). For more information, see [Synchronize clients with Gmail](https://developers.google.com/workspace/gmail/api/guides/sync).",
+        "operationId": "listHistory",
+        "parameters": [
+          {
+            "description": "History types to be returned by the function",
+            "explode": true,
+            "in": "query",
+            "name": "historyTypes",
+            "schema": {
+              "items": {
+                "enum": [
+                  "messageAdded",
+                  "messageDeleted",
+                  "labelAdded",
+                  "labelRemoved"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "style": "form",
+            "x-runtara-label": "History Types"
+          },
+          {
+            "description": "Only return messages with a label matching the ID.",
+            "in": "query",
+            "name": "labelId",
+            "schema": {
+              "type": "string"
+            },
+            "x-runtara-label": "Label ID"
+          },
+          {
+            "description": "Maximum number of history records to return. This field defaults to 100. The maximum allowed value for this field is 500.",
+            "in": "query",
+            "name": "maxResults",
+            "schema": {
+              "default": 100,
+              "format": "int64",
+              "type": "integer"
+            },
+            "x-runtara-default": "100",
+            "x-runtara-label": "Max Results"
+          },
+          {
+            "description": "Page token to retrieve a specific page of results in the list.",
+            "in": "query",
+            "name": "pageToken",
+            "schema": {
+              "type": "string"
+            },
+            "x-runtara-label": "Page Token"
+          },
+          {
+            "description": "Required. Returns history records after the specified `startHistoryId`. The supplied `startHistoryId` should be obtained from the `historyId` of a message, thread, or previous `list` response. History IDs increase chronologically but are not contiguous with random gaps in between valid IDs. Supplying an invalid or out of date `startHistoryId` typically returns an `HTTP 404` error code. A `historyId` is typically valid for at least a week, but in some rare circumstances may be valid for only a few hours. If you receive an `HTTP 404` error response, your application should perform a full sync. If you receive no `nextPageToken` in the response, there are no updates to retrieve and you can store the returned `historyId` for a future request.",
+            "in": "query",
+            "name": "startHistoryId",
+            "schema": {
+              "type": "string"
+            },
+            "x-runtara-label": "Start History ID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListHistoryResponse"
+                }
+              }
+            },
+            "description": "Successful response"
+          }
+        },
+        "summary": "List History",
+        "tags": [
+          "history"
+        ],
+        "x-runtara-endpoint": "gmail",
+        "x-runtara-summary": "List History"
+      }
+    },
+    "/gmail/v1/users/me/labels": {
+      "get": {
+        "description": "Lists all labels in the user's mailbox. For more information, see [Manage labels](https://developers.google.com/workspace/gmail/api/guides/labels).",
+        "operationId": "listLabels",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListLabelsResponse"
+                }
+              }
+            },
+            "description": "Successful response"
+          }
+        },
+        "summary": "List Labels",
+        "tags": [
+          "labels"
+        ],
+        "x-runtara-endpoint": "gmail",
+        "x-runtara-summary": "List Labels"
+      },
+      "post": {
+        "description": "Creates a label. For more information, see [Manage labels](https://developers.google.com/workspace/gmail/api/guides/labels).",
+        "operationId": "createLabel",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LabelInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Label"
+                }
+              }
+            },
+            "description": "Successful response"
+          }
+        },
+        "summary": "Create Label",
+        "tags": [
+          "labels"
+        ],
+        "x-runtara-endpoint": "gmail",
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Create Label"
+      }
+    },
+    "/gmail/v1/users/me/labels/{id}": {
+      "delete": {
+        "description": "Immediately and permanently deletes the specified label and removes it from any messages and threads that it's applied to. For more information, see [Manage labels](https://developers.google.com/workspace/gmail/api/guides/labels).",
+        "operationId": "deleteLabel",
+        "parameters": [
+          {
+            "description": "The ID of the label to delete.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "x-runtara-label": "ID"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful response"
+          }
+        },
+        "summary": "Delete Label",
+        "tags": [
+          "labels"
+        ],
+        "x-runtara-endpoint": "gmail",
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Delete Label"
+      },
+      "get": {
+        "description": "Gets the specified label. For more information, see [Manage labels](https://developers.google.com/workspace/gmail/api/guides/labels).",
+        "operationId": "getLabel",
+        "parameters": [
+          {
+            "description": "The ID of the label to retrieve.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "x-runtara-label": "ID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Label"
+                }
+              }
+            },
+            "description": "Successful response"
+          }
+        },
+        "summary": "Get Label",
+        "tags": [
+          "labels"
+        ],
+        "x-runtara-endpoint": "gmail",
+        "x-runtara-summary": "Get Label"
+      },
+      "patch": {
+        "description": "Patch the specified label. For more information, see [Manage labels](https://developers.google.com/workspace/gmail/api/guides/labels).",
+        "operationId": "updateLabel",
+        "parameters": [
+          {
+            "description": "The ID of the label to update.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "x-runtara-label": "ID"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LabelInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Label"
+                }
+              }
+            },
+            "description": "Successful response"
+          }
+        },
+        "summary": "Update Label",
+        "tags": [
+          "labels"
+        ],
+        "x-runtara-endpoint": "gmail",
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Update Label"
+      }
+    },
+    "/gmail/v1/users/me/messages": {
+      "get": {
+        "description": "Lists the messages in the user's mailbox. For more information, see [List Gmail messages](https://developers.google.com/workspace/gmail/api/guides/list-messages).",
+        "operationId": "listMessages",
+        "parameters": [
+          {
+            "description": "Include messages from `SPAM` and `TRASH` in the results.",
+            "in": "query",
+            "name": "includeSpamTrash",
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            },
+            "x-runtara-default": "false",
+            "x-runtara-label": "Include Spam and Trash"
+          },
+          {
+            "description": "Only return messages with labels that match all of the specified label IDs. Messages in a thread might have labels that other messages in the same thread don't have. To learn more, see [Manage labels on messages and threads](https://developers.google.com/workspace/gmail/api/guides/labels#manage_labels_on_messages_threads).",
+            "explode": true,
+            "in": "query",
+            "name": "labelIds",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "style": "form",
+            "x-runtara-label": "Label IDs"
+          },
+          {
+            "description": "Maximum number of messages to return. This field defaults to 100. The maximum allowed value for this field is 500.",
+            "in": "query",
+            "name": "maxResults",
+            "schema": {
+              "default": 100,
+              "format": "int64",
+              "type": "integer"
+            },
+            "x-runtara-default": "100",
+            "x-runtara-label": "Max Results"
+          },
+          {
+            "description": "Page token to retrieve a specific page of results in the list.",
+            "in": "query",
+            "name": "pageToken",
+            "schema": {
+              "type": "string"
+            },
+            "x-runtara-label": "Page Token"
+          },
+          {
+            "description": "Only return messages matching the specified query. Supports the same query format as the Gmail search box. For example, `\"from:someuser@example.com rfc822msgid: is:unread\"`. Parameter cannot be used when accessing the api using the gmail.metadata scope.",
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "type": "string"
+            },
+            "x-runtara-label": "Query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListMessagesResponse"
+                }
+              }
+            },
+            "description": "Successful response"
+          }
+        },
+        "summary": "List Messages",
+        "tags": [
+          "messages"
+        ],
+        "x-runtara-endpoint": "gmail",
+        "x-runtara-first": true,
+        "x-runtara-summary": "List Messages"
+      }
+    },
+    "/gmail/v1/users/me/messages/batchModify": {
+      "post": {
+        "description": "Modifies the labels and the Classification Label values on the specified messages. For administrators modifying messages for users in their organization, requests require authorization with a [service account](https://developers.google.com/identity/protocols/OAuth2ServiceAccount) that has [domain-wide delegation authority](https://developers.google.com/identity/protocols/OAuth2ServiceAccount#delegatingauthority) to impersonate users with the `https://www.googleapis.com/auth/gmail.modify.restricted` scope.",
+        "operationId": "batchModifyMessages",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchModifyMessagesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful response"
+          }
+        },
+        "summary": "Modify Labels of Messages",
+        "tags": [
+          "messages"
+        ],
+        "x-runtara-endpoint": "gmail",
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Modify Labels of Messages"
+      }
+    },
+    "/gmail/v1/users/me/messages/{id}": {
+      "get": {
+        "description": "Gets the specified message.",
+        "operationId": "getMessage",
+        "parameters": [
+          {
+            "description": "The ID of the message to retrieve. This ID is usually retrieved using `messages.list`. The ID is also contained in the result when a message is inserted (`messages.insert`) or imported (`messages.import`).",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "x-runtara-label": "ID"
+          },
+          {
+            "description": "The format to return the message in.",
+            "in": "query",
+            "name": "format",
+            "schema": {
+              "default": "full",
+              "enum": [
+                "minimal",
+                "full",
+                "raw",
+                "metadata"
+              ],
+              "type": "string"
+            },
+            "x-runtara-default": "\"full\"",
+            "x-runtara-label": "Format"
+          },
+          {
+            "description": "When given and format is `METADATA`, only include headers specified.",
+            "explode": true,
+            "in": "query",
+            "name": "metadataHeaders",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "style": "form",
+            "x-runtara-label": "Metadata Headers"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            },
+            "description": "Successful response"
+          }
+        },
+        "summary": "Get Message",
+        "tags": [
+          "messages"
+        ],
+        "x-runtara-endpoint": "gmail",
+        "x-runtara-summary": "Get Message"
+      }
+    },
+    "/gmail/v1/users/me/messages/{id}/modify": {
+      "post": {
+        "description": "Modifies the labels and the Classification Label values on the specified message. For administrators modifying message for users in their organization, requests require authorization with a [service account](https://developers.google.com/identity/protocols/OAuth2ServiceAccount) that has [domain-wide delegation authority](https://developers.google.com/identity/protocols/OAuth2ServiceAccount#delegatingauthority) to impersonate users with the `https://www.googleapis.com/auth/gmail.modify.restricted` scope.",
+        "operationId": "modifyMessage",
+        "parameters": [
+          {
+            "description": "The ID of the message to modify.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "x-runtara-label": "ID"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModifyMessageRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            },
+            "description": "Successful response"
+          }
+        },
+        "summary": "Modify Message Labels",
+        "tags": [
+          "messages"
+        ],
+        "x-runtara-endpoint": "gmail",
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Modify Message Labels"
+      }
+    },
+    "/gmail/v1/users/me/messages/{id}/trash": {
+      "post": {
+        "description": "Moves the specified message to the trash.",
+        "operationId": "trashMessage",
+        "parameters": [
+          {
+            "description": "The ID of the message to Trash.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "x-runtara-label": "ID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            },
+            "description": "Successful response"
+          }
+        },
+        "summary": "Trash Message",
+        "tags": [
+          "messages"
+        ],
+        "x-runtara-endpoint": "gmail",
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Trash Message"
+      }
+    },
+    "/gmail/v1/users/me/messages/{id}/untrash": {
+      "post": {
+        "description": "Removes the specified message from the trash.",
+        "operationId": "untrashMessage",
+        "parameters": [
+          {
+            "description": "The ID of the message to remove from Trash.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "x-runtara-label": "ID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            },
+            "description": "Successful response"
+          }
+        },
+        "summary": "Untrash Message",
+        "tags": [
+          "messages"
+        ],
+        "x-runtara-endpoint": "gmail",
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Untrash Message"
+      }
+    },
+    "/gmail/v1/users/me/messages/{messageId}/attachments/{id}": {
+      "get": {
+        "description": "Gets the specified message attachment.",
+        "operationId": "getAttachment",
+        "parameters": [
+          {
+            "description": "The ID of the message containing the attachment.",
+            "in": "path",
+            "name": "messageId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "x-runtara-label": "Message ID"
+          },
+          {
+            "description": "The ID of the attachment.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "x-runtara-label": "ID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessagePartBody"
+                }
+              }
+            },
+            "description": "Successful response"
+          }
+        },
+        "summary": "Get Attachment",
+        "tags": [
+          "messages"
+        ],
+        "x-runtara-endpoint": "gmail",
+        "x-runtara-summary": "Get Attachment"
+      }
+    },
+    "/gmail/v1/users/me/profile": {
+      "get": {
+        "description": "Gets the current user's Gmail profile.",
+        "operationId": "getProfile",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Profile"
+                }
+              }
+            },
+            "description": "Successful response"
+          }
+        },
+        "summary": "Get Profile",
+        "tags": [
+          "users"
+        ],
+        "x-runtara-endpoint": "gmail",
+        "x-runtara-summary": "Get Profile"
+      }
+    },
+    "/gmail/v1/users/me/threads": {
+      "get": {
+        "description": "Lists the threads in the user's mailbox. For more information, see [Manage threads](https://developers.google.com/workspace/gmail/api/guides/threads).",
+        "operationId": "listThreads",
+        "parameters": [
+          {
+            "description": "Include threads from `SPAM` and `TRASH` in the results.",
+            "in": "query",
+            "name": "includeSpamTrash",
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            },
+            "x-runtara-default": "false",
+            "x-runtara-label": "Include Spam and Trash"
+          },
+          {
+            "description": "Only return threads with labels that match all of the specified label IDs.",
+            "explode": true,
+            "in": "query",
+            "name": "labelIds",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "style": "form",
+            "x-runtara-label": "Label IDs"
+          },
+          {
+            "description": "Maximum number of threads to return. This field defaults to 100. The maximum allowed value for this field is 500.",
+            "in": "query",
+            "name": "maxResults",
+            "schema": {
+              "default": 100,
+              "format": "int64",
+              "type": "integer"
+            },
+            "x-runtara-default": "100",
+            "x-runtara-label": "Max Results"
+          },
+          {
+            "description": "Page token to retrieve a specific page of results in the list.",
+            "in": "query",
+            "name": "pageToken",
+            "schema": {
+              "type": "string"
+            },
+            "x-runtara-label": "Page Token"
+          },
+          {
+            "description": "Only return threads matching the specified query. Supports the same query format as the Gmail search box. For example, `\"from:someuser@example.com rfc822msgid: is:unread\"`. Parameter cannot be used when accessing the api using the gmail.metadata scope.",
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "type": "string"
+            },
+            "x-runtara-label": "Query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListThreadsResponse"
+                }
+              }
+            },
+            "description": "Successful response"
+          }
+        },
+        "summary": "List Threads",
+        "tags": [
+          "threads"
+        ],
+        "x-runtara-endpoint": "gmail",
+        "x-runtara-summary": "List Threads"
+      }
+    },
+    "/gmail/v1/users/me/threads/{id}": {
+      "get": {
+        "description": "Gets the specified thread. For more information, see [Manage threads](https://developers.google.com/workspace/gmail/api/guides/threads).",
+        "operationId": "getThread",
+        "parameters": [
+          {
+            "description": "The ID of the thread to retrieve.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "x-runtara-label": "ID"
+          },
+          {
+            "description": "The format to return the messages in.",
+            "in": "query",
+            "name": "format",
+            "schema": {
+              "default": "full",
+              "enum": [
+                "full",
+                "metadata",
+                "minimal"
+              ],
+              "type": "string"
+            },
+            "x-runtara-default": "\"full\"",
+            "x-runtara-label": "Format"
+          },
+          {
+            "description": "When given and format is METADATA, only include headers specified.",
+            "explode": true,
+            "in": "query",
+            "name": "metadataHeaders",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "style": "form",
+            "x-runtara-label": "Metadata Headers"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Thread"
+                }
+              }
+            },
+            "description": "Successful response"
+          }
+        },
+        "summary": "Get Thread",
+        "tags": [
+          "threads"
+        ],
+        "x-runtara-endpoint": "gmail",
+        "x-runtara-summary": "Get Thread"
+      }
+    },
+    "/gmail/v1/users/me/threads/{id}/modify": {
+      "post": {
+        "description": "Modifies the labels applied to the thread. This applies to all messages in the thread. For more information, see [Manage threads](https://developers.google.com/workspace/gmail/api/guides/threads).",
+        "operationId": "modifyThread",
+        "parameters": [
+          {
+            "description": "The ID of the thread to modify.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "x-runtara-label": "ID"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModifyThreadRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Thread"
+                }
+              }
+            },
+            "description": "Successful response"
+          }
+        },
+        "summary": "Modify Thread Labels",
+        "tags": [
+          "threads"
+        ],
+        "x-runtara-endpoint": "gmail",
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Modify Thread Labels"
+      }
+    },
+    "/gmail/v1/users/me/threads/{id}/trash": {
+      "post": {
+        "description": "Moves the specified thread to the trash. Any messages that belong to the thread are also moved to the trash. For more information, see [Manage threads](https://developers.google.com/workspace/gmail/api/guides/threads).",
+        "operationId": "trashThread",
+        "parameters": [
+          {
+            "description": "The ID of the thread to Trash.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "x-runtara-label": "ID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Thread"
+                }
+              }
+            },
+            "description": "Successful response"
+          }
+        },
+        "summary": "Trash Thread",
+        "tags": [
+          "threads"
+        ],
+        "x-runtara-endpoint": "gmail",
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Trash Thread"
+      }
+    },
+    "/gmail/v1/users/me/threads/{id}/untrash": {
+      "post": {
+        "description": "Removes the specified thread from the trash. Any messages that belong to the thread are also removed from the trash. For more information, see [Manage threads](https://developers.google.com/workspace/gmail/api/guides/threads).",
+        "operationId": "untrashThread",
+        "parameters": [
+          {
+            "description": "The ID of the thread to remove from Trash.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "x-runtara-label": "ID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Thread"
+                }
+              }
+            },
+            "description": "Successful response"
+          }
+        },
+        "summary": "Untrash Thread",
+        "tags": [
+          "threads"
+        ],
+        "x-runtara-endpoint": "gmail",
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Untrash Thread"
+      }
+    }
+  },
+  "servers": [
+    {
+      "url": "https://gmail.googleapis.com"
+    }
+  ]
+}

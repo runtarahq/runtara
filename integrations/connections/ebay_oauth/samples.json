@@ -1,0 +1,69 @@
+{
+  "samples": [
+    {
+      "client_id": "cid",
+      "client_secret": "secret",
+      "ru_name": "Acme-Acme-App-abcdefg"
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "secret",
+      "ru_name": "Acme-Acme-App-abcdefg",
+      "environment": "production"
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "secret",
+      "ru_name": "Acme-Acme-App-abcdefg",
+      "environment": "sandbox"
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "secret",
+      "ru_name": "Acme-Acme-App-abcdefg",
+      "environment": "staging"
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "secret",
+      "ru_name": "Acme-Acme-App-abcdefg",
+      "environment": ""
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "secret",
+      "ru_name": "Acme-Acme-App-abcdefg",
+      "environment": "Sandbox"
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "secret",
+      "ru_name": "Acme-Acme-App-abcdefg",
+      "environment": null
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "secret",
+      "ru_name": "Acme-Acme-App-abcdefg",
+      "environment": "sandbox",
+      "scopes": "https://api.ebay.com/oauth/api_scope"
+    },
+    {
+      "client_id": "cid",
+      "ru_name": "r"
+    },
+    {
+      "oauth_app": "x"
+    },
+    {
+      "oauth_app": "x",
+      "environment": "sandbox"
+    },
+    {
+      "oauth_app": "x",
+      "environment": "production"
+    },
+    {}
+  ],
+  "probes": []
+}

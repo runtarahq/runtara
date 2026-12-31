@@ -1,0 +1,86 @@
+{
+  "integrationId": "paypal_client_credentials",
+  "displayName": "PayPal",
+  "description": "Connect to the PayPal REST APIs with the Client ID and Secret of a REST app on developer.paypal.com",
+  "summary": "Take payments, send payouts and handle orders with PayPal.",
+  "category": "payment",
+  "authType": "oauth2_client_credentials",
+  "fields": [
+    {
+      "default": "production",
+      "description": "production, or sandbox for PayPal's test environment (each has its own app credentials)",
+      "displayName": "Environment",
+      "enumValues": [
+        "production",
+        "sandbox"
+      ],
+      "name": "environment",
+      "optional": true
+    },
+    {
+      "description": "The Client ID of your REST app: developer.paypal.com \u2192 Apps & Credentials \u2192 your app, in the same environment",
+      "displayName": "Client ID",
+      "name": "client_id",
+      "trim": true
+    },
+    {
+      "access": "write",
+      "description": "The Secret of the same app",
+      "displayName": "Secret",
+      "name": "client_secret",
+      "secret": true,
+      "trim": true
+    }
+  ],
+  "values": [
+    {
+      "name": "host",
+      "choose": {
+        "from": "environment",
+        "default": "production",
+        "normalize": true,
+        "cases": {
+          "production": "https://api-m.paypal.com",
+          "sandbox": "https://api-m.sandbox.paypal.com"
+        },
+        "error": "Invalid PayPal environment: use `production` or `sandbox`",
+        "blankIsValue": true
+      }
+    }
+  ],
+  "baseUrl": "{host}",
+  "secrets": [
+    {
+      "field": "client_secret",
+      "clientSecret": null
+    }
+  ],
+  "clientCredentials": {
+    "secretField": "client_secret",
+    "tokenUrl": "{host}/v1/oauth2/token",
+    "body": "form",
+    "bodyFields": [
+      {
+        "name": "grant_type",
+        "value": "client_credentials"
+      }
+    ],
+    "basicUsername": "{client_id}",
+    "headerPrefix": "Bearer ",
+    "cacheKey": [
+      "{host}",
+      "{client_id}"
+    ]
+  },
+  "rateLimit": {
+    "burstSize": 10,
+    "maxRetries": 3,
+    "maxWaitMs": 60000,
+    "requestsPerSecond": 5,
+    "retryOnLimit": true
+  },
+  "namedEndpoints": [
+    {"name": "test", "url": "{host}/v1/notifications/webhooks"}
+  ],
+  "probe": "test"
+}

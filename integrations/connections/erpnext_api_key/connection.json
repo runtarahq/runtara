@@ -1,0 +1,80 @@
+{
+  "integrationId": "erpnext_api_key",
+  "displayName": "ERPNext",
+  "description": "Connect to an ERPNext or Frappe site with a user's API key and secret",
+  "summary": "Read and update records on your ERPNext site.",
+  "category": "erp",
+  "authType": "api_key",
+  "fields": [
+    {
+      "name": "url",
+      "displayName": "Site URL",
+      "description": "Your site's address: https://mycompany.frappe.cloud, or your own server's",
+      "placeholder": "https://mycompany.frappe.cloud",
+      "url": true
+    },
+    {
+      "name": "api_key",
+      "displayName": "API Key",
+      "description": "The API key of the user steps act as (best a dedicated one): User → Settings → API Access → Generate Keys",
+      "placeholder": "e4ada7a780b856e",
+      "trim": true,
+      "required": true
+    },
+    {
+      "name": "api_secret",
+      "displayName": "API Secret",
+      "description": "The API secret shown once beside the key; generating keys again makes a new one",
+      "secret": true,
+      "trim": true,
+      "access": "write"
+    },
+    {
+      "name": "webhook_secret",
+      "displayName": "Webhook Secret",
+      "description": "For triggers: the Webhook Secret of the site's webhooks (Webhook → Security), which signs what they send",
+      "optional": true,
+      "secret": true,
+      "trim": true,
+      "access": "write"
+    }
+  ],
+  "values": [
+    {
+      "name": "site",
+      "field": {
+        "from": "url",
+        "steps": [{"beforeFirst": "#"}, {"beforeFirst": "?"}, {"storeOrigin": {"apiPath": "/app"}}],
+        "error": "Invalid ERPNext site URL: use its address, e.g. https://mycompany.frappe.cloud",
+        "required": true
+      }
+    },
+    {
+      "name": "key",
+      "field": {
+        "from": "api_key",
+        "steps": ["trim"],
+        "matches": "^[A-Za-z0-9]{6,64}$",
+        "error": "Invalid ERPNext API key: letters and digits, as the site generated it",
+        "required": true
+      }
+    }
+  ],
+  "baseUrl": "{site}",
+  "secrets": [
+    {"field": "api_secret", "send": {"inject": {"basic": {"username": "{key}"}}}},
+    {"field": "webhook_secret", "verify": null}
+  ],
+  "webhook": {
+    "secretField": "webhook_secret",
+    "kind": "hmacSha256",
+    "message": "{body}",
+    "signature": "{header:x-frappe-webhook-signature}",
+    "encoding": "base64"
+  },
+  "rateLimitOptOut": "A site's limits are its own (Frappe's rate_limit in site_config, off by default)",
+  "namedEndpoints": [
+    {"name": "test", "url": "{site}/api/method/frappe.auth.get_logged_user"}
+  ],
+  "probe": "test"
+}

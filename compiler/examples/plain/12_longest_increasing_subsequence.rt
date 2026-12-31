@@ -1,0 +1,56 @@
+; Longest strictly increasing subsequence in O(n log n) via patience sorting,
+; reconstructing one full subsequence of maximum length.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/12_longest_increasing_subsequence.rt \
+;     --data '{"items": [10, 9, 2, 5, 3, 7, 101, 18]}'
+;
+; gives
+;
+;   {"length": 4, "subsequence": [2, 3, 7, 18]}
+;
+; `tails` holds the indices in `items` of the smallest tail value for each
+; increasing subsequence length, and `prev` links each element back to its
+; predecessor so the winning subsequence is recovered in one backward walk.
+(ns plain.longest-increasing-subsequence)
+
+(def config
+  {:name "Longest increasing subsequence"
+   :inputs {:items {:type :array :required true}}})
+
+(defn- lower-bound [items tails value]
+  (loop [lo 0
+         hi (count tails)]
+    (if (>= lo hi)
+      lo
+      (let [mid (quot (+ lo hi) 2)
+            tail-val (nth items (nth tails mid))]
+        (if (< tail-val value)
+          (recur (inc mid) hi)
+          (recur lo mid))))))
+
+(defn- reconstruct [items prev start-idx]
+  (loop [idx start-idx
+         acc []]
+    (if (nil? idx)
+      (reverse acc)
+      (recur (nth prev idx) (conj acc (nth items idx))))))
+
+(defn run [data]
+  (let [items (:items data)
+        n (count items)]
+    (if (zero? n)
+      {:length 0 :subsequence []}
+      (loop [i 0
+             tails []
+             prev []]
+        (if (>= i n)
+          (let [seq-out (reconstruct items prev (last tails))]
+            {:length (count seq-out)
+             :subsequence seq-out})
+          (let [v (nth items i)
+                pos (lower-bound items tails v)
+                parent (if (> pos 0) (nth tails (dec pos)) nil)
+                next-tails (if (= pos (count tails))
+                             (conj tails i)
+                             (assoc tails pos i))]
+            (recur (inc i) next-tails (conj prev parent))))))))

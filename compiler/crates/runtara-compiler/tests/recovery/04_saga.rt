@@ -1,0 +1,33 @@
+; A saga: reserve stock, take payment, book shipping. Shipping fails after a wait, so the
+; steps done are undone in reverse order: the payment refunded, the stock released. Each
+; step and each undo may be queued, and the run suspends there.
+;
+; data: {"order": "o-9", "amount": 40}
+; script:
+;   echo/e ~> {"queued": "reserve"}
+;   mail/send ~> {"queued": "pay"}
+;   mail/send => {"id": "pay-1"}
+;   store/get-order ~> {"poll": "ship"}
+;   store/get-order ~> {"poll": "ship"}
+;   store/get-order !> {"code": "NO_CARRIER", "region": "north"}
+;   mail/send ~> {"queued": "refund"}
+;   mail/send => {"id": "refund-1"}
+; result: = {"status": "undone", "cause": "NO_CARRIER", "undone": ["refund-1", "o-9"]}
+(ns recovery.saga
+  (:require [runtara.core :as wf] [store :as store] [mail :as mail] [echo :as echo]))
+
+(def config {:name "Saga"})
+
+(defn run [data]
+  (let [reserved (echo/e {:reserve (:order data)})
+        paid     (mail/send {:charge (:amount data)})]
+    (try
+      (fn []
+        (let [shipped (store/get-order {:ship (:order data)})]
+          {:status "done" :tracking (:tracking shipped)}))
+      (fn [e]
+        (let [refund   (mail/send {:refund (:id paid)})
+              released (echo/e {:release (:reserve (:echo reserved))})]
+          {:status "undone"
+           :cause  (:code e)
+           :undone [(:id refund) (:release (:echo released))]})))))

@@ -1,0 +1,64 @@
+; Deterministic multi-hash Bloom filter: build a bitset of `size` bits using
+; `hashes` independent polynomial hashes, probe candidate keys, and report
+; bit density.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/42_bloom_filter.rt \
+;     --data '{"size": 64, "hashes": 3,
+;              "insert": ["alpha", "beta", "gamma"],
+;              "probe": ["alpha", "gamma", "delta", "omega"]}'
+;
+; gives
+;
+;   {"bitsSet": 9, "fillRatio": 0.1406,
+;    "probes": [{"item": "alpha", "maybePresent": true},
+;               {"item": "gamma", "maybePresent": true},
+;               {"item": "delta", "maybePresent": false},
+;               {"item": "omega", "maybePresent": false}]}
+(ns plain.bloom-filter
+  (:require [runtara.math :as math]
+            [runtara.string :as str]))
+
+(def config
+  {:name "Bloom filter"
+   :inputs {:size {:type :integer :required true}
+            :hashes {:type :integer :required true}
+            :insert {:type :array :required true}
+            :probe {:type :array :required true}}})
+
+(defn- char-code [ch]
+  (let [alphabet (str/chars " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~")
+        n (count alphabet)]
+    (loop [i 0]
+      (cond
+        (>= i n) 127
+        (= (nth alphabet i) ch) (+ 32 i)
+        :else (recur (inc i))))))
+
+(defn- poly-hash [s seed modulus]
+  (reduce (fn [h ch]
+            (mod (+ (* h seed) (char-code ch)) modulus))
+          (mod (+ 17 (* seed 31)) modulus)
+          (str/chars s)))
+
+(defn- item-positions [s k size]
+  (let [h1 (poly-hash s 31 1000003)
+        h2 (inc (poly-hash s 131 999983))]
+    (mapv (fn [i] (mod (+ h1 (* i h2)) size)) (range k))))
+
+(defn run [data]
+  (let [size (:size data)
+        k (:hashes data)
+        _ (when (or (<= size 0) (<= k 0))
+            (fail {:code "INVALID_PARAMS" :message "size and hashes must be positive"}))
+        bits (reduce (fn [acc item]
+                       (into acc (item-positions item k size)))
+                     #{}
+                     (:insert data))
+        probes (mapv (fn [item]
+                       {:item item
+                        :maybePresent (every? #(contains? bits %)
+                                              (item-positions item k size))})
+                     (:probe data))]
+    {:bitsSet (count bits)
+     :fillRatio (math/round (/ (count bits) size) 4)
+     :probes probes}))

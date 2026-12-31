@@ -1,0 +1,120 @@
+{
+  "integrationId": "shopware_client_credentials",
+  "displayName": "Shopware",
+  "description": "Connect to a Shopware 6 store's Admin API with an integration's access key",
+  "summary": "Manage your Shopware store's products, orders and customers.",
+  "category": "ecommerce",
+  "authType": "oauth2_client_credentials",
+  "fields": [
+    {
+      "description": "The store's address: https://shop.example.com, or with the path Shopware lives under (https://example.com/shop). The Administration's address (…/admin) works too. Steps reach the Admin API under <store URL>/api",
+      "displayName": "Store URL",
+      "name": "store_url",
+      "placeholder": "https://shop.example.com",
+      "url": true
+    },
+    {
+      "description": "The Access key ID (SWIA…) of an integration, from Settings → System → Integrations → Add integration. Its role (Administrator, or roles of the store's own) decides what steps can read and change",
+      "displayName": "Access Key ID",
+      "name": "client_id",
+      "placeholder": "SWIA…",
+      "required": true,
+      "trim": true
+    },
+    {
+      "access": "write",
+      "description": "The integration's Secret access key, which Shopware shows once, when the integration is created",
+      "displayName": "Secret Access Key",
+      "name": "client_secret",
+      "required": true,
+      "secret": true,
+      "trim": true
+    }
+  ],
+  "values": [
+    {
+      "name": "store_address",
+      "field": {
+        "from": "store_url",
+        "steps": [
+          "trim"
+        ],
+        "matches": "^[^#]*(?:/admin/*#(?s:.*))?$",
+        "error": "Invalid Shopware store URL: use the store's address, e.g. https://shop.example.com or https://example.com/shop"
+      }
+    },
+    {
+      "name": "store",
+      "field": {
+        "from": "store_address",
+        "steps": [
+          {
+            "beforeFirst": "#"
+          },
+          {
+            "storeOrigin": {
+              "apiPath": "/admin"
+            }
+          },
+          {
+            "storeOrigin": {
+              "apiPath": "/api"
+            }
+          }
+        ],
+        "error": "Invalid Shopware store URL: use the store's address, e.g. https://shop.example.com or https://example.com/shop"
+      }
+    },
+    {
+      "name": "client",
+      "field": {
+        "from": "client_id",
+        "steps": [
+          "trim"
+        ]
+      }
+    }
+  ],
+  "baseUrl": "{store}",
+  "secrets": [
+    {
+      "field": "client_secret",
+      "clientSecret": null
+    }
+  ],
+  "clientCredentials": {
+    "secretField": "client_secret",
+    "tokenUrl": "{store}/api/oauth/token",
+    "body": "json",
+    "bodyFields": [
+      {
+        "name": "grant_type",
+        "value": "client_credentials"
+      },
+      {
+        "name": "client_id",
+        "value": "{client}"
+      },
+      {
+        "name": "client_secret",
+        "value": "{secret}"
+      }
+    ],
+    "headerPrefix": "Bearer ",
+    "cacheKey": [
+      "{store}",
+      "{client}"
+    ]
+  },
+  "rateLimit": {
+    "burstSize": 10,
+    "maxRetries": 3,
+    "maxWaitMs": 60000,
+    "requestsPerSecond": 5,
+    "retryOnLimit": true
+  },
+  "namedEndpoints": [
+    {"name": "test", "url": "{store}/api/_info/version"}
+  ],
+  "probe": "test"
+}

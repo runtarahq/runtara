@@ -1,0 +1,13 @@
+{
+  "samples": [
+    {"url": "https://mycompany.frappe.cloud", "api_key": "e4ada7a780b856e", "api_secret": "secret"},
+    {"url": "https://MyCompany.frappe.cloud/app/sales-order?docstatus=1", "api_key": " e4ada7a780b856e ", "api_secret": "secret", "webhook_secret": "hook"},
+    {"url": "https://erp.example.com/", "api_key": "bad key!", "api_secret": "secret"},
+    {"url": "https://erp.example.com"},
+    {}
+  ],
+  "probes": [
+    {"method": "GET", "path": "/api/resource/Sales%20Order"},
+    {"method": "POST", "path": "/api/method/frappe.client.submit"}
+  ]
+}

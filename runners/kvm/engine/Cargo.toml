@@ -1,0 +1,20 @@
+[package]
+name = "runtara-kvm-engine"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+description = "What compile and the guest runtime must agree on: Wasmtime's configuration, the host interfaces and the store's limits"
+
+[features]
+# For `compile`: Cranelift, to make the code the guest runs.
+compiler = ["wasmtime/cranelift", "wasmtime/parallel-compilation"]
+
+[dependencies]
+wasmtime = { workspace = true }
+wasmtime-wasi = { workspace = true }
+wasmtime-wasi-http = { workspace = true }
+
+[dev-dependencies]
+wasmtime = { workspace = true, features = ["cranelift"] }
+wat = "1"

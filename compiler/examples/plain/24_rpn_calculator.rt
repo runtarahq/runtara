@@ -1,0 +1,64 @@
+; Reverse Polish Notation (postfix) calculator supporting `+`, `-`, `*`, `/`,
+; `neg`, `dup`, and `swap`, with structured error reporting via `try`/`fail`.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/24_rpn_calculator.rt \
+;     --data '{"expr": "3 4 2 * 1 5 - / +"}'
+;
+; gives
+;
+;   {"result": 1.0}
+;
+; Fails with `EMPTY_EXPR`, `STACK_UNDERFLOW`, `DIV_BY_ZERO`, `INVALID_TOKEN`,
+; or `EXTRA_VALUES` on malformed expressions.
+(ns plain.rpn-calculator
+  (:require [runtara.math :as math]
+            [runtara.string :as str]))
+
+(def config
+  {:name "RPN calculator"
+   :inputs {:expr {:type :string :required true}}})
+
+(defn- pop-two [stack op]
+  (when (< (count stack) 2)
+    (fail {:code "STACK_UNDERFLOW"
+           :message (str "operator " op " requires 2 operands")}))
+  (let [n (count stack)]
+    {:a (nth stack (- n 2))
+     :b (nth stack (dec n))
+     :rest (take (- n 2) stack)}))
+
+(defn- pop-one [stack op]
+  (when (< (count stack) 1)
+    (fail {:code "STACK_UNDERFLOW"
+           :message (str "operator " op " requires 1 operand")}))
+  {:a (last stack)
+   :rest (take (dec (count stack)) stack)})
+
+(defn- apply-token [stack tok]
+  (case tok
+    "+" (let [{:keys [a b rest]} (pop-two stack tok)] (conj rest (+ a b)))
+    "-" (let [{:keys [a b rest]} (pop-two stack tok)] (conj rest (- a b)))
+    "*" (let [{:keys [a b rest]} (pop-two stack tok)] (conj rest (* a b)))
+    "/" (let [{:keys [a b rest]} (pop-two stack tok)]
+          (when (zero? b)
+            (fail {:code "DIV_BY_ZERO" :message "division by zero"}))
+          (conj rest (/ a b)))
+    "neg" (let [{:keys [a rest]} (pop-one stack tok)] (conj rest (- a)))
+    "dup" (let [{:keys [a rest]} (pop-one stack tok)] (conj (conj rest a) a))
+    "swap" (let [{:keys [a b rest]} (pop-two stack tok)] (conj (conj rest b) a))
+    (if-let [num (parse-double tok)]
+      (conj stack num)
+      (fail {:code "INVALID_TOKEN" :message (str "unknown token: " tok)}))))
+
+(defn run [data]
+  (let [trimmed (str/trim (:expr data))
+        _ (when (str/blank? trimmed)
+            (fail {:code "EMPTY_EXPR" :message "expression is empty"}))
+        tokens (str/split trimmed #"\s+")
+        final (try
+                (fn [] (reduce apply-token [] tokens))
+                (fn [err] (fail err)))]
+    (when (not= (count final) 1)
+      (fail {:code "EXTRA_VALUES"
+             :message (str "expected 1 value on stack, found " (count final))}))
+    {:result (math/round (first final) 6)}))

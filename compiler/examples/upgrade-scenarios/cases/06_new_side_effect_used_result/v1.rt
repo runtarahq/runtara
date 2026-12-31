@@ -1,0 +1,12 @@
+(ns upgrade.new-effect-used
+  (:require [runtara.core :as wf]
+            [billing :as billing]
+            [mail :as mail]))
+
+(def config {:name "New used side effect v1"})
+
+(defn run [data]
+  (let [charge ^{:id "charge-deposit"} (billing/charge {:amount (:amount data)})
+        _      ^{:id "wait-followup"} (wf/delay 86400000)
+        sent   ^{:id "send-reminder"} (mail/send {:to (:email data) :subject (str "Charge " (:chargeId charge))})]
+    {:charge (:chargeId charge) :reminder (:messageId sent)}))

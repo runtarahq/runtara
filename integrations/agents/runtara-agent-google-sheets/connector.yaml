@@ -1,0 +1,89 @@
+# Input to scripts/connector_gen/connector_gen.py; see its README.md.
+agent:
+  id: google-sheets
+  name: Google Sheets
+  description: >-
+    Google Sheets through the Sheets API — a sheet as rows of records keyed by
+    its header row (read, find, append, update, upsert, delete), spreadsheets
+    and their tabs, values by A1 range, and batch updates; spreadsheets listed
+    through Google Drive.
+  integration_id: google_oauth
+  error_prefix: GOOGLE_SHEETS
+  rate_limited: true
+# A values write repeats its path's `range` in its body; Google requires the
+# two to match, so the path's is the one input.
+path_parameters_win: true
+labels:
+  spreadsheetId: Spreadsheet ID
+  sheetId: Sheet ID
+  range: Range
+  ranges: Ranges
+  valueInputOption: Value Input Option
+  valueRenderOption: Value Render Option
+  dateTimeRenderOption: Date Time Render Option
+  majorDimension: Major Dimension
+  insertDataOption: Insert Data Option
+  includeValuesInResponse: Include Values in Response
+  responseValueRenderOption: Response Value Render Option
+  responseDateTimeRenderOption: Response Date Time Render Option
+  destinationSpreadsheetId: Destination Spreadsheet ID
+  includeSpreadsheetInResponse: Include Spreadsheet in Response
+  responseIncludeGridData: Response Include Grid Data
+  responseRanges: Response Ranges
+# A sheet as rows of records, tabs, spreadsheets and their listing through
+# Drive are written by hand; see src/custom.rs.
+custom_capabilities:
+  - function: read_rows
+    input: ReadRowsInput
+    outputs: [ReadRowsOutput, SheetRow]
+  - function: find_rows
+    input: FindRowsInput
+    outputs: [FindRowsOutput]
+  - function: append_rows
+    input: AppendRowsInput
+    outputs: [AppendRowsOutput]
+  - function: update_row
+    input: UpdateRowInput
+    outputs: [UpdateRowOutput]
+  - function: upsert_row
+    input: UpsertRowInput
+    outputs: [UpsertRowOutput]
+  - function: delete_rows
+    input: DeleteRowsInput
+    outputs: [DeleteRowsOutput]
+  - function: get_spreadsheet
+    input: GetSpreadsheetInput
+    outputs: [SpreadsheetInfo, SheetInfo]
+  - function: create_spreadsheet
+    input: CreateSpreadsheetInput
+    outputs: []
+  - function: add_sheet
+    input: AddSheetInput
+    outputs: []
+  - function: rename_sheet
+    input: RenameSheetInput
+    outputs: []
+  - function: delete_sheet
+    input: DeleteSheetInput
+    outputs: []
+  - function: list_spreadsheets
+    input: ListSpreadsheetsInput
+    outputs: [ListSpreadsheetsOutput, SpreadsheetFile]
+# Google publishes Sheets as a Discovery document, not OpenAPI; `openapi.yaml`
+# is derived from it by `discovery_to_openapi.py`. The google_oauth connection
+# serves Gmail, Sheets and Drive; these requests go to its `sheets` endpoint.
+specs:
+  - name: Sheets
+    path: openapi.yaml
+    sha256: 673665ac5d41a3d223cfaa74bc34016f5c05a1ad3c1aa1eb7d7d3f90fc94b733
+    endpoint: sheets
+    operations:
+      - getValues
+      - batchGetValues
+      - updateValues
+      - batchUpdateValues
+      - appendValues
+      - clearValues
+      - batchClearValues
+      - batchUpdateSpreadsheet
+      - copySheetTo

@@ -1,0 +1,76 @@
+; A walk down a tree that may loop back on itself: a bill of materials
+; exploded into the parts to buy, with every cycle in it reported.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/05_tree_walk_with_cycles.rt \
+;     --data '{"root": "cart", "qty": 2,
+;              "parts": {"cart":  [{"part": "wheel", "qty": 4}, {"part": "deck", "qty": 1}],
+;                        "wheel": [{"part": "tyre", "qty": 1}, {"part": "bolt", "qty": 5}],
+;                        "deck":  [{"part": "board", "qty": 3}, {"part": "bolt", "qty": 8},
+;                                  {"part": "cart", "qty": 1}]}}'
+;
+; gives
+;
+;   {"totals": [{"part": "board", "qty": 6}, {"part": "bolt", "qty": 56},
+;               {"part": "tyre", "qty": 8}],
+;    "cycles": [["cart", "deck", "cart"]],
+;    "levels": 3}
+;
+; `parts` gives each assembly its components; a part it does not name is one
+; to buy. `bolt` is reached twice, 40 by way of the wheels and 16 by way of
+; the deck. The `cart` inside `deck` closes a cycle: it is reported with the
+; path that led to it, and not gone into again.
+;
+; There is no recursion, so the walk goes a level at a time: each pass of
+; the `loop` takes every part at one depth to its components, until a level
+; has none. Each part carries the path from the root down to it, and a
+; component already on that path is a cycle. No path holds an assembly
+; twice, so the walk ends.
+(ns plain.tree-walk-with-cycles)
+
+(def config
+  {:name "Tree walk with cycle detection"
+   :inputs {:root {:type :string :required true}
+            :qty {:type :number}
+            :parts {:type :object :required true}}})
+
+; The components of everything in `frontier`, each with the quantity the
+; whole walk needs of it and the path down to it.
+(defn- components [parts frontier]
+  (mapcat (fn [{:keys [part qty path]}]
+            (mapv (fn [component]
+                    {:part (:part component)
+                     :qty (* qty (:qty component))
+                     :path (conj path part)})
+                  (get parts part [])))
+          frontier))
+
+(defn- on-its-own-path? [{:keys [part path]}]
+  (some? (some (fn [above] (= above part)) path)))
+
+; `totals` with the quantity of each of `leaves` added.
+(defn- counted [totals leaves]
+  (reduce (fn [totals {:keys [part qty]}] (merge-with + totals {part qty})) totals leaves))
+
+; One level down.
+(defn- descend [parts {:keys [frontier totals cycles levels]}]
+  (let [below (components parts frontier)]
+    {:frontier (remove on-its-own-path? below)
+     :totals (counted totals (filter (fn [{:keys [part]}] (empty? (get parts part []))) frontier))
+     :cycles (concat cycles
+                     (mapv (fn [{:keys [part path]}] (conj path part))
+                           (filter on-its-own-path? below)))
+     :levels (inc levels)}))
+
+(defn run [data]
+  (let [parts (:parts data)
+        {:keys [totals cycles levels]}
+        (loop [state {:frontier [{:part (:root data) :qty (get data :qty 1) :path []}]
+                      :totals {}
+                      :cycles []
+                      :levels 0}]
+          (if (empty? (:frontier state))
+            state
+            (recur (descend parts state))))]
+    {:totals (sort-by :part (mapv (fn [[part qty]] {:part part :qty qty}) totals))
+     :cycles cycles
+     :levels levels}))

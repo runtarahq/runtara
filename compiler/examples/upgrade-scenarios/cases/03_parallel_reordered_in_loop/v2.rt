@@ -1,0 +1,17 @@
+(ns upgrade.parallel-loop
+  (:require [runtara.core :as wf]
+            [store :as store]
+            [mail :as mail]))
+
+(def config {:name "Parallel inside loop v2"})
+
+(defn run [data]
+  (let [rows (mapv (fn [id]
+                     ;; Reordered parallel branches inside a loop: keys use step IDs (`rows~0.a`, `rows~0.b`),
+                     ;; not branch indices, so both branches replay cleanly.
+                     (let [b (future (mail/send {:to "ops@example.test" :subject (str "Order " id)}))
+                           a (future (store/get-order {:id id}))]
+                       {:order (:total @a) :msg (:messageId @b)}))
+                   (:ids data))
+        _    ^{:id "wait-batch"} (wf/delay 60000)]
+    {:version 2 :count (count rows) :rows rows}))

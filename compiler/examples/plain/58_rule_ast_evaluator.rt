@@ -1,0 +1,83 @@
+; Iterative JSON rule AST evaluator supporting nested boolean combinators
+; (`and`, `or`, `not`) and field predicates (`eq`, `neq`, `gt`, `gte`, `lt`,
+; `lte`, `in`, `exists`) evaluated with an explicit post-order stack.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/58_rule_ast_evaluator.rt \
+;     --data '{"record": {"tier": "gold", "order": {"total": 250.5, "country": "PL"}, "flagged": false},
+;              "rule": {"op": "and",
+;                       "args": [{"op": "in", "path": ["tier"], "values": ["gold", "platinum"]},
+;                                {"op": "gte", "path": ["order", "total"], "value": 100},
+;                                {"op": "not", "arg": {"op": "eq", "path": ["flagged"], "value": true}}]}}'
+;
+; gives
+;
+;   {"matched": true, "evaluatedNodes": 5}
+(ns plain.rule-ast-evaluator)
+
+(def config
+  {:name "Rule AST evaluator"
+   :inputs {:record {:type :object :required true}
+            :rule {:type :object :required true}}})
+
+(defn- eval-leaf [record node]
+  (let [op (:op node)
+        path (:path node)
+        sentinel :__absent__
+        actual (get-in record path sentinel)
+        present? (not= actual sentinel)]
+    (case op
+      "exists" (and present? (some? actual))
+      "eq" (and present? (= actual (:value node)))
+      "neq" (or (not present?) (not= actual (:value node)))
+      "in" (and present? (contains? (set (:values node)) actual))
+      "gt" (and present? (number? actual) (number? (:value node)) (> actual (:value node)))
+      "gte" (and present? (number? actual) (number? (:value node)) (>= actual (:value node)))
+      "lt" (and present? (number? actual) (number? (:value node)) (< actual (:value node)))
+      "lte" (and present? (number? actual) (number? (:value node)) (<= actual (:value node)))
+      "is-string" (and present? (string? actual))
+      "is-double" (and present? (double? actual))
+      "is-nil" (or (not present?) (nil? actual))
+      (fail {:code "UNKNOWN_OP" :message (str "unknown rule op: " op)}))))
+
+(defn run [{:keys [record rule]}]
+  (loop [work [{:phase :enter :node rule}]
+         vals []
+         nodes-run 0]
+    (if (empty? work)
+      {:matched (boolean (last vals))
+       :evaluatedNodes nodes-run}
+      (let [frame (last work)
+            rest-work (take (dec (count work)) work)
+            node (:node frame)
+            op (:op node)]
+        (if (= (:phase frame) :enter)
+          (case op
+            "and" (let [args (:args node)
+                        _ (when-not (vector? args)
+                            (fail {:code "INVALID_RULE" :message "and requires :args vector"}))
+                        pushes (mapv (fn [a] {:phase :enter :node a}) (reverse args))]
+                    (recur (vec (concat (conj rest-work {:phase :exit :node node :arity (count args)}) pushes))
+                           vals
+                           nodes-run))
+            "or" (let [args (:args node)
+                       _ (when-not (vector? args)
+                           (fail {:code "INVALID_RULE" :message "or requires :args vector"}))
+                       pushes (mapv (fn [a] {:phase :enter :node a}) (reverse args))]
+                   (recur (vec (concat (conj rest-work {:phase :exit :node node :arity (count args)}) pushes))
+                          vals
+                          nodes-run))
+            "not" (recur (conj (conj rest-work {:phase :exit :node node :arity 1})
+                               {:phase :enter :node (:arg node)})
+                         vals
+                         nodes-run)
+            (recur rest-work (conj vals (eval-leaf record node)) (inc nodes-run)))
+          (let [arity (:arity frame)
+                cut (- (count vals) arity)
+                child-vals (drop cut vals)
+                base-vals (take cut vals)
+                res (case op
+                      "and" (every? boolean child-vals)
+                      "or" (boolean (some boolean child-vals))
+                      "not" (not (boolean (first child-vals)))
+                      false)]
+            (recur rest-work (conj base-vals res) (inc nodes-run))))))))

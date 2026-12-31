@@ -1,0 +1,54 @@
+{
+  "response": {
+    "result": {
+      "expense": {
+        "account_name": "",
+        "accountid": null,
+        "accounting_systemid": "zDmNq",
+        "amount": {
+          "amount": "12.34",
+          "code": "USD"
+        },
+        "background_jobid": null,
+        "bank_name": "",
+        "bill_matches": [],
+        "billable": false,
+        "categoryid": 2253719,
+        "clientid": 0,
+        "compounded_tax": false,
+        "converse_projectid": null,
+        "date": "2026-12-01",
+        "expenseid": 793899,
+        "ext_accountid": null,
+        "ext_invoiceid": 0,
+        "ext_systemid": 0,
+        "from_bulk_import": false,
+        "has_receipt": false,
+        "id": 793899,
+        "include_receipt": false,
+        "invoiceid": null,
+        "is_cogs": false,
+        "isduplicate": false,
+        "markup_percent": "0",
+        "modern_projectid": null,
+        "notes": "Probe expense",
+        "potential_bill_payment": false,
+        "profileid": null,
+        "projectid": 0,
+        "staffid": 1,
+        "status": 0,
+        "taxAmount1": null,
+        "taxAmount2": null,
+        "taxName1": null,
+        "taxName2": null,
+        "taxPercent1": null,
+        "taxPercent2": null,
+        "transactionid": null,
+        "updated": "2026-12-01 03:40:47",
+        "vendor": "Probe Vendor",
+        "version": "2026-12-01 03:40:47.006911",
+        "vis_state": 0
+      }
+    }
+  }
+}

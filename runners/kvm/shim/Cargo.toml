@@ -1,0 +1,30 @@
+[package]
+name = "runtara-kvm-shim"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+description = "One per run: starts the run's VM, relays its calls to the run channel, and reports how it ended"
+
+[[bin]]
+name = "shim"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "0.22"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "server", "http1", "http2"] }
+hyper-util = { version = "0.1", features = ["tokio", "server", "http1", "http2"] }
+libc = "0.2"
+libloading = "0.8"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "macros", "net", "signal", "time", "io-util", "sync"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "json", "std"] }
+url = "2"
+
+[dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring", "pem"] }
+tokio = { version = "1", features = ["rt", "macros", "net", "signal", "time", "io-util", "sync", "test-util"] }

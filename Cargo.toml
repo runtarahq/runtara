@@ -66,6 +66,10 @@ members = [
     # The server's side of it: the runner that places runs there.
     "crates/runtara-runner-executor",
     "crates/runtara-test-runner",
+    # Durability keys (formally verified in Lean 4 under proofs/)
+    "crates/runtara-durable-keys",
+    # Runtara Lisp language, static analysis, compiler, and runtime modules
+    "compiler/crates/*",
     # Every workflow agent component; scripts/build-agent-components.sh builds
     # each crate it finds here.
     "crates/agents/*",
@@ -73,6 +77,18 @@ members = [
     # the macro-emitted statics in every agent crate. Run by
     # scripts/build-agent-components.sh after `cargo component build`.
     "crates/runtara-agent-bundle-emit",
+]
+# Standalone workspaces inside the monorepo:
+# - compiler/examples/*: embedder/upgrade demos tested by repo-checks
+# - runners/*: isolated runner workspaces (kvm pins wasmtime & [profile.guest])
+# - integrations: 56 vendor agents + connection hooks (own release profile & emit-meta)
+exclude = [
+    "compiler/examples/embedder",
+    "compiler/examples/upgrade-scenarios",
+    "runners/kvm",
+    "runners/oci",
+    "runners/process",
+    "integrations",
 ]
 # The primary deliverable, so a bare `cargo build` builds the thing you ship and
 # a bare `cargo run` starts the server (runtara-server sets `default-run`).
@@ -111,26 +127,19 @@ wit-bindgen = "0.58"
 runtara-agent-macro = { path = "crates/runtara-agent-macro", version = "0.0.0" }
 runtara-agent-kit = { path = "crates/runtara-agent-kit", version = "0.0.0", default-features = false }
 runtara-dsl = { path = "crates/runtara-dsl", version = "0.0.0", default-features = false }
-# The Runtara Lisp language, its analysis, its compiler and its runtime, from
-# runtarahq/runtara-compiler at one revision, as seal is taken: a checkout of
-# runtara builds on its own. To work across both repositories, point Cargo at
-# a local checkout without changing this file, e.g. in .cargo/config.toml or
-# ~/.cargo/config.toml (docs/lisp-module.md):
-#
-#   [patch."https://github.com/runtarahq/runtara-compiler"]
-#   runtara-lisp = { path = "../runtara-compiler/crates/runtara-lisp" }
-#   ...
-runtara-lisp = { git = "https://github.com/runtarahq/runtara-compiler", rev = "d9a9adcd633e54e7c5a8fc28a39f69e4710d27e5" }
-runtara-lisp-analysis = { git = "https://github.com/runtarahq/runtara-compiler", rev = "d9a9adcd633e54e7c5a8fc28a39f69e4710d27e5" }
-runtara-lisp-forms = { git = "https://github.com/runtarahq/runtara-compiler", rev = "d9a9adcd633e54e7c5a8fc28a39f69e4710d27e5" }
-runtara-lisp-rt = { git = "https://github.com/runtarahq/runtara-compiler", rev = "d9a9adcd633e54e7c5a8fc28a39f69e4710d27e5" }
-runtara-plug-durable = { git = "https://github.com/runtarahq/runtara-compiler", rev = "d9a9adcd633e54e7c5a8fc28a39f69e4710d27e5" }
-runtara-compiler = { git = "https://github.com/runtarahq/runtara-compiler", rev = "d9a9adcd633e54e7c5a8fc28a39f69e4710d27e5" }
-runtara-rt-plain = { git = "https://github.com/runtarahq/runtara-compiler", rev = "d9a9adcd633e54e7c5a8fc28a39f69e4710d27e5" }
+# The Runtara Lisp language, its analysis, its compiler and its runtime
+# (consolidated under compiler/crates/).
+runtara-lisp = { path = "compiler/crates/runtara-lisp", version = "0.0.0" }
+runtara-lisp-analysis = { path = "compiler/crates/runtara-lisp-analysis", version = "0.0.0" }
+runtara-lisp-forms = { path = "compiler/crates/runtara-lisp-forms", version = "0.0.0" }
+runtara-lisp-rt = { path = "compiler/crates/runtara-lisp-rt", version = "0.0.0" }
+runtara-plug-durable = { path = "compiler/crates/runtara-plug-durable", version = "0.0.0" }
+runtara-compiler = { path = "compiler/crates/runtara-compiler", version = "0.0.0" }
+runtara-rt-plain = { path = "compiler/crates/runtara-rt-plain", version = "0.0.0" }
 # The durability keys a run's records are stored under: built and read only here
 # (`docs/lisp-module.md`). Dependency-free, so the store, the server and the
 # runtime module all take it.
-runtara-durable-keys = { git = "https://github.com/runtarahq/runtara-durable-keys", rev = "05e1c09058512a8c4a4594af7284c0c1365bfee1" }
+runtara-durable-keys = { path = "crates/runtara-durable-keys", version = "0.0.0" }
 serde = { version = "1.0", features = ["derive"] }
 # `float_roundtrip` makes float parsing correctly rounded. Without it serde_json's
 # fast path can move a value by one ULP on parse, and workflow values are
@@ -154,6 +163,17 @@ chardetng = "1.0"
 [profile.lisp-module]
 inherits = "release"
 opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# A standalone wasm runtime module (e.g. compiler/crates/runtara-rt-plain) built
+# for size:
+#   cargo build -p runtara-rt-plain --target wasm32-unknown-unknown --profile wasm-release
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
 lto = true
 codegen-units = 1
 panic = "abort"

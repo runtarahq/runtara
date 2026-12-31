@@ -30,9 +30,10 @@ on:
         type: string
         default: ''
       frontend_ref:
-        description: The runtara-frontend tag, branch or commit whose console and smoke suite to run.
+        description: Deprecated (console now lives in frontend/ at runtara_ref); kept optional for caller compatibility.
         type: string
-        required: true
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -77,33 +78,11 @@ jobs:
       OTEL_SDK_DISABLED: "true"
 
     steps:
-      # runtara's own run checks out its own commit. Another repository names
-      # one (runtara_ref): of it, only the dependencies' compose file and the
-      # database's init script are used, so those two files are fetched, as
-      # data, and no code of that commit is checked out here.
-      - name: Checkout runtara (this run's commit)
-        if: inputs.runtara_ref == ''
-        uses: actions/checkout@v4
-
-      - name: runtara's dependencies (${{ inputs.runtara_ref }})
-        if: inputs.runtara_ref != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REF: ${{ inputs.runtara_ref }}
-        run: |
-          [[ "$REF" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::runtara_ref is a commit (40 characters)"; exit 1; }
-          mkdir -p dev
-          for file in dev/docker-compose.yml dev/init-db.sql; do
-              gh api -H 'Accept: application/vnd.github.raw' "repos/runtarahq/runtara/contents/${file}?ref=${REF}" > "${file}"
-          done
-
-      # The smoke suite is runtara-frontend's, at frontend_ref.
-      - name: Checkout runtara-frontend
+      - name: Checkout runtara
         uses: actions/checkout@v4
         with:
-          repository: runtarahq/runtara-frontend
-          ref: ${{ inputs.frontend_ref }}
-          path: frontend
+          repository: runtarahq/runtara
+          ref: ${{ inputs.runtara_ref || github.sha }}
 
       # No cache: this runs code from any ref it is given (runtara_ref,
       # frontend_ref), which must not write a cache main's builds restore.

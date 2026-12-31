@@ -1,0 +1,1392 @@
+{
+  "samples": [
+    {
+      "baseUrl": "https://api.dropboxapi.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://content.dropboxapi.com",
+          "headers": [],
+          "name": "content"
+        }
+      ],
+      "oauth": {
+        "authUrl": "https://www.dropbox.com/oauth2/authorize",
+        "revocation": "",
+        "tokenUrl": "https://api.dropboxapi.com/oauth2/token"
+      },
+      "params": {
+        "client_id": "cid",
+        "client_secret": "secret",
+        "scopes": "files.content.read"
+      },
+      "policies": {
+        "access_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.dropboxapi.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "content.dropboxapi.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.dropboxapi.com",
+                    "path": "/oauth2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.dropboxapi.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "content.dropboxapi.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        },
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.dropboxapi.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "content.dropboxapi.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.dropboxapi.com",
+                    "path": "/oauth2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.dropboxapi.com",
+                "path": "/oauth2/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "cid"
+                  }
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        },
+        "refresh_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.dropboxapi.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "content.dropboxapi.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.dropboxapi.com",
+                    "path": "/oauth2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.dropboxapi.com",
+                "path": "/oauth2/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "form_field": {
+                  "name": "refresh_token"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://api.dropboxapi.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://content.dropboxapi.com",
+          "headers": [],
+          "name": "content"
+        }
+      ],
+      "oauth": {
+        "authUrl": "https://www.dropbox.com/oauth2/authorize",
+        "revocation": "",
+        "tokenUrl": "https://api.dropboxapi.com/oauth2/token"
+      },
+      "params": {
+        "client_id": "cid",
+        "client_secret": "secret"
+      },
+      "policies": {
+        "access_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.dropboxapi.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "content.dropboxapi.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.dropboxapi.com",
+                    "path": "/oauth2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.dropboxapi.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "content.dropboxapi.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        },
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.dropboxapi.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "content.dropboxapi.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.dropboxapi.com",
+                    "path": "/oauth2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.dropboxapi.com",
+                "path": "/oauth2/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "basic": {
+                  "username": {
+                    "literal": "cid"
+                  }
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        },
+        "refresh_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.dropboxapi.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "content.dropboxapi.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.dropboxapi.com",
+                    "path": "/oauth2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.dropboxapi.com",
+                "path": "/oauth2/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "form_field": {
+                  "name": "refresh_token"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://api.dropboxapi.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://content.dropboxapi.com",
+          "headers": [],
+          "name": "content"
+        }
+      ],
+      "oauth": {
+        "authUrl": "https://www.dropbox.com/oauth2/authorize",
+        "revocation": "",
+        "tokenUrl": "https://api.dropboxapi.com/oauth2/token"
+      },
+      "params": {
+        "client_id": "cid"
+      },
+      "policies": {
+        "access_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.dropboxapi.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "content.dropboxapi.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.dropboxapi.com",
+                    "path": "/oauth2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.dropboxapi.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "content.dropboxapi.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        },
+        "refresh_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.dropboxapi.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "content.dropboxapi.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.dropboxapi.com",
+                    "path": "/oauth2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.dropboxapi.com",
+                "path": "/oauth2/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "form_field": {
+                  "name": "refresh_token"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://api.dropboxapi.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://content.dropboxapi.com",
+          "headers": [],
+          "name": "content"
+        }
+      ],
+      "oauth": {
+        "authUrl": "https://www.dropbox.com/oauth2/authorize",
+        "revocation": "",
+        "tokenUrl": "https://api.dropboxapi.com/oauth2/token"
+      },
+      "params": {
+        "oauth_app": "x"
+      },
+      "policies": {
+        "access_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.dropboxapi.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "content.dropboxapi.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.dropboxapi.com",
+                    "path": "/oauth2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.dropboxapi.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "content.dropboxapi.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        },
+        "refresh_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.dropboxapi.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "content.dropboxapi.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.dropboxapi.com",
+                    "path": "/oauth2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.dropboxapi.com",
+                "path": "/oauth2/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "form_field": {
+                  "name": "refresh_token"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://api.dropboxapi.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://content.dropboxapi.com",
+          "headers": [],
+          "name": "content"
+        }
+      ],
+      "oauth": {
+        "authUrl": "https://www.dropbox.com/oauth2/authorize",
+        "revocation": "",
+        "tokenUrl": "https://api.dropboxapi.com/oauth2/token"
+      },
+      "params": {},
+      "policies": {
+        "access_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.dropboxapi.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "content.dropboxapi.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.dropboxapi.com",
+                    "path": "/oauth2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.dropboxapi.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "content.dropboxapi.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        },
+        "refresh_token": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.dropboxapi.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                },
+                {
+                  "destination": {
+                    "host": "content.dropboxapi.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            },
+            "refresh": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "api.dropboxapi.com",
+                    "path": "/oauth2/token",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "form_field": {
+                      "name": "refresh_token"
+                    }
+                  },
+                  "seal_response": {
+                    "fields": [
+                      {
+                        "as": "access_token",
+                        "at": "/access_token",
+                        "policy": "api"
+                      },
+                      {
+                        "as": "refresh_token",
+                        "at": "/refresh_token",
+                        "policy": "refresh"
+                      }
+                    ],
+                    "format": "json"
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "api.dropboxapi.com",
+                "path": "/oauth2/token",
+                "scheme": "https"
+              },
+              "inject": {
+                "form_field": {
+                  "name": "refresh_token"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  },
+                  {
+                    "as": "refresh_token",
+                    "at": "/refresh_token",
+                    "policy": "refresh"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [],
+      "readable": []
+    }
+  ],
+  "type": {
+    "clientSecretField": null,
+    "dto": {
+      "category": "file_storage",
+      "defaultRateLimitConfig": {
+        "burstSize": 10,
+        "maxRetries": 3,
+        "maxWaitMs": 60000,
+        "requestsPerSecond": 5,
+        "retryOnLimit": true
+      },
+      "description": "Connect to the Dropbox API with OAuth 2.0 authorization",
+      "displayName": "Dropbox",
+      "fieldBehaviors": {
+        "client_id": {
+          "clearable": false,
+          "requiresReauthorization": true
+        },
+        "client_secret": {
+          "clearable": false,
+          "requiresReauthorization": true
+        },
+        "scopes": {
+          "clearable": false,
+          "requiresReauthorization": true
+        }
+      },
+      "formDefinition": {
+        "allowUnknownFields": false,
+        "fields": {
+          "client_id": {
+            "access": "read_write",
+            "description": "App key of your Dropbox scoped app (Dropbox App Console → Settings)",
+            "label": "App Key (Client ID)",
+            "order": 0,
+            "required": true,
+            "section": "configuration",
+            "type": "string"
+          },
+          "client_secret": {
+            "access": "write",
+            "control": {
+              "kind": "password"
+            },
+            "description": "App secret of your Dropbox scoped app (Dropbox App Console → Settings)",
+            "label": "App Secret (Client Secret)",
+            "order": 1,
+            "required": true,
+            "secret": true,
+            "section": "credentials",
+            "type": "string"
+          },
+          "scopes": {
+            "access": "read_write",
+            "default": "account_info.read files.metadata.read files.content.read files.content.write sharing.read sharing.write",
+            "description": "Space-separated OAuth2 scopes. Every scope listed here must be enabled on your Dropbox app's Permissions tab (click Submit to save). The default covers files, folders, sharing and account info.",
+            "label": "Scopes",
+            "order": 2,
+            "required": false,
+            "section": "configuration",
+            "type": "string"
+          }
+        },
+        "schemaVersion": 1,
+        "sections": [
+          {
+            "id": "configuration",
+            "label": "Connection details",
+            "order": 0
+          },
+          {
+            "id": "credentials",
+            "label": "Credentials",
+            "order": 100
+          }
+        ]
+      },
+      "integrationId": "{id}",
+      "oauthConfig": {
+        "authUrl": "https://www.dropbox.com/oauth2/authorize",
+        "defaultScopes": "account_info.read files.metadata.read files.content.read files.content.write sharing.read sharing.write",
+        "tokenUrl": "https://api.dropboxapi.com/oauth2/token"
+      },
+      "sealedFields": [
+        "client_secret"
+      ],
+      "trimmedFields": [
+        "client_secret"
+      ],
+      "summary": "Store and read files in Dropbox after signing in to it.",
+      "testable": false,
+      "testableBeforeSave": false
+    },
+    "form": {
+      "allowUnknownFields": false,
+      "fields": {
+        "client_id": {
+          "access": "read_write",
+          "description": "App key of your Dropbox scoped app (Dropbox App Console → Settings)",
+          "label": "App Key (Client ID)",
+          "order": 0,
+          "required": true,
+          "section": "configuration",
+          "type": "string"
+        },
+        "client_secret": {
+          "access": "write",
+          "control": {
+            "kind": "password"
+          },
+          "description": "App secret of your Dropbox scoped app (Dropbox App Console → Settings)",
+          "label": "App Secret (Client Secret)",
+          "order": 1,
+          "required": true,
+          "secret": true,
+          "section": "credentials",
+          "type": "string"
+        },
+        "scopes": {
+          "access": "read_write",
+          "default": "account_info.read files.metadata.read files.content.read files.content.write sharing.read sharing.write",
+          "description": "Space-separated OAuth2 scopes. Every scope listed here must be enabled on your Dropbox app's Permissions tab (click Submit to save). The default covers files, folders, sharing and account info.",
+          "label": "Scopes",
+          "order": 2,
+          "required": false,
+          "section": "configuration",
+          "type": "string"
+        }
+      },
+      "schemaVersion": 1,
+      "sections": [
+        {
+          "id": "configuration",
+          "label": "Connection details",
+          "order": 0
+        },
+        {
+          "id": "credentials",
+          "label": "Credentials",
+          "order": 100
+        }
+      ]
+    },
+    "namedEndpoints": [
+      "content"
+    ],
+    "oauth": {
+      "authorizeParams": "token_access_type=offline",
+      "defaultScopes": "account_info.read files.metadata.read files.content.read files.content.write sharing.read sharing.write",
+      "extraCallbackParams": [],
+      "pkceRequired": false,
+      "reauthOnErrorCodes": [
+        "invalid_grant"
+      ],
+      "redirectUriParam": "",
+      "refreshTokenRotates": false,
+      "tokenEndpointAuth": "HttpBasic",
+      "tokenHeaderPrefix": ""
+    },
+    "rateLimit": {
+      "burstSize": 10,
+      "maxRetries": 3,
+      "maxWaitMs": 60000,
+      "requestsPerSecond": 5,
+      "retryOnLimit": true
+    },
+    "sealable": true,
+    "synthetic": [],
+    "webhook": null
+  }
+}

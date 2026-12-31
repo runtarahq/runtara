@@ -1,0 +1,483 @@
+{
+  "samples": [
+    {
+      "baseUrl": "https://app.chatwoot.com/api/v1/accounts/42",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://app.chatwoot.com/api/v1/profile",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "access_token": "token",
+        "account_id": "42",
+        "url": "https://app.chatwoot.com"
+      },
+      "policies": {
+        "access_token": {
+          "rules": [
+            {
+              "destination": {
+                "host": "app.chatwoot.com",
+                "path_prefix": "/api/v1/accounts/42",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "app.chatwoot.com",
+                "path_prefix": "/api/v1/profile",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        },
+        "webhook_secret": {
+          "verify": {
+            "hmac": {
+              "hash": "sha256"
+            }
+          }
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/contacts/search?q=x"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/conversations/1/messages"
+        }
+      ],
+      "readable": [
+        "access_token"
+      ]
+    },
+    {
+      "baseUrl": "https://app.chatwoot.com/api/v1/accounts/42",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://app.chatwoot.com/api/v1/profile",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "access_token": "token",
+        "account_id": " 42 ",
+        "webhook_secret": "hook"
+      },
+      "policies": {
+        "access_token": {
+          "rules": [
+            {
+              "destination": {
+                "host": "app.chatwoot.com",
+                "path_prefix": "/api/v1/accounts/42",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "app.chatwoot.com",
+                "path_prefix": "/api/v1/profile",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        },
+        "webhook_secret": {
+          "verify": {
+            "hmac": {
+              "hash": "sha256"
+            }
+          }
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/contacts/search?q=x"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/conversations/1/messages"
+        }
+      ],
+      "readable": [
+        "access_token",
+        "webhook_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://support.example.com/api/v1/accounts/3",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://support.example.com/api/v1/profile",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "access_token": "token",
+        "account_id": "3",
+        "url": "https://support.example.com/app/accounts/3/dashboard"
+      },
+      "policies": {
+        "access_token": {
+          "rules": [
+            {
+              "destination": {
+                "host": "support.example.com",
+                "path_prefix": "/api/v1/accounts/3",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "support.example.com",
+                "path_prefix": "/api/v1/profile",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        },
+        "webhook_secret": {
+          "verify": {
+            "hmac": {
+              "hash": "sha256"
+            }
+          }
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/contacts/search?q=x"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/conversations/1/messages"
+        }
+      ],
+      "readable": [
+        "access_token"
+      ]
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://support.example.com/api/v1/profile",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "access_token": "token",
+        "account_id": "abc",
+        "url": "https://support.example.com"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/contacts/search?q=x"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/conversations/1/messages"
+        }
+      ],
+      "readable": [
+        "access_token"
+      ]
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://app.chatwoot.com/api/v1/profile",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {},
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/contacts/search?q=x"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/conversations/1/messages"
+        }
+      ],
+      "readable": []
+    }
+  ],
+  "type": {
+    "clientSecretField": null,
+    "dto": {
+      "category": "messaging",
+      "defaultRateLimitConfig": {
+        "burstSize": 40,
+        "maxRetries": 3,
+        "maxWaitMs": 60000,
+        "requestsPerSecond": 20,
+        "retryOnLimit": true
+      },
+      "description": "Connect to a Chatwoot account (Chatwoot Cloud or your own) with an access token",
+      "displayName": "Chatwoot",
+      "fieldBehaviors": {
+        "access_token": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "account_id": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "url": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "webhook_secret": {
+          "clearable": false,
+          "requiresReauthorization": false
+        }
+      },
+      "formDefinition": {
+        "allowUnknownFields": false,
+        "fields": {
+          "access_token": {
+            "access": "write",
+            "control": {
+              "kind": "password"
+            },
+            "description": "The access token of the user steps act as (Profile Settings → Access Token), or an agent bot's (Settings → Agent Bots), which reaches conversations and messages only",
+            "label": "Access Token",
+            "order": 2,
+            "required": true,
+            "secret": true,
+            "section": "credentials",
+            "type": "string"
+          },
+          "account_id": {
+            "access": "read_write",
+            "description": "The account's number, as in the dashboard's address: /app/accounts/<ID>/…",
+            "label": "Account ID",
+            "order": 1,
+            "placeholder": "1",
+            "required": true,
+            "section": "configuration",
+            "type": "string"
+          },
+          "url": {
+            "access": "read_write",
+            "default": "\"https://app.chatwoot.com\"",
+            "description": "Chatwoot Cloud's address, or your own server's",
+            "format": "url",
+            "label": "Chatwoot URL",
+            "order": 0,
+            "placeholder": "https://app.chatwoot.com",
+            "required": true,
+            "section": "configuration",
+            "type": "string"
+          },
+          "webhook_secret": {
+            "access": "write",
+            "control": {
+              "kind": "password"
+            },
+            "description": "For triggers: the secret of the account's webhook (Settings → Integrations → Webhooks), which signs what it sends",
+            "label": "Webhook Secret",
+            "order": 3,
+            "required": false,
+            "secret": true,
+            "section": "credentials",
+            "type": "string"
+          }
+        },
+        "schemaVersion": 1,
+        "sections": [
+          {
+            "id": "configuration",
+            "label": "Connection details",
+            "order": 0
+          },
+          {
+            "id": "credentials",
+            "label": "Credentials",
+            "order": 100
+          }
+        ]
+      },
+      "integrationId": "{id}",
+      "sealedFields": [
+        "access_token",
+        "webhook_secret"
+      ],
+      "summary": "Handle conversations and contacts in your Chatwoot inbox.",
+      "testable": true,
+      "testableBeforeSave": true,
+      "trimmedFields": [
+        "access_token",
+        "webhook_secret"
+      ]
+    },
+    "form": {
+      "allowUnknownFields": false,
+      "fields": {
+        "access_token": {
+          "access": "write",
+          "control": {
+            "kind": "password"
+          },
+          "description": "The access token of the user steps act as (Profile Settings → Access Token), or an agent bot's (Settings → Agent Bots), which reaches conversations and messages only",
+          "label": "Access Token",
+          "order": 2,
+          "required": true,
+          "secret": true,
+          "section": "credentials",
+          "type": "string"
+        },
+        "account_id": {
+          "access": "read_write",
+          "description": "The account's number, as in the dashboard's address: /app/accounts/<ID>/…",
+          "label": "Account ID",
+          "order": 1,
+          "placeholder": "1",
+          "required": true,
+          "section": "configuration",
+          "type": "string"
+        },
+        "url": {
+          "access": "read_write",
+          "default": "\"https://app.chatwoot.com\"",
+          "description": "Chatwoot Cloud's address, or your own server's",
+          "format": "url",
+          "label": "Chatwoot URL",
+          "order": 0,
+          "placeholder": "https://app.chatwoot.com",
+          "required": true,
+          "section": "configuration",
+          "type": "string"
+        },
+        "webhook_secret": {
+          "access": "write",
+          "control": {
+            "kind": "password"
+          },
+          "description": "For triggers: the secret of the account's webhook (Settings → Integrations → Webhooks), which signs what it sends",
+          "label": "Webhook Secret",
+          "order": 3,
+          "required": false,
+          "secret": true,
+          "section": "credentials",
+          "type": "string"
+        }
+      },
+      "schemaVersion": 1,
+      "sections": [
+        {
+          "id": "configuration",
+          "label": "Connection details",
+          "order": 0
+        },
+        {
+          "id": "credentials",
+          "label": "Credentials",
+          "order": 100
+        }
+      ]
+    },
+    "namedEndpoints": [
+      "test"
+    ],
+    "oauth": null,
+    "rateLimit": {
+      "burstSize": 40,
+      "maxRetries": 3,
+      "maxWaitMs": 60000,
+      "requestsPerSecond": 20,
+      "retryOnLimit": true
+    },
+    "sealable": true,
+    "synthetic": [],
+    "webhook": {
+      "encoding": "hex",
+      "kind": "hmacSha256",
+      "maxAgeSecs": 300,
+      "message": "{header:x-chatwoot-timestamp}.{body}",
+      "secretField": "webhook_secret",
+      "signature": "{header:x-chatwoot-signature}",
+      "signaturePrefix": "sha256=",
+      "timestamp": "{header:x-chatwoot-timestamp}"
+    }
+  }
+}

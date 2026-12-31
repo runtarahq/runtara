@@ -1,0 +1,15 @@
+// Serves dist/ as Workers static assets, with no Worker code: every request is
+// a file or the SPA fallback. `npm run deploy:cf` builds and deploys it.
+{
+	"$schema": "./node_modules/wrangler/config-schema.json",
+	"name": "runtara-ui",
+	"compatibility_date": "2026-11-26",
+	"assets": {
+		"directory": "./dist",
+		// Paths that are not files get dist/index.html with a 200, and the
+		// client router resolves the page.
+		"not_found_handling": "single-page-application"
+	},
+	// Branch builds run `npx wrangler preview`, which requires this block.
+	"previews": {}
+}

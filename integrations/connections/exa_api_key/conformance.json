@@ -1,0 +1,1235 @@
+{
+  "samples": [
+    {
+      "baseUrl": "https://api.exa.ai",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.exa.ai/websets/v0/websets",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "api_key": "exa-key"
+      },
+      "policies": {
+        "api_key": {
+          "rules": [
+            {
+              "destination": {
+                "host": "api.exa.ai",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "x-api-key"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.exa.ai",
+                "path_prefix": "/websets/v0/websets",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "x-api-key"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/search"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/contents"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/agent/runs/agent_run_1"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/websets/v0/websets"
+        }
+      ],
+      "readable": [
+        "api_key"
+      ]
+    },
+    {
+      "baseUrl": "https://api.exa.ai",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.exa.ai/websets/v0/websets",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "api_key": "exa-key",
+        "region": "global"
+      },
+      "policies": {
+        "api_key": {
+          "rules": [
+            {
+              "destination": {
+                "host": "api.exa.ai",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "x-api-key"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.exa.ai",
+                "path_prefix": "/websets/v0/websets",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "x-api-key"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/search"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/contents"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/agent/runs/agent_run_1"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/websets/v0/websets"
+        }
+      ],
+      "readable": [
+        "api_key"
+      ]
+    },
+    {
+      "baseUrl": "https://api.eu.exa.ai",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.eu.exa.ai/websets/v0/websets",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "api_key": "exa-key",
+        "region": "eu"
+      },
+      "policies": {
+        "api_key": {
+          "rules": [
+            {
+              "destination": {
+                "host": "api.eu.exa.ai",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "x-api-key"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.eu.exa.ai",
+                "path_prefix": "/websets/v0/websets",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "x-api-key"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/search"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/contents"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/agent/runs/agent_run_1"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/websets/v0/websets"
+        }
+      ],
+      "readable": [
+        "api_key"
+      ]
+    },
+    {
+      "baseUrl": "https://api.eu.exa.ai",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.eu.exa.ai/websets/v0/websets",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "api_key": "exa-key",
+        "region": " EU "
+      },
+      "policies": {
+        "api_key": {
+          "rules": [
+            {
+              "destination": {
+                "host": "api.eu.exa.ai",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "x-api-key"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.eu.exa.ai",
+                "path_prefix": "/websets/v0/websets",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "x-api-key"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/search"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/contents"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/agent/runs/agent_run_1"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/websets/v0/websets"
+        }
+      ],
+      "readable": [
+        "api_key"
+      ]
+    },
+    {
+      "baseUrl": "https://api.exa.ai",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.exa.ai/websets/v0/websets",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "api_key": "exa-key",
+        "region": ""
+      },
+      "policies": {
+        "api_key": {
+          "rules": [
+            {
+              "destination": {
+                "host": "api.exa.ai",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "x-api-key"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.exa.ai",
+                "path_prefix": "/websets/v0/websets",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "x-api-key"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/search"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/contents"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/agent/runs/agent_run_1"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/websets/v0/websets"
+        }
+      ],
+      "readable": [
+        "api_key"
+      ]
+    },
+    {
+      "baseUrl": "https://api.exa.ai",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.exa.ai/websets/v0/websets",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "api_key": "exa-key",
+        "region": null
+      },
+      "policies": {
+        "api_key": {
+          "rules": [
+            {
+              "destination": {
+                "host": "api.exa.ai",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "x-api-key"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.exa.ai",
+                "path_prefix": "/websets/v0/websets",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "x-api-key"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/search"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/contents"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/agent/runs/agent_run_1"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/websets/v0/websets"
+        }
+      ],
+      "readable": [
+        "api_key"
+      ]
+    },
+    {
+      "baseUrl": "https://api.us.exa.ai",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.us.exa.ai/websets/v0/websets",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "api_key": "exa-key",
+        "region": "us"
+      },
+      "policies": {
+        "api_key": {
+          "rules": [
+            {
+              "destination": {
+                "host": "api.us.exa.ai",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "x-api-key"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.us.exa.ai",
+                "path_prefix": "/websets/v0/websets",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "x-api-key"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/search"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/contents"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/agent/runs/agent_run_1"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/websets/v0/websets"
+        }
+      ],
+      "readable": [
+        "api_key"
+      ]
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "api_key": "exa-key",
+        "region": 5
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/search"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/contents"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/agent/runs/agent_run_1"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/websets/v0/websets"
+        }
+      ],
+      "readable": [
+        "api_key"
+      ]
+    },
+    {
+      "baseUrl": "https://api.exa.ai",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.exa.ai/websets/v0/websets",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {},
+      "policies": {
+        "api_key": {
+          "rules": [
+            {
+              "destination": {
+                "host": "api.exa.ai",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "x-api-key"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.exa.ai",
+                "path_prefix": "/websets/v0/websets",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "x-api-key"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/search"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/contents"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/agent/runs/agent_run_1"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/websets/v0/websets"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://exa-proxy.example.com/exa",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://exa-proxy.example.com/exa/websets/v0/websets",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "api_key": "exa-key",
+        "api_url": "https://exa-proxy.example.com/exa/"
+      },
+      "policies": {
+        "api_key": {
+          "rules": [
+            {
+              "destination": {
+                "host": "exa-proxy.example.com",
+                "path_prefix": "/exa",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "x-api-key"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "exa-proxy.example.com",
+                "path_prefix": "/exa/websets/v0/websets",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "x-api-key"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/search"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/contents"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/agent/runs/agent_run_1"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/websets/v0/websets"
+        }
+      ],
+      "readable": [
+        "api_key"
+      ]
+    },
+    {
+      "baseUrl": "https://api.exa.ai",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.exa.ai/websets/v0/websets",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "api_key": "exa-key",
+        "api_url": "https://api.exa.ai",
+        "region": "eu"
+      },
+      "policies": {
+        "api_key": {
+          "rules": [
+            {
+              "destination": {
+                "host": "api.exa.ai",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "x-api-key"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.exa.ai",
+                "path_prefix": "/websets/v0/websets",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "x-api-key"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/search"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/contents"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/agent/runs/agent_run_1"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/websets/v0/websets"
+        }
+      ],
+      "readable": [
+        "api_key"
+      ]
+    },
+    {
+      "baseUrl": "https://api.us.exa.ai",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.us.exa.ai/websets/v0/websets",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "api_key": "exa-key",
+        "api_url": "https://api.us.exa.ai",
+        "region": "us"
+      },
+      "policies": {
+        "api_key": {
+          "rules": [
+            {
+              "destination": {
+                "host": "api.us.exa.ai",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "x-api-key"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.us.exa.ai",
+                "path_prefix": "/websets/v0/websets",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "x-api-key"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/search"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/contents"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/agent/runs/agent_run_1"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/websets/v0/websets"
+        }
+      ],
+      "readable": [
+        "api_key"
+      ]
+    },
+    {
+      "baseUrl": "https://api.exa.ai",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.exa.ai/websets/v0/websets",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "api_key": "exa-key",
+        "api_url": "  "
+      },
+      "policies": {
+        "api_key": {
+          "rules": [
+            {
+              "destination": {
+                "host": "api.exa.ai",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "x-api-key"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.exa.ai",
+                "path_prefix": "/websets/v0/websets",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "x-api-key"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/search"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/contents"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/agent/runs/agent_run_1"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/websets/v0/websets"
+        }
+      ],
+      "readable": [
+        "api_key"
+      ]
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "api_key": "exa-key",
+        "api_url": "not a url"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/search"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/contents"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/agent/runs/agent_run_1"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/websets/v0/websets"
+        }
+      ],
+      "readable": [
+        "api_key"
+      ]
+    },
+    {
+      "baseUrl": "https://api.ap-southeast.exa.ai",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.ap-southeast.exa.ai/websets/v0/websets",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "api_key": "exa-key",
+        "region": "ap-southeast"
+      },
+      "policies": {
+        "api_key": {
+          "rules": [
+            {
+              "destination": {
+                "host": "api.ap-southeast.exa.ai",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "x-api-key"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.ap-southeast.exa.ai",
+                "path_prefix": "/websets/v0/websets",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "x-api-key"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/search"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/contents"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/agent/runs/agent_run_1"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/websets/v0/websets"
+        }
+      ],
+      "readable": [
+        "api_key"
+      ]
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "api_key": "exa-key",
+        "region": "eu/../evil.com"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/search"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/contents"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/agent/runs/agent_run_1"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/websets/v0/websets"
+        }
+      ],
+      "readable": [
+        "api_key"
+      ]
+    }
+  ],
+  "type": {
+    "clientSecretField": null,
+    "dto": {
+      "category": "api",
+      "defaultRateLimitConfig": {
+        "burstSize": 10,
+        "maxRetries": 3,
+        "maxWaitMs": 60000,
+        "requestsPerSecond": 5,
+        "retryOnLimit": true
+      },
+      "description": "Connect to the Exa API for web search, page contents, cited answers, research agent runs and Websets",
+      "displayName": "Exa",
+      "fieldBehaviors": {
+        "api_key": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "api_url": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "region": {
+          "clearable": false,
+          "requiresReauthorization": false
+        }
+      },
+      "formDefinition": {
+        "allowUnknownFields": false,
+        "fields": {
+          "api_key": {
+            "access": "write",
+            "control": {
+              "kind": "password"
+            },
+            "description": "An Exa API key from dashboard.exa.ai → API Keys. Usage is billed to the key's team",
+            "label": "API Key",
+            "order": 0,
+            "required": true,
+            "secret": true,
+            "section": "credentials",
+            "type": "string"
+          },
+          "api_url": {
+            "access": "read_write",
+            "description": "Another address for the Exa API, used instead of Region: a new region's host or a proxy in front of Exa",
+            "format": "url",
+            "label": "API URL",
+            "order": 2,
+            "placeholder": "https://api.exa.ai",
+            "required": false,
+            "section": "configuration",
+            "type": "string"
+          },
+          "region": {
+            "access": "read_write",
+            "default": "global",
+            "description": "Exa's region: global (api.exa.ai, the default), eu (api.eu.exa.ai), or another region's name, whose API is api.<region>.exa.ai",
+            "label": "Region",
+            "order": 1,
+            "placeholder": "global",
+            "required": false,
+            "section": "configuration",
+            "type": "string"
+          }
+        },
+        "schemaVersion": 1,
+        "sections": [
+          {
+            "id": "configuration",
+            "label": "Connection details",
+            "order": 0
+          },
+          {
+            "id": "credentials",
+            "label": "Credentials",
+            "order": 100
+          }
+        ]
+      },
+      "integrationId": "{id}",
+      "sealedFields": [
+        "api_key"
+      ],
+      "summary": "Search the web and read pages, with cited answers, using Exa.",
+      "testable": true,
+      "testableBeforeSave": true,
+      "trimmedFields": [
+        "api_key"
+      ]
+    },
+    "form": {
+      "allowUnknownFields": false,
+      "fields": {
+        "api_key": {
+          "access": "write",
+          "control": {
+            "kind": "password"
+          },
+          "description": "An Exa API key from dashboard.exa.ai → API Keys. Usage is billed to the key's team",
+          "label": "API Key",
+          "order": 0,
+          "required": true,
+          "secret": true,
+          "section": "credentials",
+          "type": "string"
+        },
+        "api_url": {
+          "access": "read_write",
+          "description": "Another address for the Exa API, used instead of Region: a new region's host or a proxy in front of Exa",
+          "format": "url",
+          "label": "API URL",
+          "order": 2,
+          "placeholder": "https://api.exa.ai",
+          "required": false,
+          "section": "configuration",
+          "type": "string"
+        },
+        "region": {
+          "access": "read_write",
+          "default": "global",
+          "description": "Exa's region: global (api.exa.ai, the default), eu (api.eu.exa.ai), or another region's name, whose API is api.<region>.exa.ai",
+          "label": "Region",
+          "order": 1,
+          "placeholder": "global",
+          "required": false,
+          "section": "configuration",
+          "type": "string"
+        }
+      },
+      "schemaVersion": 1,
+      "sections": [
+        {
+          "id": "configuration",
+          "label": "Connection details",
+          "order": 0
+        },
+        {
+          "id": "credentials",
+          "label": "Credentials",
+          "order": 100
+        }
+      ]
+    },
+    "namedEndpoints": [
+      "test"
+    ],
+    "oauth": null,
+    "rateLimit": {
+      "burstSize": 10,
+      "maxRetries": 3,
+      "maxWaitMs": 60000,
+      "requestsPerSecond": 5,
+      "retryOnLimit": true
+    },
+    "sealable": true,
+    "synthetic": [],
+    "webhook": null
+  }
+}

@@ -1,0 +1,100 @@
+{
+  "integrationId": "xero_oauth",
+  "displayName": "Xero",
+  "description": "Connect to the Xero Accounting API with OAuth 2.0 authorization",
+  "summary": "Manage invoices, contacts and accounts in Xero.",
+  "category": "erp",
+  "authType": "oauth2_authorization_code",
+  "fields": [
+    {
+      "description": "Client ID of your Xero web app (developer.xero.com, My Apps)",
+      "displayName": "Client ID",
+      "name": "client_id",
+      "requiresReauthorization": true,
+      "trim": true
+    },
+    {
+      "access": "write",
+      "description": "Client secret generated for your Xero web app",
+      "displayName": "Client Secret",
+      "name": "client_secret",
+      "requiresReauthorization": true,
+      "secret": true,
+      "trim": true
+    },
+    {
+      "access": "read",
+      "description": "The Xero organisation this connection uses, set automatically after authorization",
+      "displayName": "Tenant ID",
+      "name": "tenant_id",
+      "optional": true,
+      "writtenByHook": true,
+      "pattern": "^([0-9a-fA-F]{32}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\{[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\\}|urn:uuid:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+    },
+    {
+      "access": "read",
+      "description": "Name of the Xero organisation, set automatically after authorization",
+      "displayName": "Organisation",
+      "name": "tenant_name",
+      "optional": true,
+      "writtenByHook": true,
+      "pattern": "^[^\\p{Cc}]{0,300}$"
+    },
+    {
+      "default": "offline_access accounting.invoices accounting.payments accounting.contacts accounting.settings",
+      "description": "Space-separated OAuth2 scopes. The default covers invoices, credit notes, payments, contacts, items, accounts and tax rates; keep offline_access, or the connection cannot refresh its token and needs authorizing again.",
+      "displayName": "Scopes",
+      "name": "scopes",
+      "optional": true,
+      "requiresReauthorization": true
+    }
+  ],
+  "values": [
+    {
+      "name": "tenant",
+      "field": {
+        "from": "tenant_id",
+        "matches": "^([0-9a-fA-F]{32}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\{[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\\}|urn:uuid:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+      }
+    }
+  ],
+  "baseUrl": "https://api.xero.com",
+  "headers": [
+    {
+      "name": "xero-tenant-id",
+      "value": "{tenant}"
+    }
+  ],
+  "secrets": [
+    {
+      "field": "client_secret",
+      "clientSecret": null
+    }
+  ],
+  "oauth": {
+    "authUrl": "https://login.xero.com/identity/connect/authorize",
+    "defaultScopes": "offline_access accounting.invoices accounting.payments accounting.contacts accounting.settings",
+    "pkceRequired": false,
+    "reauthOnErrorCodes": [
+      "invalid_grant"
+    ],
+    "refreshTokenRotates": true,
+    "tokenEndpointAuth": "http_basic",
+    "tokenUrl": "https://identity.xero.com/connect/token",
+    "exposeClaims": [
+      "authentication_event_id"
+    ]
+  },
+  "rateLimit": {
+    "requestsPerSecond": 1,
+    "burstSize": 5
+  },
+  "hooks": {
+    "api": 1,
+    "afterAuthorization": true
+  },
+  "namedEndpoints": [
+    {"name": "test", "url": "https://api.xero.com/connections"}
+  ],
+  "probe": "test"
+}

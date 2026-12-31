@@ -1,0 +1,73 @@
+; Arbitrary-precision modular arithmetic: fast binary modular exponentiation
+; (`base^exp mod m` via `BigInt`), extended Euclidean GCD, and modular
+; multiplicative inverse (`a^-1 mod invMod`).
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/31_modular_arithmetic.rt \
+;     --data '{"base": 7, "exp": 256, "mod": 1000000007, "a": 17, "invMod": 3120}'
+;
+; gives
+;
+;   {"powMod": "699853951", "gcd": 1, "bezoutX": -367, "bezoutY": 2, "inverse": 2753}
+;
+; Fails with `INVALID_MODULUS` if `mod <= 0` or `invMod <= 0`, `NEGATIVE_EXP` if
+; `exp < 0`, or `NOT_COPRIME` if `gcd(a, invMod) != 1`.
+(ns plain.modular-arithmetic)
+
+(def config
+  {:name "Modular arithmetic"
+   :inputs {:base {:type :integer :required true}
+            :exp {:type :integer :required true}
+            :mod {:type :integer :required true}
+            :a {:type :integer :required true}
+            :invMod {:type :integer :required true}}})
+
+(defn- pow-mod [base exp modulus]
+  (let [m (* 1N modulus)
+        b0 (mod (* 1N base) m)]
+    (loop [b b0
+           e exp
+           acc (rem 1N m)]
+      (if (zero? e)
+        acc
+        (let [acc1 (if (odd? e) (rem (* acc b) m) acc)
+              b1 (rem (* b b) m)]
+          (recur b1 (quot e 2) acc1))))))
+
+(defn- extended-gcd [a b]
+  (loop [old-r a
+         r b
+         old-s 1
+         s 0
+         old-t 0
+         t 1]
+    (if (zero? r)
+      {:gcd old-r :x old-s :y old-t}
+      (let [q (quot old-r r)]
+        (recur r
+               (- old-r (* q r))
+               s
+               (- old-s (* q s))
+               t
+               (- old-t (* q t)))))))
+
+(defn run [data]
+  (let [base (:base data)
+        exp (:exp data)
+        modulus (:mod data)
+        a (:a data)
+        inv-mod (:invMod data)
+        _ (when (or (not (pos? modulus)) (not (pos? inv-mod)))
+            (fail {:code "INVALID_MODULUS" :message "moduli must be positive"}))
+        _ (when (neg? exp)
+            (fail {:code "NEGATIVE_EXP" :message "exponent must be non-negative"}))
+        eg (extended-gcd a inv-mod)
+        g (:gcd eg)
+        _ (when (not= g 1)
+            (fail {:code "NOT_COPRIME"
+                   :message (str a " and " inv-mod " are not coprime (gcd=" g ")")}))
+        inv (mod (:x eg) inv-mod)]
+    {:powMod (str (pow-mod base exp modulus))
+     :gcd g
+     :bezoutX (:x eg)
+     :bezoutY (:y eg)
+     :inverse inv}))

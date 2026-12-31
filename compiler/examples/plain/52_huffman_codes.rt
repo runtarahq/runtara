@@ -1,0 +1,69 @@
+; Huffman prefix-free code builder: constructs a deterministic binary Huffman
+; tree from character frequencies, extracts the code table, encodes the input,
+; and computes average bits per symbol.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/52_huffman_codes.rt \
+;     --data '{"text": "abracadabra"}'
+;
+; gives
+;
+;   {"codes": {"a": "0", "b": "110", "c": "1110", "d": "1111", "r": "10"},
+;    "encoded": "01101001110011110110100",
+;    "totalBits": 23,
+;    "avgBitsPerSymbol": 2.0909}
+(ns plain.huffman-codes
+  (:require [runtara.math :as math]
+            [runtara.string :as str]))
+
+(def config
+  {:name "Huffman codes"
+   :inputs {:text {:type :string :required true}}})
+
+(defn- build-tree [freqs]
+  (let [leaves (reduce-kv (fn [acc ch cnt]
+                            (conj acc {:weight cnt :minKey ch :leaf ch :left nil :right nil}))
+                          []
+                          freqs)]
+    (loop [nodes leaves]
+      (if (<= (count nodes) 1)
+        (first nodes)
+        (let [ordered (sort-by (fn [{:keys [weight minKey]}] [weight minKey]) nodes)
+              a (first ordered)
+              b (second ordered)
+              merged {:weight (+ (:weight a) (:weight b))
+                      :minKey (if (< (compare (:minKey a) (:minKey b)) 0)
+                                (:minKey a)
+                                (:minKey b))
+                      :leaf nil
+                      :left a
+                      :right b}]
+          (recur (conj (drop 2 ordered) merged)))))))
+
+(defn- extract-codes [root]
+  (if (some? (:leaf root))
+    {(:leaf root) "0"}
+    (loop [stack [{:node root :prefix ""}]
+           codes {}]
+      (if (empty? stack)
+        codes
+        (let [{:keys [node prefix]} (last stack)
+              rest-stack (take (dec (count stack)) stack)]
+          (if (some? (:leaf node))
+            (recur rest-stack (assoc codes (:leaf node) prefix))
+            (recur (conj (conj rest-stack {:node (:right node) :prefix (str prefix "1")})
+                         {:node (:left node) :prefix (str prefix "0")})
+                   codes)))))))
+
+(defn run [{:keys [text]}]
+  (let [chars (str/chars text)
+        n (count chars)]
+    (if (zero? n)
+      {:codes {} :encoded "" :totalBits 0 :avgBitsPerSymbol 0.0}
+      (let [root (build-tree (frequencies chars))
+            codes (extract-codes root)
+            encoded (str/join "" (mapv #(get codes %) chars))
+            bits (count (str/chars encoded))]
+        {:codes codes
+         :encoded encoded
+         :totalBits bits
+         :avgBitsPerSymbol (math/round (/ bits n) 4)}))))

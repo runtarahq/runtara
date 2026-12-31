@@ -1,0 +1,17 @@
+(ns corpus.stateful-order
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "Stateful Order"
+   :label-concurrency :queue
+   :label-required true
+   :keep-latest-per-label true
+   :carry-state-forward true
+   :state {:stage {:type :string :enum ["new" "done"]}
+           :updatedAt {:type :string :format "date-time"}}})
+
+(defn run [_]
+  (let [prev (wf/get-state)
+        _    ^{:id "mark-done"} (wf/set-state {:stage "done" :updatedAt "2026-11-28T09:00:00Z"})]
+    {:previousStage (:stage prev)
+     :currentStage  "done"}))

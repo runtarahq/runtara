@@ -1,0 +1,79 @@
+{
+  "integrationId": "braintree_api_keys",
+  "displayName": "Braintree",
+  "description": "Connect to Braintree's GraphQL API with an API key pair (public and private key) from the Braintree Control Panel",
+  "summary": "Take payments and manage customers in your Braintree account.",
+  "category": "payment",
+  "authType": "api_key",
+  "fields": [
+    {
+      "name": "environment",
+      "displayName": "Environment",
+      "description": "production, or sandbox for Braintree's test environment (each has its own account and keys)",
+      "default": "production",
+      "enumValues": [
+        "production",
+        "sandbox"
+      ],
+      "optional": true
+    },
+    {
+      "name": "public_key",
+      "displayName": "Public Key",
+      "description": "The Public Key of an API key pair: Braintree Control Panel → gear icon → API → API Keys, in the same environment",
+      "required": true,
+      "trim": true
+    },
+    {
+      "name": "private_key",
+      "displayName": "Private Key",
+      "description": "The Private Key of the same pair: select View in its Private Key column",
+      "required": true,
+      "secret": true,
+      "trim": true,
+      "access": "write"
+    }
+  ],
+  "values": [
+    {
+      "name": "host",
+      "choose": {
+        "from": "environment",
+        "default": "production",
+        "normalize": true,
+        "blankIsValue": true,
+        "cases": {
+          "production": "https://payments.braintree-api.com",
+          "sandbox": "https://payments.sandbox.braintree-api.com"
+        },
+        "error": "Invalid Braintree environment: use `production` or `sandbox`"
+      }
+    },
+    {
+      "name": "username",
+      "field": {
+        "from": "public_key",
+        "steps": [
+          "trim"
+        ]
+      }
+    }
+  ],
+  "baseUrl": "{host}",
+  "secrets": [
+    {
+      "field": "private_key",
+      "send": {
+        "inject": {
+          "basic": {
+            "username": "{username}"
+          }
+        }
+      }
+    }
+  ],
+  "rateLimit": {
+    "burstSize": 10,
+    "requestsPerSecond": 5
+  }
+}

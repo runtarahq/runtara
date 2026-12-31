@@ -1,0 +1,343 @@
+@import 'tailwindcss';
+@import '@fontsource-variable/inter';
+@import '@fontsource-variable/jetbrains-mono';
+
+/* Visual tokens. */
+@theme {
+	--font-sans: 'Inter Variable', ui-sans-serif, system-ui, sans-serif;
+	--font-mono: 'JetBrains Mono Variable', ui-monospace, monospace;
+
+	--color-surface: #ffffff;
+	--color-ink: #0b0b0f;
+	--color-ink-hover: #26262c;
+	--color-secondary: #52525b;
+	--color-muted: #71717a;
+	--color-hairline: #ececef;
+	--color-line: #e4e4e7;
+	--color-border-strong: #d4d4d8;
+	--color-border-focus: #a1a1aa;
+	--color-row: #f0f0f2;
+	--color-row-2: #f4f4f5;
+	--color-tint: #fafafa;
+	--color-selected: #f5f7ff;
+	--color-brand: #3b5bdb;
+	--color-brand-hover: #3451c7;
+	--color-brand-disabled: #c7d0f5;
+	--color-link: #2f4ac0;
+	--color-link-hover: #1e3a8a;
+
+	--color-ok: #16a34a;
+	--color-waiting: #d97706;
+	--color-failed: #dc2626;
+	--color-running: #3b5bdb;
+	--color-ok-text: #52525b;
+	--color-ok-surface: #f2fbf5;
+	--color-ok-surface-hover: #ddf4e4;
+	--color-ok-border: #bbe5c8;
+	--color-waiting-text: #b45309;
+	--color-waiting-strong: #78350f;
+	--color-waiting-surface: #fffbf2;
+	--color-waiting-surface-strong: #fef3c7;
+	--color-waiting-border: #fde2b8;
+	--color-failed-text: #b91c1c;
+	--color-failed-surface: #fef2f2;
+	--color-failed-border: #fbc9c9;
+	--color-running-text: #1e3a8a;
+
+	--color-dataflow-up-surface: #f0f9ff;
+	--color-dataflow-up-border: #bae6fd;
+	--color-dataflow-down-surface: #fffbeb;
+	--color-dataflow-down-border: #fde68a;
+
+	--radius-control: 7px;
+	--radius-container: 11px;
+	--radius-panel: 14px;
+
+	--text-intro: 17px;
+	--text-comfort: 16px;
+	--text-page: 28px;
+	--text-figure: 24px;
+	--text-title: 18px;
+	--text-lead: 15px;
+	--text-body: 14px;
+	--text-support: 13px;
+	--text-compact: 12.5px;
+	--text-meta: 12px;
+	--text-micro: 11px;
+	--text-2xs: 10.5px;
+
+	--tracking-eyebrow: 0.08em;
+	--tracking-label: 0.06em;
+	--tracking-subhead: -0.01em;
+	--tracking-heading: -0.02em;
+
+	--shadow-floating: 0 8px 24px rgba(11, 11, 15, 0.08);
+	--shadow-popover: 0 12px 32px rgba(11, 11, 15, 0.12);
+	--shadow-dialog: 0 20px 60px rgba(11, 11, 15, 0.18);
+	--shadow-drawer: -8px 0 24px rgba(11, 11, 15, 0.06);
+
+	--container-page: 1200px;
+	--container-wide: 1160px;
+	--container-reading: 1000px;
+	--container-section: 960px;
+	--container-narrow: 880px;
+}
+
+@layer base {
+	html {
+		color: var(--color-ink);
+		background: var(--color-surface);
+		color-scheme: light;
+		font-family: var(--font-sans);
+		font-size: 14px;
+		font-feature-settings:
+			'tnum' 1,
+			'cv11' 1;
+		-webkit-font-smoothing: antialiased;
+	}
+	button {
+		cursor: pointer;
+	}
+	button:disabled {
+		cursor: default;
+	}
+	:focus-visible {
+		outline: 2px solid var(--color-brand);
+		outline-offset: 2px;
+	}
+	:where(.mono) {
+		font-size: 12.5px;
+	}
+}
+
+@utility page-heading {
+	font-size: var(--text-page);
+	font-weight: 600;
+	letter-spacing: -0.02em;
+	line-height: 1.2;
+}
+
+/* Setup's own scale: a first run reads at a calmer, larger size than the working console. */
+@utility setup-heading {
+	font-size: 36px;
+	font-weight: 600;
+	letter-spacing: -0.025em;
+	line-height: 1.12;
+	@media (width < 40rem) {
+		font-size: 30px;
+	}
+}
+
+@utility workspace-heading {
+	font-size: 32px;
+	font-weight: 600;
+	letter-spacing: -0.02em;
+	line-height: 1.15;
+}
+
+@utility link {
+	color: var(--color-link);
+	&:hover {
+		color: var(--color-link-hover);
+	}
+}
+
+@utility mono {
+	font-family: var(--font-mono);
+	font-feature-settings: normal;
+}
+
+@utility border-tile {
+	border-width: 1.5px;
+}
+
+@utility max-w-viewport {
+	max-width: calc(100vw - 32px);
+}
+
+@utility max-h-viewport {
+	max-height: calc(100dvh - 32px);
+}
+
+@utility max-h-dialog-body {
+	max-height: 60vh;
+}
+
+@utility h-editor-shell {
+	height: calc(100dvh - 52px);
+}
+
+@utility mt-dialog-top {
+	margin-top: min(12vh, 96px);
+}
+
+@utility min-h-two-lines {
+	min-height: 2.4em;
+}
+
+@utility pl-depth {
+	padding-left: var(--depth-indent);
+}
+
+@utility h-canvas {
+	height: var(--canvas-height);
+}
+
+@utility timeline-bar {
+	left: var(--bar-left);
+	width: var(--bar-width);
+}
+
+@utility w-dialog {
+	width: min(var(--dialog-width), calc(100vw - 32px));
+}
+
+@utility monogram-box {
+	width: var(--monogram-size);
+	height: var(--monogram-size);
+	font-size: var(--monogram-font);
+}
+
+/* A data-flow label stepped down clear of a branch pill it would cover (SYN-975). */
+@utility translate-dataflow-nudge {
+	translate: 0 var(--dataflow-nudge, 0px);
+}
+
+@utility grid-cols-kv-sm {
+	grid-template-columns: 120px minmax(0, 1fr);
+}
+
+@utility grid-cols-kv {
+	grid-template-columns: 150px minmax(0, 1fr);
+}
+
+@utility grid-cols-kv-md {
+	grid-template-columns: 160px minmax(0, 1fr);
+}
+
+@utility grid-cols-kv-lg {
+	grid-template-columns: 180px minmax(0, 1fr);
+}
+
+@utility grid-cols-split {
+	grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+}
+
+@utility grid-cols-master-detail {
+	grid-template-columns: 380px minmax(0, 1fr);
+}
+
+@utility grid-cols-run-step {
+	grid-template-columns: 24px minmax(0, 1fr) 64px;
+}
+
+@utility grid-cols-run-step-wide {
+	grid-template-columns: 24px minmax(0, 1fr) 120px 64px;
+}
+
+@utility grid-cols-dynamic {
+	grid-template-columns: repeat(var(--cols), minmax(0, 1fr));
+}
+
+/*
+ * Every single-line select draws one chevron at one inset, with room kept for it, so a select
+ * looks the same wherever it is. Unlayered on purpose: it must win over a select's own px-*.
+ */
+select:not([multiple]):not([size]) {
+	appearance: none;
+	background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2371717a' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+	background-repeat: no-repeat;
+	background-position: right 0.625rem center;
+	background-size: 0.875rem;
+	padding-inline-end: 2rem;
+}
+
+:root[data-theme='dark'] {
+	color-scheme: dark;
+	--color-surface: #0f1115;
+	--color-ink: #f4f4f5;
+	--color-ink-hover: #e4e4e7;
+	--color-secondary: #a1a1aa;
+	--color-muted: #8e8e98;
+	--color-hairline: #27272a;
+	--color-line: #323238;
+	--color-border-strong: #3f3f46;
+	--color-border-focus: #71717a;
+	--color-row: #18181b;
+	--color-row-2: #202025;
+	--color-tint: #16181d;
+	--color-selected: #1b2238;
+	--color-brand: #4c6ef5;
+	--color-brand-hover: #5c7cfa;
+	--color-brand-disabled: #2c3661;
+	--color-link: #8ba4ff;
+	--color-link-hover: #b1c3ff;
+
+	--color-ok: #22c55e;
+	--color-waiting: #f59e0b;
+	--color-failed: #ef4444;
+	--color-running: #60a5fa;
+	--color-ok-text: #86efac;
+	--color-ok-surface: #0f2419;
+	--color-ok-surface-hover: #143323;
+	--color-ok-border: #1e4d33;
+	--color-waiting-text: #fbbf24;
+	--color-waiting-strong: #fde68a;
+	--color-waiting-surface: #261c0b;
+	--color-waiting-surface-strong: #38270d;
+	--color-waiting-border: #5c3d12;
+	--color-failed-text: #fca5a5;
+	--color-failed-surface: #2a1215;
+	--color-failed-border: #5c1f24;
+	--color-running-text: #93c5fd;
+
+	--color-dataflow-up-surface: #0e2233;
+	--color-dataflow-up-border: #1e4466;
+	--color-dataflow-down-surface: #261c0b;
+	--color-dataflow-down-border: #5c3d12;
+
+	--shadow-floating: 0 8px 24px rgba(0, 0, 0, 0.35);
+	--shadow-popover: 0 12px 32px rgba(0, 0, 0, 0.45);
+	--shadow-dialog: 0 20px 60px rgba(0, 0, 0, 0.6);
+	--shadow-drawer: -8px 0 24px rgba(0, 0, 0, 0.35);
+}
+
+:root[data-theme='dark'] .bg-white {
+	background-color: var(--color-surface);
+}
+
+:root[data-theme='dark'] .bg-ink.text-white:not(:disabled) {
+	background-color: var(--color-ink);
+	color: var(--color-surface);
+}
+
+:root[data-theme='dark'] .bg-ink.text-white:hover:not(:disabled) {
+	background-color: var(--color-ink-hover);
+}
+
+:root[data-theme='dark'] .bg-ink.text-white:disabled {
+	background-color: var(--color-line);
+	color: var(--color-secondary);
+}
+
+:root[data-theme='dark'] [data-testid='studio-code-pane'] .cm-tooltip-autocomplete {
+	background-color: var(--color-surface);
+}
+
+:root[data-density='compact'] table :is(th, td) {
+	padding-block: 0.3rem;
+}
+
+:root[data-density='compact']
+	.rounded-container
+	:is(li, [role='listitem'], dl > div):is(.py-2, .py-2\.5, .py-3),
+:root[data-density='compact']
+	.rounded-container
+	:is(li, [role='listitem'])
+	> :is(a, button):is(.py-2, .py-2\.5, .py-3) {
+	padding-block: 0.3rem;
+}
+
+:root[data-density='compact'] .rounded-container:is(.p-4, .py-4) {
+	padding-block: 0.75rem;
+}

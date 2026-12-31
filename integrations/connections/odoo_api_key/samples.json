@@ -1,0 +1,15 @@
+{
+  "samples": [
+    {"url": "https://mycompany.odoo.com", "database": "mycompany", "api_key": "key"},
+    {"url": "https://MyCompany.odoo.com/odoo/contacts?view_type=list#id=7", "database": " mycompany ", "api_key": "key"},
+    {"url": "https://erp.example.com/", "database": "production", "api_key": "key"},
+    {"url": "https://erp.example.com", "database": "bad name", "api_key": "key"},
+    {"url": "erp.example.com", "database": "production", "api_key": "key"},
+    {"url": "https://mycompany.odoo.com"},
+    {}
+  ],
+  "probes": [
+    {"method": "POST", "path": "/res.partner/search_read"},
+    {"method": "POST", "path": "/sale.order/action_confirm"}
+  ]
+}

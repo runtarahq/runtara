@@ -1,0 +1,54 @@
+; Recurrence schedule expander for `:daily`, `:weekly`, `:monthly`, and
+; `:yearly` intervals within a `[start, until]` window, preserving month-end
+; clamping and timezone offsets.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/36_recurrence_expander.rt \
+;     --data '{"start": "2024-01-31T09:00:00Z", "frequency": "monthly",
+;              "interval": 1, "until": "2024-05-31T23:59:59Z",
+;              "zone": "UTC", "limit": 10}'
+;
+; gives
+;
+;   {"count": 5,
+;    "occurrences": ["2024-01-31T09:00:00.000Z", "2024-02-29T09:00:00.000Z",
+;                    "2024-03-31T09:00:00.000Z", "2024-04-30T09:00:00.000Z",
+;                    "2024-05-31T09:00:00.000Z"]}
+(ns plain.recurrence-expander
+  (:require [runtara.time :as time]))
+
+(def config
+  {:name "Recurrence expander"
+   :inputs {:start {:type :string :required true}
+            :frequency {:type :string :required true}
+            :interval {:type :integer :required false}
+            :until {:type :string :required true}
+            :zone {:type :string :required false}
+            :limit {:type :integer :required false}}})
+
+(defn- step-unit [freq]
+  (case freq
+    "daily" :days
+    "weekly" :weeks
+    "monthly" :months
+    "yearly" :years
+    (fail {:code "UNKNOWN_FREQUENCY" :message (str "unsupported frequency: " freq)})))
+
+(defn run [{:keys [start frequency interval until zone limit]
+            :or {interval 1 zone "UTC" limit 100}}]
+  (let [start-ms (time/parse start zone)
+        until-ms (time/parse until zone)
+        _ (when (or (nil? start-ms) (nil? until-ms))
+            (fail {:code "INVALID_TIMESTAMP" :message "start and until must be valid timestamps"}))
+        _ (when (<= interval 0)
+            (fail {:code "INVALID_INTERVAL" :message "interval must be positive"}))
+        unit (step-unit frequency)
+        occ (loop [k 0
+                   out []]
+              (if (>= k limit)
+                out
+                (let [ts (time/plus start-ms (* k interval) unit zone)]
+                  (if (> ts until-ms)
+                    out
+                    (recur (inc k) (conj out (time/format-iso ts zone)))))))]
+    {:count (count occ)
+     :occurrences occ}))

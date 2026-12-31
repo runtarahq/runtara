@@ -1,0 +1,13 @@
+[
+  {
+    "business_hours_id": 6001,
+    "created_at": "2024-01-10T08:00:00Z",
+    "description": "Frontline customer support queue",
+    "escalate_to": null,
+    "group_type": "support_agent_group",
+    "id": 4001,
+    "name": "Tier 1 Support",
+    "unassigned_for": "30m",
+    "updated_at": "2026-02-15T10:30:00Z"
+  }
+]

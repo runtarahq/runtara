@@ -1,0 +1,57 @@
+; Glob pattern matcher supporting `*` (zero or more characters) and `?` (any
+; single character), filtering a list of candidate paths.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/27_glob_matcher.rt \
+;     --data '{"pattern": "src/*/test_?.rt",
+;              "paths": ["src/core/test_a.rt", "src/core/test_ab.rt",
+;                        "src/a/b/test_1.rt", "docs/test_a.rt", "src//test_x.rt"]}'
+;
+; gives
+;
+;   {"matches": ["src/core/test_a.rt", "src/a/b/test_1.rt", "src//test_x.rt"],
+;    "matchCount": 3,
+;    "allMatched": false,
+;    "anyMatched": true}
+(ns plain.glob-matcher
+  (:require [runtara.string :as str]))
+
+(def config
+  {:name "Glob pattern matcher"
+   :inputs {:pattern {:type :string :required true}
+            :paths {:type :array :required true}}})
+
+(defn- glob-match? [pat-chars text]
+  (let [txt (str/chars text)
+        plen (count pat-chars)
+        tlen (count txt)]
+    (loop [pi 0
+           ti 0
+           star-pi -1
+           star-ti 0]
+      (cond
+        (< ti tlen)
+        (cond
+          (and (< pi plen)
+               (or (= (nth pat-chars pi) "?")
+                   (= (nth pat-chars pi) (nth txt ti))))
+          (recur (inc pi) (inc ti) star-pi star-ti)
+          (and (< pi plen) (= (nth pat-chars pi) "*"))
+          (recur (inc pi) ti pi ti)
+          (not= star-pi -1)
+          (recur (inc star-pi) (inc star-ti) star-pi (inc star-ti))
+          :else false)
+        :else
+        (loop [k pi]
+          (cond
+            (>= k plen) true
+            (= (nth pat-chars k) "*") (recur (inc k))
+            :else false))))))
+
+(defn run [data]
+  (let [pat-chars (str/chars (:pattern data))
+        paths (:paths data)
+        matches (vec (filter #(glob-match? pat-chars %) paths))]
+    {:matches matches
+     :matchCount (count matches)
+     :allMatched (and (not (empty? paths)) (= (count matches) (count paths)))
+     :anyMatched (boolean (some #(glob-match? pat-chars %) paths))}))

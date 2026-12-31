@@ -1,0 +1,3237 @@
+{
+  "components": {
+    "parameters": {
+      "EmailPartialMatch": {
+        "description": "Specifies which records to return based on the records' associated email addresses. For example, `sales` returns records with email addresses that start with 'sales', such as `salesdepartment@example.com` or `sales@example.com`.  You can also use `%25` as a wildcard. For example, `%25market` returns records containing email addresses with the string 'market' anywhere in the email address, and `%25market%25tree` returns records containing email addresses with the string 'market' followed by the string 'tree'. Any reserved characters should be [percent-encoded](https://en.wikipedia.org/wiki/Percent-encoding#Reserved_characters), e.g., the `@` symbol should be encoded as `%40`.",
+        "in": "query",
+        "name": "email",
+        "required": false,
+        "schema": {
+          "type": "string"
+        },
+        "x-runtara-label": "Email"
+      },
+      "PaginationCommonLimit": {
+        "description": "`limit` sets the page size, i.e. maximum number of items from the list to be returned for a single API request. If omitted, the default page size is used. The maximum page size for this endpoint is 500 items per page.",
+        "in": "query",
+        "name": "limit",
+        "required": false,
+        "schema": {
+          "type": "integer"
+        },
+        "x-runtara-label": "Limit"
+      },
+      "PaginationCommonOffset": {
+        "description": "The number of items in the list to skip over before starting to retrieve the items for the requested page. The default `offset` of `0` represents the beginning of the list, i.e. the start of the first page. To request the second page of the list, set the `offset` to the page size as determined by `limit`. Use multiples of the page size as your `offset` to request further consecutive pages. E.g. assume your page size is set to `10`. An `offset` of `10` requests the second page, an `offset` of `20` requests the third page and so on, provided there are sufficiently many items in your list.",
+        "in": "query",
+        "name": "offset",
+        "required": false,
+        "schema": {
+          "default": 0,
+          "format": "int64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "x-runtara-default": "0",
+        "x-runtara-label": "Offset"
+      },
+      "SuppressionsOnBehalfOf": {
+        "description": "The `on-behalf-of` header allows you to make API calls from a parent account on behalf of the parent's Subusers or customer accounts. You will use the parent account's API key when using this header. When making a call on behalf of a customer account, the property value should be \"account-id\" followed by the customer account's ID (e.g., `on-behalf-of: account-id <account-id>`). When making a call on behalf of a Subuser, the property value should be the Subuser's username (e.g., `on-behalf-of: <subuser-username>`). It is important to use the Base URL that corresponds to the region of the account or Subuser you specify in the `on-behalf-of` header. See [**On Behalf Of**](https://docs.sendgrid.com/api-reference/how-to-use-the-sendgrid-v3-api/on-behalf-of) for more information.",
+        "in": "header",
+        "name": "on-behalf-of",
+        "required": false,
+        "schema": {
+          "type": "string"
+        },
+        "x-runtara-label": "On Behalf Of"
+      },
+      "TemplatesOnBehalfOf": {
+        "description": "The `on-behalf-of` header allows you to make API calls from a parent account on behalf of the parent's Subusers or customer accounts. You will use the parent account's API key when using this header. When making a call on behalf of a customer account, the property value should be \"account-id\" followed by the customer account's ID (e.g., `on-behalf-of: account-id <account-id>`). When making a call on behalf of a Subuser, the property value should be the Subuser's username (e.g., `on-behalf-of: <subuser-username>`). See [**On Behalf Of**](https://docs.sendgrid.com/api-reference/how-to-use-the-sendgrid-v3-api/on-behalf-of) for more information.",
+        "in": "header",
+        "name": "on-behalf-of",
+        "required": false,
+        "schema": {
+          "type": "string"
+        },
+        "x-runtara-label": "On Behalf Of"
+      }
+    },
+    "requestBodies": {
+      "PostPatchTransactionalTemplateVersion": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/TransactionalTemplateVersionCreate"
+            }
+          }
+        }
+      },
+      "PostSuppressions": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/SuppressionsRequest"
+            }
+          }
+        }
+      }
+    },
+    "responses": {
+      "MarketingContacts401": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        },
+        "description": ""
+      },
+      "MarketingContacts403": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        },
+        "description": ""
+      },
+      "MarketingContacts404": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        },
+        "description": ""
+      },
+      "MarketingContacts500": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "properties": {
+                "errors": {
+                  "items": {
+                    "properties": {
+                      "message": {
+                        "type": "string",
+                        "x-runtara-label": "Message"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "type": "array",
+                  "x-runtara-label": "Errors"
+                }
+              },
+              "type": "object"
+            }
+          }
+        },
+        "description": ""
+      },
+      "VerifiedSenders401": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        },
+        "description": ""
+      },
+      "VerifiedSenders403": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        },
+        "description": ""
+      },
+      "VerifiedSenders404": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        },
+        "description": ""
+      },
+      "VerifiedSenders500": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "properties": {
+                "errors": {
+                  "items": {
+                    "properties": {
+                      "message": {
+                        "type": "string",
+                        "x-runtara-label": "Message"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "type": "array",
+                  "x-runtara-label": "Errors"
+                }
+              },
+              "type": "object"
+            }
+          }
+        },
+        "description": ""
+      }
+    },
+    "schemas": {
+      "BounceResponse": {
+        "example": {
+          "created": 1250337600,
+          "email": "example@example.com",
+          "reason": "550 5.1.1 The email account that you tried to reach does not exist. Please try double-checking the recipient's email address for typos or unnecessary spaces. Learn more at  https://support.google.com/mail/answer/6596 o186si2389584ioe.63 - gsmtp ",
+          "status": "5.1.1"
+        },
+        "properties": {
+          "created": {
+            "description": "The unix timestamp for when the bounce record was created at SendGrid.",
+            "type": "number",
+            "x-runtara-label": "Created"
+          },
+          "email": {
+            "description": "The email address that was added to the bounce list.",
+            "format": "email",
+            "type": "string",
+            "x-runtara-label": "Email"
+          },
+          "reason": {
+            "description": "The reason for the bounce. This typically will be a bounce code, an enhanced code, and a description.",
+            "type": "string",
+            "x-runtara-label": "Reason"
+          },
+          "status": {
+            "description": "Enhanced SMTP bounce response",
+            "type": "string",
+            "x-runtara-label": "Status"
+          }
+        },
+        "title": "Bounce Response",
+        "type": "object"
+      },
+      "ContactDetails3": {
+        "properties": {
+          "_metadata": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SelfMetadata"
+              }
+            ],
+            "x-runtara-label": "Metadata"
+          },
+          "address_line_1": {
+            "type": "string",
+            "x-runtara-label": "Address Line 1"
+          },
+          "address_line_2": {
+            "type": "string",
+            "x-runtara-label": "Address Line 2"
+          },
+          "alternate_emails": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "x-runtara-label": "Alternate Emails"
+          },
+          "anonymous_id": {
+            "type": "string",
+            "x-runtara-label": "Anonymous ID"
+          },
+          "city": {
+            "type": "string",
+            "x-runtara-label": "City"
+          },
+          "country": {
+            "type": "string",
+            "x-runtara-label": "Country"
+          },
+          "created_at": {
+            "type": "string",
+            "x-runtara-label": "Created At"
+          },
+          "custom_fields": {
+            "type": "object",
+            "x-runtara-label": "Custom Fields"
+          },
+          "email": {
+            "type": "string",
+            "x-runtara-label": "Email"
+          },
+          "external_id": {
+            "type": "string",
+            "x-runtara-label": "External ID"
+          },
+          "facebook": {
+            "type": "string",
+            "x-runtara-label": "Facebook"
+          },
+          "first_name": {
+            "type": "string",
+            "x-runtara-label": "First Name"
+          },
+          "id": {
+            "type": "string",
+            "x-runtara-label": "ID"
+          },
+          "last_name": {
+            "type": "string",
+            "x-runtara-label": "Last Name"
+          },
+          "line": {
+            "type": "string",
+            "x-runtara-label": "Line"
+          },
+          "list_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "x-runtara-label": "List IDs"
+          },
+          "phone_number": {
+            "type": "string",
+            "x-runtara-label": "Phone Number"
+          },
+          "phone_number_id": {
+            "type": "string",
+            "x-runtara-label": "Phone Number ID"
+          },
+          "postal_code": {
+            "type": "string",
+            "x-runtara-label": "Postal Code"
+          },
+          "segment_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "x-runtara-label": "Segment IDs"
+          },
+          "state_province_region": {
+            "type": "string",
+            "x-runtara-label": "State Province Region"
+          },
+          "unique_name": {
+            "type": "string",
+            "x-runtara-label": "Unique Name"
+          },
+          "updated_at": {
+            "type": "string",
+            "x-runtara-label": "Updated At"
+          },
+          "whatsapp": {
+            "type": "string",
+            "x-runtara-label": "Whatsapp"
+          }
+        },
+        "required": [
+          "id",
+          "list_ids",
+          "segment_ids",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "contact-details3",
+        "type": "object"
+      },
+      "ContactRequest": {
+        "properties": {
+          "address_line_1": {
+            "description": "The first line of the address.",
+            "maxLength": 100,
+            "type": "string",
+            "x-runtara-label": "Address Line 1"
+          },
+          "address_line_2": {
+            "description": "An optional second line for the address.",
+            "maxLength": 100,
+            "type": "string",
+            "x-runtara-label": "Address Line 2"
+          },
+          "alternate_emails": {
+            "description": "Additional emails associated with the contact.",
+            "items": {
+              "maxLength": 254,
+              "type": "string"
+            },
+            "maxItems": 5,
+            "minItems": 0,
+            "type": "array",
+            "x-runtara-label": "Alternate Emails"
+          },
+          "anonymous_id": {
+            "description": "The contact's Anonymous ID.",
+            "maxLength": 254,
+            "type": "string",
+            "x-runtara-label": "Anonymous ID"
+          },
+          "city": {
+            "description": "The contact's city.",
+            "maxLength": 60,
+            "type": "string",
+            "x-runtara-label": "City"
+          },
+          "country": {
+            "description": "The contact's country. Can be a full name or an abbreviation.",
+            "maxLength": 50,
+            "type": "string",
+            "x-runtara-label": "Country"
+          },
+          "custom_fields": {
+            "additionalProperties": true,
+            "description": "Custom field IDs and values to associate with the contact, such as `{\"e2\": \"blue\", \"w1\": \"coffee\"}`.",
+            "type": "object",
+            "x-runtara-label": "Custom Fields"
+          },
+          "email": {
+            "description": "The contact's primary email. This is required to be a valid email.",
+            "maxLength": 254,
+            "type": "string",
+            "x-runtara-label": "Email"
+          },
+          "external_id": {
+            "description": "The contact's External ID.",
+            "maxLength": 254,
+            "type": "string",
+            "x-runtara-label": "External ID"
+          },
+          "first_name": {
+            "description": "The contact's personal name.",
+            "maxLength": 50,
+            "type": "string",
+            "x-runtara-label": "First Name"
+          },
+          "last_name": {
+            "description": "The contact's family name.",
+            "maxLength": 50,
+            "type": "string",
+            "x-runtara-label": "Last Name"
+          },
+          "phone_number_id": {
+            "description": "The contact's Phone Number ID. This must be a valid phone number.",
+            "type": "string",
+            "x-runtara-label": "Phone Number ID"
+          },
+          "postal_code": {
+            "description": "The contact's ZIP code or other postal code.",
+            "type": "string",
+            "x-runtara-label": "Postal Code"
+          },
+          "state_province_region": {
+            "description": "The contact's state, province, or region.",
+            "maxLength": 50,
+            "type": "string",
+            "x-runtara-label": "State Province Region"
+          }
+        },
+        "title": "contact-request",
+        "type": "object"
+      },
+      "ContactsError": {
+        "example": {
+          "field": "field_name",
+          "message": "error message"
+        },
+        "properties": {
+          "error_id": {
+            "type": "string",
+            "x-runtara-label": "Error ID"
+          },
+          "field": {
+            "type": "string",
+            "x-runtara-label": "Field"
+          },
+          "message": {
+            "type": "string",
+            "x-runtara-label": "Message"
+          },
+          "parameter": {
+            "type": "string",
+            "x-runtara-label": "Parameter"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "title": "error",
+        "type": "object"
+      },
+      "Error": {
+        "properties": {
+          "error_id": {
+            "type": "string",
+            "x-runtara-label": "Error ID"
+          },
+          "field": {
+            "type": "string",
+            "x-runtara-label": "Field"
+          },
+          "message": {
+            "type": "string",
+            "x-runtara-label": "Message"
+          },
+          "parameter": {
+            "type": "string",
+            "x-runtara-label": "Parameter"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "title": "error",
+        "type": "object"
+      },
+      "ErrorResponse": {
+        "example": {
+          "errors": [
+            {
+              "field": "field_name",
+              "message": "error message"
+            }
+          ]
+        },
+        "properties": {
+          "errors": {
+            "items": {
+              "properties": {
+                "field": {
+                  "description": "When applicable, this property value will be the field that generated the error.",
+                  "nullable": true,
+                  "type": "string",
+                  "x-runtara-label": "Field"
+                },
+                "help": {
+                  "description": "When applicable, this property value will be helper text or a link to documentation to help you troubleshoot the error.",
+                  "type": "object",
+                  "x-runtara-label": "Help"
+                },
+                "message": {
+                  "description": "An error message.",
+                  "type": "string",
+                  "x-runtara-label": "Message"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array",
+            "x-runtara-label": "Errors"
+          },
+          "id": {
+            "description": "When applicable, this property value will be an error ID.",
+            "type": "string",
+            "x-runtara-label": "ID"
+          }
+        },
+        "type": "object"
+      },
+      "InUseResource": {
+        "description": "A kind of resource that is using a list, and so is blocking its deletion.",
+        "properties": {
+          "ids": {
+            "description": "The IDs of the resources of this type using the list.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "x-runtara-label": "IDs"
+          },
+          "type": {
+            "description": "The kind of resource using the list. New values may be added over time, so clients should tolerate an unrecognized type.",
+            "enum": [
+              "automation",
+              "form"
+            ],
+            "type": "string",
+            "x-runtara-label": "Type"
+          }
+        },
+        "required": [
+          "type",
+          "ids"
+        ],
+        "title": "in_use_resource",
+        "type": "object"
+      },
+      "List": {
+        "properties": {
+          "_metadata": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SelfMetadata"
+              }
+            ],
+            "x-runtara-label": "Metadata"
+          },
+          "contact_count": {
+            "description": "The number of contacts currently stored on the list.",
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "Contact Count"
+          },
+          "id": {
+            "description": "The generated ID for your list.",
+            "maxLength": 36,
+            "minLength": 36,
+            "type": "string",
+            "x-runtara-label": "ID"
+          },
+          "name": {
+            "description": "The name you gave your list.",
+            "type": "string",
+            "x-runtara-label": "Name"
+          }
+        },
+        "title": "list",
+        "type": "object"
+      },
+      "ListDeleteConflict": {
+        "description": "Returned when a list cannot be deleted. A single error is returned however many kinds of resource are using the list.",
+        "example": {
+          "errors": [
+            {
+              "field": "list_id",
+              "message": "List cannot be deleted because it is used by other resources.",
+              "resources": [
+                {
+                  "ids": [
+                    "05d032b4-350c-4b79-9e66-03ae1f844d90"
+                  ],
+                  "type": "automation"
+                },
+                {
+                  "ids": [
+                    "817407ee-929f-11f1-88ab-5aa0a2f938db"
+                  ],
+                  "type": "form"
+                }
+              ]
+            }
+          ]
+        },
+        "properties": {
+          "errors": {
+            "items": {
+              "properties": {
+                "field": {
+                  "description": "the field in the request that is incorrect",
+                  "type": "string",
+                  "x-runtara-label": "Field"
+                },
+                "message": {
+                  "description": "a description of what is specifically wrong",
+                  "type": "string",
+                  "x-runtara-label": "Message"
+                },
+                "resources": {
+                  "description": "When applicable, the resources currently using this list. The list cannot be deleted while they reference it. Absent when the request failed for any other reason.",
+                  "items": {
+                    "$ref": "#/components/schemas/InUseResource"
+                  },
+                  "type": "array",
+                  "x-runtara-label": "Resources"
+                }
+              },
+              "required": [
+                "field",
+                "message"
+              ],
+              "type": "object"
+            },
+            "type": "array",
+            "x-runtara-label": "Errors"
+          }
+        },
+        "required": [
+          "errors"
+        ],
+        "title": "list_delete_conflict",
+        "type": "object"
+      },
+      "McListsMetadata": {
+        "properties": {
+          "count": {
+            "description": "The number of items in the entire list, i.e., across all pages.",
+            "type": "number",
+            "x-runtara-label": "Count"
+          },
+          "next": {
+            "description": "The URL of the next page of results. If this field isn't present, you're at the end of the list.",
+            "format": "uri",
+            "type": "string",
+            "x-runtara-label": "Next"
+          },
+          "prev": {
+            "description": "The URL of the previous page of results. If this field isn't present, you're at the start of the list.",
+            "format": "uri",
+            "type": "string",
+            "x-runtara-label": "Prev"
+          },
+          "self": {
+            "description": "The URL of the current page of results.",
+            "format": "uri",
+            "type": "string",
+            "x-runtara-label": "Self"
+          }
+        },
+        "title": "metadata",
+        "type": "object"
+      },
+      "SelfMetadata": {
+        "properties": {
+          "self": {
+            "description": "A link to this object.",
+            "type": "string",
+            "x-runtara-label": "Self"
+          }
+        },
+        "title": "selfMetadata",
+        "type": "object"
+      },
+      "SuppressionsRequest": {
+        "example": {
+          "recipient_emails": [
+            "test1@example.com",
+            "test2@example.com"
+          ]
+        },
+        "properties": {
+          "recipient_emails": {
+            "description": "The array of email addresses to add or find.",
+            "items": {
+              "format": "email",
+              "type": "string"
+            },
+            "type": "array",
+            "x-runtara-label": "Recipient Emails"
+          }
+        },
+        "required": [
+          "recipient_emails"
+        ],
+        "title": "Suppressions Request Body",
+        "type": "object"
+      },
+      "TemplatesMetadata": {
+        "properties": {
+          "count": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer",
+            "x-runtara-label": "Count"
+          },
+          "next": {
+            "format": "uri",
+            "type": "string",
+            "x-runtara-label": "Next"
+          },
+          "prev": {
+            "format": "uri",
+            "type": "string",
+            "x-runtara-label": "Prev"
+          },
+          "self": {
+            "format": "uri",
+            "type": "string",
+            "x-runtara-label": "Self"
+          }
+        },
+        "title": "_metadata",
+        "type": "object"
+      },
+      "TransactionalTemplate": {
+        "example": {
+          "generation": "legacy",
+          "id": "33feeff2-5069-43fe-8853-428651e5be79",
+          "name": "example_name",
+          "updated_at": "2021-04-28 13:12:46",
+          "warning": {
+            "message": "Sample warning message"
+          }
+        },
+        "properties": {
+          "generation": {
+            "description": "Defines the generation of the template.",
+            "enum": [
+              "legacy",
+              "dynamic"
+            ],
+            "type": "string",
+            "x-runtara-label": "Generation"
+          },
+          "id": {
+            "description": "The ID of the transactional template.",
+            "format": "uuid",
+            "maxLength": 36,
+            "minLength": 36,
+            "type": "string",
+            "x-runtara-label": "ID"
+          },
+          "name": {
+            "description": "The name for the transactional template.",
+            "maxLength": 100,
+            "type": "string",
+            "x-runtara-label": "Name"
+          },
+          "updated_at": {
+            "description": "The date and time that this transactional template version was updated.",
+            "pattern": "^(\\d{4}-\\d{2}-\\d{2}) ((\\d{2}):(\\d{2}):(\\d{2}))$",
+            "type": "string",
+            "x-runtara-label": "Updated At"
+          },
+          "versions": {
+            "description": "The different versions of this transactional template.",
+            "items": {
+              "$ref": "#/components/schemas/TransactionalTemplatesVersionOutputLean"
+            },
+            "type": "array",
+            "x-runtara-label": "Versions"
+          },
+          "warning": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/TransactionalTemplateWarning"
+              }
+            ],
+            "x-runtara-label": "Warning"
+          }
+        },
+        "required": [
+          "generation",
+          "id",
+          "name",
+          "updated_at"
+        ],
+        "title": "Transactional Templates: Template",
+        "type": "object"
+      },
+      "TransactionalTemplateVersionCreate": {
+        "example": {
+          "active": 1,
+          "editor": "design",
+          "generate_plain_content": false,
+          "html_content": "dolor",
+          "name": "pariatur non incididunt commodo",
+          "plain_content": "labore dolore",
+          "subject": "aliquip nulla Ut",
+          "template_id": "Excepteur Ut qui"
+        },
+        "properties": {
+          "active": {
+            "description": "Set the version as the active version associated with the template (0 is inactive, 1 is active). Only one version of a template can be active. The first version created for a template will automatically be set to Active.",
+            "enum": [
+              0,
+              1
+            ],
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "Active"
+          },
+          "editor": {
+            "description": "The editor used in the UI.",
+            "enum": [
+              "code",
+              "design"
+            ],
+            "type": "string",
+            "x-runtara-label": "Editor"
+          },
+          "generate_plain_content": {
+            "default": true,
+            "description": "If true, plain_content is always generated from html_content. If false, plain_content is not altered.",
+            "type": "boolean",
+            "x-runtara-default": "true",
+            "x-runtara-label": "Generate Plain Content"
+          },
+          "html_content": {
+            "description": "The HTML content of the version. Maximum of 1048576 bytes allowed.",
+            "maxLength": 1048576,
+            "type": "string",
+            "x-runtara-label": "HTML Content"
+          },
+          "name": {
+            "description": "Name of the transactional template version.",
+            "maxLength": 100,
+            "type": "string",
+            "x-runtara-label": "Name"
+          },
+          "plain_content": {
+            "description": "Text/plain content of the transactional template version. Maximum of 1048576 bytes allowed.",
+            "type": "string",
+            "x-runtara-label": "Plain Content"
+          },
+          "subject": {
+            "description": "Subject of the new transactional template version.",
+            "maxLength": 255,
+            "type": "string",
+            "x-runtara-label": "Subject"
+          },
+          "test_data": {
+            "description": "For dynamic templates only, the mock json data that will be used for template preview and test sends.",
+            "type": "string",
+            "x-runtara-label": "Test Data"
+          }
+        },
+        "required": [
+          "name",
+          "subject"
+        ],
+        "title": "Transactional Templates: Version Create",
+        "type": "object"
+      },
+      "TransactionalTemplateVersionOutput": {
+        "properties": {
+          "active": {
+            "description": "Set the version as the active version associated with the template. Only one version of a template can be active. The first version created for a template will automatically be set to Active.",
+            "enum": [
+              0,
+              1
+            ],
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "Active"
+          },
+          "editor": {
+            "description": "The editor used in the UI.",
+            "enum": [
+              "code",
+              "design"
+            ],
+            "type": "string",
+            "x-runtara-label": "Editor"
+          },
+          "generate_plain_content": {
+            "default": true,
+            "description": "If true, plain_content is always generated from html_content. If false, plain_content is not altered.",
+            "type": "boolean",
+            "x-runtara-default": "true",
+            "x-runtara-label": "Generate Plain Content"
+          },
+          "html_content": {
+            "description": "The HTML content of the Design.",
+            "type": "string",
+            "x-runtara-label": "HTML Content"
+          },
+          "id": {
+            "description": "ID of the transactional template version.",
+            "format": "uuid",
+            "type": "string",
+            "x-runtara-label": "ID"
+          },
+          "name": {
+            "description": "Name of the transactional template version.",
+            "maxLength": 100,
+            "type": "string",
+            "x-runtara-label": "Name"
+          },
+          "plain_content": {
+            "description": "Plain text content of the Design.",
+            "type": "string",
+            "x-runtara-label": "Plain Content"
+          },
+          "subject": {
+            "description": "Subject of the new transactional template version.",
+            "maxLength": 255,
+            "type": "string",
+            "x-runtara-label": "Subject"
+          },
+          "template_id": {
+            "description": "ID of the transactional template.",
+            "type": "string",
+            "x-runtara-label": "Template ID"
+          },
+          "test_data": {
+            "description": "For dynamic templates only, the mock json data that will be used for template preview and test sends.",
+            "type": "string",
+            "x-runtara-label": "Test Data"
+          },
+          "thumbnail_url": {
+            "description": "A Thumbnail preview of the template's html content.",
+            "type": "string",
+            "x-runtara-label": "Thumbnail URL"
+          },
+          "updated_at": {
+            "description": "The date and time that this transactional template version was updated.",
+            "type": "string",
+            "x-runtara-label": "Updated At"
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/TransactionalTemplateWarning"
+            },
+            "type": "array",
+            "x-runtara-label": "Warnings"
+          }
+        },
+        "required": [
+          "name",
+          "subject"
+        ],
+        "title": "Transactional Templates: Version Output",
+        "type": "object"
+      },
+      "TransactionalTemplateWarning": {
+        "example": {
+          "message": "A sample warning message."
+        },
+        "properties": {
+          "message": {
+            "description": "Warning message for the user",
+            "type": "string",
+            "x-runtara-label": "Message"
+          }
+        },
+        "title": "Warning",
+        "type": "object"
+      },
+      "TransactionalTemplatesTemplateLean": {
+        "example": {
+          "generation": "legacy",
+          "id": "0c314114-a2b7-4523-8cbc-a293d7d19007",
+          "name": "example_name",
+          "updated_at": "2021-04-28 13:12:46",
+          "versions": []
+        },
+        "properties": {
+          "generation": {
+            "description": "Defines the generation of the template.",
+            "enum": [
+              "legacy",
+              "dynamic"
+            ],
+            "type": "string",
+            "x-runtara-label": "Generation"
+          },
+          "id": {
+            "description": "The ID of the transactional template.",
+            "format": "uuid",
+            "maxLength": 36,
+            "minLength": 36,
+            "type": "string",
+            "x-runtara-label": "ID"
+          },
+          "name": {
+            "description": "The name for the transactional template.",
+            "maxLength": 100,
+            "type": "string",
+            "x-runtara-label": "Name"
+          },
+          "updated_at": {
+            "description": "The date and time that this transactional template version was updated.",
+            "pattern": "^(\\d{4}-\\d{2}-\\d{2}) ((\\d{2}):(\\d{2}):(\\d{2}))$",
+            "type": "string",
+            "x-runtara-label": "Updated At"
+          },
+          "versions": {
+            "description": "The different versions of this transactional template.",
+            "items": {
+              "$ref": "#/components/schemas/TransactionalTemplatesVersionOutputLean"
+            },
+            "type": "array",
+            "x-runtara-label": "Versions"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "generation",
+          "updated_at"
+        ],
+        "title": "Transactional Templates: Template Lean",
+        "type": "object"
+      },
+      "TransactionalTemplatesVersionOutputLean": {
+        "properties": {
+          "active": {
+            "description": "Set the version as the active version associated with the template. Only one version of a template can be active. The first version created for a template will automatically be set to Active.",
+            "enum": [
+              0,
+              1
+            ],
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "Active"
+          },
+          "editor": {
+            "description": "The editor used in the UI.",
+            "enum": [
+              "code",
+              "design"
+            ],
+            "type": "string",
+            "x-runtara-label": "Editor"
+          },
+          "generate_plain_content": {
+            "default": true,
+            "description": "If true, plain_content is always generated from html_content. If false, plain_content is not altered.",
+            "type": "boolean",
+            "x-runtara-default": "true",
+            "x-runtara-label": "Generate Plain Content"
+          },
+          "html_content": {
+            "description": "The HTML content of the Design.",
+            "type": "string",
+            "x-runtara-label": "HTML Content"
+          },
+          "id": {
+            "description": "ID of the transactional template version.",
+            "format": "uuid",
+            "type": "string",
+            "x-runtara-label": "ID"
+          },
+          "name": {
+            "description": "Name of the transactional template version.",
+            "maxLength": 100,
+            "type": "string",
+            "x-runtara-label": "Name"
+          },
+          "plain_content": {
+            "description": "Plain text content of the Design.",
+            "type": "string",
+            "x-runtara-label": "Plain Content"
+          },
+          "subject": {
+            "description": "Subject of the new transactional template version.",
+            "maxLength": 255,
+            "type": "string",
+            "x-runtara-label": "Subject"
+          },
+          "template_id": {
+            "description": "ID of the transactional template.",
+            "type": "string",
+            "x-runtara-label": "Template ID"
+          },
+          "thumbnail_url": {
+            "description": "A Thumbnail preview of the template's html content.",
+            "type": "string",
+            "x-runtara-label": "Thumbnail URL"
+          },
+          "updated_at": {
+            "description": "The date and time that this transactional template version was updated.",
+            "type": "string",
+            "x-runtara-label": "Updated At"
+          }
+        },
+        "title": "Transactional Templates: Version Output Lean",
+        "type": "object"
+      },
+      "VerifiedSenderResponse": {
+        "example": {
+          "address": "1234 Fake St.",
+          "address2": "PO Box 1234",
+          "city": "San Francisco",
+          "country": "USA",
+          "from_email": "orders@example.com",
+          "from_name": "Example Orders",
+          "id": 1234,
+          "locked": false,
+          "nickname": "Example Orders",
+          "reply_to": "orders@example.com",
+          "reply_to_name": "Example Orders",
+          "state": "CA",
+          "verified": true,
+          "zip": "94105"
+        },
+        "properties": {
+          "address": {
+            "type": "string",
+            "x-runtara-label": "Address"
+          },
+          "address2": {
+            "type": "string",
+            "x-runtara-label": "Address2"
+          },
+          "city": {
+            "type": "string",
+            "x-runtara-label": "City"
+          },
+          "country": {
+            "type": "string",
+            "x-runtara-label": "Country"
+          },
+          "from_email": {
+            "type": "string",
+            "x-runtara-label": "From Email"
+          },
+          "from_name": {
+            "type": "string",
+            "x-runtara-label": "From Name"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "ID"
+          },
+          "locked": {
+            "type": "boolean",
+            "x-runtara-label": "Locked"
+          },
+          "nickname": {
+            "type": "string",
+            "x-runtara-label": "Nickname"
+          },
+          "reply_to": {
+            "type": "string",
+            "x-runtara-label": "Reply To"
+          },
+          "reply_to_name": {
+            "type": "string",
+            "x-runtara-label": "Reply To Name"
+          },
+          "state": {
+            "type": "string",
+            "x-runtara-label": "State"
+          },
+          "verified": {
+            "type": "boolean",
+            "x-runtara-label": "Verified"
+          },
+          "zip": {
+            "type": "string",
+            "x-runtara-label": "Zip"
+          }
+        },
+        "title": "Verified Sender Response Schema",
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "BearerAuth": {
+        "description": "Twilio SendGrid requires you to authenticate with its APIs using an API key. The API key must be sent as a bearer token in the Authorization header.",
+        "scheme": "bearer",
+        "type": "http"
+      }
+    }
+  },
+  "info": {
+    "contact": {
+      "name": "Twilio SendGrid Support",
+      "url": "https://support.sendgrid.com/hc/en-us"
+    },
+    "description": "The Twilio SendGrid Templates API allows you to create and manage email templates to be delivered with SendGrid's sending APIs. The templates you create will be available using a template ID that is passed to our sending APIs as part of the request. Each template may then have multiple versions associated with it. Whichever version is set as \"active\" at the time of the request will be sent to your recipients. This system allows you to update a single template's look and feel entirely without modifying your requests to our Mail Send API. For example, you could have a single template for welcome emails. That welcome template could then have a version for each season of the year that's themed appropriately and marked as active during the appropriate season. The template ID passed to our sending APIs never needs to change; you can just modify which version is active.\n\nThis API provides operations to create and manage your templates as well as their versions.\n\nEach user can create up to 300 different templates. Templates are specific to accounts and Subusers. Templates created on a parent account will not be accessible from the Subusers' accounts.",
+    "license": {
+      "name": "MIT",
+      "url": "https://code.hq.twilio.com/twilio/sendgrid-oas/blob/main/LICENSE"
+    },
+    "summary": "The Twilio SendGrid Templates API allows you to create and manage email templates to be delivered with SendGrid's sending APIs.",
+    "termsOfService": "https://www.twilio.com/legal/tos",
+    "title": "Twilio SendGrid Templates API",
+    "version": "1.0.0",
+    "x-sendgrid": {
+      "libraryPackage": "templates"
+    }
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/v3/asm/suppressions/global": {
+      "post": {
+        "description": "Adds one or more email addresses (`recipient_emails`) to the global suppression list.",
+        "operationId": "addGlobalSuppressions",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/SuppressionsOnBehalfOf"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/PostSuppressions"
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "response": {
+                    "value": {
+                      "recipient_emails": [
+                        "test1@example.com",
+                        "test2@example.com"
+                      ]
+                    }
+                  }
+                },
+                "schema": {
+                  "properties": {
+                    "recipient_emails": {
+                      "description": "The email addresses that are globally suppressed",
+                      "items": {
+                        "format": "email",
+                        "type": "string"
+                      },
+                      "type": "array",
+                      "x-runtara-label": "Recipient Emails"
+                    }
+                  },
+                  "required": [
+                    "recipient_emails"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "summary": "Add recipient addresses to the global suppression group.",
+        "tags": [
+          "Global Suppressions"
+        ],
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Add Global Suppressions"
+      }
+    },
+    "/v3/asm/suppressions/global/{email}": {
+      "delete": {
+        "description": "Removes an email address from the global suppression list.",
+        "operationId": "deleteGlobalSuppression",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/SuppressionsOnBehalfOf"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          }
+        },
+        "summary": "Delete a Global Suppression",
+        "tags": [
+          "Global Suppressions"
+        ],
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Delete Global Suppression"
+      },
+      "get": {
+        "description": "Checks whether an email address is on the global suppression list; returns an empty object when the address is not suppressed.",
+        "operationId": "getGlobalSuppression",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/SuppressionsOnBehalfOf"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "response": {
+                    "value": {
+                      "recipient_email": "test@example.com"
+                    }
+                  }
+                },
+                "schema": {
+                  "properties": {
+                    "recipient_email": {
+                      "description": "The email address that is globally suppressed. This will be an empty object if the email address you included in your call is not globally suppressed.",
+                      "format": "email",
+                      "type": "string",
+                      "x-runtara-label": "Recipient Email"
+                    }
+                  },
+                  "required": [
+                    "recipient_email"
+                  ],
+                  "title": "Retrieve a Global Suppression response",
+                  "type": "object"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "summary": "Retrieve a Global Suppression",
+        "tags": [
+          "Global Suppressions"
+        ],
+        "x-runtara-summary": "Get Global Suppression"
+      },
+      "parameters": [
+        {
+          "description": "The email address of the global suppression you want to retrieve. Or, if you want to check if an email address is on the global suppressions list, enter that email address here.",
+          "in": "path",
+          "name": "email",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-runtara-label": "Email"
+        }
+      ]
+    },
+    "/v3/marketing/contacts": {
+      "delete": {
+        "description": "Asynchronously deletes Marketing Campaigns contacts by comma-separated `ids` (or all contacts when `delete_all_contacts` is `true`). Returns a `job_id`.",
+        "operationId": "deleteContacts",
+        "parameters": [
+          {
+            "description": "Must be set to `\"true\"` to delete all contacts.",
+            "in": "query",
+            "name": "delete_all_contacts",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            },
+            "x-runtara-label": "Delete All Contacts"
+          },
+          {
+            "description": "A comma-separated list of contact IDs.",
+            "in": "query",
+            "name": "ids",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "x-runtara-label": "IDs"
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "The deletion job has been accepted and is being processed.",
+                  "properties": {
+                    "job_id": {
+                      "description": "The deletion job ID.",
+                      "type": "object",
+                      "x-runtara-label": "Job ID"
+                    }
+                  },
+                  "required": [
+                    "job_id"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "errors": {
+                      "items": {
+                        "type": "object"
+                      },
+                      "type": "array",
+                      "x-runtara-label": "Errors"
+                    }
+                  },
+                  "required": [
+                    "errors"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": ""
+          },
+          "401": {
+            "$ref": "#/components/responses/MarketingContacts401"
+          },
+          "403": {
+            "$ref": "#/components/responses/MarketingContacts403"
+          },
+          "404": {
+            "$ref": "#/components/responses/MarketingContacts404"
+          },
+          "500": {
+            "$ref": "#/components/responses/MarketingContacts500"
+          }
+        },
+        "summary": "Delete Contacts",
+        "tags": [
+          "Contacts"
+        ],
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Delete Contacts"
+      },
+      "put": {
+        "description": "Asynchronously creates or updates Marketing Campaigns contacts and optionally assigns them to `list_ids`. Returns a `job_id`.",
+        "operationId": "upsertContacts",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "contacts": {
+                    "description": "One or more contacts objects that you intend to upsert. Each contact needs to include at least one of `email`, `phone_number_id`, `external_id`, or `anonymous_id` as an identifier.",
+                    "items": {
+                      "$ref": "#/components/schemas/ContactRequest"
+                    },
+                    "maxItems": 30000,
+                    "minItems": 1,
+                    "type": "array",
+                    "x-runtara-label": "Contacts"
+                  },
+                  "list_ids": {
+                    "description": "An array of List ID strings that this contact will be added to.",
+                    "items": {
+                      "format": "uuid",
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "x-runtara-label": "List IDs"
+                  }
+                },
+                "required": [
+                  "contacts"
+                ],
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "job_id": {
+                      "description": "Indicates that the contacts are queued for processing. Check the job status with the \"Import Contacts Status\" endpoint.",
+                      "type": "string",
+                      "x-runtara-label": "Job ID"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "errors": {
+                      "items": {
+                        "$ref": "#/components/schemas/ContactsError"
+                      },
+                      "type": "array",
+                      "x-runtara-label": "Errors"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": ""
+          },
+          "401": {
+            "$ref": "#/components/responses/MarketingContacts401"
+          },
+          "403": {
+            "$ref": "#/components/responses/MarketingContacts403"
+          },
+          "404": {
+            "$ref": "#/components/responses/MarketingContacts404"
+          },
+          "500": {
+            "$ref": "#/components/responses/MarketingContacts500"
+          }
+        },
+        "summary": "Add or Update a Contact",
+        "tags": [
+          "Contacts"
+        ],
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Upsert Contacts"
+      }
+    },
+    "/v3/marketing/contacts/search": {
+      "post": {
+        "description": "Searches Marketing Campaigns contacts using SendGrid's SGQL `query` syntax (for example `email LIKE '%@example.com'`).",
+        "operationId": "searchContacts",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "example": {
+                  "query": "email LIKE 'ENTER_COMPLETE_OR_PARTIAL_EMAIL_ADDRESS_HERE%' AND CONTAINS(list_ids, 'YOUR_LIST_IDs')"
+                },
+                "properties": {
+                  "query": {
+                    "description": "An SGQL search string or other pattern.",
+                    "type": "string",
+                    "x-runtara-label": "Query"
+                  }
+                },
+                "required": [
+                  "query"
+                ],
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "_metadata": {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/SelfMetadata"
+                        }
+                      ],
+                      "x-runtara-label": "Metadata"
+                    },
+                    "contact_count": {
+                      "description": "The total number of contacts matched.",
+                      "type": "number",
+                      "x-runtara-label": "Contact Count"
+                    },
+                    "result": {
+                      "items": {
+                        "$ref": "#/components/schemas/ContactDetails3"
+                      },
+                      "type": "array",
+                      "x-runtara-label": "Result"
+                    }
+                  },
+                  "required": [
+                    "contact_count"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string",
+                            "x-runtara-label": "Field"
+                          },
+                          "message": {
+                            "type": "string",
+                            "x-runtara-label": "Message"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array",
+                      "x-runtara-label": "Errors"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": ""
+          },
+          "401": {
+            "$ref": "#/components/responses/MarketingContacts401"
+          },
+          "403": {
+            "$ref": "#/components/responses/MarketingContacts403"
+          },
+          "404": {
+            "$ref": "#/components/responses/MarketingContacts404"
+          },
+          "408": {
+            "description": ""
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "message": {
+                            "type": "string",
+                            "x-runtara-label": "Message"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array",
+                      "x-runtara-label": "Errors"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "summary": "Search Contacts",
+        "tags": [
+          "Contacts"
+        ],
+        "x-runtara-summary": "Search Contacts"
+      }
+    },
+    "/v3/marketing/contacts/search/emails": {
+      "post": {
+        "description": "Looks up up to 100 Marketing Campaigns contacts by exact email address.",
+        "operationId": "getContactsByEmail",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "description": "",
+                "example": {
+                  "emails": [
+                    "jane_doe@example.com",
+                    "john_doe@example.com",
+                    "joann_doe@example.com"
+                  ]
+                },
+                "properties": {
+                  "anonymous_id": {
+                    "description": "The contact's Anonymous ID.",
+                    "maxLength": 254,
+                    "type": "string",
+                    "x-runtara-label": "Anonymous ID"
+                  },
+                  "emails": {
+                    "description": "One or more primary and/or alternate email addresses to search for in your Marketing Campaigns contacts.",
+                    "items": {
+                      "maxLength": 100,
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "x-runtara-label": "Emails"
+                  },
+                  "external_id": {
+                    "description": "The contact's External ID.",
+                    "maxLength": 254,
+                    "type": "string",
+                    "x-runtara-label": "External ID"
+                  },
+                  "phone_number_id": {
+                    "description": "The contact's Phone Number ID. This is required to be a valid phone number.",
+                    "type": "string",
+                    "x-runtara-label": "Phone Number ID"
+                  }
+                },
+                "required": [
+                  "emails"
+                ],
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "response": {
+                    "value": {
+                      "result": {
+                        "jane_doe@example.com": {
+                          "contact": {
+                            "_metadata": {
+                              "self": "<metadata_url>"
+                            },
+                            "address_line_1": "",
+                            "address_line_2": "",
+                            "alternate_emails": [
+                              "janedoe@example1.com"
+                            ],
+                            "city": "",
+                            "country": "",
+                            "created_at": "2021-03-02T15:25:47Z",
+                            "custom_fields": {},
+                            "email": "jane_doe@example.com",
+                            "facebook": "",
+                            "first_name": "Jane",
+                            "id": "asdf-Jkl-zxCvBNm",
+                            "last_name": "Doe",
+                            "line": "",
+                            "list_ids": [],
+                            "phone_number": "",
+                            "postal_code": "",
+                            "segment_ids": [],
+                            "state_province_region": "",
+                            "unique_name": "",
+                            "updated_at": "2021-03-30T15:26:16Z",
+                            "whatsapp": ""
+                          }
+                        },
+                        "joann_doe@example.com": {
+                          "error": "contact not found"
+                        },
+                        "john_doe@example.com": {
+                          "contact": {
+                            "_metadata": {
+                              "self": "<metadata_url>"
+                            },
+                            "address_line_1": "",
+                            "address_line_2": "",
+                            "alternate_emails": [],
+                            "city": "",
+                            "country": "",
+                            "created_at": "2020-01-02T15:25:47Z",
+                            "custom_fields": {},
+                            "email": "john_doe@example.com",
+                            "facebook": "",
+                            "first_name": "Jane",
+                            "id": "asdf-Jkl-qWeRTy",
+                            "last_name": "Doe",
+                            "line": "",
+                            "list_ids": [],
+                            "phone_number": "",
+                            "postal_code": "",
+                            "segment_ids": [],
+                            "state_province_region": "",
+                            "unique_name": "",
+                            "updated_at": "2020-12-20T15:26:16Z",
+                            "whatsapp": ""
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "description": "An object containing one or more of the email addresses matching the searched addresses in your contacts.",
+                  "example": {
+                    "result": {
+                      "jane_doe@example.com": {
+                        "contact": {
+                          "_metadata": {
+                            "self": "<metadata_url>"
+                          },
+                          "address_line_1": "",
+                          "address_line_2": "",
+                          "alternate_emails": [
+                            "janedoe@example1.com"
+                          ],
+                          "city": "",
+                          "country": "",
+                          "created_at": "2021-03-02T15:25:47Z",
+                          "custom_fields": {},
+                          "email": "jane_doe@example.com",
+                          "facebook": "",
+                          "first_name": "Jane",
+                          "id": "asdf-Jkl-zxCvBNm",
+                          "last_name": "Doe",
+                          "line": "",
+                          "list_ids": [],
+                          "phone_number": "",
+                          "postal_code": "",
+                          "segment_ids": [],
+                          "state_province_region": "",
+                          "unique_name": "",
+                          "updated_at": "2021-03-30T15:26:16Z",
+                          "whatsapp": ""
+                        }
+                      },
+                      "joann_doe@example.com": {
+                        "error": "contact not found"
+                      },
+                      "john_doe@example.com": {
+                        "contact": {
+                          "_metadata": {
+                            "self": "<metadata_url>"
+                          },
+                          "address_line_1": "",
+                          "address_line_2": "",
+                          "alternate_emails": [],
+                          "city": "",
+                          "country": "",
+                          "created_at": "2020-01-02T15:25:47Z",
+                          "custom_fields": {},
+                          "email": "john_doe@example.com",
+                          "facebook": "",
+                          "first_name": "Jane",
+                          "id": "asdf-Jkl-qWeRTy",
+                          "last_name": "Doe",
+                          "line": "",
+                          "list_ids": [],
+                          "phone_number": "",
+                          "postal_code": "",
+                          "segment_ids": [],
+                          "state_province_region": "",
+                          "unique_name": "",
+                          "updated_at": "2020-12-20T15:26:16Z",
+                          "whatsapp": ""
+                        }
+                      }
+                    }
+                  },
+                  "properties": {
+                    "result": {
+                      "patternProperties": {
+                        "^[A-Za-z0-9\\._%\\+-]+@[A-Za-z0-9\\.-]+\\.[A-Za-z]{2,6}$": {
+                          "description": "An email address matching a searched address in your contacts that conforms to the above regex string.",
+                          "properties": {
+                            "contact": {
+                              "allOf": [
+                                {
+                                  "$ref": "#/components/schemas/ContactDetails3"
+                                }
+                              ],
+                              "x-runtara-label": "Contact"
+                            },
+                            "error": {
+                              "type": "string",
+                              "x-runtara-label": "Error"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      },
+                      "type": "object",
+                      "x-runtara-label": "Result"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
+          "401": {
+            "$ref": "#/components/responses/MarketingContacts401"
+          },
+          "403": {
+            "$ref": "#/components/responses/MarketingContacts403"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "message": {
+                            "type": "string",
+                            "x-runtara-label": "Message"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array",
+                      "x-runtara-label": "Errors"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "summary": "Get Contacts by Emails",
+        "tags": [
+          "Contacts"
+        ],
+        "x-runtara-summary": "Get Contacts by Email"
+      }
+    },
+    "/v3/marketing/contacts/{id}": {
+      "get": {
+        "description": "Reads a single Marketing Campaigns contact by its `id`.",
+        "operationId": "getContact",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContactDetails3"
+                }
+              }
+            },
+            "description": ""
+          },
+          "401": {
+            "$ref": "#/components/responses/MarketingContacts401"
+          },
+          "403": {
+            "$ref": "#/components/responses/MarketingContacts403"
+          },
+          "404": {
+            "description": ""
+          },
+          "500": {
+            "$ref": "#/components/responses/MarketingContacts500"
+          }
+        },
+        "summary": "Get a Contact by ID",
+        "tags": [
+          "Contacts"
+        ],
+        "x-runtara-summary": "Get Contact"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-runtara-label": "ID"
+        }
+      ]
+    },
+    "/v3/marketing/lists": {
+      "get": {
+        "description": "Lists Marketing Campaigns contact lists with optional `page_size` and `page_token`.",
+        "operationId": "listLists",
+        "parameters": [
+          {
+            "description": "Maximum number of elements to return. Defaults to 100, returns 1000 max",
+            "in": "query",
+            "name": "page_size",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            },
+            "x-runtara-label": "Page Size"
+          },
+          {
+            "in": "query",
+            "name": "page_token",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "x-runtara-label": "Page Token"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "response": {
+                    "value": {
+                      "_metadata": {
+                        "self": "https://api.sendgrid.com/v3/marketing/lists?page_size=100&page_token="
+                      },
+                      "result": [
+                        {
+                          "_metadata": {
+                            "self": "https://api.sendgrid.com/v3/marketing/lists/abc12312-x3y4-1234-abcd-123qwe456rty"
+                          },
+                          "contact_count": 0,
+                          "id": "abc12312-x3y4-1234-abcd-123qwe456rty",
+                          "name": "list-name"
+                        }
+                      ]
+                    }
+                  }
+                },
+                "schema": {
+                  "properties": {
+                    "_metadata": {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/McListsMetadata"
+                        }
+                      ],
+                      "x-runtara-label": "Metadata"
+                    },
+                    "result": {
+                      "items": {
+                        "$ref": "#/components/schemas/List"
+                      },
+                      "type": "array",
+                      "x-runtara-label": "Result"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "summary": "Get All Lists",
+        "tags": [
+          "Lists"
+        ],
+        "x-runtara-summary": "List Marketing Lists"
+      },
+      "post": {
+        "description": "Creates a new Marketing Campaigns contact list with the given `name`.",
+        "operationId": "createList",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "example": {
+                  "name": "list-name"
+                },
+                "properties": {
+                  "name": {
+                    "description": "Your name for your list",
+                    "maxLength": 100,
+                    "minLength": 1,
+                    "type": "string",
+                    "x-runtara-label": "Name"
+                  }
+                },
+                "required": [
+                  "name"
+                ],
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "response": {
+                    "value": {
+                      "_metadata": {
+                        "self": "https://api.sendgrid.com/v3/marketing/lists/ca7a3796-e8a8-4029-9ccb-df8937940562"
+                      },
+                      "contact_count": 0,
+                      "id": "ca7a3796-e8a8-4029-9ccb-df8937940562",
+                      "name": "list-name"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/List"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "errors": {
+                      "items": {
+                        "$ref": "#/components/schemas/Error"
+                      },
+                      "type": "array",
+                      "x-runtara-label": "Errors"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "summary": "Create List",
+        "tags": [
+          "Lists"
+        ],
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Create Marketing List"
+      }
+    },
+    "/v3/marketing/lists/{id}": {
+      "delete": {
+        "description": "Deletes a Marketing Campaigns contact list by `id`. Set `delete_contacts` to `true` to also asynchronously delete the list's contacts.",
+        "operationId": "deleteList",
+        "parameters": [
+          {
+            "description": "Flag indicates that all contacts on the list are also to be deleted.",
+            "in": "query",
+            "name": "delete_contacts",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            },
+            "x-runtara-default": "false",
+            "x-runtara-label": "Delete Contacts"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "response": {
+                    "value": {
+                      "job_id": "abc12312-x3y4-1234-abcd-123qwe456rty"
+                    }
+                  }
+                },
+                "schema": {
+                  "description": "The delete has been accepted and is processing.",
+                  "properties": {
+                    "job_id": {
+                      "description": "job_id of the async job",
+                      "type": "string",
+                      "x-runtara-label": "Job ID"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": ""
+          },
+          "204": {
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListDeleteConflict"
+                }
+              }
+            },
+            "description": "The list could not be deleted. If it is still used by other resources, those resources are listed in the `resources` property of the error and must stop using the list before it can be deleted."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "errors": {
+                      "items": {
+                        "type": "object"
+                      },
+                      "type": "array",
+                      "x-runtara-label": "Errors"
+                    }
+                  },
+                  "required": [
+                    "errors"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "summary": "Delete a list",
+        "tags": [
+          "Lists"
+        ],
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Delete Marketing List"
+      },
+      "parameters": [
+        {
+          "description": "The ID of the list on which you want to perform the operation.",
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-runtara-label": "ID"
+        }
+      ],
+      "patch": {
+        "description": "Renames an existing Marketing Campaigns contact list by `id`.",
+        "operationId": "updateList",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "example": {
+                  "name": "updated-list-name"
+                },
+                "properties": {
+                  "name": {
+                    "description": "Your name for your list.",
+                    "type": "string",
+                    "x-runtara-label": "Name"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "response": {
+                    "value": {
+                      "_metadata": {
+                        "self": "https://api.sendgrid.com/v3/marketing/lists/abc12312-x3y4-1234-abcd-123qwe456rty"
+                      },
+                      "contact_count": 0,
+                      "id": "abc12312-x3y4-1234-abcd-123qwe456rty",
+                      "name": "updated-list-name"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/List"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "errors": {
+                      "items": {
+                        "$ref": "#/components/schemas/Error"
+                      },
+                      "type": "array",
+                      "x-runtara-label": "Errors"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": ""
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "summary": "Update List",
+        "tags": [
+          "Lists"
+        ],
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Update Marketing List"
+      }
+    },
+    "/v3/suppression/bounces": {
+      "get": {
+        "description": "Lists bounced email addresses with optional `start_time` / `end_time` Unix timestamps, `email` filter, `limit`, and `offset`.",
+        "operationId": "listBounces",
+        "parameters": [
+          {
+            "description": "Refers start of the time range in unix timestamp when a bounce was created (inclusive).",
+            "in": "query",
+            "name": "start_time",
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "x-runtara-label": "Start Time"
+          },
+          {
+            "description": "Refers end of the time range in unix timestamp when a bounce was created (inclusive).",
+            "in": "query",
+            "name": "end_time",
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "x-runtara-label": "End Time"
+          },
+          {
+            "$ref": "#/components/parameters/PaginationCommonLimit"
+          },
+          {
+            "$ref": "#/components/parameters/PaginationCommonOffset"
+          },
+          {
+            "$ref": "#/components/parameters/EmailPartialMatch"
+          },
+          {
+            "$ref": "#/components/parameters/SuppressionsOnBehalfOf"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "response": {
+                    "value": [
+                      {
+                        "created": 1250337600,
+                        "email": "example@example.com",
+                        "reason": "550 5.1.1 The email account that you tried to reach does not exist. Please try double-checking the recipient's email address for typos or unnecessary spaces. Learn more at  https://support.google.com/mail/answer/6596 o186si2389584ioe.63 - gsmtp ",
+                        "status": "5.1.1"
+                      },
+                      {
+                        "created": 1250337600,
+                        "email": "example@example.com",
+                        "reason": "550 5.1.1 <testemail2@testing.com>: Recipient address rejected: User unknown in virtual alias table ",
+                        "status": "5.1.1"
+                      }
+                    ]
+                  }
+                },
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/BounceResponse"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": ""
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "summary": "Retrieve all bounces",
+        "tags": [
+          "Bounces"
+        ],
+        "x-runtara-summary": "List Bounces"
+      }
+    },
+    "/v3/suppression/bounces/{email}": {
+      "delete": {
+        "description": "Removes an email address from the bounce suppression list.",
+        "operationId": "deleteBounce",
+        "parameters": [
+          {
+            "description": "The email address you would like to remove from the bounce list.",
+            "in": "path",
+            "name": "email",
+            "required": true,
+            "schema": {
+              "format": "email",
+              "type": "string"
+            },
+            "x-runtara-label": "Email"
+          },
+          {
+            "$ref": "#/components/parameters/SuppressionsOnBehalfOf"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "response": {
+                    "value": {
+                      "errors": [
+                        {
+                          "field": null,
+                          "message": "authorization required"
+                        }
+                      ]
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "summary": "Delete a bounce",
+        "tags": [
+          "Bounces"
+        ],
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Delete Bounce"
+      },
+      "get": {
+        "description": "Reads bounce records for a single email address.",
+        "operationId": "getBounce",
+        "parameters": [
+          {
+            "description": "The email address of the specific bounce you would like to retrieve",
+            "in": "path",
+            "name": "email",
+            "required": true,
+            "schema": {
+              "format": "email",
+              "type": "string"
+            },
+            "x-runtara-label": "Email"
+          },
+          {
+            "$ref": "#/components/parameters/SuppressionsOnBehalfOf"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "response": {
+                    "value": [
+                      {
+                        "created": 1443651125,
+                        "email": "bounce1@test.com",
+                        "reason": "550 5.1.1 The email account that you tried to reach does not exist. Please try double-checking the recipient's email address for typos or unnecessary spaces. Learn more at  https://support.google.com/mail/answer/6596 o186si2389584ioe.63 - gsmtp ",
+                        "status": "5.1.1"
+                      }
+                    ]
+                  }
+                },
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/BounceResponse"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "summary": "Retrieve a Bounce",
+        "tags": [
+          "Bounces"
+        ],
+        "x-runtara-summary": "Get Bounce"
+      }
+    },
+    "/v3/suppression/unsubscribes": {
+      "get": {
+        "description": "Lists globally unsubscribed email addresses with optional `start_time` / `end_time`, `email` filter, `limit`, and `offset`.",
+        "operationId": "listGlobalSuppressions",
+        "parameters": [
+          {
+            "description": "Refers start of the time range in unix timestamp when an unsubscribe email was created (inclusive).",
+            "in": "query",
+            "name": "start_time",
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "x-runtara-label": "Start Time"
+          },
+          {
+            "description": "Refers end of the time range in unix timestamp when an unsubscribe email was created (inclusive).",
+            "in": "query",
+            "name": "end_time",
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "x-runtara-label": "End Time"
+          },
+          {
+            "$ref": "#/components/parameters/PaginationCommonLimit"
+          },
+          {
+            "$ref": "#/components/parameters/PaginationCommonOffset"
+          },
+          {
+            "$ref": "#/components/parameters/EmailPartialMatch"
+          },
+          {
+            "$ref": "#/components/parameters/SuppressionsOnBehalfOf"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "response": {
+                    "value": [
+                      {
+                        "created": 1443651141,
+                        "email": "user1@example.com"
+                      },
+                      {
+                        "created": 1443651154,
+                        "email": "user2@example.com"
+                      }
+                    ]
+                  }
+                },
+                "schema": {
+                  "items": {
+                    "properties": {
+                      "created": {
+                        "description": "A Unix timestamp indicating when the recipient was added to the global suppression list.",
+                        "format": "int64",
+                        "type": "integer",
+                        "x-runtara-label": "Created"
+                      },
+                      "email": {
+                        "description": "The email address of the recipient who is globally suppressed.",
+                        "format": "email",
+                        "type": "string",
+                        "x-runtara-label": "Email"
+                      }
+                    },
+                    "required": [
+                      "created",
+                      "email"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "summary": "Retrieve all global suppressions",
+        "tags": [
+          "Global Suppressions"
+        ],
+        "x-runtara-summary": "List Global Suppressions"
+      }
+    },
+    "/v3/templates": {
+      "get": {
+        "description": "Lists transactional email templates (legacy and/or dynamic). Pass `page_size` (1-200) and optionally `generations` (`legacy`, `dynamic`, or `legacy,dynamic`) and `page_token`.",
+        "operationId": "listTemplates",
+        "parameters": [
+          {
+            "description": "Comma-delimited list specifying which generations of templates to return. Options are `legacy`, `dynamic` or `legacy,dynamic`.",
+            "in": "query",
+            "name": "generations",
+            "required": false,
+            "schema": {
+              "default": "legacy",
+              "enum": [
+                "legacy",
+                "dynamic",
+                "legacy,dynamic"
+              ],
+              "type": "string"
+            },
+            "x-runtara-default": "\"legacy\"",
+            "x-runtara-label": "Generations"
+          },
+          {
+            "description": "The number of templates to be returned in each page of results",
+            "in": "query",
+            "name": "page_size",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            },
+            "x-runtara-label": "Page Size"
+          },
+          {
+            "description": "A token corresponding to a specific page of results, as provided by metadata",
+            "in": "query",
+            "name": "page_token",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "x-runtara-label": "Page Token"
+          },
+          {
+            "$ref": "#/components/parameters/TemplatesOnBehalfOf"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "response": {
+                    "value": {
+                      "_metadata": {
+                        "count": 1,
+                        "self": "https://api.sendgrid.com/v3/templates"
+                      },
+                      "result": [
+                        {
+                          "generation": "legacy",
+                          "id": "fae7c985-eb92-4b47-9987-28ec29dbc698",
+                          "name": "example_name",
+                          "updated_at": "2020-11-12 12:00:09",
+                          "versions": []
+                        }
+                      ]
+                    }
+                  }
+                },
+                "schema": {
+                  "properties": {
+                    "_metadata": {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/TemplatesMetadata"
+                        }
+                      ],
+                      "x-runtara-label": "Metadata"
+                    },
+                    "result": {
+                      "description": "",
+                      "items": {
+                        "$ref": "#/components/schemas/TransactionalTemplatesTemplateLean"
+                      },
+                      "type": "array",
+                      "x-runtara-label": "Result"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "error_id": {
+                            "type": "string",
+                            "x-runtara-label": "Error ID"
+                          },
+                          "message": {
+                            "type": "string",
+                            "x-runtara-label": "Message"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array",
+                      "x-runtara-label": "Errors"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "summary": "Retrieve paged transactional templates.",
+        "tags": [
+          "Templates"
+        ],
+        "x-runtara-first": true,
+        "x-runtara-summary": "List Templates"
+      },
+      "post": {
+        "description": "Creates a new transactional template (`generation`: `dynamic` or `legacy`).",
+        "operationId": "createTemplate",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/TemplatesOnBehalfOf"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "example": {
+                  "generation": "dynamic",
+                  "name": "example_name"
+                },
+                "properties": {
+                  "generation": {
+                    "default": "legacy",
+                    "description": "Defines whether the template supports dynamic replacement.",
+                    "enum": [
+                      "legacy",
+                      "dynamic"
+                    ],
+                    "type": "string",
+                    "x-runtara-default": "\"legacy\"",
+                    "x-runtara-label": "Generation"
+                  },
+                  "name": {
+                    "description": "The name for the new transactional template.",
+                    "maxLength": 100,
+                    "type": "string",
+                    "x-runtara-label": "Name"
+                  }
+                },
+                "required": [
+                  "name"
+                ],
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "response": {
+                    "value": {
+                      "generation": "legacy",
+                      "id": "733ba07f-ead1-41fc-933a-3976baa23716",
+                      "name": "example_name",
+                      "updated_at": "2021-04-28 13:12:46",
+                      "versions": []
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/TransactionalTemplate"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "summary": "Create a transactional template.",
+        "tags": [
+          "Templates"
+        ],
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Create Template"
+      }
+    },
+    "/v3/templates/{template_id}": {
+      "delete": {
+        "description": "Permanently deletes a transactional template and all of its versions.",
+        "operationId": "deleteTemplate",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/TemplatesOnBehalfOf"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          }
+        },
+        "summary": "Delete a template.",
+        "tags": [
+          "Templates"
+        ],
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Delete Template"
+      },
+      "get": {
+        "description": "Reads a single transactional template and its versions by `template_id`.",
+        "operationId": "getTemplate",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/TemplatesOnBehalfOf"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "response": {
+                    "value": {
+                      "generation": "legacy",
+                      "id": "40da60e6-66f3-4223-9406-ba58b7f55a62",
+                      "name": "Duis in dolor",
+                      "updated_at": "2020-12-12 58:26:65",
+                      "versions": []
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/TransactionalTemplate"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "summary": "Retrieve a single transactional template.",
+        "tags": [
+          "Templates"
+        ],
+        "x-runtara-summary": "Get Template"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "template_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-runtara-label": "Template ID"
+        }
+      ],
+      "patch": {
+        "description": "Renames an existing transactional template by `template_id`.",
+        "operationId": "updateTemplate",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/TemplatesOnBehalfOf"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "example": {
+                  "name": "new_example_name"
+                },
+                "properties": {
+                  "name": {
+                    "description": "The name of the transactional template.",
+                    "maxLength": 100,
+                    "type": "string",
+                    "x-runtara-label": "Name"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "response": {
+                    "value": {
+                      "generation": "legacy",
+                      "id": "733ba07f-ead1-41fc-933a-3976baa23716",
+                      "name": "new_example_name",
+                      "updated_at": "2021-04-28 13:12:46",
+                      "versions": []
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/TransactionalTemplate"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "summary": "Edit a transactional template.",
+        "tags": [
+          "Templates"
+        ],
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Update Template"
+      }
+    },
+    "/v3/templates/{template_id}/versions": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "template_id",
+          "required": true,
+          "schema": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "x-runtara-label": "Template ID"
+        }
+      ],
+      "post": {
+        "description": "Creates a new version of a transactional template with `name`, `subject`, `html_content`, `plain_content`, and optional `active` (`1` active, `0` inactive).",
+        "operationId": "createTemplateVersion",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/TemplatesOnBehalfOf"
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/PostPatchTransactionalTemplateVersion"
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "response": {
+                    "value": {
+                      "active": 1,
+                      "editor": "code",
+                      "generate_plain_content": true,
+                      "html_content": "<%body%>",
+                      "id": "8aefe0ee-f12b-4575-b5b7-c97e21cb36f3",
+                      "name": "example_version_name",
+                      "plain_content": "<%body%>",
+                      "subject": "<%subject%>",
+                      "template_id": "ddb96bbc-9b92-425e-8979-99464621b543",
+                      "updated_at": "2019-03-13 18:56:33"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/TransactionalTemplateVersionOutput"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "summary": "Create a new transactional template version.",
+        "tags": [
+          "Templates Versions"
+        ],
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Create Template Version"
+      }
+    },
+    "/v3/templates/{template_id}/versions/{version_id}/activate": {
+      "parameters": [
+        {
+          "description": "The ID of the original template",
+          "in": "path",
+          "name": "template_id",
+          "required": true,
+          "schema": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "x-runtara-label": "Template ID"
+        },
+        {
+          "description": "The ID of the template version",
+          "in": "path",
+          "name": "version_id",
+          "required": true,
+          "schema": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "x-runtara-label": "Version ID"
+        }
+      ],
+      "post": {
+        "description": "Marks a specific template version as the active version for `template_id`.",
+        "operationId": "activateTemplateVersion",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/TemplatesOnBehalfOf"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "response": {
+                    "value": {
+                      "active": 1,
+                      "editor": "code",
+                      "generate_plain_content": true,
+                      "html_content": "<%body%>",
+                      "id": "8aefe0ee-f12b-4575-b5b7-c97e21cb36f3",
+                      "name": "example_version_name",
+                      "plain_content": "<%body%>",
+                      "subject": "<%subject%>",
+                      "template_id": "ddb96bbc-9b92-425e-8979-99464621b543",
+                      "updated_at": "2019-03-13 18:56:33"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/TransactionalTemplateVersionOutput"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "summary": "Activate a transactional template version.",
+        "tags": [
+          "Templates Versions"
+        ],
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Activate Template Version"
+      }
+    },
+    "/v3/verified_senders": {
+      "get": {
+        "description": "Lists Single Sender Verification identities configured on the SendGrid account.",
+        "operationId": "listVerifiedSenders",
+        "parameters": [
+          {
+            "description": "Specifies the number of results to be returned by the API. This parameter can be used to limit the results returned or in combination with the `lastSeenID` parameter to iterate through paginated results.",
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "type": "integer"
+            },
+            "x-runtara-label": "Limit"
+          },
+          {
+            "description": "Returns senders with an ID number occurring after the passed in ID. In other words, the `lastSeenID` provides a starting point from which SendGrid will iterate to find Sender Identities associated with your account.",
+            "in": "query",
+            "name": "lastSeenID",
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "x-runtara-label": "Last Seen ID"
+          },
+          {
+            "description": "Returns information about only the Sender Identity passed in the request.",
+            "in": "query",
+            "name": "id",
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "x-runtara-label": "ID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "response": {
+                    "value": {
+                      "results": [
+                        {
+                          "address": "1234 Fake St.",
+                          "address2": "PO Box 1234",
+                          "city": "San Francisco",
+                          "country": "USA",
+                          "from_email": "orders@example.com",
+                          "from_name": "Example Orders",
+                          "id": 1234,
+                          "locked": false,
+                          "nickname": "Example Orders",
+                          "reply_to": "orders@example.com",
+                          "reply_to_name": "Example Orders",
+                          "state": "CA",
+                          "verified": true,
+                          "zip": "94105"
+                        },
+                        {
+                          "address": "1234 Fake St.",
+                          "address2": "PO Box 1234",
+                          "city": "San Francisco",
+                          "country": "USA",
+                          "from_email": "support@example.com",
+                          "from_name": "Example Support",
+                          "id": 1235,
+                          "locked": false,
+                          "nickname": "Example Support",
+                          "reply_to": "support@example.com",
+                          "reply_to_name": "Example Support",
+                          "state": "CA",
+                          "verified": true,
+                          "zip": "94105"
+                        }
+                      ]
+                    }
+                  }
+                },
+                "schema": {
+                  "properties": {
+                    "results": {
+                      "items": {
+                        "$ref": "#/components/schemas/VerifiedSenderResponse"
+                      },
+                      "type": "array",
+                      "x-runtara-label": "Results"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": ""
+          },
+          "401": {
+            "$ref": "#/components/responses/VerifiedSenders401"
+          },
+          "403": {
+            "$ref": "#/components/responses/VerifiedSenders403"
+          },
+          "404": {
+            "$ref": "#/components/responses/VerifiedSenders404"
+          },
+          "500": {
+            "$ref": "#/components/responses/VerifiedSenders500"
+          }
+        },
+        "summary": "Get All Verified Senders",
+        "tags": [
+          "Sender Verification"
+        ],
+        "x-runtara-summary": "List Verified Senders"
+      }
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ],
+  "servers": [
+    {
+      "url": "https://api.sendgrid.com"
+    }
+  ]
+}

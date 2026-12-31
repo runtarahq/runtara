@@ -1,0 +1,132 @@
+{
+  "samples": [
+    {
+      "store_url": "https://shop.example.com",
+      "client_id": "SWIAX",
+      "client_secret": "s3cret"
+    },
+    {
+      "store_url": " HTTPS://Shop.Example.com/ ",
+      "client_id": " SWIAX ",
+      "client_secret": "s3cret"
+    },
+    {
+      "store_url": "https://example.com/shop",
+      "client_id": "SWIAX",
+      "client_secret": "s3cret"
+    },
+    {
+      "store_url": "https://example.com/shop/admin",
+      "client_id": "SWIAX",
+      "client_secret": "s3cret"
+    },
+    {
+      "store_url": "https://example.com/shop/admin#/sw/dashboard/index",
+      "client_id": "SWIAX",
+      "client_secret": "s3cret"
+    },
+    {
+      "store_url": "https://example.com/shop/admin/#/sw/dashboard/index",
+      "client_id": "SWIAX",
+      "client_secret": "s3cret"
+    },
+    {
+      "store_url": "https://example.com/shop/api/_info/version",
+      "client_id": "SWIAX",
+      "client_secret": "s3cret"
+    },
+    {
+      "store_url": "https://example.com/shop/api",
+      "client_id": "SWIAX",
+      "client_secret": "s3cret"
+    },
+    {
+      "store_url": "https://example.com/shop/admin/api",
+      "client_id": "SWIAX",
+      "client_secret": "s3cret"
+    },
+    {
+      "store_url": "http://localhost:8000",
+      "client_id": "SWIAX",
+      "client_secret": "s3cret"
+    },
+    {
+      "store_url": "https://shop.example.com#x",
+      "client_id": "SWIAX",
+      "client_secret": "s3cret"
+    },
+    {
+      "store_url": "https://shop.example.com/#/sw",
+      "client_id": "SWIAX",
+      "client_secret": "s3cret"
+    },
+    {
+      "store_url": "https://shop.example.com/superadmin#/sw",
+      "client_id": "SWIAX",
+      "client_secret": "s3cret"
+    },
+    {
+      "store_url": "https://shop.example.com/admin#a#b",
+      "client_id": "SWIAX",
+      "client_secret": "s3cret"
+    },
+    {
+      "store_url": "ftp://shop.example.com",
+      "client_id": "SWIAX",
+      "client_secret": "s3cret"
+    },
+    {
+      "store_url": "shop.example.com",
+      "client_id": "SWIAX",
+      "client_secret": "s3cret"
+    },
+    {
+      "store_url": "https://shop.example.com:99999",
+      "client_id": "SWIAX",
+      "client_secret": "s3cret"
+    },
+    {
+      "store_url": "https://shop.example.com/a/../b",
+      "client_id": "SWIAX",
+      "client_secret": "s3cret"
+    },
+    {
+      "store_url": "https://user@shop.example.com",
+      "client_id": "SWIAX",
+      "client_secret": "s3cret"
+    },
+    {
+      "store_url": "",
+      "client_id": "SWIAX",
+      "client_secret": "s3cret"
+    },
+    {
+      "client_id": "SWIAX",
+      "client_secret": "s3cret"
+    },
+    {
+      "store_url": "https://shop.example.com",
+      "client_id": "  ",
+      "client_secret": "s3cret"
+    },
+    {
+      "store_url": "https://shop.example.com",
+      "client_secret": "s3cret"
+    },
+    {
+      "store_url": "https://shop.example.com",
+      "client_id": "SWIAX",
+      "client_secret": "(sealed)"
+    }
+  ],
+  "probes": [
+    {
+      "method": "GET",
+      "path": "/api/product"
+    },
+    {
+      "method": "POST",
+      "path": "/api/oauth/token"
+    }
+  ]
+}

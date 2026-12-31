@@ -1,0 +1,70 @@
+{
+  "integrationId": "bigcommerce_api_token",
+  "displayName": "BigCommerce",
+  "description": "Connect to a BigCommerce store with the access token of a store-level API account",
+  "summary": "Manage your BigCommerce store's products, orders and customers.",
+  "category": "ecommerce",
+  "authType": "api_key",
+  "fields": [
+    {
+      "name": "store_hash",
+      "displayName": "Store Hash",
+      "description": "The part after /stores/ in the API path shown when the API account is created: `abc123` for https://api.bigcommerce.com/stores/abc123/v3/. The API path itself is accepted too",
+      "placeholder": "abc123"
+    },
+    {
+      "name": "access_token",
+      "displayName": "Access Token",
+      "description": "Access token of a store-level API account, from Settings → API → Store-level API accounts in the store's control panel. The account's OAuth scopes decide what steps can read and change",
+      "secret": true,
+      "trim": true,
+      "access": "write"
+    }
+  ],
+  "values": [
+    {
+      "name": "store",
+      "field": {
+        "from": "store_hash",
+        "steps": [
+          "trim",
+          {
+            "stripPrefix": "https://"
+          },
+          {
+            "stripPrefix": "api.bigcommerce.com/"
+          },
+          {
+            "stripPrefix": "stores/"
+          }
+        ],
+        "matches": "^([a-z0-9]{1,64})(/(v2|v3)?/*)?$",
+        "capture": 1,
+        "error": "Invalid BigCommerce store hash: use the part after /stores/ in the API path, e.g. `abc123` for https://api.bigcommerce.com/stores/abc123/v3/",
+        "required": true
+      }
+    }
+  ],
+  "baseUrl": "https://api.bigcommerce.com/stores/{store}",
+  "secrets": [
+    {
+      "field": "access_token",
+      "send": {
+        "inject": {
+          "header": {
+            "name": "X-Auth-Token",
+            "format": "{}"
+          }
+        }
+      }
+    }
+  ],
+  "rateLimit": {
+    "burstSize": 10,
+    "requestsPerSecond": 4
+  },
+  "namedEndpoints": [
+    {"name": "test", "url": "https://api.bigcommerce.com/stores/{store}/v2/store"}
+  ],
+  "probe": "test"
+}

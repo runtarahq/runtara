@@ -1,0 +1,64 @@
+{
+  "samples": [
+    {
+      "environment": "production",
+      "public_key": "pk1"
+    },
+    {
+      "environment": "sandbox",
+      "public_key": "pk1"
+    },
+    {
+      "public_key": "pk1"
+    },
+    {
+      "environment": null,
+      "public_key": "pk1"
+    },
+    {
+      "environment": " Sandbox ",
+      "public_key": " pk1 "
+    },
+    {
+      "environment": "",
+      "public_key": "pk1"
+    },
+    {
+      "environment": "  ",
+      "public_key": "pk1"
+    },
+    {
+      "environment": "staging",
+      "public_key": "pk1"
+    },
+    {
+      "environment": "sandbox",
+      "public_key": "p:k"
+    },
+    {
+      "environment": "sandbox",
+      "public_key": "p k"
+    },
+    {
+      "environment": "sandbox",
+      "public_key": ""
+    },
+    {
+      "environment": "sandbox"
+    },
+    {
+      "environment": 5,
+      "public_key": "pk1"
+    },
+    {
+      "environment": "sandbox",
+      "public_key": 7
+    }
+  ],
+  "probes": [
+    {
+      "method": "POST",
+      "path": "/graphql"
+    }
+  ]
+}

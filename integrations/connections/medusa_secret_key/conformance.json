@@ -1,0 +1,384 @@
+{
+  "samples": [
+    {
+      "baseUrl": "https://api.shop.example.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.shop.example.com/admin/users/me",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "secret_key": "sk_key",
+        "url": "https://api.shop.example.com"
+      },
+      "policies": {
+        "secret_key": {
+          "rules": [
+            {
+              "destination": {
+                "host": "api.shop.example.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Basic {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.shop.example.com",
+                "path_prefix": "/admin/users/me",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Basic {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin/orders?limit=1"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/admin/orders/order_01/fulfillments"
+        }
+      ],
+      "readable": [
+        "secret_key"
+      ]
+    },
+    {
+      "baseUrl": "https://api.shop.example.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.shop.example.com/admin/users/me",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "secret_key": "sk_key",
+        "url": "https://api.shop.example.com/admin/orders?limit=1"
+      },
+      "policies": {
+        "secret_key": {
+          "rules": [
+            {
+              "destination": {
+                "host": "api.shop.example.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Basic {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.shop.example.com",
+                "path_prefix": "/admin/users/me",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Basic {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin/orders?limit=1"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/admin/orders/order_01/fulfillments"
+        }
+      ],
+      "readable": [
+        "secret_key"
+      ]
+    },
+    {
+      "baseUrl": "https://shop.example.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://shop.example.com/admin/users/me",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "secret_key": "sk_key",
+        "url": "https://shop.example.com/app/orders"
+      },
+      "policies": {
+        "secret_key": {
+          "rules": [
+            {
+              "destination": {
+                "host": "shop.example.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Basic {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "shop.example.com",
+                "path_prefix": "/admin/users/me",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Basic {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin/orders?limit=1"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/admin/orders/order_01/fulfillments"
+        }
+      ],
+      "readable": [
+        "secret_key"
+      ]
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "secret_key": "sk_key"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin/orders?limit=1"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/admin/orders/order_01/fulfillments"
+        }
+      ],
+      "readable": [
+        "secret_key"
+      ]
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {},
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin/orders?limit=1"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/admin/orders/order_01/fulfillments"
+        }
+      ],
+      "readable": []
+    }
+  ],
+  "type": {
+    "clientSecretField": null,
+    "dto": {
+      "category": "ecommerce",
+      "defaultRateLimitConfig": {
+        "burstSize": 20,
+        "maxRetries": 3,
+        "maxWaitMs": 60000,
+        "requestsPerSecond": 10,
+        "retryOnLimit": true
+      },
+      "description": "Connect to a Medusa store's Admin API with a secret API key",
+      "displayName": "Medusa",
+      "fieldBehaviors": {
+        "secret_key": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "url": {
+          "clearable": false,
+          "requiresReauthorization": false
+        }
+      },
+      "formDefinition": {
+        "allowUnknownFields": false,
+        "fields": {
+          "secret_key": {
+            "access": "write",
+            "control": {
+              "kind": "password"
+            },
+            "description": "A secret API key (Settings → Secret API Keys), which begins sk_",
+            "label": "Secret API Key",
+            "order": 1,
+            "required": true,
+            "secret": true,
+            "section": "credentials",
+            "type": "string"
+          },
+          "url": {
+            "access": "read_write",
+            "description": "The Medusa server's address (its backend, not the storefront)",
+            "format": "url",
+            "label": "Medusa URL",
+            "order": 0,
+            "placeholder": "https://api.shop.example.com",
+            "required": true,
+            "section": "configuration",
+            "type": "string"
+          }
+        },
+        "schemaVersion": 1,
+        "sections": [
+          {
+            "id": "configuration",
+            "label": "Connection details",
+            "order": 0
+          },
+          {
+            "id": "credentials",
+            "label": "Credentials",
+            "order": 100
+          }
+        ]
+      },
+      "integrationId": "{id}",
+      "sealedFields": [
+        "secret_key"
+      ],
+      "summary": "Manage your Medusa store's products, orders and customers.",
+      "testable": true,
+      "testableBeforeSave": true,
+      "trimmedFields": [
+        "secret_key"
+      ]
+    },
+    "form": {
+      "allowUnknownFields": false,
+      "fields": {
+        "secret_key": {
+          "access": "write",
+          "control": {
+            "kind": "password"
+          },
+          "description": "A secret API key (Settings → Secret API Keys), which begins sk_",
+          "label": "Secret API Key",
+          "order": 1,
+          "required": true,
+          "secret": true,
+          "section": "credentials",
+          "type": "string"
+        },
+        "url": {
+          "access": "read_write",
+          "description": "The Medusa server's address (its backend, not the storefront)",
+          "format": "url",
+          "label": "Medusa URL",
+          "order": 0,
+          "placeholder": "https://api.shop.example.com",
+          "required": true,
+          "section": "configuration",
+          "type": "string"
+        }
+      },
+      "schemaVersion": 1,
+      "sections": [
+        {
+          "id": "configuration",
+          "label": "Connection details",
+          "order": 0
+        },
+        {
+          "id": "credentials",
+          "label": "Credentials",
+          "order": 100
+        }
+      ]
+    },
+    "namedEndpoints": [
+      "test"
+    ],
+    "oauth": null,
+    "rateLimit": {
+      "burstSize": 20,
+      "maxRetries": 3,
+      "maxWaitMs": 60000,
+      "requestsPerSecond": 10,
+      "retryOnLimit": true
+    },
+    "sealable": true,
+    "synthetic": [],
+    "webhook": null
+  }
+}

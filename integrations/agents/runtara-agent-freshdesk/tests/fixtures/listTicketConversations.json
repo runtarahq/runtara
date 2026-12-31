@@ -1,0 +1,21 @@
+[
+  {
+    "attachments": [],
+    "bcc_emails": [],
+    "body": "<div>Internal triage note.</div>",
+    "body_text": "Internal triage note.",
+    "category": 2,
+    "cc_emails": [],
+    "created_at": "2026-06-08T09:10:00Z",
+    "from_email": null,
+    "id": 7001,
+    "incoming": false,
+    "private": true,
+    "source": 2,
+    "support_email": null,
+    "ticket_id": 101,
+    "to_emails": [],
+    "updated_at": "2026-06-08T09:10:00Z",
+    "user_id": 3001
+  }
+]

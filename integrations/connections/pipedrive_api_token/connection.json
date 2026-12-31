@@ -1,0 +1,40 @@
+{
+  "integrationId": "pipedrive_api_token",
+  "displayName": "Pipedrive",
+  "description": "Connect to the Pipedrive CRM API with a personal API token",
+  "summary": "Work with deals, people and organizations in Pipedrive.",
+  "category": "crm",
+  "authType": "api_key",
+  "fields": [
+    {
+      "name": "api_token",
+      "displayName": "API Token",
+      "description": "Personal API token from Pipedrive: Settings → Personal preferences → API",
+      "secret": true,
+      "trim": true,
+      "access": "write"
+    }
+  ],
+  "baseUrl": "https://api.pipedrive.com",
+  "secrets": [
+    {
+      "field": "api_token",
+      "send": {
+        "inject": {
+          "header": {
+            "name": "x-api-token",
+            "format": "{}"
+          }
+        }
+      }
+    }
+  ],
+  "rateLimit": {
+    "burstSize": 10,
+    "requestsPerSecond": 5
+  },
+  "namedEndpoints": [
+    {"name": "test", "url": "https://api.pipedrive.com/v1/users/me"}
+  ],
+  "probe": "test"
+}

@@ -55,13 +55,15 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Point :latest at the release's image
+      - name: Point :latest at the release's images
         env:
-          IMAGE: ghcr.io/${{ github.repository }}
+          REPO: ghcr.io/${{ github.repository }}
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          docker buildx imagetools create -t "${IMAGE}:latest" "${IMAGE}:${VERSION}"
-          docker buildx imagetools inspect "${IMAGE}:latest"
+          for image in "${REPO}" "${REPO}/frontend"; do
+              docker buildx imagetools create -t "${image}:latest" "${image}:${VERSION}"
+              docker buildx imagetools inspect "${image}:latest"
+          done
 
   # Promotion (runtara-cloud's Promote workflow) makes the release vX.Y.Z, a
   # pre-release, at a build's commit: the image built from that commit,
@@ -84,21 +86,23 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Tag the build's image with the version
+      - name: Tag the build's images with the version
         env:
-          IMAGE: ghcr.io/${{ github.repository }}
+          REPO: ghcr.io/${{ github.repository }}
           TAG: ${{ github.event.release.tag_name }}
           COMMIT: ${{ github.sha }}
         run: |
           version="${TAG#v}"
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::not a release version: ${TAG}"; exit 1; }
           digest() { docker buildx imagetools inspect "$1" --format '{{json .Manifest.Digest}}' 2>/dev/null | tr -d '"'; }
-          built=$(digest "${IMAGE}:${COMMIT::12}")
-          [[ "$built" =~ ^sha256: ]] || { echo "::error::no image ${IMAGE}:${COMMIT::12} (the build of ${COMMIT})"; exit 1; }
-          current=$(digest "${IMAGE}:${version}")
-          if [ -n "$current" ] && [ "$current" != "$built" ]; then
-              echo "::error::${IMAGE}:${version} is ${current}, not the build's ${built}"
-              exit 1
-          fi
-          docker buildx imagetools create -t "${IMAGE}:${version}" "${IMAGE}@${built}"
-          echo "${IMAGE}:${version} -> ${built}"
+          for image in "${REPO}" "${REPO}/frontend"; do
+              built=$(digest "${image}:${COMMIT::12}")
+              [[ "$built" =~ ^sha256: ]] || { echo "::error::no image ${image}:${COMMIT::12} (the build of ${COMMIT})"; exit 1; }
+              current=$(digest "${image}:${version}")
+              if [ -n "$current" ] && [ "$current" != "$built" ]; then
+                  echo "::error::${image}:${version} is ${current}, not the build's ${built}"
+                  exit 1
+              fi
+              docker buildx imagetools create -t "${image}:${version}" "${image}@${built}"
+              echo "${image}:${version} -> ${built}"
+          done

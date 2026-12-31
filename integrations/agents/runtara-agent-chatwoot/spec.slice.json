@@ -1,0 +1,4450 @@
+{
+  "components": {
+    "parameters": {
+      "contact_sort_param": {
+        "description": "The attribute by which list should be sorted",
+        "in": "query",
+        "name": "sort",
+        "required": false,
+        "schema": {
+          "enum": [
+            "name",
+            "email",
+            "phone_number",
+            "last_activity_at",
+            "-name",
+            "-email",
+            "-phone_number",
+            "-last_activity_at"
+          ],
+          "type": "string"
+        },
+        "x-runtara-label": "Sort"
+      },
+      "conversation_id": {
+        "description": "The numeric ID of the conversation",
+        "in": "path",
+        "name": "conversation_id",
+        "required": true,
+        "schema": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "x-runtara-label": "Conversation ID"
+      },
+      "conversation_sort": {
+        "description": "Order conversations before pagination. Last message sorting requires the account feature and places conversations without public messages last.",
+        "in": "query",
+        "name": "sort_by",
+        "schema": {
+          "default": "last_activity_at_desc",
+          "enum": [
+            "last_activity_at_asc",
+            "last_activity_at_desc",
+            "last_message_at_desc",
+            "last_message_at_asc",
+            "created_at_asc",
+            "created_at_desc",
+            "priority_asc",
+            "priority_desc",
+            "waiting_since_asc",
+            "waiting_since_desc",
+            "priority_desc_created_at_asc",
+            "unread"
+          ],
+          "type": "string"
+        },
+        "x-runtara-default": "\"last_activity_at_desc\"",
+        "x-runtara-label": "Sort By"
+      },
+      "page": {
+        "description": "The page parameter",
+        "in": "query",
+        "name": "page",
+        "required": false,
+        "schema": {
+          "default": 1,
+          "format": "int64",
+          "type": "integer"
+        },
+        "x-runtara-default": "1",
+        "x-runtara-label": "Page"
+      }
+    },
+    "schemas": {
+      "agent": {
+        "properties": {
+          "account_id": {
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "Account ID"
+          },
+          "auto_offline": {
+            "description": "Whether the agent is automatically marked offline when they are away.",
+            "type": "boolean",
+            "x-runtara-label": "Auto Offline"
+          },
+          "availability_status": {
+            "description": "The effective availability status of the agent, derived from the configured availability, auto-offline setting, and current presence. To update an agent's configured availability, use the availability field in create or update requests.",
+            "enum": [
+              "online",
+              "busy",
+              "offline"
+            ],
+            "readOnly": true,
+            "type": "string",
+            "x-runtara-label": "Availability Status"
+          },
+          "available_name": {
+            "description": "The available name of the agent",
+            "type": "string",
+            "x-runtara-label": "Available Name"
+          },
+          "confirmed": {
+            "description": "Whether the agent has confirmed their email address.",
+            "type": "boolean",
+            "x-runtara-label": "Confirmed"
+          },
+          "custom_role_id": {
+            "description": "The custom role id of the agent",
+            "format": "int64",
+            "nullable": true,
+            "type": "integer",
+            "x-runtara-label": "Custom Role ID"
+          },
+          "email": {
+            "description": "The email of the agent",
+            "type": "string",
+            "x-runtara-label": "Email"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "ID"
+          },
+          "name": {
+            "description": "The name of the agent",
+            "type": "string",
+            "x-runtara-label": "Name"
+          },
+          "role": {
+            "description": "The role of the agent",
+            "enum": [
+              "agent",
+              "administrator"
+            ],
+            "type": "string",
+            "x-runtara-label": "Role"
+          },
+          "thumbnail": {
+            "description": "The thumbnail of the agent",
+            "type": "string",
+            "x-runtara-label": "Thumbnail"
+          }
+        },
+        "type": "object"
+      },
+      "bad_request_error": {
+        "properties": {
+          "description": {
+            "type": "string",
+            "x-runtara-label": "Description"
+          },
+          "errors": {
+            "items": {
+              "$ref": "#/components/schemas/request_error"
+            },
+            "type": "array",
+            "x-runtara-label": "Errors"
+          }
+        },
+        "title": "data",
+        "type": "object"
+      },
+      "contact": {
+        "properties": {
+          "payload": {
+            "items": {
+              "properties": {
+                "additional_attributes": {
+                  "description": "The object containing additional attributes related to the contact",
+                  "type": "object",
+                  "x-runtara-label": "Additional Attributes"
+                },
+                "availability_status": {
+                  "description": "The availability status of the contact",
+                  "type": "string",
+                  "x-runtara-label": "Availability Status"
+                },
+                "blocked": {
+                  "description": "Whether the contact is blocked",
+                  "type": "boolean",
+                  "x-runtara-label": "Blocked"
+                },
+                "contact_inboxes": {
+                  "items": {
+                    "$ref": "#/components/schemas/contact_inboxes"
+                  },
+                  "type": "array",
+                  "x-runtara-label": "Contact Inboxes"
+                },
+                "created_at": {
+                  "description": "The created at of the contact",
+                  "format": "int64",
+                  "type": "integer",
+                  "x-runtara-label": "Created At"
+                },
+                "custom_attributes": {
+                  "description": "The custom attributes of the contact",
+                  "example": {
+                    "attribute_key": "attribute_value",
+                    "signed_up_at": "dd/mm/yyyy"
+                  },
+                  "type": "object",
+                  "x-runtara-label": "Custom Attributes"
+                },
+                "email": {
+                  "description": "The email address of the contact",
+                  "type": "string",
+                  "x-runtara-label": "Email"
+                },
+                "id": {
+                  "description": "The ID of the contact",
+                  "format": "int64",
+                  "type": "integer",
+                  "x-runtara-label": "ID"
+                },
+                "identifier": {
+                  "description": "The identifier of the contact",
+                  "type": "string",
+                  "x-runtara-label": "Identifier"
+                },
+                "last_activity_at": {
+                  "description": "The last activity at of the contact",
+                  "format": "int64",
+                  "type": "integer",
+                  "x-runtara-label": "Last Activity At"
+                },
+                "name": {
+                  "description": "The name of the contact",
+                  "type": "string",
+                  "x-runtara-label": "Name"
+                },
+                "phone_number": {
+                  "description": "The phone number of the contact",
+                  "type": "string",
+                  "x-runtara-label": "Phone Number"
+                },
+                "thumbnail": {
+                  "description": "The thumbnail of the contact",
+                  "type": "string",
+                  "x-runtara-label": "Thumbnail"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array",
+            "x-runtara-label": "Payload"
+          }
+        },
+        "type": "object"
+      },
+      "contact_create_payload": {
+        "properties": {
+          "additional_attributes": {
+            "description": "An object where you can store additional attributes for contact. example {\"type\":\"customer\", \"age\":30}",
+            "example": {
+              "age": 30,
+              "type": "customer"
+            },
+            "type": "object",
+            "x-runtara-label": "Additional Attributes"
+          },
+          "avatar": {
+            "description": "Send the form data with the avatar image binary or use the avatar_url",
+            "format": "binary",
+            "type": "string",
+            "x-runtara-label": "Avatar"
+          },
+          "avatar_url": {
+            "description": "The url to a jpeg, png file for the contact avatar",
+            "example": "https://example.com/avatar.png",
+            "type": "string",
+            "x-runtara-example": "https://example.com/avatar.png",
+            "x-runtara-label": "Avatar URL"
+          },
+          "blocked": {
+            "description": "whether the contact is blocked or not",
+            "example": false,
+            "type": "boolean",
+            "x-runtara-example": "false",
+            "x-runtara-label": "Blocked"
+          },
+          "custom_attributes": {
+            "description": "An object where you can store custom attributes for contact. example {\"type\":\"customer\", \"age\":30}, this should have a valid custom attribute definition.",
+            "example": {},
+            "type": "object",
+            "x-runtara-label": "Custom Attributes"
+          },
+          "email": {
+            "description": "email of the contact",
+            "example": "alice@acme.inc",
+            "type": "string",
+            "x-runtara-example": "alice@acme.inc",
+            "x-runtara-label": "Email"
+          },
+          "identifier": {
+            "description": "A unique identifier for the contact in external system",
+            "example": "1234567890",
+            "type": "string",
+            "x-runtara-example": "1234567890",
+            "x-runtara-label": "Identifier"
+          },
+          "inbox_id": {
+            "description": "ID of the inbox to which the contact belongs",
+            "example": 1,
+            "type": "number",
+            "x-runtara-example": "1",
+            "x-runtara-label": "Inbox ID"
+          },
+          "name": {
+            "description": "name of the contact",
+            "example": "Alice",
+            "type": "string",
+            "x-runtara-example": "Alice",
+            "x-runtara-label": "Name"
+          },
+          "phone_number": {
+            "description": "phone number of the contact",
+            "example": "+123456789",
+            "type": "string",
+            "x-runtara-example": "+123456789",
+            "x-runtara-label": "Phone Number"
+          }
+        },
+        "required": [
+          "inbox_id"
+        ],
+        "type": "object"
+      },
+      "contact_inbox": {
+        "properties": {
+          "inbox": {
+            "properties": {
+              "avatar_url": {
+                "description": "URL for the inbox avatar",
+                "type": "string",
+                "x-runtara-label": "Avatar URL"
+              },
+              "channel_id": {
+                "description": "ID of the channel",
+                "format": "int64",
+                "type": "integer",
+                "x-runtara-label": "Channel ID"
+              },
+              "channel_type": {
+                "description": "Type of channel",
+                "type": "string",
+                "x-runtara-label": "Channel Type"
+              },
+              "id": {
+                "description": "ID of the inbox",
+                "format": "int64",
+                "type": "integer",
+                "x-runtara-label": "ID"
+              },
+              "name": {
+                "description": "Name of the inbox",
+                "type": "string",
+                "x-runtara-label": "Name"
+              },
+              "provider": {
+                "description": "Provider of the inbox",
+                "nullable": true,
+                "type": "string",
+                "x-runtara-label": "Provider"
+              }
+            },
+            "type": "object",
+            "x-runtara-label": "Inbox"
+          },
+          "source_id": {
+            "description": "Source identifier for the contact inbox",
+            "type": "string",
+            "x-runtara-label": "Source ID"
+          }
+        },
+        "type": "object"
+      },
+      "contact_inboxes": {
+        "properties": {
+          "inbox": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/inbox_contact"
+              }
+            ],
+            "x-runtara-label": "Inbox"
+          },
+          "source_id": {
+            "description": "Contact Inbox Source Id",
+            "type": "string",
+            "x-runtara-label": "Source ID"
+          }
+        },
+        "type": "object"
+      },
+      "contact_labels": {
+        "properties": {
+          "payload": {
+            "description": "Array of labels",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "x-runtara-label": "Payload"
+          }
+        },
+        "type": "object"
+      },
+      "contact_list_item": {
+        "properties": {
+          "additional_attributes": {
+            "description": "The object containing additional attributes related to the contact",
+            "properties": {
+              "city": {
+                "description": "City of the contact",
+                "type": "string",
+                "x-runtara-label": "City"
+              },
+              "country": {
+                "description": "Country of the contact",
+                "type": "string",
+                "x-runtara-label": "Country"
+              },
+              "country_code": {
+                "description": "Country code of the contact",
+                "nullable": true,
+                "type": "string",
+                "x-runtara-label": "Country Code"
+              },
+              "created_at_ip": {
+                "description": "IP address when the contact was created",
+                "type": "string",
+                "x-runtara-label": "Created At IP"
+              }
+            },
+            "type": "object",
+            "x-runtara-label": "Additional Attributes"
+          },
+          "availability_status": {
+            "description": "Availability status of the contact",
+            "enum": [
+              "online",
+              "offline"
+            ],
+            "type": "string",
+            "x-runtara-label": "Availability Status"
+          },
+          "blocked": {
+            "description": "Whether the contact is blocked",
+            "type": "boolean",
+            "x-runtara-label": "Blocked"
+          },
+          "contact_inboxes": {
+            "description": "List of inboxes associated with this contact",
+            "items": {
+              "$ref": "#/components/schemas/contact_inbox"
+            },
+            "type": "array",
+            "x-runtara-label": "Contact Inboxes"
+          },
+          "created_at": {
+            "description": "Timestamp when contact was created",
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "Created At"
+          },
+          "custom_attributes": {
+            "description": "The custom attributes of the contact",
+            "type": "object",
+            "x-runtara-label": "Custom Attributes"
+          },
+          "email": {
+            "description": "The email address of the contact",
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Email"
+          },
+          "id": {
+            "description": "The ID of the contact",
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "ID"
+          },
+          "identifier": {
+            "description": "The identifier of the contact",
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Identifier"
+          },
+          "last_activity_at": {
+            "description": "Timestamp of last activity",
+            "format": "int64",
+            "nullable": true,
+            "type": "integer",
+            "x-runtara-label": "Last Activity At"
+          },
+          "name": {
+            "description": "The name of the contact",
+            "type": "string",
+            "x-runtara-label": "Name"
+          },
+          "phone_number": {
+            "description": "The phone number of the contact",
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Phone Number"
+          },
+          "thumbnail": {
+            "description": "The thumbnail of the contact",
+            "type": "string",
+            "x-runtara-label": "Thumbnail"
+          }
+        },
+        "type": "object"
+      },
+      "contact_meta": {
+        "properties": {
+          "count": {
+            "description": "Total number of contacts",
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "Count"
+          },
+          "current_page": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "format": "int64",
+                "type": "integer"
+              }
+            ],
+            "description": "Current page number",
+            "x-runtara-label": "Current Page"
+          }
+        },
+        "type": "object"
+      },
+      "contact_show_response": {
+        "properties": {
+          "payload": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/contact_list_item"
+              }
+            ],
+            "x-runtara-label": "Payload"
+          }
+        },
+        "type": "object"
+      },
+      "contact_update_payload": {
+        "properties": {
+          "additional_attributes": {
+            "description": "An object where you can store additional attributes for contact. example {\"type\":\"customer\", \"age\":30}",
+            "example": {
+              "age": 30,
+              "type": "customer"
+            },
+            "type": "object",
+            "x-runtara-label": "Additional Attributes"
+          },
+          "avatar": {
+            "description": "Send the form data with the avatar image binary or use the avatar_url",
+            "format": "binary",
+            "type": "string",
+            "x-runtara-label": "Avatar"
+          },
+          "avatar_url": {
+            "description": "The url to a jpeg, png file for the contact avatar",
+            "example": "https://example.com/avatar.png",
+            "type": "string",
+            "x-runtara-example": "https://example.com/avatar.png",
+            "x-runtara-label": "Avatar URL"
+          },
+          "blocked": {
+            "description": "whether the contact is blocked or not",
+            "example": false,
+            "type": "boolean",
+            "x-runtara-example": "false",
+            "x-runtara-label": "Blocked"
+          },
+          "custom_attributes": {
+            "description": "An object where you can store custom attributes for contact. example {\"type\":\"customer\", \"age\":30}, this should have a valid custom attribute definition.",
+            "example": {},
+            "type": "object",
+            "x-runtara-label": "Custom Attributes"
+          },
+          "email": {
+            "description": "email of the contact",
+            "example": "alice@acme.inc",
+            "type": "string",
+            "x-runtara-example": "alice@acme.inc",
+            "x-runtara-label": "Email"
+          },
+          "identifier": {
+            "description": "A unique identifier for the contact in external system",
+            "example": "1234567890",
+            "type": "string",
+            "x-runtara-example": "1234567890",
+            "x-runtara-label": "Identifier"
+          },
+          "name": {
+            "description": "name of the contact",
+            "example": "Alice",
+            "type": "string",
+            "x-runtara-example": "Alice",
+            "x-runtara-label": "Name"
+          },
+          "phone_number": {
+            "description": "phone number of the contact",
+            "example": "+123456789",
+            "type": "string",
+            "x-runtara-example": "+123456789",
+            "x-runtara-label": "Phone Number"
+          }
+        },
+        "type": "object"
+      },
+      "contactable_inboxes_response": {
+        "properties": {
+          "payload": {
+            "description": "List of contactable inboxes for the contact",
+            "items": {
+              "$ref": "#/components/schemas/contact_inbox"
+            },
+            "type": "array",
+            "x-runtara-label": "Payload"
+          }
+        },
+        "type": "object"
+      },
+      "contacts_list_response": {
+        "properties": {
+          "meta": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/contact_meta"
+              }
+            ],
+            "x-runtara-label": "Meta"
+          },
+          "payload": {
+            "description": "List of contacts",
+            "items": {
+              "$ref": "#/components/schemas/contact_list_item"
+            },
+            "type": "array",
+            "x-runtara-label": "Payload"
+          }
+        },
+        "type": "object"
+      },
+      "conversation": {
+        "properties": {
+          "account_id": {
+            "description": "Account Id",
+            "type": "number",
+            "x-runtara-label": "Account ID"
+          },
+          "additional_attributes": {
+            "description": "The object containing additional attributes related to the conversation",
+            "type": "object",
+            "x-runtara-label": "Additional Attributes"
+          },
+          "agent_last_seen_at": {
+            "description": "The last activity at of the agent",
+            "type": "number",
+            "x-runtara-label": "Agent Last Seen At"
+          },
+          "applied_sla": {
+            "description": "The applied SLA",
+            "type": "object",
+            "x-runtara-label": "Applied Sla"
+          },
+          "assignee_last_seen_at": {
+            "description": "The last activity at of the assignee",
+            "type": "number",
+            "x-runtara-label": "Assignee Last Seen At"
+          },
+          "can_reply": {
+            "description": "Whether the conversation can be replied to",
+            "type": "boolean",
+            "x-runtara-label": "Can Reply"
+          },
+          "contact_last_seen_at": {
+            "description": "The last activity at of the contact",
+            "type": "number",
+            "x-runtara-label": "Contact Last Seen At"
+          },
+          "created_at": {
+            "description": "The time at which conversation was created",
+            "type": "number",
+            "x-runtara-label": "Created At"
+          },
+          "custom_attributes": {
+            "description": "The object to save custom attributes for conversation, accepts custom attributes key and value",
+            "type": "object",
+            "x-runtara-label": "Custom Attributes"
+          },
+          "first_reply_created_at": {
+            "description": "The time at which the first reply was created",
+            "nullable": true,
+            "type": "number",
+            "x-runtara-label": "First Reply Created At"
+          },
+          "id": {
+            "description": "ID of the conversation",
+            "type": "number",
+            "x-runtara-label": "ID"
+          },
+          "inbox_id": {
+            "description": "ID of the inbox",
+            "type": "number",
+            "x-runtara-label": "Inbox ID"
+          },
+          "labels": {
+            "description": "The labels of the conversation",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "x-runtara-label": "Labels"
+          },
+          "last_activity_at": {
+            "description": "The last activity at of the conversation",
+            "type": "number",
+            "x-runtara-label": "Last Activity At"
+          },
+          "last_message_at": {
+            "description": "Unix timestamp of the most recent public, non-activity message.",
+            "nullable": true,
+            "type": "number",
+            "x-runtara-label": "Last Message At"
+          },
+          "last_non_activity_message": {
+            "description": "The last non activity message",
+            "nullable": true,
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/message"
+              }
+            ],
+            "x-runtara-label": "Last Non Activity Message"
+          },
+          "messages": {
+            "items": {
+              "$ref": "#/components/schemas/message"
+            },
+            "type": "array",
+            "x-runtara-label": "Messages"
+          },
+          "muted": {
+            "description": "Whether the conversation is muted",
+            "type": "boolean",
+            "x-runtara-label": "Muted"
+          },
+          "priority": {
+            "description": "The priority of the conversation",
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Priority"
+          },
+          "sla_events": {
+            "items": {
+              "description": "SLA event objects",
+              "type": "object"
+            },
+            "type": "array",
+            "x-runtara-label": "Sla Events"
+          },
+          "sla_policy_id": {
+            "description": "The ID of the SLA policy",
+            "nullable": true,
+            "type": "number",
+            "x-runtara-label": "Sla Policy ID"
+          },
+          "snoozed_until": {
+            "description": "The time at which the conversation will be unmuted",
+            "nullable": true,
+            "type": "number",
+            "x-runtara-label": "Snoozed Until"
+          },
+          "status": {
+            "description": "The status of the conversation",
+            "enum": [
+              "open",
+              "resolved",
+              "pending"
+            ],
+            "type": "string",
+            "x-runtara-label": "Status"
+          },
+          "timestamp": {
+            "description": "The time at which conversation was created",
+            "type": "number",
+            "x-runtara-label": "Timestamp"
+          },
+          "unread_count": {
+            "description": "The number of unread messages",
+            "type": "number",
+            "x-runtara-label": "Unread Count"
+          },
+          "updated_at": {
+            "description": "The time at which conversation was updated",
+            "type": "number",
+            "x-runtara-label": "Updated At"
+          },
+          "uuid": {
+            "description": "UUID of the conversation",
+            "type": "string",
+            "x-runtara-label": "UUID"
+          },
+          "waiting_since": {
+            "description": "The time at which the conversation was waiting",
+            "nullable": true,
+            "type": "number",
+            "x-runtara-label": "Waiting Since"
+          }
+        },
+        "type": "object"
+      },
+      "conversation_create_payload": {
+        "properties": {
+          "additional_attributes": {
+            "description": "Lets you specify attributes like browser information",
+            "example": {
+              "browser": "Chrome",
+              "browser_version": "89.0.4389.82",
+              "os": "Windows",
+              "os_version": "10"
+            },
+            "type": "object",
+            "x-runtara-label": "Additional Attributes"
+          },
+          "assignee_id": {
+            "description": "Agent Id for assigning a conversation to an agent",
+            "example": 1,
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-example": "1",
+            "x-runtara-label": "Assignee ID"
+          },
+          "contact_id": {
+            "description": "Contact Id for which conversation is created",
+            "example": 1,
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-example": "1",
+            "x-runtara-label": "Contact ID"
+          },
+          "custom_attributes": {
+            "description": "The object to save custom attributes for conversation, accepts custom attributes key and value",
+            "example": {
+              "attribute_key": "attribute_value",
+              "priority_conversation_number": 3
+            },
+            "type": "object",
+            "x-runtara-label": "Custom Attributes"
+          },
+          "inbox_id": {
+            "description": "Id of inbox in which the conversation is created <br/> Allowed Inbox Types: Website, Phone, Api, Email",
+            "example": 1,
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-example": "1",
+            "x-runtara-label": "Inbox ID"
+          },
+          "message": {
+            "description": "The initial message to be sent to the conversation",
+            "properties": {
+              "content": {
+                "description": "The content of the message",
+                "example": "Hello, how can I help you?",
+                "type": "string",
+                "x-runtara-example": "Hello, how can I help you?",
+                "x-runtara-label": "Content"
+              },
+              "template_params": {
+                "description": "The template params for the message in case of whatsapp Channel",
+                "properties": {
+                  "category": {
+                    "description": "Category of the template",
+                    "example": "UTILITY",
+                    "type": "string",
+                    "x-runtara-example": "UTILITY",
+                    "x-runtara-label": "Category"
+                  },
+                  "language": {
+                    "description": "Language of the template",
+                    "example": "en_US",
+                    "type": "string",
+                    "x-runtara-example": "en_US",
+                    "x-runtara-label": "Language"
+                  },
+                  "name": {
+                    "description": "Name of the template",
+                    "example": "sample_issue_resolution",
+                    "type": "string",
+                    "x-runtara-example": "sample_issue_resolution",
+                    "x-runtara-label": "Name"
+                  },
+                  "processed_params": {
+                    "description": "The processed param values for template variables in template",
+                    "example": {
+                      "1": "Chatwoot"
+                    },
+                    "type": "object",
+                    "x-runtara-label": "Processed Params"
+                  }
+                },
+                "type": "object",
+                "x-runtara-label": "Template Params"
+              }
+            },
+            "required": [
+              "content"
+            ],
+            "type": "object",
+            "x-runtara-label": "Message"
+          },
+          "snoozed_until": {
+            "description": "Snoozed until date time",
+            "example": "2030-07-21T17:32:28Z",
+            "format": "date-time",
+            "type": "string",
+            "x-runtara-example": "2030-07-21T17:32:28Z",
+            "x-runtara-label": "Snoozed Until"
+          },
+          "source_id": {
+            "description": "Conversation source id",
+            "example": "1234567890",
+            "type": "string",
+            "x-runtara-example": "1234567890",
+            "x-runtara-label": "Source ID"
+          },
+          "status": {
+            "description": "Specify the conversation whether it's pending, open, closed",
+            "enum": [
+              "open",
+              "resolved",
+              "pending"
+            ],
+            "example": "open",
+            "type": "string",
+            "x-runtara-example": "open",
+            "x-runtara-label": "Status"
+          },
+          "team_id": {
+            "description": "Team Id for assigning a conversation to a team\\",
+            "example": 1,
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-example": "1",
+            "x-runtara-label": "Team ID"
+          }
+        },
+        "required": [
+          "source_id"
+        ],
+        "type": "object"
+      },
+      "conversation_labels": {
+        "properties": {
+          "payload": {
+            "description": "Array of labels",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "x-runtara-label": "Payload"
+          }
+        },
+        "type": "object"
+      },
+      "conversation_list": {
+        "properties": {
+          "data": {
+            "properties": {
+              "meta": {
+                "properties": {
+                  "all_count": {
+                    "type": "number",
+                    "x-runtara-label": "All Count"
+                  },
+                  "assigned_count": {
+                    "type": "number",
+                    "x-runtara-label": "Assigned Count"
+                  },
+                  "mine_count": {
+                    "type": "number",
+                    "x-runtara-label": "Mine Count"
+                  },
+                  "unassigned_count": {
+                    "type": "number",
+                    "x-runtara-label": "Unassigned Count"
+                  }
+                },
+                "type": "object",
+                "x-runtara-label": "Meta"
+              },
+              "payload": {
+                "description": "array of conversations",
+                "items": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/generic_id"
+                    },
+                    {
+                      "$ref": "#/components/schemas/conversation"
+                    },
+                    {
+                      "properties": {
+                        "meta": {
+                          "properties": {
+                            "assignee": {
+                              "allOf": [
+                                {
+                                  "$ref": "#/components/schemas/user"
+                                }
+                              ],
+                              "x-runtara-label": "Assignee"
+                            },
+                            "channel": {
+                              "description": "Channel Type",
+                              "type": "string",
+                              "x-runtara-label": "Channel"
+                            },
+                            "hmac_verified": {
+                              "description": "Whether the hmac is verified",
+                              "type": "boolean",
+                              "x-runtara-label": "Hmac Verified"
+                            },
+                            "sender": {
+                              "properties": {
+                                "additional_attributes": {
+                                  "description": "The additional attributes of the sender",
+                                  "type": "object",
+                                  "x-runtara-label": "Additional Attributes"
+                                },
+                                "availability_status": {
+                                  "description": "The availability status of the sender",
+                                  "type": "string",
+                                  "x-runtara-label": "Availability Status"
+                                },
+                                "blocked": {
+                                  "description": "Whether the sender is blocked",
+                                  "type": "boolean",
+                                  "x-runtara-label": "Blocked"
+                                },
+                                "created_at": {
+                                  "description": "The created at of the sender",
+                                  "type": "number",
+                                  "x-runtara-label": "Created At"
+                                },
+                                "custom_attributes": {
+                                  "description": "The custom attributes of the sender",
+                                  "type": "object",
+                                  "x-runtara-label": "Custom Attributes"
+                                },
+                                "email": {
+                                  "description": "The email of the sender",
+                                  "nullable": true,
+                                  "type": "string",
+                                  "x-runtara-label": "Email"
+                                },
+                                "id": {
+                                  "description": "ID fo the sender",
+                                  "type": "number",
+                                  "x-runtara-label": "ID"
+                                },
+                                "identifier": {
+                                  "description": "The identifier of the sender",
+                                  "nullable": true,
+                                  "type": "string",
+                                  "x-runtara-label": "Identifier"
+                                },
+                                "last_activity_at": {
+                                  "description": "The last activity at of the sender",
+                                  "type": "number",
+                                  "x-runtara-label": "Last Activity At"
+                                },
+                                "name": {
+                                  "description": "The name of the sender",
+                                  "type": "string",
+                                  "x-runtara-label": "Name"
+                                },
+                                "phone_number": {
+                                  "description": "The phone number of the sender",
+                                  "nullable": true,
+                                  "type": "string",
+                                  "x-runtara-label": "Phone Number"
+                                },
+                                "thumbnail": {
+                                  "description": "Avatar URL of the contact",
+                                  "nullable": true,
+                                  "type": "string",
+                                  "x-runtara-label": "Thumbnail"
+                                }
+                              },
+                              "type": "object",
+                              "x-runtara-label": "Sender"
+                            }
+                          },
+                          "type": "object",
+                          "x-runtara-label": "Meta"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                },
+                "type": "array",
+                "x-runtara-label": "Payload"
+              }
+            },
+            "type": "object",
+            "x-runtara-label": "Data"
+          }
+        },
+        "type": "object"
+      },
+      "conversation_message_create_payload": {
+        "properties": {
+          "campaign_id": {
+            "description": "The campaign id to which the message belongs",
+            "example": 1,
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-example": "1",
+            "x-runtara-label": "Campaign ID"
+          },
+          "content": {
+            "description": "The content of the message",
+            "example": "Hello, how can I help you?",
+            "type": "string",
+            "x-runtara-example": "Hello, how can I help you?",
+            "x-runtara-label": "Content"
+          },
+          "content_attributes": {
+            "description": "Attributes based on the content type. For `input_select`, provide an `items` array with\n`title`, `value`, and optional `description`. WhatsApp list messages use `description`\nas the row subtitle when present.\n\nFor replies, set `in_reply_to` to a Chatwoot message ID in this conversation,\nor `in_reply_to_external_id` to its `source_id`.\n",
+            "example": {
+              "items": [
+                {
+                  "description": "Optional WhatsApp list row subtitle",
+                  "title": "Option 1",
+                  "value": "option_1"
+                }
+              ]
+            },
+            "type": "object",
+            "x-runtara-label": "Content Attributes"
+          },
+          "content_type": {
+            "description": "Content type of the message",
+            "enum": [
+              "text",
+              "input_email",
+              "cards",
+              "input_select",
+              "form",
+              "article"
+            ],
+            "example": "text",
+            "type": "string",
+            "x-runtara-example": "text",
+            "x-runtara-label": "Content Type"
+          },
+          "echo_id": {
+            "description": "Client-generated ID returned in the response and real-time event to match an optimistic message.\n",
+            "example": "client-message-123",
+            "type": "string",
+            "x-runtara-example": "client-message-123",
+            "x-runtara-label": "Echo ID"
+          },
+          "message_type": {
+            "description": "The type of the message",
+            "enum": [
+              "outgoing",
+              "incoming"
+            ],
+            "example": "outgoing",
+            "type": "string",
+            "x-runtara-example": "outgoing",
+            "x-runtara-label": "Message Type"
+          },
+          "private": {
+            "description": "Flag to identify if it is a private note",
+            "example": false,
+            "type": "boolean",
+            "x-runtara-example": "false",
+            "x-runtara-label": "Private"
+          },
+          "sender_id": {
+            "description": "Agent bot ID when `sender_type` is `AgentBot`.",
+            "example": 1,
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-example": "1",
+            "x-runtara-label": "Sender ID"
+          },
+          "sender_type": {
+            "description": "Use `AgentBot` with `sender_id` to send an outgoing message as that bot.\n",
+            "enum": [
+              "AgentBot"
+            ],
+            "example": "AgentBot",
+            "type": "string",
+            "x-runtara-example": "AgentBot",
+            "x-runtara-label": "Sender Type"
+          },
+          "source_id": {
+            "description": "External message ID, returned as `source_id`. Use it with\n`content_attributes.in_reply_to_external_id` to reference this message in a reply.\n",
+            "example": "external-message-123",
+            "type": "string",
+            "x-runtara-example": "external-message-123",
+            "x-runtara-label": "Source ID"
+          },
+          "template_params": {
+            "description": "WhatsApp template parameters for sending structured messages",
+            "properties": {
+              "category": {
+                "description": "Category of the template",
+                "enum": [
+                  "UTILITY",
+                  "MARKETING",
+                  "SHIPPING_UPDATE",
+                  "TICKET_UPDATE",
+                  "ISSUE_RESOLUTION"
+                ],
+                "example": "UTILITY",
+                "type": "string",
+                "x-runtara-example": "UTILITY",
+                "x-runtara-label": "Category"
+              },
+              "content_mode": {
+                "default": "rendered",
+                "description": "Format of the top-level `content` field. Existing clients may send rendered\ncontent or omit this field. Set this to `raw_template` only when `content`\ncontains the original template body placeholders.\n",
+                "enum": [
+                  "raw_template",
+                  "rendered"
+                ],
+                "type": "string",
+                "x-runtara-default": "\"rendered\"",
+                "x-runtara-label": "Content Mode"
+              },
+              "language": {
+                "description": "Language code of the template (BCP 47 format)",
+                "example": "en_US",
+                "type": "string",
+                "x-runtara-example": "en_US",
+                "x-runtara-label": "Language"
+              },
+              "name": {
+                "description": "Name of the WhatsApp template (must be approved in WhatsApp Business Manager)",
+                "example": "purchase_receipt",
+                "type": "string",
+                "x-runtara-example": "purchase_receipt",
+                "x-runtara-label": "Name"
+              },
+              "processed_params": {
+                "description": "Processed template parameters organized by component type",
+                "properties": {
+                  "body": {
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "description": "Body component parameters with variable placeholders",
+                    "example": {
+                      "1": "Visa",
+                      "2": "Nike",
+                      "3": "Bill"
+                    },
+                    "type": "object",
+                    "x-runtara-label": "Body"
+                  },
+                  "buttons": {
+                    "description": "Button component parameters for interactive templates",
+                    "items": {
+                      "properties": {
+                        "parameter": {
+                          "description": "Dynamic parameter value for the button",
+                          "example": "SSFSDFSD",
+                          "type": "string",
+                          "x-runtara-example": "SSFSDFSD",
+                          "x-runtara-label": "Parameter"
+                        },
+                        "type": {
+                          "description": "Type of button parameter",
+                          "enum": [
+                            "url",
+                            "copy_code"
+                          ],
+                          "type": "string",
+                          "x-runtara-label": "Type"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "type": "array",
+                    "x-runtara-label": "Buttons"
+                  },
+                  "header": {
+                    "description": "Header component parameters for media templates",
+                    "properties": {
+                      "media_type": {
+                        "description": "Type of media for the header",
+                        "enum": [
+                          "image",
+                          "video",
+                          "document"
+                        ],
+                        "example": "document",
+                        "type": "string",
+                        "x-runtara-example": "document",
+                        "x-runtara-label": "Media Type"
+                      },
+                      "media_url": {
+                        "description": "Publicly accessible URL for IMAGE, VIDEO, or DOCUMENT headers",
+                        "example": "https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf",
+                        "format": "uri",
+                        "type": "string",
+                        "x-runtara-example": "https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf",
+                        "x-runtara-label": "Media URL"
+                      }
+                    },
+                    "type": "object",
+                    "x-runtara-label": "Header"
+                  }
+                },
+                "type": "object",
+                "x-runtara-label": "Processed Params"
+              }
+            },
+            "required": [
+              "name",
+              "category",
+              "language",
+              "processed_params"
+            ],
+            "type": "object",
+            "x-runtara-label": "Template Params"
+          }
+        },
+        "required": [
+          "content"
+        ],
+        "type": "object"
+      },
+      "conversation_show": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/conversation"
+          },
+          {
+            "properties": {
+              "meta": {
+                "properties": {
+                  "assignee": {
+                    "allOf": [
+                      {
+                        "$ref": "#/components/schemas/user"
+                      }
+                    ],
+                    "x-runtara-label": "Assignee"
+                  },
+                  "channel": {
+                    "description": "Channel Type",
+                    "type": "string",
+                    "x-runtara-label": "Channel"
+                  },
+                  "hmac_verified": {
+                    "description": "Whether the hmac is verified",
+                    "type": "boolean",
+                    "x-runtara-label": "Hmac Verified"
+                  },
+                  "sender": {
+                    "properties": {
+                      "additional_attributes": {
+                        "description": "The additional attributes of the sender",
+                        "type": "object",
+                        "x-runtara-label": "Additional Attributes"
+                      },
+                      "availability_status": {
+                        "description": "The availability status of the sender",
+                        "type": "string",
+                        "x-runtara-label": "Availability Status"
+                      },
+                      "blocked": {
+                        "description": "Whether the sender is blocked",
+                        "type": "boolean",
+                        "x-runtara-label": "Blocked"
+                      },
+                      "created_at": {
+                        "description": "The created at of the sender",
+                        "type": "number",
+                        "x-runtara-label": "Created At"
+                      },
+                      "custom_attributes": {
+                        "description": "The custom attributes of the sender",
+                        "type": "object",
+                        "x-runtara-label": "Custom Attributes"
+                      },
+                      "email": {
+                        "description": "The email of the sender",
+                        "nullable": true,
+                        "type": "string",
+                        "x-runtara-label": "Email"
+                      },
+                      "id": {
+                        "description": "ID fo the sender",
+                        "type": "number",
+                        "x-runtara-label": "ID"
+                      },
+                      "identifier": {
+                        "description": "The identifier of the sender",
+                        "nullable": true,
+                        "type": "string",
+                        "x-runtara-label": "Identifier"
+                      },
+                      "last_activity_at": {
+                        "description": "The last activity at of the sender",
+                        "type": "number",
+                        "x-runtara-label": "Last Activity At"
+                      },
+                      "name": {
+                        "description": "The name of the sender",
+                        "type": "string",
+                        "x-runtara-label": "Name"
+                      },
+                      "phone_number": {
+                        "description": "The phone number of the sender",
+                        "nullable": true,
+                        "type": "string",
+                        "x-runtara-label": "Phone Number"
+                      },
+                      "thumbnail": {
+                        "description": "Avatar URL of the contact",
+                        "nullable": true,
+                        "type": "string",
+                        "x-runtara-label": "Thumbnail"
+                      }
+                    },
+                    "type": "object",
+                    "x-runtara-label": "Sender"
+                  }
+                },
+                "type": "object",
+                "x-runtara-label": "Meta"
+              }
+            },
+            "type": "object"
+          }
+        ],
+        "type": "object"
+      },
+      "extended_contact": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/contact"
+          },
+          {
+            "properties": {
+              "availability_status": {
+                "description": "Availability status of the user",
+                "enum": [
+                  "online",
+                  "offline"
+                ],
+                "type": "string",
+                "x-runtara-label": "Availability Status"
+              },
+              "id": {
+                "description": "Id of the user",
+                "type": "number",
+                "x-runtara-label": "ID"
+              }
+            },
+            "type": "object"
+          }
+        ]
+      },
+      "generic_id": {
+        "properties": {
+          "id": {
+            "type": "number",
+            "x-runtara-label": "ID"
+          }
+        },
+        "type": "object"
+      },
+      "inbox": {
+        "properties": {
+          "allow_messages_after_resolved": {
+            "description": "Whether to allow messages after a conversation is resolved",
+            "type": "boolean",
+            "x-runtara-label": "Allow Messages After Resolved"
+          },
+          "auto_assignment_config": {
+            "description": "Configuration settings for auto assignment",
+            "type": "object",
+            "x-runtara-label": "Auto Assignment Config"
+          },
+          "avatar_url": {
+            "description": "The avatar image of the inbox",
+            "type": "string",
+            "x-runtara-label": "Avatar URL"
+          },
+          "bot_name": {
+            "description": "Telegram bot name associated with the inbox",
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Bot Name"
+          },
+          "branded_email_layout": {
+            "description": "Liquid HTML layout for branded email replies. Available to administrators for Email inbox show/update responses.",
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Branded Email Layout"
+          },
+          "business_id": {
+            "description": "TikTok business ID associated with the inbox",
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Business ID"
+          },
+          "business_name": {
+            "description": "Business name associated with the inbox",
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Business Name"
+          },
+          "callback_webhook_url": {
+            "description": "Webhook URL for callbacks",
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Callback Webhook URL"
+          },
+          "channel_id": {
+            "description": "ID of the channel this inbox belongs to",
+            "type": "number",
+            "x-runtara-label": "Channel ID"
+          },
+          "channel_type": {
+            "description": "The type of the inbox",
+            "type": "string",
+            "x-runtara-label": "Channel Type"
+          },
+          "csat_survey_enabled": {
+            "description": "The flag to enable CSAT survey",
+            "type": "boolean",
+            "x-runtara-label": "Csat Survey Enabled"
+          },
+          "email": {
+            "description": "Email address associated with the inbox",
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Email"
+          },
+          "enable_auto_assignment": {
+            "description": "The flag which shows whether Auto Assignment is enabled or not",
+            "type": "boolean",
+            "x-runtara-label": "Enable Auto Assignment"
+          },
+          "enable_email_collect": {
+            "description": "The flag to enable collecting email from contacts",
+            "type": "boolean",
+            "x-runtara-label": "Enable Email Collect"
+          },
+          "greeting_enabled": {
+            "description": "The flag which shows whether greeting is enabled",
+            "type": "boolean",
+            "x-runtara-label": "Greeting Enabled"
+          },
+          "greeting_message": {
+            "description": "A greeting message when the user starts the conversation",
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Greeting Message"
+          },
+          "hmac_mandatory": {
+            "description": "Whether HMAC verification is mandatory",
+            "nullable": true,
+            "type": "boolean",
+            "x-runtara-label": "Hmac Mandatory"
+          },
+          "id": {
+            "description": "ID of the inbox",
+            "type": "number",
+            "x-runtara-label": "ID"
+          },
+          "inbox_identifier": {
+            "description": "Public identifier associated with an API inbox",
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Inbox Identifier"
+          },
+          "instagram_id": {
+            "description": "Instagram account ID associated with the inbox",
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Instagram ID"
+          },
+          "line_channel_id": {
+            "description": "LINE channel ID associated with the inbox",
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Line Channel ID"
+          },
+          "lock_to_single_conversation": {
+            "description": "Whether to lock a contact to a single conversation",
+            "type": "boolean",
+            "x-runtara-label": "Lock To Single Conversation"
+          },
+          "medium": {
+            "description": "Medium of communication (e.g., sms, email)",
+            "type": "string",
+            "x-runtara-label": "Medium"
+          },
+          "messaging_service_sid": {
+            "description": "Messaging service SID for SMS providers",
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Messaging Service Sid"
+          },
+          "name": {
+            "description": "The name of the inbox",
+            "type": "string",
+            "x-runtara-label": "Name"
+          },
+          "out_of_office_message": {
+            "description": "Message to show when agents are out of office",
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Out Of Office Message"
+          },
+          "page_id": {
+            "description": "Facebook Page ID associated with the inbox",
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Page ID"
+          },
+          "phone_number": {
+            "description": "Phone number associated with the inbox",
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Phone Number"
+          },
+          "profile_id": {
+            "description": "X profile ID associated with the inbox",
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Profile ID"
+          },
+          "provider": {
+            "description": "Provider of the channel",
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Provider"
+          },
+          "provider_name": {
+            "description": "Provider username or page name associated with the social inbox",
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Provider Name"
+          },
+          "reply_time": {
+            "description": "Expected reply time",
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Reply Time"
+          },
+          "selected_feature_flags": {
+            "description": "Selected feature flags for the inbox",
+            "items": {
+              "type": "string"
+            },
+            "nullable": true,
+            "type": "array",
+            "x-runtara-label": "Selected Feature Flags"
+          },
+          "sender_name_type": {
+            "description": "Type of sender name to display (e.g., friendly)",
+            "type": "string",
+            "x-runtara-label": "Sender Name Type"
+          },
+          "timezone": {
+            "description": "Timezone configuration for the inbox",
+            "type": "string",
+            "x-runtara-label": "Timezone"
+          },
+          "web_widget_script": {
+            "description": "Script used to load the website widget",
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Web Widget Script"
+          },
+          "website_token": {
+            "description": "Website Token",
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Website Token"
+          },
+          "website_url": {
+            "description": "Website URL",
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Website URL"
+          },
+          "welcome_tagline": {
+            "description": "Welcome tagline to be displayed on the widget",
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Welcome Tagline"
+          },
+          "welcome_title": {
+            "description": "Welcome title to be displayed on the widget",
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Welcome Title"
+          },
+          "widget_color": {
+            "description": "Widget Color used for customization of the widget",
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Widget Color"
+          },
+          "working_hours": {
+            "description": "Configuration for working hours of the inbox",
+            "items": {
+              "properties": {
+                "close_hour": {
+                  "description": "Hour when inbox closes (0-23)",
+                  "nullable": true,
+                  "type": "number",
+                  "x-runtara-label": "Close Hour"
+                },
+                "close_minutes": {
+                  "description": "Minutes of the hour when inbox closes (0-59)",
+                  "nullable": true,
+                  "type": "number",
+                  "x-runtara-label": "Close Minutes"
+                },
+                "closed_all_day": {
+                  "description": "Whether the inbox is closed for the entire day",
+                  "type": "boolean",
+                  "x-runtara-label": "Closed All Day"
+                },
+                "day_of_week": {
+                  "description": "Day of the week (0-6, where 0 is Sunday)",
+                  "type": "number",
+                  "x-runtara-label": "Day Of Week"
+                },
+                "open_all_day": {
+                  "description": "Whether the inbox is open for the entire day",
+                  "type": "boolean",
+                  "x-runtara-label": "Open All Day"
+                },
+                "open_hour": {
+                  "description": "Hour when inbox opens (0-23)",
+                  "nullable": true,
+                  "type": "number",
+                  "x-runtara-label": "Open Hour"
+                },
+                "open_minutes": {
+                  "description": "Minutes of the hour when inbox opens (0-59)",
+                  "nullable": true,
+                  "type": "number",
+                  "x-runtara-label": "Open Minutes"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array",
+            "x-runtara-label": "Working Hours"
+          },
+          "working_hours_enabled": {
+            "description": "The flag which shows whether working hours feature is enabled",
+            "type": "boolean",
+            "x-runtara-label": "Working Hours Enabled"
+          }
+        },
+        "type": "object"
+      },
+      "inbox_contact": {
+        "properties": {
+          "avatar_url": {
+            "description": "The avatar image of the inbox",
+            "type": "string",
+            "x-runtara-label": "Avatar URL"
+          },
+          "channel_id": {
+            "description": "The ID of the channel",
+            "type": "number",
+            "x-runtara-label": "Channel ID"
+          },
+          "channel_type": {
+            "description": "The type of the inbox",
+            "type": "string",
+            "x-runtara-label": "Channel Type"
+          },
+          "id": {
+            "description": "ID of the inbox",
+            "type": "number",
+            "x-runtara-label": "ID"
+          },
+          "name": {
+            "description": "The name of the inbox",
+            "type": "string",
+            "x-runtara-label": "Name"
+          },
+          "provider": {
+            "description": "The provider of the inbox",
+            "type": "string",
+            "x-runtara-label": "Provider"
+          }
+        },
+        "type": "object"
+      },
+      "label": {
+        "properties": {
+          "color": {
+            "description": "Hex color code for the label",
+            "type": "string",
+            "x-runtara-label": "Color"
+          },
+          "description": {
+            "description": "The description of the label",
+            "type": "string",
+            "x-runtara-label": "Description"
+          },
+          "id": {
+            "description": "The ID of the label",
+            "type": "number",
+            "x-runtara-label": "ID"
+          },
+          "show_on_sidebar": {
+            "description": "Whether the label should appear in the sidebar",
+            "type": "boolean",
+            "x-runtara-label": "Show On Sidebar"
+          },
+          "title": {
+            "description": "The title of the label",
+            "type": "string",
+            "x-runtara-label": "Title"
+          }
+        },
+        "type": "object"
+      },
+      "message": {
+        "properties": {
+          "account_id": {
+            "description": "The ID of the account",
+            "type": "number",
+            "x-runtara-label": "Account ID"
+          },
+          "additional_attributes": {
+            "description": "The additional attributes of the message",
+            "type": "object",
+            "x-runtara-label": "Additional Attributes"
+          },
+          "attachment": {
+            "description": "The file object attached to the image",
+            "nullable": true,
+            "type": "object",
+            "x-runtara-label": "Attachment"
+          },
+          "content": {
+            "description": "The text content of the message",
+            "type": "string",
+            "x-runtara-label": "Content"
+          },
+          "content_attributes": {
+            "description": "The content attributes for each content_type",
+            "type": "object",
+            "x-runtara-label": "Content Attributes"
+          },
+          "content_type": {
+            "description": "The type of the template message",
+            "enum": [
+              "text",
+              "input_text",
+              "input_textarea",
+              "input_email",
+              "input_select",
+              "cards",
+              "form",
+              "article",
+              "incoming_email",
+              "input_csat",
+              "integrations",
+              "sticker",
+              "voice_call",
+              null
+            ],
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Content Type"
+          },
+          "conversation": {
+            "description": "The conversation object",
+            "nullable": true,
+            "type": "object",
+            "x-runtara-label": "Conversation"
+          },
+          "conversation_id": {
+            "description": "The ID of the conversation",
+            "type": "number",
+            "x-runtara-label": "Conversation ID"
+          },
+          "created_at": {
+            "description": "The time at which message was created",
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "Created At"
+          },
+          "external_source_ids": {
+            "description": "The external source IDs of the message",
+            "type": "object",
+            "x-runtara-label": "External Source IDs"
+          },
+          "id": {
+            "description": "The ID of the message",
+            "type": "number",
+            "x-runtara-label": "ID"
+          },
+          "inbox_id": {
+            "description": "The ID of the inbox",
+            "type": "number",
+            "x-runtara-label": "Inbox ID"
+          },
+          "message_type": {
+            "description": "The type of the message",
+            "enum": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "Message Type"
+          },
+          "private": {
+            "description": "The flags which shows whether the message is private or not",
+            "type": "boolean",
+            "x-runtara-label": "Private"
+          },
+          "processed_message_content": {
+            "description": "The processed message content",
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Processed Message Content"
+          },
+          "sender": {
+            "description": "User/Agent/AgentBot object",
+            "type": "object",
+            "x-runtara-label": "Sender"
+          },
+          "sender_id": {
+            "description": "The ID of the sender",
+            "nullable": true,
+            "type": "number",
+            "x-runtara-label": "Sender ID"
+          },
+          "sender_type": {
+            "description": "The type of the sender",
+            "enum": [
+              "Contact",
+              "User",
+              "AgentBot",
+              "Captain::Assistant",
+              null
+            ],
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Sender Type"
+          },
+          "sentiment": {
+            "description": "The sentiment of the message",
+            "nullable": true,
+            "type": "object",
+            "x-runtara-label": "Sentiment"
+          },
+          "source_id": {
+            "description": "The source ID of the message",
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Source ID"
+          },
+          "status": {
+            "description": "The status of the message",
+            "enum": [
+              "sent",
+              "delivered",
+              "read",
+              "failed",
+              null
+            ],
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Status"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "description": "The time at which message was updated",
+            "x-runtara-label": "Updated At"
+          }
+        },
+        "type": "object"
+      },
+      "request_error": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "x-runtara-label": "Code"
+          },
+          "field": {
+            "type": "string",
+            "x-runtara-label": "Field"
+          },
+          "message": {
+            "type": "string",
+            "x-runtara-label": "Message"
+          }
+        },
+        "type": "object"
+      },
+      "team": {
+        "properties": {
+          "account_id": {
+            "description": "The ID of the account with the team is a part of",
+            "type": "number",
+            "x-runtara-label": "Account ID"
+          },
+          "allow_auto_assign": {
+            "description": "If this setting is turned on, the system would automatically assign the conversation to an agent in the team while assigning the conversation to a team",
+            "type": "boolean",
+            "x-runtara-label": "Allow Auto Assign"
+          },
+          "description": {
+            "description": "The description about the team",
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Description"
+          },
+          "icon": {
+            "description": "An emoji or icon shown next to the team",
+            "type": "string",
+            "x-runtara-label": "Icon"
+          },
+          "icon_color": {
+            "description": "The color used for the team icon",
+            "type": "string",
+            "x-runtara-label": "Icon Color"
+          },
+          "id": {
+            "description": "The ID of the team",
+            "type": "number",
+            "x-runtara-label": "ID"
+          },
+          "is_member": {
+            "description": "This field shows whether the current user is a part of the team",
+            "type": "boolean",
+            "x-runtara-label": "Is Member"
+          },
+          "name": {
+            "description": "The name of the team",
+            "type": "string",
+            "x-runtara-label": "Name"
+          }
+        },
+        "type": "object"
+      },
+      "user": {
+        "properties": {
+          "access_token": {
+            "type": "string",
+            "x-runtara-label": "Access Token"
+          },
+          "account_id": {
+            "type": "number",
+            "x-runtara-label": "Account ID"
+          },
+          "accounts": {
+            "items": {
+              "properties": {
+                "active_at": {
+                  "format": "date-time",
+                  "nullable": true,
+                  "type": "string",
+                  "x-runtara-label": "Active At"
+                },
+                "auto_offline": {
+                  "type": "boolean",
+                  "x-runtara-label": "Auto Offline"
+                },
+                "availability": {
+                  "type": "string",
+                  "x-runtara-label": "Availability"
+                },
+                "availability_status": {
+                  "type": "string",
+                  "x-runtara-label": "Availability Status"
+                },
+                "custom_role": {
+                  "nullable": true,
+                  "type": "object",
+                  "x-runtara-label": "Custom Role"
+                },
+                "custom_role_id": {
+                  "nullable": true,
+                  "type": "number",
+                  "x-runtara-label": "Custom Role ID"
+                },
+                "id": {
+                  "type": "number",
+                  "x-runtara-label": "ID"
+                },
+                "name": {
+                  "type": "string",
+                  "x-runtara-label": "Name"
+                },
+                "permissions": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array",
+                  "x-runtara-label": "Permissions"
+                },
+                "role": {
+                  "enum": [
+                    "administrator",
+                    "agent"
+                  ],
+                  "type": "string",
+                  "x-runtara-label": "Role"
+                },
+                "status": {
+                  "type": "string",
+                  "x-runtara-label": "Status"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array",
+            "x-runtara-label": "Accounts"
+          },
+          "available_name": {
+            "type": "string",
+            "x-runtara-label": "Available Name"
+          },
+          "avatar_url": {
+            "type": "string",
+            "x-runtara-label": "Avatar URL"
+          },
+          "confirmed": {
+            "type": "boolean",
+            "x-runtara-label": "Confirmed"
+          },
+          "custom_attributes": {
+            "description": "Available for users who are created through platform APIs and has custom attributes associated.",
+            "type": "object",
+            "x-runtara-label": "Custom Attributes"
+          },
+          "display_name": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Display Name"
+          },
+          "email": {
+            "type": "string",
+            "x-runtara-label": "Email"
+          },
+          "hmac_identifier": {
+            "type": "string",
+            "x-runtara-label": "Hmac Identifier"
+          },
+          "id": {
+            "type": "number",
+            "x-runtara-label": "ID"
+          },
+          "inviter_id": {
+            "nullable": true,
+            "type": "number",
+            "x-runtara-label": "Inviter ID"
+          },
+          "message_signature": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Message Signature"
+          },
+          "name": {
+            "type": "string",
+            "x-runtara-label": "Name"
+          },
+          "provider": {
+            "type": "string",
+            "x-runtara-label": "Provider"
+          },
+          "pubsub_token": {
+            "type": "string",
+            "x-runtara-label": "Pubsub Token"
+          },
+          "role": {
+            "enum": [
+              "agent",
+              "administrator"
+            ],
+            "type": "string",
+            "x-runtara-label": "Role"
+          },
+          "type": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Type"
+          },
+          "ui_settings": {
+            "type": "object",
+            "x-runtara-label": "Ui Settings"
+          },
+          "uid": {
+            "type": "string",
+            "x-runtara-label": "Uid"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "agentBotApiKey": {
+        "description": "Find your agent bot token in **Settings → Agent Bots**. For new integrations, use Bearer authentication in Chatwoot `v4.19.0` and later. Agent bot tokens can access only bot-permitted APIs.",
+        "in": "header",
+        "name": "api_access_token",
+        "type": "apiKey"
+      },
+      "agentBotBearerAuth": {
+        "description": "Authenticate with `Authorization: Bearer <token>` using an agent bot token from **Settings → Agent Bots**. Available in Chatwoot `v4.19.0` and later.",
+        "scheme": "bearer",
+        "type": "http"
+      },
+      "platformAppApiKey": {
+        "description": "Create a platform app in **Super Admin** to get its token. For new integrations, use Bearer authentication in Chatwoot `v4.19.0` and later. Platform app tokens can provision agent bots, accounts, users, and roles.",
+        "in": "header",
+        "name": "api_access_token",
+        "type": "apiKey"
+      },
+      "platformAppBearerAuth": {
+        "description": "Authenticate with `Authorization: Bearer <token>` using a platform app token from **Super Admin**. Available in Chatwoot `v4.19.0` and later.",
+        "scheme": "bearer",
+        "type": "http"
+      },
+      "userApiKey": {
+        "description": "Find your API token in **Profile Settings**. The `api_access_token` header remains supported, but will be deprecated in a future release. For new integrations, use Bearer authentication.",
+        "in": "header",
+        "name": "api_access_token",
+        "type": "apiKey"
+      },
+      "userBearerAuth": {
+        "description": "Authenticate with `Authorization: Bearer <token>` using a user API token from **Profile Settings**. Available in Chatwoot `v4.19.0` and later.",
+        "scheme": "bearer",
+        "type": "http"
+      }
+    }
+  },
+  "info": {
+    "contact": {
+      "email": "hello@chatwoot.com"
+    },
+    "description": "This is the API documentation for Chatwoot server.",
+    "license": {
+      "name": "MIT License",
+      "url": "https://opensource.org/licenses/MIT"
+    },
+    "termsOfService": "https://www.chatwoot.com/terms-of-service/",
+    "title": "Chatwoot",
+    "version": "1.1.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/agents": {
+      "get": {
+        "description": "Get Details of Agents in an Account",
+        "operationId": "get-account-agents",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Array of all active agents",
+                  "items": {
+                    "$ref": "#/components/schemas/agent"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            },
+            "description": "Access denied"
+          }
+        },
+        "security": [
+          {
+            "userBearerAuth": []
+          },
+          {
+            "userApiKey": []
+          }
+        ],
+        "summary": "List Agents in Account",
+        "tags": [
+          "Agents"
+        ],
+        "x-runtara-connection-path-prefix": "/api/v1/accounts/{account_id}",
+        "x-runtara-summary": "List Agents in Account"
+      },
+      "parameters": []
+    },
+    "/contacts": {
+      "get": {
+        "description": "Listing all the resolved contacts with pagination (Page size = 15). Resolved contacts are the ones with a value for identifier, email or phone number",
+        "operationId": "contactList",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/contact_sort_param"
+          },
+          {
+            "$ref": "#/components/parameters/page"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/contacts_list_response"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            },
+            "description": "Bad Request Error"
+          }
+        },
+        "security": [
+          {
+            "userBearerAuth": []
+          },
+          {
+            "userApiKey": []
+          }
+        ],
+        "summary": "List Contacts",
+        "tags": [
+          "Contacts"
+        ],
+        "x-runtara-connection-path-prefix": "/api/v1/accounts/{account_id}",
+        "x-runtara-first": true,
+        "x-runtara-summary": "List Contacts"
+      },
+      "post": {
+        "description": "Create a new Contact",
+        "operationId": "contactCreate",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/contact_create_payload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/extended_contact"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            },
+            "description": "Bad Request Error"
+          }
+        },
+        "security": [
+          {
+            "userBearerAuth": []
+          },
+          {
+            "userApiKey": []
+          }
+        ],
+        "summary": "Create Contact",
+        "tags": [
+          "Contacts"
+        ],
+        "x-runtara-connection-path-prefix": "/api/v1/accounts/{account_id}",
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Create Contact"
+      }
+    },
+    "/contacts/filter": {
+      "post": {
+        "description": "Filter contacts with custom filter options and pagination",
+        "operationId": "contactFilter",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "page",
+            "schema": {
+              "type": "number"
+            },
+            "x-runtara-label": "Page"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "payload": {
+                    "example": [
+                      {
+                        "attribute_key": "name",
+                        "filter_operator": "equal_to",
+                        "query_operator": "AND",
+                        "values": [
+                          "en"
+                        ]
+                      },
+                      {
+                        "attribute_key": "country_code",
+                        "filter_operator": "equal_to",
+                        "query_operator": null,
+                        "values": [
+                          "us"
+                        ]
+                      }
+                    ],
+                    "items": {
+                      "properties": {
+                        "attribute_key": {
+                          "description": "filter attribute name",
+                          "type": "string",
+                          "x-runtara-label": "Attribute Key"
+                        },
+                        "filter_operator": {
+                          "description": "filter operator name",
+                          "enum": [
+                            "equal_to",
+                            "not_equal_to",
+                            "contains",
+                            "does_not_contain"
+                          ],
+                          "type": "string",
+                          "x-runtara-label": "Filter Operator"
+                        },
+                        "query_operator": {
+                          "description": "query operator name",
+                          "enum": [
+                            "AND",
+                            "OR"
+                          ],
+                          "type": "string",
+                          "x-runtara-label": "Query Operator"
+                        },
+                        "timezone": {
+                          "description": "IANA timezone for created_at and last_activity_at date comparisons, including days_before. Omit to retain UTC behavior. Date-only custom attributes are not converted.",
+                          "example": "America/Sao_Paulo",
+                          "type": "string",
+                          "x-runtara-example": "America/Sao_Paulo",
+                          "x-runtara-label": "Timezone"
+                        },
+                        "values": {
+                          "description": "array of the attribute values to filter",
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array",
+                          "x-runtara-label": "Values"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "type": "array",
+                    "x-runtara-label": "Payload"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/contacts_list_response"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            },
+            "description": "Bad Request Error"
+          }
+        },
+        "security": [
+          {
+            "userBearerAuth": []
+          },
+          {
+            "userApiKey": []
+          }
+        ],
+        "summary": "Contact Filter",
+        "tags": [
+          "Contacts"
+        ],
+        "x-runtara-connection-path-prefix": "/api/v1/accounts/{account_id}",
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Contact Filter"
+      }
+    },
+    "/contacts/search": {
+      "get": {
+        "description": "Search the resolved contacts using a search key, currently supports email search (Page size = 15). Resolved contacts are the ones with a value for identifier, email or phone number",
+        "operationId": "contactSearch",
+        "parameters": [
+          {
+            "description": "Search using contact `name`, `identifier`, `email` or `phone number`",
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "type": "string"
+            },
+            "x-runtara-label": "Q"
+          },
+          {
+            "$ref": "#/components/parameters/contact_sort_param"
+          },
+          {
+            "$ref": "#/components/parameters/page"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/contacts_list_response"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            },
+            "description": "Authentication error"
+          }
+        },
+        "security": [
+          {
+            "userBearerAuth": []
+          },
+          {
+            "userApiKey": []
+          }
+        ],
+        "summary": "Search Contacts",
+        "tags": [
+          "Contacts"
+        ],
+        "x-runtara-connection-path-prefix": "/api/v1/accounts/{account_id}",
+        "x-runtara-summary": "Search Contacts"
+      }
+    },
+    "/contacts/{id}": {
+      "get": {
+        "description": "Get a contact belonging to the account using ID",
+        "operationId": "contactDetails",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/contact_show_response"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            },
+            "description": "Access denied"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            },
+            "description": "Contact not found"
+          }
+        },
+        "security": [
+          {
+            "userBearerAuth": []
+          },
+          {
+            "userApiKey": []
+          }
+        ],
+        "summary": "Show Contact",
+        "tags": [
+          "Contacts"
+        ],
+        "x-runtara-connection-path-prefix": "/api/v1/accounts/{account_id}",
+        "x-runtara-summary": "Show Contact"
+      },
+      "parameters": [
+        {
+          "description": "ID of the contact",
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "number"
+          },
+          "x-runtara-label": "ID"
+        }
+      ],
+      "put": {
+        "description": "Update a contact belonging to the account using ID",
+        "operationId": "contactUpdate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/contact_update_payload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Success"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            },
+            "description": "Access denied"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            },
+            "description": "Contact not found"
+          }
+        },
+        "security": [
+          {
+            "userBearerAuth": []
+          },
+          {
+            "userApiKey": []
+          }
+        ],
+        "summary": "Update Contact",
+        "tags": [
+          "Contacts"
+        ],
+        "x-runtara-connection-path-prefix": "/api/v1/accounts/{account_id}",
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Update Contact"
+      }
+    },
+    "/contacts/{id}/contact_inboxes": {
+      "post": {
+        "description": "Create a contact inbox record for an inbox",
+        "operationId": "contactInboxCreation",
+        "parameters": [
+          {
+            "description": "ID of the contact",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "number"
+            },
+            "x-runtara-label": "ID"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "inbox_id": {
+                    "description": "The ID of the inbox",
+                    "example": 1,
+                    "type": "number",
+                    "x-runtara-example": "1",
+                    "x-runtara-label": "Inbox ID"
+                  },
+                  "source_id": {
+                    "description": "Contact Inbox Source Id",
+                    "type": "string",
+                    "x-runtara-label": "Source ID"
+                  }
+                },
+                "required": [
+                  "inbox_id"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/contact_inboxes"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            },
+            "description": "Authentication error"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            },
+            "description": "Incorrect payload"
+          }
+        },
+        "security": [
+          {
+            "userBearerAuth": []
+          },
+          {
+            "userApiKey": []
+          }
+        ],
+        "summary": "Create contact inbox",
+        "tags": [
+          "Contacts"
+        ],
+        "x-runtara-connection-path-prefix": "/api/v1/accounts/{account_id}",
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Create contact inbox"
+      }
+    },
+    "/contacts/{id}/contactable_inboxes": {
+      "get": {
+        "description": "Get List of contactable Inboxes",
+        "operationId": "contactableInboxesGet",
+        "parameters": [
+          {
+            "description": "ID of the contact",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "number"
+            },
+            "x-runtara-label": "ID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/contactable_inboxes_response"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            },
+            "description": "Authentication error"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            },
+            "description": "Incorrect payload"
+          }
+        },
+        "security": [
+          {
+            "userBearerAuth": []
+          },
+          {
+            "userApiKey": []
+          }
+        ],
+        "summary": "Get Contactable Inboxes",
+        "tags": [
+          "Contacts"
+        ],
+        "x-runtara-connection-path-prefix": "/api/v1/accounts/{account_id}",
+        "x-runtara-summary": "Get Contactable Inboxes"
+      }
+    },
+    "/contacts/{id}/labels": {
+      "parameters": [
+        {
+          "description": "ID of the contact",
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "number"
+          },
+          "x-runtara-label": "ID"
+        }
+      ],
+      "post": {
+        "description": "Add labels to a contact. Note that this API would overwrite the existing list of labels associated to the conversation.",
+        "operationId": "contact-add-labels",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "labels": {
+                    "description": "Array of labels (comma-separated strings)",
+                    "example": [
+                      "support",
+                      "billing"
+                    ],
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "x-runtara-label": "Labels"
+                  }
+                },
+                "required": [
+                  "labels"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/contact_labels"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            },
+            "description": "Contact not found"
+          }
+        },
+        "security": [
+          {
+            "userBearerAuth": []
+          },
+          {
+            "userApiKey": []
+          }
+        ],
+        "summary": "Add Labels",
+        "tags": [
+          "Contact Labels"
+        ],
+        "x-runtara-connection-path-prefix": "/api/v1/accounts/{account_id}",
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Add Labels"
+      }
+    },
+    "/conversations": {
+      "get": {
+        "description": "List all the conversations with pagination",
+        "operationId": "conversationList",
+        "parameters": [
+          {
+            "description": "Filter conversations by assignee type.",
+            "in": "query",
+            "name": "assignee_type",
+            "schema": {
+              "default": "all",
+              "enum": [
+                "me",
+                "unassigned",
+                "all",
+                "assigned"
+              ],
+              "type": "string"
+            },
+            "x-runtara-default": "\"all\"",
+            "x-runtara-label": "Assignee Type"
+          },
+          {
+            "description": "Filter by conversation status.",
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "default": "open",
+              "enum": [
+                "all",
+                "open",
+                "resolved",
+                "pending",
+                "snoozed"
+              ],
+              "type": "string"
+            },
+            "x-runtara-default": "\"open\"",
+            "x-runtara-label": "Status"
+          },
+          {
+            "$ref": "#/components/parameters/conversation_sort"
+          },
+          {
+            "description": "Filters conversations with messages containing the search term",
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "type": "string"
+            },
+            "x-runtara-label": "Q"
+          },
+          {
+            "in": "query",
+            "name": "inbox_id",
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "x-runtara-label": "Inbox ID"
+          },
+          {
+            "in": "query",
+            "name": "team_id",
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "x-runtara-label": "Team ID"
+          },
+          {
+            "in": "query",
+            "name": "labels",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "x-runtara-label": "Labels"
+          },
+          {
+            "description": "paginate through conversations",
+            "in": "query",
+            "name": "page",
+            "schema": {
+              "default": 1,
+              "format": "int64",
+              "type": "integer"
+            },
+            "x-runtara-default": "1",
+            "x-runtara-label": "Page"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/conversation_list"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            },
+            "description": "Bad Request Error"
+          }
+        },
+        "security": [
+          {
+            "userBearerAuth": []
+          },
+          {
+            "userApiKey": []
+          }
+        ],
+        "summary": "Conversations List",
+        "tags": [
+          "Conversations"
+        ],
+        "x-runtara-connection-path-prefix": "/api/v1/accounts/{account_id}",
+        "x-runtara-summary": "Conversations List"
+      },
+      "parameters": [],
+      "post": {
+        "description": "Creating a conversation in chatwoot requires a source id. \n\n Learn more about source_id: https://www.chatwoot.com/hc/user-guide/articles/1677839703-how-to-create-an-api-channel-inbox#send-messages-to-the-api-channel",
+        "operationId": "newConversation",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/conversation_create_payload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "account_id": {
+                      "description": "Account Id",
+                      "type": "number",
+                      "x-runtara-label": "Account ID"
+                    },
+                    "id": {
+                      "description": "ID of the conversation",
+                      "type": "number",
+                      "x-runtara-label": "ID"
+                    },
+                    "inbox_id": {
+                      "description": "ID of the inbox",
+                      "type": "number",
+                      "x-runtara-label": "Inbox ID"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            },
+            "description": "Access denied"
+          }
+        },
+        "security": [
+          {
+            "userBearerAuth": []
+          },
+          {
+            "agentBotBearerAuth": []
+          },
+          {
+            "userApiKey": []
+          },
+          {
+            "agentBotApiKey": []
+          }
+        ],
+        "summary": "Create New Conversation",
+        "tags": [
+          "Conversations"
+        ],
+        "x-runtara-connection-path-prefix": "/api/v1/accounts/{account_id}",
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Create New Conversation"
+      }
+    },
+    "/conversations/filter": {
+      "parameters": [],
+      "post": {
+        "description": "Filter conversations with custom filter options and pagination",
+        "operationId": "conversationFilter",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "page",
+            "schema": {
+              "type": "number"
+            },
+            "x-runtara-label": "Page"
+          },
+          {
+            "$ref": "#/components/parameters/conversation_sort"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "payload": {
+                    "example": [
+                      {
+                        "attribute_key": "browser_language",
+                        "filter_operator": "not_equal_to",
+                        "query_operator": "AND",
+                        "values": [
+                          "en"
+                        ]
+                      },
+                      {
+                        "attribute_key": "status",
+                        "filter_operator": "equal_to",
+                        "query_operator": null,
+                        "values": [
+                          "pending"
+                        ]
+                      }
+                    ],
+                    "items": {
+                      "properties": {
+                        "attribute_key": {
+                          "description": "filter attribute name",
+                          "type": "string",
+                          "x-runtara-label": "Attribute Key"
+                        },
+                        "filter_operator": {
+                          "description": "filter operator name",
+                          "enum": [
+                            "equal_to",
+                            "not_equal_to",
+                            "contains",
+                            "does_not_contain"
+                          ],
+                          "type": "string",
+                          "x-runtara-label": "Filter Operator"
+                        },
+                        "query_operator": {
+                          "description": "query operator name",
+                          "enum": [
+                            "AND",
+                            "OR"
+                          ],
+                          "type": "string",
+                          "x-runtara-label": "Query Operator"
+                        },
+                        "timezone": {
+                          "description": "IANA timezone for created_at and last_activity_at date comparisons, including days_before. Omit to retain UTC behavior. Date-only custom attributes are not converted.",
+                          "example": "America/Sao_Paulo",
+                          "type": "string",
+                          "x-runtara-example": "America/Sao_Paulo",
+                          "x-runtara-label": "Timezone"
+                        },
+                        "values": {
+                          "description": "array of the attribute values to filter",
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array",
+                          "x-runtara-label": "Values"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "type": "array",
+                    "x-runtara-label": "Payload"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/conversation_list"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            },
+            "description": "Bad Request Error"
+          }
+        },
+        "security": [
+          {
+            "userBearerAuth": []
+          },
+          {
+            "userApiKey": []
+          }
+        ],
+        "summary": "Conversations Filter",
+        "tags": [
+          "Conversations"
+        ],
+        "x-runtara-connection-path-prefix": "/api/v1/accounts/{account_id}",
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Conversations Filter"
+      }
+    },
+    "/conversations/{conversation_id}": {
+      "get": {
+        "description": "Get all details regarding a conversation with all messages in the conversation",
+        "operationId": "get-details-of-a-conversation",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/conversation_show"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            },
+            "description": "Access denied"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            },
+            "description": "Conversation not found"
+          }
+        },
+        "security": [
+          {
+            "userBearerAuth": []
+          },
+          {
+            "agentBotBearerAuth": []
+          },
+          {
+            "userApiKey": []
+          }
+        ],
+        "summary": "Conversation Details",
+        "tags": [
+          "Conversations"
+        ],
+        "x-runtara-connection-path-prefix": "/api/v1/accounts/{account_id}",
+        "x-runtara-summary": "Conversation Details"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/conversation_id"
+        }
+      ],
+      "patch": {
+        "description": "Update Conversation Attributes",
+        "operationId": "update-conversation",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "priority": {
+                    "description": "The priority of the conversation. Set to null to clear the priority.",
+                    "enum": [
+                      "urgent",
+                      "high",
+                      "medium",
+                      "low",
+                      null
+                    ],
+                    "example": "high",
+                    "nullable": true,
+                    "type": "string",
+                    "x-runtara-example": "high",
+                    "x-runtara-label": "Priority"
+                  },
+                  "sla_policy_id": {
+                    "description": "The ID of the SLA policy (Available only in Enterprise edition)",
+                    "example": 1,
+                    "type": "number",
+                    "x-runtara-example": "1",
+                    "x-runtara-label": "Sla Policy ID"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/conversation"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            },
+            "description": "Conversation not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "x-runtara-label": "Error"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "userBearerAuth": []
+          },
+          {
+            "agentBotBearerAuth": []
+          },
+          {
+            "userApiKey": []
+          },
+          {
+            "agentBotApiKey": []
+          }
+        ],
+        "summary": "Update Conversation",
+        "tags": [
+          "Conversations"
+        ],
+        "x-runtara-connection-path-prefix": "/api/v1/accounts/{account_id}",
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Update Conversation"
+      }
+    },
+    "/conversations/{conversation_id}/assignments": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/conversation_id"
+        }
+      ],
+      "post": {
+        "description": "Assign a conversation to an agent or a team",
+        "operationId": "assign-a-conversation",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "assignee_id": {
+                    "description": "Id of the assignee user",
+                    "example": 1,
+                    "type": "number",
+                    "x-runtara-example": "1",
+                    "x-runtara-label": "Assignee ID"
+                  },
+                  "team_id": {
+                    "description": "Id of the team. If the assignee_id is present, this param would be ignored",
+                    "example": 1,
+                    "type": "number",
+                    "x-runtara-example": "1",
+                    "x-runtara-label": "Team ID"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/user"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            },
+            "description": "Conversation not found"
+          }
+        },
+        "security": [
+          {
+            "userBearerAuth": []
+          },
+          {
+            "agentBotBearerAuth": []
+          },
+          {
+            "userApiKey": []
+          },
+          {
+            "agentBotApiKey": []
+          }
+        ],
+        "summary": "Assign Conversation",
+        "tags": [
+          "Conversation Assignments"
+        ],
+        "x-runtara-connection-path-prefix": "/api/v1/accounts/{account_id}",
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Assign Conversation"
+      }
+    },
+    "/conversations/{conversation_id}/custom_attributes": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/conversation_id"
+        }
+      ],
+      "post": {
+        "description": "Updates the custom attributes of a conversation",
+        "operationId": "update-custom-attributes-of-a-conversation",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "custom_attributes": {
+                    "description": "The custom attributes to be set for the conversation",
+                    "example": {
+                      "order_id": "12345",
+                      "previous_conversation": "67890"
+                    },
+                    "type": "object",
+                    "x-runtara-label": "Custom Attributes"
+                  },
+                  "merge": {
+                    "default": false,
+                    "description": "When true, only the keys sent in `custom_attributes` are updated and the remaining keys are kept intact. When false (default), the whole custom attributes hash is replaced. Use the destroy_custom_attributes endpoint to remove keys.",
+                    "type": "boolean",
+                    "x-runtara-default": "false",
+                    "x-runtara-label": "Merge"
+                  }
+                },
+                "required": [
+                  "custom_attributes"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "custom_attributes": {
+                      "description": "The custom attributes of the conversation",
+                      "type": "object",
+                      "x-runtara-label": "Custom Attributes"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            },
+            "description": "Conversation not found"
+          }
+        },
+        "security": [
+          {
+            "userBearerAuth": []
+          },
+          {
+            "agentBotBearerAuth": []
+          },
+          {
+            "userApiKey": []
+          }
+        ],
+        "summary": "Update Custom Attributes",
+        "tags": [
+          "Conversations"
+        ],
+        "x-runtara-connection-path-prefix": "/api/v1/accounts/{account_id}",
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Update Custom Attributes"
+      }
+    },
+    "/conversations/{conversation_id}/labels": {
+      "get": {
+        "description": "Lists all the labels of a conversation",
+        "operationId": "list-all-labels-of-a-conversation",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/conversation_labels"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            },
+            "description": "Conversation not found"
+          }
+        },
+        "security": [
+          {
+            "userBearerAuth": []
+          },
+          {
+            "agentBotBearerAuth": []
+          },
+          {
+            "userApiKey": []
+          }
+        ],
+        "summary": "List Labels",
+        "tags": [
+          "Conversations"
+        ],
+        "x-runtara-connection-path-prefix": "/api/v1/accounts/{account_id}",
+        "x-runtara-summary": "List Labels"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/conversation_id"
+        }
+      ],
+      "post": {
+        "description": "Add labels to a conversation. Note that this API would overwrite the existing list of labels associated to the conversation.",
+        "operationId": "conversation-add-labels",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "labels": {
+                    "description": "Array of labels (comma-separated strings)",
+                    "example": [
+                      "support",
+                      "billing"
+                    ],
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "x-runtara-label": "Labels"
+                  }
+                },
+                "required": [
+                  "labels"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/conversation_labels"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            },
+            "description": "Conversation not found"
+          }
+        },
+        "security": [
+          {
+            "userBearerAuth": []
+          },
+          {
+            "agentBotBearerAuth": []
+          },
+          {
+            "userApiKey": []
+          }
+        ],
+        "summary": "Add Labels",
+        "tags": [
+          "Conversations"
+        ],
+        "x-runtara-connection-path-prefix": "/api/v1/accounts/{account_id}",
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Add Labels"
+      }
+    },
+    "/conversations/{conversation_id}/messages": {
+      "get": {
+        "description": "List all messages of a conversation",
+        "operationId": "list-all-messages",
+        "parameters": [
+          {
+            "description": "Fetch messages after the message with this ID. Returns up to 100 messages in ascending order.",
+            "in": "query",
+            "name": "after",
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "x-runtara-label": "After"
+          },
+          {
+            "description": "Fetch messages before the message with this ID. Returns up to 20 messages in ascending order.",
+            "in": "query",
+            "name": "before",
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "x-runtara-label": "Before"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "meta": {
+                      "properties": {
+                        "additional_attributes": {
+                          "type": "object",
+                          "x-runtara-label": "Additional Attributes"
+                        },
+                        "agent_last_seen_at": {
+                          "format": "date-time",
+                          "nullable": true,
+                          "type": "string",
+                          "x-runtara-label": "Agent Last Seen At"
+                        },
+                        "assignee": {
+                          "allOf": [
+                            {
+                              "$ref": "#/components/schemas/agent"
+                            }
+                          ],
+                          "x-runtara-label": "Assignee"
+                        },
+                        "assignee_last_seen_at": {
+                          "format": "date-time",
+                          "nullable": true,
+                          "type": "string",
+                          "x-runtara-label": "Assignee Last Seen At"
+                        },
+                        "contact": {
+                          "allOf": [
+                            {
+                              "$ref": "#/components/schemas/contact"
+                            }
+                          ],
+                          "x-runtara-label": "Contact"
+                        },
+                        "labels": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array",
+                          "x-runtara-label": "Labels"
+                        }
+                      },
+                      "type": "object",
+                      "x-runtara-label": "Meta"
+                    },
+                    "payload": {
+                      "description": "Array of messages",
+                      "items": {
+                        "$ref": "#/components/schemas/message"
+                      },
+                      "type": "array",
+                      "x-runtara-label": "Payload"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            },
+            "description": "Conversation not found"
+          }
+        },
+        "security": [
+          {
+            "userBearerAuth": []
+          },
+          {
+            "userApiKey": []
+          }
+        ],
+        "summary": "Get messages",
+        "tags": [
+          "Messages"
+        ],
+        "x-runtara-connection-path-prefix": "/api/v1/accounts/{account_id}",
+        "x-runtara-summary": "Get messages"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/conversation_id"
+        }
+      ],
+      "post": {
+        "description": "Create a new message in the conversation.\n\nUse `application/json` for text messages and `multipart/form-data` when the\nmessage includes file attachments.\n\n### Multipart attachment request\n\nSend files with the `attachments[]` form field. `curl -F` sets the\n`multipart/form-data` content type and boundary automatically.\n\n```bash\ncurl -X POST \"https://app.chatwoot.com/api/v1/accounts/{account_id}/conversations/{conversation_id}/messages\" \\\n  -H \"Authorization: Bearer <your-api-token>\" \\\n  -F \"content=Here is the screenshot\" \\\n  -F \"message_type=outgoing\" \\\n  -F \"private=false\" \\\n  -F \"attachments[]=@/path/to/screenshot.png\"\n```\n\n### Replying to a message\n\nSet `content_attributes.in_reply_to` to a Chatwoot message ID in this conversation,\nor `content_attributes.in_reply_to_external_id` to its `source_id`.\nChatwoot resolves the other reference and displays the quoted message.\n\n```json\n{\n  \"content\": \"Yes, that one is in stock\",\n  \"content_attributes\": {\n    \"in_reply_to_external_id\": \"external-message-123\"\n  }\n}\n```\n\n## WhatsApp Template Messages\n\nFor WhatsApp channels, you can send structured template messages using the `template_params` field. \nTemplates must be pre-approved in WhatsApp Business Manager.\n\nBy default, `content` is treated as the already-rendered transcript text for\ncompatibility with existing API and mobile clients. To submit the original\ntemplate body instead, set `template_params.content_mode` to `raw_template`;\nChatwoot will substitute `processed_params.body` before saving the transcript.\n\n### Example Templates\n\n**Text with Image Header:**\n```json\n{\n  \"content\": \"Hi your order 121212 is confirmed. Please wait for further updates\",\n  \"template_params\": {\n    \"name\": \"order_confirmation\",\n    \"category\": \"MARKETING\",\n    \"language\": \"en\",\n    \"processed_params\": {\n      \"body\": {\n        \"1\": \"121212\"\n      },\n      \"header\": {\n        \"media_url\": \"https://picsum.photos/200/300\",\n        \"media_type\": \"image\"\n      }\n    }\n  }\n}\n```\n\n**Text with Copy Code Button:**\n```json\n{\n  \"content\": \"Special offer! Get 30% off your next purchase. Use the code below\",\n  \"template_params\": {\n    \"name\": \"discount_coupon\",\n    \"category\": \"MARKETING\",\n    \"language\": \"en\",\n    \"processed_params\": {\n      \"body\": {\n        \"discount_percentage\": \"30\"\n      },\n      \"buttons\": [{\n        \"type\": \"copy_code\",\n        \"parameter\": \"SAVE20\"\n      }]\n    }\n  }\n}\n```\n",
+        "operationId": "create-a-new-message-in-a-conversation",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/conversation_message_create_payload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/generic_id"
+                    },
+                    {
+                      "$ref": "#/components/schemas/message"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            },
+            "description": "Access denied"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            },
+            "description": "Conversation not found"
+          }
+        },
+        "security": [
+          {
+            "userBearerAuth": []
+          },
+          {
+            "agentBotBearerAuth": []
+          },
+          {
+            "userApiKey": []
+          },
+          {
+            "agentBotApiKey": []
+          }
+        ],
+        "summary": "Create New Message",
+        "tags": [
+          "Messages"
+        ],
+        "x-runtara-connection-path-prefix": "/api/v1/accounts/{account_id}",
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Create New Message"
+      }
+    },
+    "/conversations/{conversation_id}/toggle_priority": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/conversation_id"
+        }
+      ],
+      "post": {
+        "description": "Toggles the priority of conversation",
+        "operationId": "toggle-priority-of-a-conversation",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "priority": {
+                    "description": "The priority of the conversation. Omit or set to null to clear the priority.",
+                    "enum": [
+                      "urgent",
+                      "high",
+                      "medium",
+                      "low",
+                      null
+                    ],
+                    "example": "high",
+                    "nullable": true,
+                    "type": "string",
+                    "x-runtara-example": "high",
+                    "x-runtara-label": "Priority"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            },
+            "description": "Conversation not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "x-runtara-label": "Error"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "userBearerAuth": []
+          },
+          {
+            "agentBotBearerAuth": []
+          },
+          {
+            "userApiKey": []
+          },
+          {
+            "agentBotApiKey": []
+          }
+        ],
+        "summary": "Toggle Priority",
+        "tags": [
+          "Conversations"
+        ],
+        "x-runtara-connection-path-prefix": "/api/v1/accounts/{account_id}",
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Toggle Priority"
+      }
+    },
+    "/conversations/{conversation_id}/toggle_status": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/conversation_id"
+        }
+      ],
+      "post": {
+        "description": "Toggle the status of a conversation. Pass `status` to explicitly set the\nconversation state. Use `snoozed` along with `snoozed_until` to snooze a\nconversation until a specific time. If `snoozed_until` is omitted, the\nconversation is snoozed until the next reply from the contact. Regardless\nof the value provided, snoozed conversations always reopen on the next\nreply from the contact.",
+        "operationId": "toggle-status-of-a-conversation",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "snoozed_until": {
+                    "description": "When status is `snoozed`, schedule the reopen time as a Unix timestamp in seconds. If not provided, the conversation is snoozed until the next customer reply. The conversation always reopens when the customer replies.",
+                    "example": 1757506877,
+                    "type": "number",
+                    "x-runtara-example": "1757506877",
+                    "x-runtara-label": "Snoozed Until"
+                  },
+                  "status": {
+                    "description": "The status of the conversation",
+                    "enum": [
+                      "open",
+                      "resolved",
+                      "pending",
+                      "snoozed"
+                    ],
+                    "example": "open",
+                    "type": "string",
+                    "x-runtara-example": "open",
+                    "x-runtara-label": "Status"
+                  }
+                },
+                "required": [
+                  "status"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "meta": {
+                      "type": "object",
+                      "x-runtara-label": "Meta"
+                    },
+                    "payload": {
+                      "properties": {
+                        "conversation_id": {
+                          "type": "number",
+                          "x-runtara-label": "Conversation ID"
+                        },
+                        "current_status": {
+                          "enum": [
+                            "open",
+                            "resolved",
+                            "pending",
+                            "snoozed"
+                          ],
+                          "type": "string",
+                          "x-runtara-label": "Current Status"
+                        },
+                        "success": {
+                          "type": "boolean",
+                          "x-runtara-label": "Success"
+                        }
+                      },
+                      "type": "object",
+                      "x-runtara-label": "Payload"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            },
+            "description": "Conversation not found"
+          }
+        },
+        "security": [
+          {
+            "userBearerAuth": []
+          },
+          {
+            "agentBotBearerAuth": []
+          },
+          {
+            "userApiKey": []
+          },
+          {
+            "agentBotApiKey": []
+          }
+        ],
+        "summary": "Toggle Status",
+        "tags": [
+          "Conversations"
+        ],
+        "x-runtara-connection-path-prefix": "/api/v1/accounts/{account_id}",
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Toggle Status"
+      }
+    },
+    "/inboxes": {
+      "get": {
+        "description": "List all inboxes available in the current account",
+        "operationId": "listAllInboxes",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "payload": {
+                      "description": "Array of inboxes",
+                      "items": {
+                        "$ref": "#/components/schemas/inbox"
+                      },
+                      "type": "array",
+                      "x-runtara-label": "Payload"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            },
+            "description": "Access denied"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            },
+            "description": "Inbox not found"
+          }
+        },
+        "security": [
+          {
+            "userBearerAuth": []
+          },
+          {
+            "userApiKey": []
+          }
+        ],
+        "summary": "List all inboxes",
+        "tags": [
+          "Inboxes"
+        ],
+        "x-runtara-connection-path-prefix": "/api/v1/accounts/{account_id}",
+        "x-runtara-summary": "List all inboxes"
+      }
+    },
+    "/labels": {
+      "get": {
+        "description": "List all labels available in the current account",
+        "operationId": "list-all-labels",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "payload": {
+                      "description": "Array of labels",
+                      "items": {
+                        "$ref": "#/components/schemas/label"
+                      },
+                      "type": "array",
+                      "x-runtara-label": "Payload"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "userBearerAuth": []
+          },
+          {
+            "userApiKey": []
+          }
+        ],
+        "summary": "List all labels",
+        "tags": [
+          "Labels"
+        ],
+        "x-runtara-connection-path-prefix": "/api/v1/accounts/{account_id}",
+        "x-runtara-summary": "List all labels"
+      },
+      "parameters": []
+    },
+    "/teams": {
+      "get": {
+        "description": "List all teams available in the current account",
+        "operationId": "list-all-teams",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Array of teams",
+                  "items": {
+                    "$ref": "#/components/schemas/team"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/bad_request_error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "userBearerAuth": []
+          },
+          {
+            "userApiKey": []
+          }
+        ],
+        "summary": "List all teams",
+        "tags": [
+          "Teams"
+        ],
+        "x-runtara-connection-path-prefix": "/api/v1/accounts/{account_id}",
+        "x-runtara-summary": "List all teams"
+      },
+      "parameters": []
+    }
+  },
+  "servers": [
+    {
+      "url": "https://app.chatwoot.com/"
+    }
+  ]
+}

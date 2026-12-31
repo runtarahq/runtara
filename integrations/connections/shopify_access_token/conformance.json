@@ -1,0 +1,407 @@
+{
+  "samples": [
+    {
+      "baseUrl": "https://mystore.myshopify.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://mystore.myshopify.com/admin/api/2026-10/shop.json",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "access_token": "shpat_x",
+        "shop_domain": "mystore.myshopify.com"
+      },
+      "policies": {
+        "access_token": {
+          "rules": [
+            {
+              "destination": {
+                "host": "mystore.myshopify.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "X-Shopify-Access-Token"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "mystore.myshopify.com",
+                "path_prefix": "/admin/api/2026-10/shop.json",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "X-Shopify-Access-Token"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin/api/2026-10/shop.json"
+        }
+      ],
+      "readable": [
+        "access_token"
+      ]
+    },
+    {
+      "baseUrl": "https://mystore.myshopify.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://mystore.myshopify.com/admin/api/2026-10/shop.json",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "api_version": "2025-01",
+        "shop_domain": "mystore.myshopify.com"
+      },
+      "policies": {
+        "access_token": {
+          "rules": [
+            {
+              "destination": {
+                "host": "mystore.myshopify.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "X-Shopify-Access-Token"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "mystore.myshopify.com",
+                "path_prefix": "/admin/api/2026-10/shop.json",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "X-Shopify-Access-Token"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin/api/2026-10/shop.json"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://my-store-2.myshopify.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://my-store-2.myshopify.com/admin/api/2026-10/shop.json",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "shop_domain": "my-store-2.myshopify.com"
+      },
+      "policies": {
+        "access_token": {
+          "rules": [
+            {
+              "destination": {
+                "host": "my-store-2.myshopify.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "X-Shopify-Access-Token"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "my-store-2.myshopify.com",
+                "path_prefix": "/admin/api/2026-10/shop.json",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "X-Shopify-Access-Token"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin/api/2026-10/shop.json"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {},
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin/api/2026-10/shop.json"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://shop.example.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://shop.example.com/admin/api/2026-10/shop.json",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "shop_domain": "shop.example.com"
+      },
+      "policies": {
+        "access_token": {
+          "rules": [
+            {
+              "destination": {
+                "host": "shop.example.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "X-Shopify-Access-Token"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "shop.example.com",
+                "path_prefix": "/admin/api/2026-10/shop.json",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "{}",
+                  "name": "X-Shopify-Access-Token"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/admin/api/2026-10/shop.json"
+        }
+      ],
+      "readable": []
+    }
+  ],
+  "type": {
+    "clientSecretField": null,
+    "dto": {
+      "category": "ecommerce",
+      "defaultRateLimitConfig": {
+        "burstSize": 4,
+        "maxRetries": 3,
+        "maxWaitMs": 60000,
+        "requestsPerSecond": 2,
+        "retryOnLimit": true
+      },
+      "description": "Connect to Shopify Admin API using an access token",
+      "displayName": "Shopify",
+      "fieldBehaviors": {
+        "access_token": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "api_version": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "shop_domain": {
+          "clearable": false,
+          "requiresReauthorization": false
+        }
+      },
+      "formDefinition": {
+        "allowUnknownFields": false,
+        "fields": {
+          "access_token": {
+            "access": "write",
+            "control": {
+              "kind": "password"
+            },
+            "description": "Shopify Admin API access token (starts with shpat_)",
+            "label": "Access Token",
+            "order": 0,
+            "placeholder": "shpat_xxxxxxxxxxxxx",
+            "required": true,
+            "secret": true,
+            "section": "credentials",
+            "type": "string"
+          },
+          "api_version": {
+            "access": "read_write",
+            "default": "2026-10",
+            "description": "Shopify Admin API version for requests made through this connection by other agents, such as HTTP (e.g., 2026-10). The Shopify agent always uses the version it was built for.",
+            "label": "API Version",
+            "order": 2,
+            "required": false,
+            "section": "configuration",
+            "type": "string"
+          },
+          "shop_domain": {
+            "access": "read_write",
+            "description": "Your Shopify store domain (e.g., mystore.myshopify.com)",
+            "label": "Shop Domain",
+            "order": 1,
+            "placeholder": "mystore.myshopify.com",
+            "required": true,
+            "section": "configuration",
+            "type": "string"
+          }
+        },
+        "schemaVersion": 1,
+        "sections": [
+          {
+            "id": "configuration",
+            "label": "Connection details",
+            "order": 0
+          },
+          {
+            "id": "credentials",
+            "label": "Credentials",
+            "order": 100
+          }
+        ]
+      },
+      "integrationId": "{id}",
+      "sealedFields": [
+        "access_token"
+      ],
+      "summary": "Manage your Shopify store's products, orders and customers.",
+      "testable": true,
+      "testableBeforeSave": true,
+      "trimmedFields": [
+        "access_token"
+      ]
+    },
+    "form": {
+      "allowUnknownFields": false,
+      "fields": {
+        "access_token": {
+          "access": "write",
+          "control": {
+            "kind": "password"
+          },
+          "description": "Shopify Admin API access token (starts with shpat_)",
+          "label": "Access Token",
+          "order": 0,
+          "placeholder": "shpat_xxxxxxxxxxxxx",
+          "required": true,
+          "secret": true,
+          "section": "credentials",
+          "type": "string"
+        },
+        "api_version": {
+          "access": "read_write",
+          "default": "2026-10",
+          "description": "Shopify Admin API version for requests made through this connection by other agents, such as HTTP (e.g., 2026-10). The Shopify agent always uses the version it was built for.",
+          "label": "API Version",
+          "order": 2,
+          "required": false,
+          "section": "configuration",
+          "type": "string"
+        },
+        "shop_domain": {
+          "access": "read_write",
+          "description": "Your Shopify store domain (e.g., mystore.myshopify.com)",
+          "label": "Shop Domain",
+          "order": 1,
+          "placeholder": "mystore.myshopify.com",
+          "required": true,
+          "section": "configuration",
+          "type": "string"
+        }
+      },
+      "schemaVersion": 1,
+      "sections": [
+        {
+          "id": "configuration",
+          "label": "Connection details",
+          "order": 0
+        },
+        {
+          "id": "credentials",
+          "label": "Credentials",
+          "order": 100
+        }
+      ]
+    },
+    "namedEndpoints": [
+      "test"
+    ],
+    "oauth": null,
+    "rateLimit": {
+      "burstSize": 4,
+      "maxRetries": 3,
+      "maxWaitMs": 60000,
+      "requestsPerSecond": 2,
+      "retryOnLimit": true
+    },
+    "sealable": true,
+    "synthetic": [],
+    "webhook": null
+  }
+}

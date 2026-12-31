@@ -1,0 +1,12 @@
+(ns upgrade.pure-branch-match
+  (:require [runtara.core :as wf]
+            [billing :as billing]
+            [shipping :as shipping]))
+
+(def config {:name "Pure branch matching arm v1"})
+
+(defn run [data]
+  (let [charge ^{:id "charge-deposit"} (billing/charge {:amount (:amount data)})
+        _      ^{:id "wait-ship"} (wf/delay 86400000)
+        ship   ^{:id "create-shipment"} (shipping/create {:charge (:chargeId charge)})]
+    {:charge (:chargeId charge) :shipment (:trackingId ship)}))

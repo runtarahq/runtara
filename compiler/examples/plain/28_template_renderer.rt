@@ -1,0 +1,68 @@
+; Mustache-style template renderer expanding `{{a.b.c}}` dotted paths against a
+; nested JSON context, with optional strict mode that fails on missing keys.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/28_template_renderer.rt \
+;     --data '{"template": "Hello {{user.name}}, order {{order.id}} is {{order.status}}.",
+;              "context": {"user": {"name": "Ada"},
+;                          "order": {"id": "ORD-42", "status": "shipped"}},
+;              "strict": true}'
+;
+; gives
+;
+;   {"rendered": "Hello Ada, order ORD-42 is shipped.", "missing": []}
+;
+; In strict mode, any missing path fails with `MISSING_KEY`. In lenient mode
+; (the default), missing placeholders expand to `""` and are listed in `missing`.
+(ns plain.template-renderer
+  (:require [runtara.string :as str]))
+
+(def config
+  {:name "Template renderer"
+   :inputs {:template {:type :string :required true}
+            :context {:type :object :required true}
+            :strict {:type :boolean :required false}}})
+
+(defn- find-close [chars start]
+  (let [n (count chars)]
+    (loop [j start]
+      (cond
+        (>= (inc j) n) nil
+        (and (= (nth chars j) "}") (= (nth chars (inc j)) "}")) j
+        :else (recur (inc j))))))
+
+(defn- resolve-path [context path-str]
+  (let [segs (str/split path-str #"\.")
+        sentinel :__not-found__
+        val (get-in context segs sentinel)]
+    (if (= val sentinel)
+      {:found false :value nil}
+      {:found true :value val})))
+
+(defn run [{:keys [template context strict] :or {strict false}}]
+  (let [chars (str/chars template)
+        n (count chars)]
+    (loop [i 0
+           parts []
+           missing []]
+      (if (>= i n)
+        (cond-> {:rendered (str/join "" parts)
+                 :missing (distinct missing)}
+          (and strict (not (empty? missing)))
+          (assoc :strictChecked true))
+        (if (and (< (inc i) n)
+                 (= (nth chars i) "{")
+                 (= (nth chars (inc i)) "{"))
+          (if-let [close-idx (find-close chars (+ i 2))]
+            (let [key-name (str/trim (str/join "" (take (- close-idx (+ i 2)) (drop (+ i 2) chars))))
+                  res (resolve-path context key-name)]
+              (if (:found res)
+                (recur (+ close-idx 2)
+                       (conj parts (or (some-> (:value res) str) ""))
+                       missing)
+                (do
+                  (when strict
+                    (fail {:code "MISSING_KEY"
+                           :message (str "missing template key: " key-name)}))
+                  (recur (+ close-idx 2) parts (conj missing key-name)))))
+            (fail {:code "UNCLOSED_TAG" :message "unclosed '{{' placeholder"}))
+          (recur (inc i) (conj parts (nth chars i)) missing))))))

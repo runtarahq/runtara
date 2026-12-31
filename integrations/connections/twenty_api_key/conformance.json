@@ -1,0 +1,488 @@
+{
+  "samples": [
+    {
+      "baseUrl": "https://api.twenty.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.twenty.com/rest/companies",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "api_key": "key"
+      },
+      "policies": {
+        "api_key": {
+          "rules": [
+            {
+              "destination": {
+                "host": "api.twenty.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twenty.com",
+                "path_prefix": "/rest/companies",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        },
+        "webhook_secret": {
+          "verify": {
+            "hmac": {
+              "hash": "sha256"
+            }
+          }
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/rest/people?limit=1"
+        },
+        {
+          "allowed": true,
+          "method": "PATCH",
+          "path": "/rest/companies/c6d5a586-033b-4a10-b4bf-be5226ab8027"
+        }
+      ],
+      "readable": [
+        "api_key"
+      ]
+    },
+    {
+      "baseUrl": "https://crm.example.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://crm.example.com/rest/companies",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "api_key": "key",
+        "url": "https://crm.example.com/rest/people?limit=1",
+        "webhook_secret": "hook"
+      },
+      "policies": {
+        "api_key": {
+          "rules": [
+            {
+              "destination": {
+                "host": "crm.example.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "crm.example.com",
+                "path_prefix": "/rest/companies",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        },
+        "webhook_secret": {
+          "verify": {
+            "hmac": {
+              "hash": "sha256"
+            }
+          }
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/rest/people?limit=1"
+        },
+        {
+          "allowed": true,
+          "method": "PATCH",
+          "path": "/rest/companies/c6d5a586-033b-4a10-b4bf-be5226ab8027"
+        }
+      ],
+      "readable": [
+        "api_key",
+        "webhook_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://crm.example.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://crm.example.com/rest/companies",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "api_key": "key",
+        "url": "https://crm.example.com/"
+      },
+      "policies": {
+        "api_key": {
+          "rules": [
+            {
+              "destination": {
+                "host": "crm.example.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "crm.example.com",
+                "path_prefix": "/rest/companies",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        },
+        "webhook_secret": {
+          "verify": {
+            "hmac": {
+              "hash": "sha256"
+            }
+          }
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/rest/people?limit=1"
+        },
+        {
+          "allowed": true,
+          "method": "PATCH",
+          "path": "/rest/companies/c6d5a586-033b-4a10-b4bf-be5226ab8027"
+        }
+      ],
+      "readable": [
+        "api_key"
+      ]
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "api_key": "key",
+        "url": "not a url"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/rest/people?limit=1"
+        },
+        {
+          "allowed": true,
+          "method": "PATCH",
+          "path": "/rest/companies/c6d5a586-033b-4a10-b4bf-be5226ab8027"
+        }
+      ],
+      "readable": [
+        "api_key"
+      ]
+    },
+    {
+      "baseUrl": "https://api.twenty.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://api.twenty.com/rest/companies",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {},
+      "policies": {
+        "api_key": {
+          "rules": [
+            {
+              "destination": {
+                "host": "api.twenty.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "api.twenty.com",
+                "path_prefix": "/rest/companies",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        },
+        "webhook_secret": {
+          "verify": {
+            "hmac": {
+              "hash": "sha256"
+            }
+          }
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/rest/people?limit=1"
+        },
+        {
+          "allowed": true,
+          "method": "PATCH",
+          "path": "/rest/companies/c6d5a586-033b-4a10-b4bf-be5226ab8027"
+        }
+      ],
+      "readable": []
+    }
+  ],
+  "type": {
+    "clientSecretField": null,
+    "dto": {
+      "category": "crm",
+      "defaultRateLimitConfig": {
+        "burstSize": 40,
+        "maxRetries": 3,
+        "maxWaitMs": 60000,
+        "requestsPerSecond": 1,
+        "retryOnLimit": true
+      },
+      "description": "Connect to a Twenty CRM workspace (Twenty Cloud or your own server) with an API key",
+      "displayName": "Twenty",
+      "fieldBehaviors": {
+        "api_key": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "url": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "webhook_secret": {
+          "clearable": false,
+          "requiresReauthorization": false
+        }
+      },
+      "formDefinition": {
+        "allowUnknownFields": false,
+        "fields": {
+          "api_key": {
+            "access": "write",
+            "control": {
+              "kind": "password"
+            },
+            "description": "Settings → APIs & Webhooks → Create API key; the key acts with the role it is given",
+            "label": "API Key",
+            "order": 1,
+            "required": true,
+            "secret": true,
+            "section": "credentials",
+            "type": "string"
+          },
+          "url": {
+            "access": "read_write",
+            "default": "\"https://api.twenty.com\"",
+            "description": "Twenty Cloud's API, or your own server's address",
+            "format": "url",
+            "label": "API URL",
+            "order": 0,
+            "placeholder": "https://api.twenty.com",
+            "required": true,
+            "section": "configuration",
+            "type": "string"
+          },
+          "webhook_secret": {
+            "access": "write",
+            "control": {
+              "kind": "password"
+            },
+            "description": "For triggers: the secret of the workspace's webhook (Settings → APIs & Webhooks), which signs what it sends",
+            "label": "Webhook Secret",
+            "order": 2,
+            "required": false,
+            "secret": true,
+            "section": "credentials",
+            "type": "string"
+          }
+        },
+        "schemaVersion": 1,
+        "sections": [
+          {
+            "id": "configuration",
+            "label": "Connection details",
+            "order": 0
+          },
+          {
+            "id": "credentials",
+            "label": "Credentials",
+            "order": 100
+          }
+        ]
+      },
+      "integrationId": "{id}",
+      "sealedFields": [
+        "api_key",
+        "webhook_secret"
+      ],
+      "summary": "Work with people, companies and deals in your Twenty CRM.",
+      "testable": true,
+      "testableBeforeSave": true,
+      "trimmedFields": [
+        "api_key",
+        "webhook_secret"
+      ]
+    },
+    "form": {
+      "allowUnknownFields": false,
+      "fields": {
+        "api_key": {
+          "access": "write",
+          "control": {
+            "kind": "password"
+          },
+          "description": "Settings → APIs & Webhooks → Create API key; the key acts with the role it is given",
+          "label": "API Key",
+          "order": 1,
+          "required": true,
+          "secret": true,
+          "section": "credentials",
+          "type": "string"
+        },
+        "url": {
+          "access": "read_write",
+          "default": "\"https://api.twenty.com\"",
+          "description": "Twenty Cloud's API, or your own server's address",
+          "format": "url",
+          "label": "API URL",
+          "order": 0,
+          "placeholder": "https://api.twenty.com",
+          "required": true,
+          "section": "configuration",
+          "type": "string"
+        },
+        "webhook_secret": {
+          "access": "write",
+          "control": {
+            "kind": "password"
+          },
+          "description": "For triggers: the secret of the workspace's webhook (Settings → APIs & Webhooks), which signs what it sends",
+          "label": "Webhook Secret",
+          "order": 2,
+          "required": false,
+          "secret": true,
+          "section": "credentials",
+          "type": "string"
+        }
+      },
+      "schemaVersion": 1,
+      "sections": [
+        {
+          "id": "configuration",
+          "label": "Connection details",
+          "order": 0
+        },
+        {
+          "id": "credentials",
+          "label": "Credentials",
+          "order": 100
+        }
+      ]
+    },
+    "namedEndpoints": [
+      "test"
+    ],
+    "oauth": null,
+    "rateLimit": {
+      "burstSize": 40,
+      "maxRetries": 3,
+      "maxWaitMs": 60000,
+      "requestsPerSecond": 1,
+      "retryOnLimit": true
+    },
+    "sealable": true,
+    "synthetic": [],
+    "webhook": {
+      "encoding": "hex",
+      "kind": "hmacSha256",
+      "maxAgeSecs": 300,
+      "message": "{header:x-twenty-webhook-timestamp}:{body}",
+      "secretField": "webhook_secret",
+      "signature": "{header:x-twenty-webhook-signature}",
+      "timestamp": "{header:x-twenty-webhook-timestamp}",
+      "timestampUnit": "milliseconds"
+    }
+  }
+}

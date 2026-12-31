@@ -1,0 +1,73 @@
+{
+  "samples": [
+    {
+      "environment": "production",
+      "client_id": "cid",
+      "client_secret": "s3cret"
+    },
+    {
+      "environment": "sandbox",
+      "client_id": "cid",
+      "client_secret": "s3cret"
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "s3cret"
+    },
+    {
+      "environment": null,
+      "client_id": "cid",
+      "client_secret": "s3cret"
+    },
+    {
+      "environment": " Sandbox ",
+      "client_id": "cid",
+      "client_secret": "s3cret"
+    },
+    {
+      "environment": "PRODUCTION",
+      "client_id": "cid",
+      "client_secret": "s3cret"
+    },
+    {
+      "environment": "staging",
+      "client_id": "cid",
+      "client_secret": "s3cret"
+    },
+    {
+      "environment": "",
+      "client_id": "cid",
+      "client_secret": "s3cret"
+    },
+    {
+      "environment": "   ",
+      "client_id": "cid",
+      "client_secret": "s3cret"
+    },
+    {
+      "environment": 7,
+      "client_id": "cid",
+      "client_secret": "s3cret"
+    },
+    {
+      "environment": "sandbox",
+      "client_secret": "s3cret"
+    },
+    {
+      "environment": "sandbox",
+      "client_id": "",
+      "client_secret": "s3cret"
+    },
+    {
+      "environment": "sandbox",
+      "client_id": "cid",
+      "client_secret": "(sealed)"
+    }
+  ],
+  "probes": [
+    {
+      "method": "GET",
+      "path": "/api/track/v1/details/1Z"
+    }
+  ]
+}

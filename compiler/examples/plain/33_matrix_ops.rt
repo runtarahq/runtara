@@ -1,0 +1,87 @@
+; Matrix operations: transpose, matrix multiplication `A * B`, trace, and
+; determinant via Gaussian elimination with partial pivoting.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/33_matrix_ops.rt \
+;     --data '{"a": [[2, 1, 3], [0, 4, 1], [1, 2, 2]],
+;              "b": [[1, 0, 2], [3, 1, 0], [0, 2, 1]]}'
+;
+; gives
+;
+;   {"transposeA": [[2, 0, 1], [1, 4, 2], [3, 1, 2]],
+;    "product": [[5, 7, 7], [12, 6, 1], [7, 6, 4]],
+;    "traceA": 8,
+;    "determinantA": 1.0}
+;
+; Fails with `DIM_MISMATCH` when `A` and `B` cannot be multiplied or a matrix
+; has ragged rows.
+(ns plain.matrix-ops
+  (:require [runtara.math :as math]))
+
+(def config
+  {:name "Matrix operations"
+   :inputs {:a {:type :array :required true}
+            :b {:type :array :required true}}})
+
+(defn- dims [m label]
+  (let [rows (count m)]
+    (when (zero? rows)
+      (fail {:code "DIM_MISMATCH" :message (str "matrix " label " must not be empty")}))
+    (let [cols (count (first m))]
+      (when (or (zero? cols) (not (every? #(= (count %) cols) m)))
+        (fail {:code "DIM_MISMATCH" :message (str "matrix " label " has invalid or ragged rows")}))
+      [rows cols])))
+
+(defn- transpose [m]
+  (let [cols (count (first m))]
+    (mapv (fn [c] (mapv #(nth % c) m)) (range cols))))
+
+(defn- mat-mul [a b]
+  (let [bt (transpose b)]
+    (mapv (fn [row]
+            (mapv (fn [col]
+                    (reduce + 0 (map-indexed (fn [k v] (* v (nth col k))) row)))
+                  bt))
+          a)))
+
+(defn- determinant [m]
+  (let [n (count m)
+        mat0 (mapv (fn [row] (mapv double row)) m)]
+    (loop [col 0
+           mat mat0
+           sign 1.0]
+      (if (>= col n)
+        (let [diag (reduce (fn [p i] (* p (nth (nth mat i) i))) sign (range n))]
+          (math/round diag 6))
+        (let [pivot-row (first (filter #(not (zero? (nth (nth mat %) col)))
+                                       (range col n)))]
+          (if (nil? pivot-row)
+            0.0
+            (let [swapped (if (= pivot-row col)
+                            mat
+                            (assoc (assoc mat col (nth mat pivot-row)) pivot-row (nth mat col)))
+                  sign1 (if (= pivot-row col) sign (- sign))
+                  piv (nth (nth swapped col) col)
+                  piv-vec (nth swapped col)
+                  eliminated (map-indexed (fn [r row]
+                                            (if (<= r col)
+                                              row
+                                              (let [factor (/ (nth row col) piv)]
+                                                (map-indexed (fn [c v]
+                                                               (- v (* factor (nth piv-vec c))))
+                                                             row))))
+                                          swapped)]
+              (recur (inc col) (vec eliminated) sign1))))))))
+
+(defn run [data]
+  (let [a (:a data)
+        b (:b data)
+        [ra ca] (dims a "a")
+        [rb _] (dims b "b")
+        _ (when (not= ca rb)
+            (fail {:code "DIM_MISMATCH"
+                   :message (str "cannot multiply " ra "x" ca " by " rb "x...")}))
+        square? (= ra ca)]
+    {:transposeA (transpose a)
+     :product (mat-mul a b)
+     :traceA (when square? (reduce (fn [s i] (+ s (nth (nth a i) i))) 0 (range ra)))
+     :determinantA (when square? (determinant a))}))

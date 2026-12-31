@@ -1,0 +1,46 @@
+{
+  "samples": [
+    {
+      "store_hash": "abc123",
+      "access_token": "t"
+    },
+    {
+      "store_hash": " https://api.bigcommerce.com/stores/abc123/v3/ "
+    },
+    {
+      "store_hash": "api.bigcommerce.com/stores/abc123/v2"
+    },
+    {
+      "store_hash": "abc123//"
+    },
+    {
+      "store_hash": "abc123/v4"
+    },
+    {
+      "store_hash": "ABC123"
+    },
+    {
+      "store_hash": "abc/def"
+    },
+    {
+      "store_hash": "evil.com/x"
+    },
+    {
+      "store_hash": ""
+    },
+    {
+      "store_hash": "http://api.bigcommerce.com/stores/abc"
+    },
+    {}
+  ],
+  "probes": [
+    {
+      "method": "GET",
+      "path": "/v3/catalog/products"
+    },
+    {
+      "method": "GET",
+      "path": "/v2/orders"
+    }
+  ]
+}

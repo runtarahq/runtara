@@ -1,0 +1,59 @@
+; Weighted interval scheduling: choose a non-overlapping subset of jobs that
+; maximizes total profit using binary search over end times and DP.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/23_weighted_interval_scheduling.rt \
+;     --data '{"jobs": [{"id": "J1", "start": 1, "end": 4, "profit": 5},
+;                       {"id": "J2", "start": 3, "end": 5, "profit": 6},
+;                       {"id": "J3", "start": 0, "end": 6, "profit": 5},
+;                       {"id": "J4", "start": 4, "end": 7, "profit": 4},
+;                       {"id": "J5", "start": 3, "end": 8, "profit": 11},
+;                       {"id": "J6", "start": 5, "end": 9, "profit": 2},
+;                       {"id": "J7", "start": 6, "end": 10, "profit": 8}]}'
+;
+; gives
+;
+;   {"maxProfit": 14, "selected": ["J2", "J7"]}
+(ns plain.weighted-interval-scheduling)
+
+(def config
+  {:name "Weighted interval scheduling"
+   :inputs {:jobs {:type :array :required true}}})
+
+(defn- latest-non-overlapping [jobs idx]
+  (let [target-start (:start (nth jobs idx))]
+    (loop [lo 0
+           hi (dec idx)
+           ans -1]
+      (if (> lo hi)
+        ans
+        (let [mid (quot (+ lo hi) 2)]
+          (if (<= (:end (nth jobs mid)) target-start)
+            (recur (inc mid) hi mid)
+            (recur lo (dec mid) ans)))))))
+
+(defn run [data]
+  (let [jobs (sort-by (fn [{:keys [end start id]}] [end start id]) (:jobs data))
+        n (count jobs)]
+    (if (zero? n)
+      {:maxProfit 0 :selected []}
+      (let [pred (mapv #(latest-non-overlapping jobs %) (range n))
+            dp (loop [i 0
+                      tbl [0]]
+                 (if (>= i n)
+                   tbl
+                   (let [skip (nth tbl i)
+                         p (nth pred i)
+                         take-profit (+ (:profit (nth jobs i)) (nth tbl (inc p)))]
+                     (recur (inc i) (conj tbl (max skip take-profit))))))
+            selected (loop [i n
+                            chosen []]
+                       (if (zero? i)
+                         (reverse chosen)
+                         (let [idx (dec i)
+                               p (nth pred idx)
+                               take-profit (+ (:profit (nth jobs idx)) (nth dp (inc p)))]
+                           (if (> take-profit (nth dp idx))
+                             (recur (inc p) (conj chosen (:id (nth jobs idx))))
+                             (recur idx chosen)))))]
+        {:maxProfit (nth dp n)
+         :selected selected}))))

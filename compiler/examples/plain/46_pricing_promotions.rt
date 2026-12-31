@@ -1,0 +1,71 @@
+; Cart pricing promotions engine evaluating stackable and exclusive promotions
+; (`percent`, `fixed`, `bxgy` buy-X-get-Y, and `tiered` spend thresholds) and
+; selecting whichever combination maximizes customer savings.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/46_pricing_promotions.rt \
+;     --data '{"items": [{"sku": "A", "qty": 3, "unitCents": 1000},
+;                        {"sku": "B", "qty": 2, "unitCents": 2500}],
+;              "promotions": [{"id": "B2G1-A", "kind": "bxgy", "sku": "A",
+;                              "buy": 2, "free": 1, "stackable": true},
+;                             {"id": "SAVE10PCT", "kind": "percent",
+;                              "percent": 10, "stackable": false},
+;                             {"id": "TIER50", "kind": "tiered",
+;                              "minCents": 5000, "discountCents": 600,
+;                              "stackable": true}]}'
+;
+; gives
+;
+;   {"subtotalCents": 8000, "discountCents": 1600, "totalCents": 6400,
+;    "applied": [{"id": "B2G1-A", "discountCents": 1000},
+;                {"id": "TIER50", "discountCents": 600}]}
+(ns plain.pricing-promotions
+  (:require [runtara.math :as math]))
+
+(def config
+  {:name "Pricing promotions engine"
+   :inputs {:items {:type :array :required true}
+            :promotions {:type :array :required true}}})
+
+(defn- promo-discount [promo subtotal by-sku]
+  (case (:kind promo)
+    "percent" (int (math/round (/ (* subtotal (:percent promo)) 100.0) 0))
+    "fixed" (min subtotal (:discountCents promo))
+    "tiered" (if (>= subtotal (:minCents promo)) (:discountCents promo) 0)
+    "bxgy" (if-let [line (get by-sku (:sku promo))]
+             (let [group-size (+ (:buy promo) (:free promo))
+                   free-units (* (quot (:qty line) group-size) (:free promo))]
+               (* free-units (:unitCents line)))
+             0)
+    0))
+
+(defn run [{:keys [items promotions]}]
+  (let [subtotal (reduce (fn [s {:keys [qty unitCents]}] (+ s (* qty unitCents))) 0 items)
+        by-sku (reduce (fn [m item]
+                         (let [sku (:sku item)]
+                           (if-let [prev (get m sku)]
+                             (assoc m sku (assoc prev :qty (+ (:qty prev) (:qty item))))
+                             (assoc m sku item))))
+                       {}
+                       items)
+        evaluated (keep (fn [p]
+                          (let [d (promo-discount p subtotal by-sku)]
+                            (when (> d 0)
+                              {:id (:id p)
+                               :discountCents d
+                               :stackable (boolean (:stackable p))})))
+                        promotions)
+        stackable (vec (filter :stackable evaluated))
+        stack-total (min subtotal (reduce + 0 (mapv :discountCents stackable)))
+        exclusives (sort-by (fn [{:keys [discountCents id]}] [(- discountCents) id])
+                            (filter #(not (:stackable %)) evaluated))
+        best-excl (first exclusives)
+        best-excl-amt (if best-excl (min subtotal (:discountCents best-excl)) 0)
+        chosen (if (> best-excl-amt stack-total)
+                 {:discount best-excl-amt
+                  :applied [{:id (:id best-excl) :discountCents best-excl-amt}]}
+                 {:discount stack-total
+                  :applied (mapv #(select-keys % [:id :discountCents]) stackable)})]
+    (-> {:subtotalCents subtotal
+         :discountCents (:discount chosen)
+         :totalCents (- subtotal (:discount chosen))
+         :applied (:applied chosen)})))

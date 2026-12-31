@@ -65,6 +65,7 @@ fn stamp(directory: &Path) -> Stamp {
     })
 }
 
+#[allow(deprecated)] // rustls >= 0.23.48 deprecates ring::default_provider in favor of aws-lc-rs; runtara intentionally pins ring
 fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }

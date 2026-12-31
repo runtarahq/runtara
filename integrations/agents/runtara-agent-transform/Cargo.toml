@@ -1,0 +1,21 @@
+[package]
+name = "runtara-agent-transform"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Transform agent — JSON string parsing and serialization — as a WebAssembly component"
+keywords = ["wasm", "component", "agent", "transform"]
+categories = ["wasm"]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wit-bindgen = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+runtara-agent-macro = { workspace = true }
+runtara-dsl = { workspace = true }
+runtara-agent-kit = { workspace = true }

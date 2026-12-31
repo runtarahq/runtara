@@ -1,0 +1,4114 @@
+{
+  "samples": [
+    {
+      "baseUrl": "https://app.asana.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://app.asana.com/api/1.0/users/me",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "access_token": "tok"
+      },
+      "policies": {
+        "access_token": {
+          "rules": [
+            {
+              "destination": {
+                "host": "app.asana.com",
+                "path_prefix": "/api/1.0/tasks",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              },
+              "methods": [
+                "GET",
+                "POST",
+                "PUT",
+                "DELETE"
+              ]
+            },
+            {
+              "destination": {
+                "host": "app.asana.com",
+                "path_prefix": "/api/1.0/projects",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              },
+              "methods": [
+                "GET",
+                "POST",
+                "PUT",
+                "DELETE"
+              ]
+            },
+            {
+              "destination": {
+                "host": "app.asana.com",
+                "path_prefix": "/api/1.0/sections",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              },
+              "methods": [
+                "GET",
+                "POST",
+                "PUT",
+                "DELETE"
+              ]
+            },
+            {
+              "destination": {
+                "host": "app.asana.com",
+                "path_prefix": "/api/1.0/stories",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              },
+              "methods": [
+                "GET",
+                "PUT",
+                "DELETE"
+              ]
+            },
+            {
+              "destination": {
+                "host": "app.asana.com",
+                "path_prefix": "/api/1.0/tags",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              },
+              "methods": [
+                "GET",
+                "POST",
+                "PUT",
+                "DELETE"
+              ]
+            },
+            {
+              "destination": {
+                "host": "app.asana.com",
+                "path_prefix": "/api/1.0/workspaces",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              },
+              "methods": [
+                "GET",
+                "POST"
+              ]
+            },
+            {
+              "destination": {
+                "host": "app.asana.com",
+                "path_prefix": "/api/1.0/users",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              },
+              "methods": [
+                "GET"
+              ]
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/tasks"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/tasks/123"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/tasks/123/subtasks"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/tasks/123/stories"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/tasks/123/projects"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/tasks/123/tags"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/tasks/123/addProject"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/tasks/123/setParent"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/tasks/123/addFollowers"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/projects"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/projects/12"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/projects/12/sections"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/projects/12/tasks"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/projects/12/task_counts"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/projects/12/addMembers"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/projects/12/saveAsTemplate"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/sections/9"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/sections/9/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/sections/9/addTask"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/sections"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/stories/7"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/stories"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/tags"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/tags/5"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/tags/5/tasks"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/workspaces"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/workspaces/1"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/workspaces/1/users"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/workspaces/1/teams"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/workspaces/1/projects"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/workspaces/1/tags"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/workspaces/1/tasks/search"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/workspaces/1/addUser"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/workspaces/1/audit_log_events"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/users"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/users/me"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/1.0/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/tasks/123"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/1.0/tasks/123/subtasks"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/1.0/tasks/123/stories"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/tasks/123/projects"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/tasks/123/tags"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/1.0/tasks/123/addProject"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/1.0/tasks/123/setParent"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/tasks/123/addFollowers"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/1.0/projects"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/projects/12"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/1.0/projects/12/sections"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/projects/12/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/projects/12/task_counts"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/projects/12/addMembers"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/projects/12/saveAsTemplate"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/sections/9"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/sections/9/tasks"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/1.0/sections/9/addTask"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/sections"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/stories/7"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/stories"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/1.0/tags"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/tags/5"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/tags/5/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/workspaces"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/workspaces/1"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/workspaces/1/users"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/workspaces/1/teams"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/workspaces/1/projects"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/1.0/workspaces/1/tags"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/workspaces/1/tasks/search"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/workspaces/1/addUser"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/workspaces/1/audit_log_events"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/users"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/users/me"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/tasks"
+        },
+        {
+          "allowed": true,
+          "method": "PUT",
+          "path": "/api/1.0/tasks/123"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/tasks/123/subtasks"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/tasks/123/stories"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/tasks/123/projects"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/tasks/123/tags"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/tasks/123/addProject"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/tasks/123/setParent"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/tasks/123/addFollowers"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/projects"
+        },
+        {
+          "allowed": true,
+          "method": "PUT",
+          "path": "/api/1.0/projects/12"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/projects/12/sections"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/projects/12/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/projects/12/task_counts"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/projects/12/addMembers"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/projects/12/saveAsTemplate"
+        },
+        {
+          "allowed": true,
+          "method": "PUT",
+          "path": "/api/1.0/sections/9"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/sections/9/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/sections/9/addTask"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/sections"
+        },
+        {
+          "allowed": true,
+          "method": "PUT",
+          "path": "/api/1.0/stories/7"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/stories"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/tags"
+        },
+        {
+          "allowed": true,
+          "method": "PUT",
+          "path": "/api/1.0/tags/5"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/tags/5/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/workspaces"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/workspaces/1"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/workspaces/1/users"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/workspaces/1/teams"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/workspaces/1/projects"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/workspaces/1/tags"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/workspaces/1/tasks/search"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/workspaces/1/addUser"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/workspaces/1/audit_log_events"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/users"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/users/me"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/tasks"
+        },
+        {
+          "allowed": true,
+          "method": "DELETE",
+          "path": "/api/1.0/tasks/123"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/tasks/123/subtasks"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/tasks/123/stories"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/tasks/123/projects"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/tasks/123/tags"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/tasks/123/addProject"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/tasks/123/setParent"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/tasks/123/addFollowers"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/projects"
+        },
+        {
+          "allowed": true,
+          "method": "DELETE",
+          "path": "/api/1.0/projects/12"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/projects/12/sections"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/projects/12/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/projects/12/task_counts"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/projects/12/addMembers"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/projects/12/saveAsTemplate"
+        },
+        {
+          "allowed": true,
+          "method": "DELETE",
+          "path": "/api/1.0/sections/9"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/sections/9/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/sections/9/addTask"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/sections"
+        },
+        {
+          "allowed": true,
+          "method": "DELETE",
+          "path": "/api/1.0/stories/7"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/stories"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/tags"
+        },
+        {
+          "allowed": true,
+          "method": "DELETE",
+          "path": "/api/1.0/tags/5"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/tags/5/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/workspaces"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/workspaces/1"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/workspaces/1/users"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/workspaces/1/teams"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/workspaces/1/projects"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/workspaces/1/tags"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/workspaces/1/tasks/search"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/workspaces/1/addUser"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/workspaces/1/audit_log_events"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/users"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/users/me"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/tasks/123"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/tasks/123/subtasks"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/tasks/123/stories"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/tasks/123/projects"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/tasks/123/tags"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/tasks/123/addProject"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/tasks/123/setParent"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/tasks/123/addFollowers"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/projects"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/projects/12"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/projects/12/sections"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/projects/12/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/projects/12/task_counts"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/projects/12/addMembers"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/projects/12/saveAsTemplate"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/sections/9"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/sections/9/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/sections/9/addTask"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/sections"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/stories/7"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/stories"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/tags"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/tags/5"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/tags/5/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/workspaces"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/workspaces/1"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/workspaces/1/users"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/workspaces/1/teams"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/workspaces/1/projects"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/workspaces/1/tags"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/workspaces/1/tasks/search"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/workspaces/1/addUser"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/workspaces/1/audit_log_events"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/users"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/users/me"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/batch"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/webhooks"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/organization_exports"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/teams"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/teams/1"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/-/oauth_token"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/tasks/"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/tasks/123/"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/tasks//stories"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/tasks/a.b"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/tasks/.."
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/tasks/%2e%2e"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/tasks/1;x"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/tasks/1%2Fx"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/tasks/1/stories/2"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/tasks/../workspaces"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/tasks/./1"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/Tasks"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/2.0/tasks"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/tasks?opt_fields=name"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/tasks#frag"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/tasks/123?x=1"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/users/1234"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/users/a@b.com"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/users/a%40b.com"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/users/a%2Bb%40c.com"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/users/a%2bb%40c.com"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/users/a+b@c.com"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/users/first.last%40ex.com"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/users/."
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/users/.."
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/users/.a"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/users/a."
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/users/a..b"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/users/%2e%2e"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/users/%252e"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/users/a%2Fb"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/users/a%3bb"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/users/a%00"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/users/a%4"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/users/a%"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/users/a%zz"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/users/a;b"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/users/a%40"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/users/%40a"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/users/a b"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/users/me/teams"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/users/a%2B.b"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/users/a.%40b"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "https://app.asana.com/api/1.0/tasks"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "https://evil.example/api/1.0/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "https://app.asana.com//api/1.0/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "https://app.asana.com/api/1.0//tasks"
+        },
+        {
+          "allowed": false,
+          "method": "get",
+          "path": "/api/1.0/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "Get",
+          "path": "/api/1.0/users/me"
+        }
+      ],
+      "readable": [
+        "access_token"
+      ]
+    },
+    {
+      "baseUrl": "https://app.asana.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://app.asana.com/api/1.0/users/me",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "access_token": ""
+      },
+      "policies": {
+        "access_token": {
+          "rules": [
+            {
+              "destination": {
+                "host": "app.asana.com",
+                "path_prefix": "/api/1.0/tasks",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              },
+              "methods": [
+                "GET",
+                "POST",
+                "PUT",
+                "DELETE"
+              ]
+            },
+            {
+              "destination": {
+                "host": "app.asana.com",
+                "path_prefix": "/api/1.0/projects",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              },
+              "methods": [
+                "GET",
+                "POST",
+                "PUT",
+                "DELETE"
+              ]
+            },
+            {
+              "destination": {
+                "host": "app.asana.com",
+                "path_prefix": "/api/1.0/sections",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              },
+              "methods": [
+                "GET",
+                "POST",
+                "PUT",
+                "DELETE"
+              ]
+            },
+            {
+              "destination": {
+                "host": "app.asana.com",
+                "path_prefix": "/api/1.0/stories",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              },
+              "methods": [
+                "GET",
+                "PUT",
+                "DELETE"
+              ]
+            },
+            {
+              "destination": {
+                "host": "app.asana.com",
+                "path_prefix": "/api/1.0/tags",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              },
+              "methods": [
+                "GET",
+                "POST",
+                "PUT",
+                "DELETE"
+              ]
+            },
+            {
+              "destination": {
+                "host": "app.asana.com",
+                "path_prefix": "/api/1.0/workspaces",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              },
+              "methods": [
+                "GET",
+                "POST"
+              ]
+            },
+            {
+              "destination": {
+                "host": "app.asana.com",
+                "path_prefix": "/api/1.0/users",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              },
+              "methods": [
+                "GET"
+              ]
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/tasks"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/tasks/123"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/tasks/123/subtasks"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/tasks/123/stories"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/tasks/123/projects"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/tasks/123/tags"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/tasks/123/addProject"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/tasks/123/setParent"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/tasks/123/addFollowers"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/projects"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/projects/12"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/projects/12/sections"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/projects/12/tasks"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/projects/12/task_counts"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/projects/12/addMembers"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/projects/12/saveAsTemplate"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/sections/9"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/sections/9/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/sections/9/addTask"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/sections"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/stories/7"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/stories"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/tags"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/tags/5"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/tags/5/tasks"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/workspaces"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/workspaces/1"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/workspaces/1/users"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/workspaces/1/teams"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/workspaces/1/projects"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/workspaces/1/tags"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/workspaces/1/tasks/search"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/workspaces/1/addUser"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/workspaces/1/audit_log_events"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/users"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/users/me"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/1.0/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/tasks/123"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/1.0/tasks/123/subtasks"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/1.0/tasks/123/stories"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/tasks/123/projects"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/tasks/123/tags"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/1.0/tasks/123/addProject"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/1.0/tasks/123/setParent"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/tasks/123/addFollowers"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/1.0/projects"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/projects/12"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/1.0/projects/12/sections"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/projects/12/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/projects/12/task_counts"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/projects/12/addMembers"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/projects/12/saveAsTemplate"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/sections/9"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/sections/9/tasks"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/1.0/sections/9/addTask"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/sections"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/stories/7"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/stories"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/1.0/tags"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/tags/5"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/tags/5/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/workspaces"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/workspaces/1"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/workspaces/1/users"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/workspaces/1/teams"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/workspaces/1/projects"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/1.0/workspaces/1/tags"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/workspaces/1/tasks/search"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/workspaces/1/addUser"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/workspaces/1/audit_log_events"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/users"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/users/me"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/tasks"
+        },
+        {
+          "allowed": true,
+          "method": "PUT",
+          "path": "/api/1.0/tasks/123"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/tasks/123/subtasks"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/tasks/123/stories"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/tasks/123/projects"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/tasks/123/tags"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/tasks/123/addProject"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/tasks/123/setParent"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/tasks/123/addFollowers"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/projects"
+        },
+        {
+          "allowed": true,
+          "method": "PUT",
+          "path": "/api/1.0/projects/12"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/projects/12/sections"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/projects/12/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/projects/12/task_counts"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/projects/12/addMembers"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/projects/12/saveAsTemplate"
+        },
+        {
+          "allowed": true,
+          "method": "PUT",
+          "path": "/api/1.0/sections/9"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/sections/9/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/sections/9/addTask"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/sections"
+        },
+        {
+          "allowed": true,
+          "method": "PUT",
+          "path": "/api/1.0/stories/7"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/stories"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/tags"
+        },
+        {
+          "allowed": true,
+          "method": "PUT",
+          "path": "/api/1.0/tags/5"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/tags/5/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/workspaces"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/workspaces/1"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/workspaces/1/users"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/workspaces/1/teams"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/workspaces/1/projects"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/workspaces/1/tags"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/workspaces/1/tasks/search"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/workspaces/1/addUser"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/workspaces/1/audit_log_events"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/users"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/users/me"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/tasks"
+        },
+        {
+          "allowed": true,
+          "method": "DELETE",
+          "path": "/api/1.0/tasks/123"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/tasks/123/subtasks"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/tasks/123/stories"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/tasks/123/projects"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/tasks/123/tags"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/tasks/123/addProject"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/tasks/123/setParent"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/tasks/123/addFollowers"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/projects"
+        },
+        {
+          "allowed": true,
+          "method": "DELETE",
+          "path": "/api/1.0/projects/12"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/projects/12/sections"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/projects/12/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/projects/12/task_counts"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/projects/12/addMembers"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/projects/12/saveAsTemplate"
+        },
+        {
+          "allowed": true,
+          "method": "DELETE",
+          "path": "/api/1.0/sections/9"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/sections/9/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/sections/9/addTask"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/sections"
+        },
+        {
+          "allowed": true,
+          "method": "DELETE",
+          "path": "/api/1.0/stories/7"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/stories"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/tags"
+        },
+        {
+          "allowed": true,
+          "method": "DELETE",
+          "path": "/api/1.0/tags/5"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/tags/5/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/workspaces"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/workspaces/1"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/workspaces/1/users"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/workspaces/1/teams"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/workspaces/1/projects"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/workspaces/1/tags"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/workspaces/1/tasks/search"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/workspaces/1/addUser"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/workspaces/1/audit_log_events"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/users"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/users/me"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/tasks/123"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/tasks/123/subtasks"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/tasks/123/stories"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/tasks/123/projects"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/tasks/123/tags"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/tasks/123/addProject"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/tasks/123/setParent"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/tasks/123/addFollowers"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/projects"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/projects/12"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/projects/12/sections"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/projects/12/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/projects/12/task_counts"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/projects/12/addMembers"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/projects/12/saveAsTemplate"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/sections/9"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/sections/9/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/sections/9/addTask"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/sections"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/stories/7"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/stories"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/tags"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/tags/5"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/tags/5/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/workspaces"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/workspaces/1"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/workspaces/1/users"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/workspaces/1/teams"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/workspaces/1/projects"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/workspaces/1/tags"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/workspaces/1/tasks/search"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/workspaces/1/addUser"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/workspaces/1/audit_log_events"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/users"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/users/me"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/batch"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/webhooks"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/organization_exports"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/teams"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/teams/1"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/-/oauth_token"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/tasks/"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/tasks/123/"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/tasks//stories"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/tasks/a.b"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/tasks/.."
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/tasks/%2e%2e"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/tasks/1;x"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/tasks/1%2Fx"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/tasks/1/stories/2"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/tasks/../workspaces"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/tasks/./1"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/Tasks"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/2.0/tasks"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/tasks?opt_fields=name"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/tasks#frag"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/tasks/123?x=1"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/users/1234"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/users/a@b.com"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/users/a%40b.com"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/users/a%2Bb%40c.com"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/users/a%2bb%40c.com"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/users/a+b@c.com"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/users/first.last%40ex.com"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/users/."
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/users/.."
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/users/.a"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/users/a."
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/users/a..b"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/users/%2e%2e"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/users/%252e"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/users/a%2Fb"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/users/a%3bb"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/users/a%00"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/users/a%4"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/users/a%"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/users/a%zz"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/users/a;b"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/users/a%40"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/users/%40a"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/users/a b"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/users/me/teams"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/users/a%2B.b"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/users/a.%40b"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "https://app.asana.com/api/1.0/tasks"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "https://evil.example/api/1.0/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "https://app.asana.com//api/1.0/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "https://app.asana.com/api/1.0//tasks"
+        },
+        {
+          "allowed": false,
+          "method": "get",
+          "path": "/api/1.0/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "Get",
+          "path": "/api/1.0/users/me"
+        }
+      ],
+      "readable": []
+    },
+    {
+      "baseUrl": "https://app.asana.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://app.asana.com/api/1.0/users/me",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {},
+      "policies": {
+        "access_token": {
+          "rules": [
+            {
+              "destination": {
+                "host": "app.asana.com",
+                "path_prefix": "/api/1.0/tasks",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              },
+              "methods": [
+                "GET",
+                "POST",
+                "PUT",
+                "DELETE"
+              ]
+            },
+            {
+              "destination": {
+                "host": "app.asana.com",
+                "path_prefix": "/api/1.0/projects",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              },
+              "methods": [
+                "GET",
+                "POST",
+                "PUT",
+                "DELETE"
+              ]
+            },
+            {
+              "destination": {
+                "host": "app.asana.com",
+                "path_prefix": "/api/1.0/sections",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              },
+              "methods": [
+                "GET",
+                "POST",
+                "PUT",
+                "DELETE"
+              ]
+            },
+            {
+              "destination": {
+                "host": "app.asana.com",
+                "path_prefix": "/api/1.0/stories",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              },
+              "methods": [
+                "GET",
+                "PUT",
+                "DELETE"
+              ]
+            },
+            {
+              "destination": {
+                "host": "app.asana.com",
+                "path_prefix": "/api/1.0/tags",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              },
+              "methods": [
+                "GET",
+                "POST",
+                "PUT",
+                "DELETE"
+              ]
+            },
+            {
+              "destination": {
+                "host": "app.asana.com",
+                "path_prefix": "/api/1.0/workspaces",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              },
+              "methods": [
+                "GET",
+                "POST"
+              ]
+            },
+            {
+              "destination": {
+                "host": "app.asana.com",
+                "path_prefix": "/api/1.0/users",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              },
+              "methods": [
+                "GET"
+              ]
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/tasks"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/tasks/123"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/tasks/123/subtasks"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/tasks/123/stories"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/tasks/123/projects"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/tasks/123/tags"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/tasks/123/addProject"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/tasks/123/setParent"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/tasks/123/addFollowers"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/projects"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/projects/12"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/projects/12/sections"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/projects/12/tasks"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/projects/12/task_counts"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/projects/12/addMembers"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/projects/12/saveAsTemplate"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/sections/9"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/sections/9/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/sections/9/addTask"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/sections"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/stories/7"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/stories"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/tags"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/tags/5"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/tags/5/tasks"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/workspaces"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/workspaces/1"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/workspaces/1/users"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/workspaces/1/teams"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/workspaces/1/projects"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/workspaces/1/tags"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/workspaces/1/tasks/search"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/workspaces/1/addUser"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/workspaces/1/audit_log_events"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/users"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/users/me"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/1.0/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/tasks/123"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/1.0/tasks/123/subtasks"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/1.0/tasks/123/stories"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/tasks/123/projects"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/tasks/123/tags"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/1.0/tasks/123/addProject"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/1.0/tasks/123/setParent"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/tasks/123/addFollowers"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/1.0/projects"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/projects/12"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/1.0/projects/12/sections"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/projects/12/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/projects/12/task_counts"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/projects/12/addMembers"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/projects/12/saveAsTemplate"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/sections/9"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/sections/9/tasks"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/1.0/sections/9/addTask"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/sections"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/stories/7"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/stories"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/1.0/tags"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/tags/5"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/tags/5/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/workspaces"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/workspaces/1"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/workspaces/1/users"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/workspaces/1/teams"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/workspaces/1/projects"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/1.0/workspaces/1/tags"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/workspaces/1/tasks/search"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/workspaces/1/addUser"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/workspaces/1/audit_log_events"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/users"
+        },
+        {
+          "allowed": false,
+          "method": "POST",
+          "path": "/api/1.0/users/me"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/tasks"
+        },
+        {
+          "allowed": true,
+          "method": "PUT",
+          "path": "/api/1.0/tasks/123"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/tasks/123/subtasks"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/tasks/123/stories"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/tasks/123/projects"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/tasks/123/tags"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/tasks/123/addProject"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/tasks/123/setParent"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/tasks/123/addFollowers"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/projects"
+        },
+        {
+          "allowed": true,
+          "method": "PUT",
+          "path": "/api/1.0/projects/12"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/projects/12/sections"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/projects/12/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/projects/12/task_counts"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/projects/12/addMembers"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/projects/12/saveAsTemplate"
+        },
+        {
+          "allowed": true,
+          "method": "PUT",
+          "path": "/api/1.0/sections/9"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/sections/9/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/sections/9/addTask"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/sections"
+        },
+        {
+          "allowed": true,
+          "method": "PUT",
+          "path": "/api/1.0/stories/7"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/stories"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/tags"
+        },
+        {
+          "allowed": true,
+          "method": "PUT",
+          "path": "/api/1.0/tags/5"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/tags/5/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/workspaces"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/workspaces/1"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/workspaces/1/users"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/workspaces/1/teams"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/workspaces/1/projects"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/workspaces/1/tags"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/workspaces/1/tasks/search"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/workspaces/1/addUser"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/workspaces/1/audit_log_events"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/users"
+        },
+        {
+          "allowed": false,
+          "method": "PUT",
+          "path": "/api/1.0/users/me"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/tasks"
+        },
+        {
+          "allowed": true,
+          "method": "DELETE",
+          "path": "/api/1.0/tasks/123"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/tasks/123/subtasks"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/tasks/123/stories"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/tasks/123/projects"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/tasks/123/tags"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/tasks/123/addProject"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/tasks/123/setParent"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/tasks/123/addFollowers"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/projects"
+        },
+        {
+          "allowed": true,
+          "method": "DELETE",
+          "path": "/api/1.0/projects/12"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/projects/12/sections"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/projects/12/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/projects/12/task_counts"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/projects/12/addMembers"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/projects/12/saveAsTemplate"
+        },
+        {
+          "allowed": true,
+          "method": "DELETE",
+          "path": "/api/1.0/sections/9"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/sections/9/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/sections/9/addTask"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/sections"
+        },
+        {
+          "allowed": true,
+          "method": "DELETE",
+          "path": "/api/1.0/stories/7"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/stories"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/tags"
+        },
+        {
+          "allowed": true,
+          "method": "DELETE",
+          "path": "/api/1.0/tags/5"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/tags/5/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/workspaces"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/workspaces/1"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/workspaces/1/users"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/workspaces/1/teams"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/workspaces/1/projects"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/workspaces/1/tags"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/workspaces/1/tasks/search"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/workspaces/1/addUser"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/workspaces/1/audit_log_events"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/users"
+        },
+        {
+          "allowed": false,
+          "method": "DELETE",
+          "path": "/api/1.0/users/me"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/tasks/123"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/tasks/123/subtasks"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/tasks/123/stories"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/tasks/123/projects"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/tasks/123/tags"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/tasks/123/addProject"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/tasks/123/setParent"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/tasks/123/addFollowers"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/projects"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/projects/12"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/projects/12/sections"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/projects/12/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/projects/12/task_counts"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/projects/12/addMembers"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/projects/12/saveAsTemplate"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/sections/9"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/sections/9/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/sections/9/addTask"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/sections"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/stories/7"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/stories"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/tags"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/tags/5"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/tags/5/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/workspaces"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/workspaces/1"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/workspaces/1/users"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/workspaces/1/teams"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/workspaces/1/projects"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/workspaces/1/tags"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/workspaces/1/tasks/search"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/workspaces/1/addUser"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/workspaces/1/audit_log_events"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/users"
+        },
+        {
+          "allowed": false,
+          "method": "PATCH",
+          "path": "/api/1.0/users/me"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/batch"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/webhooks"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/organization_exports"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/teams"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/teams/1"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/-/oauth_token"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/tasks/"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/tasks/123/"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/tasks//stories"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/tasks/a.b"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/tasks/.."
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/tasks/%2e%2e"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/tasks/1;x"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/tasks/1%2Fx"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/tasks/1/stories/2"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/tasks/../workspaces"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/tasks/./1"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/Tasks"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/2.0/tasks"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/tasks?opt_fields=name"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/tasks#frag"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/tasks/123?x=1"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/users/1234"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/users/a@b.com"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/users/a%40b.com"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/users/a%2Bb%40c.com"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/users/a%2bb%40c.com"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/users/a+b@c.com"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/users/first.last%40ex.com"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/users/."
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/users/.."
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/users/.a"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/users/a."
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/users/a..b"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/users/%2e%2e"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/users/%252e"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/users/a%2Fb"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/users/a%3bb"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/users/a%00"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/users/a%4"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/users/a%"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/users/a%zz"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/users/a;b"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/users/a%40"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/users/%40a"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/users/a b"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "/api/1.0/users/me/teams"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/users/a%2B.b"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/1.0/users/a.%40b"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "https://app.asana.com/api/1.0/tasks"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "https://evil.example/api/1.0/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "https://app.asana.com//api/1.0/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "GET",
+          "path": "https://app.asana.com/api/1.0//tasks"
+        },
+        {
+          "allowed": false,
+          "method": "get",
+          "path": "/api/1.0/tasks"
+        },
+        {
+          "allowed": false,
+          "method": "Get",
+          "path": "/api/1.0/users/me"
+        }
+      ],
+      "readable": []
+    }
+  ],
+  "type": {
+    "clientSecretField": null,
+    "dto": {
+      "category": "api",
+      "defaultRateLimitConfig": {
+        "burstSize": 5,
+        "maxRetries": 3,
+        "maxWaitMs": 60000,
+        "requestsPerSecond": 2,
+        "retryOnLimit": true
+      },
+      "description": "Connect to Asana using a Personal Access Token or Enterprise Service Account Token",
+      "displayName": "Asana (Access Token)",
+      "fieldBehaviors": {
+        "access_token": {
+          "clearable": false,
+          "requiresReauthorization": false
+        }
+      },
+      "formDefinition": {
+        "allowUnknownFields": false,
+        "fields": {
+          "access_token": {
+            "access": "write",
+            "control": {
+              "kind": "password"
+            },
+            "description": "Personal Access Token from the Asana Developer Console (app.asana.com/0/my-apps) or an Enterprise Service Account Token",
+            "label": "Access Token",
+            "order": 0,
+            "placeholder": "your-asana-access-token",
+            "required": true,
+            "secret": true,
+            "section": "credentials",
+            "type": "string"
+          }
+        },
+        "schemaVersion": 1,
+        "sections": [
+          {
+            "id": "credentials",
+            "label": "Credentials",
+            "order": 100
+          }
+        ]
+      },
+      "integrationId": "{id}",
+      "sealedFields": [
+        "access_token"
+      ],
+      "summary": "Work with Asana tasks and projects using a personal access token.",
+      "testable": true,
+      "testableBeforeSave": true,
+      "trimmedFields": [
+        "access_token"
+      ]
+    },
+    "form": {
+      "allowUnknownFields": false,
+      "fields": {
+        "access_token": {
+          "access": "write",
+          "control": {
+            "kind": "password"
+          },
+          "description": "Personal Access Token from the Asana Developer Console (app.asana.com/0/my-apps) or an Enterprise Service Account Token",
+          "label": "Access Token",
+          "order": 0,
+          "placeholder": "your-asana-access-token",
+          "required": true,
+          "secret": true,
+          "section": "credentials",
+          "type": "string"
+        }
+      },
+      "schemaVersion": 1,
+      "sections": [
+        {
+          "id": "credentials",
+          "label": "Credentials",
+          "order": 100
+        }
+      ]
+    },
+    "namedEndpoints": [
+      "test"
+    ],
+    "oauth": null,
+    "rateLimit": {
+      "burstSize": 5,
+      "maxRetries": 3,
+      "maxWaitMs": 60000,
+      "requestsPerSecond": 2,
+      "retryOnLimit": true
+    },
+    "sealable": true,
+    "synthetic": [],
+    "webhook": null
+  }
+}

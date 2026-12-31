@@ -1,0 +1,95 @@
+{
+  "samples": [
+    {
+      "shop_domain": "acme.myshopify.com",
+      "client_id": "cid",
+      "client_secret": "s3cret",
+      "scope_read_products": true,
+      "scope_write_orders": true,
+      "scope_read_orders": false
+    },
+    {
+      "shop_domain": "acme.myshopify.com",
+      "client_id": "cid",
+      "client_secret": "s3cret"
+    },
+    {
+      "shop_domain": "acme.myshopify.com",
+      "client_id": "cid",
+      "client_secret": "s3cret",
+      "api_version": "2026-10",
+      "scope_read_products": true
+    },
+    {
+      "shop_domain": "shop.example.com",
+      "client_id": "cid",
+      "client_secret": "s3cret"
+    },
+    {
+      "shop_domain": "evil.com/x",
+      "client_id": "cid",
+      "client_secret": "s3cret"
+    },
+    {
+      "client_id": "cid",
+      "client_secret": "s3cret"
+    },
+    {
+      "shop_domain": "acme.myshopify.com",
+      "client_secret": "s3cret"
+    },
+    {
+      "shop_domain": "acme.myshopify.com",
+      "client_id": "cid",
+      "client_secret": "s3cret",
+      "scope_read_products": "true"
+    },
+    {
+      "shop_domain": "acme.myshopify.com",
+      "client_id": "cid",
+      "client_secret": "(sealed)"
+    }
+  ],
+  "probes": [
+    {
+      "method": "GET",
+      "path": "/admin/api/2026-10/products.json"
+    }
+  ],
+  "accepted": [
+    {
+      "params": {
+        "shop_domain": "acme.myshopify.com/",
+        "client_id": "cid",
+        "client_secret": "s3cret",
+        "scope_read_inventory": true,
+        "scope_write_fulfillments": true
+      },
+      "reason": "a trailing slash is dropped: the same host"
+    },
+    {
+      "params": {
+        "shop_domain": "Acme.MyShopify.com",
+        "client_id": "cid",
+        "client_secret": "s3cret"
+      },
+      "reason": "the host is lower-cased: the same host"
+    },
+    {
+      "params": {
+        "shop_domain": "https://acme.myshopify.com",
+        "client_id": "cid",
+        "client_secret": "s3cret"
+      },
+      "reason": "compiled sends to `https://https://\u2026`; the declaration refuses an address that is no host"
+    },
+    {
+      "params": {
+        "shop_domain": "",
+        "client_id": "cid",
+        "client_secret": "s3cret"
+      },
+      "reason": "compiled sends to `https://`; the declaration refuses an empty host"
+    }
+  ]
+}

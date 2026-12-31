@@ -1,0 +1,77 @@
+name: Proofs
+
+# Translates crates/runtara-durable-keys/src/{codec,places}.rs to Lean again,
+# fails if the translation drifted from the committed proofs/Codec/{Types,Funs}.lean
+# or a proof uses `sorry`, and checks the proofs via scripts/check-proofs.sh.
+
+on:
+  push:
+    branches:
+      - '**'
+    paths:
+      - 'crates/runtara-durable-keys/**'
+      - '.github/workflows/proofs.yml'
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'crates/runtara-durable-keys/**'
+      - '.github/workflows/proofs.yml'
+
+concurrency:
+  group: proofs-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  proofs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: crates/runtara-durable-keys
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Aeneas release
+        id: aeneas
+        run: |
+          tag="$(cat proofs/aeneas-release)"
+          # The Lean library proofs/lakefile.lean requires is the same release's commit.
+          grep -q "\"${tag##*-}" proofs/lakefile.lean || {
+            echo "proofs/lakefile.lean does not require the Aeneas commit of $tag" >&2
+            exit 1
+          }
+          dir="$RUNNER_TEMP/aeneas"
+          mkdir -p "$dir"
+          curl -fsSL "https://github.com/AeneasVerif/aeneas/releases/download/$tag/aeneas-linux-x86_64.tar.gz" \
+            | tar xz -C "$dir"
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+          # Charon runs inside the nightly rustc its release names.
+          echo "toolchain=$(sed -n 's/^channel = "\(.*\)"/\1/p' "$dir/rust-toolchain")" >> "$GITHUB_OUTPUT"
+
+      - name: Charon's toolchain
+        run: |
+          rustup toolchain install "${{ steps.aeneas.outputs.toolchain }}" --profile minimal \
+            -c rustc-dev -c llvm-tools -c rust-src
+
+      - name: Lean
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+            | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Cache Lean packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            crates/runtara-durable-keys/proofs/.lake
+            ~/.cache/mathlib
+          key: lean-${{ hashFiles('crates/runtara-durable-keys/proofs/lean-toolchain', 'crates/runtara-durable-keys/proofs/lake-manifest.json') }}
+
+      - name: Check the proofs
+        env:
+          AENEAS_DIR: ${{ steps.aeneas.outputs.dir }}
+        run: scripts/check-proofs.sh

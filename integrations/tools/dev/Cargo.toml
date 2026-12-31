@@ -1,0 +1,34 @@
+[package]
+name = "runtara-dev"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Develops a connection type and its agent end to end without a server: sealed credentials, a runner, the vendor"
+
+[[bin]]
+name = "runtara-dev"
+path = "src/main.rs"
+
+[dependencies]
+runtara-component-host = { workspace = true }
+# Its outbound service is the server's, and lets a stand-in on loopback be
+# reached (outbound-test-support).
+runtara-environment = { workspace = true, features = ["outbound-test-support"] }
+# A connection is saved with the secrets the developer enters, sealed as they
+# are (test-util's `create_connection_entering`).
+runtara-connections = { workspace = true, features = ["test-util"] }
+runtara-test-runner = { workspace = true }
+runtara-dsl = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+uuid = { workspace = true, features = ["v4"] }
+getrandom = "0.3"
+clap = { version = "4", features = ["derive", "env"] }
+sqlx = { version = "0.8", features = ["runtime-tokio", "tls-native-tls", "postgres", "json", "migrate"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "process", "time"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util"] }

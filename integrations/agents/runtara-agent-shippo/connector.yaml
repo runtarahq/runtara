@@ -1,0 +1,54 @@
+# Input to scripts/connector_gen/connector_gen.py; see its README.md.
+agent:
+  id: shippo
+  name: Shippo
+  description: Shippo — multi-carrier rates, labels, tracking, refunds, orders and address validation.
+  integration_id: shippo_api_token
+  error_prefix: SHIPPO
+spec:
+  url: https://docs.goshippo.com/spec/shippoapi/public-api.yaml
+  sha256: bf951753d9d9d8e61348afbb02bd4fb619bccfc7194d7433b7de21b2213f0010
+# The shippo_api_token connection pins the API version the generated types
+# describe; without the header, Shippo uses the account's default.
+connection_headers:
+  - SHIPPO-API-VERSION
+labels:
+  SHIPPO-ACCOUNT-ID: Shippo Account ID
+operations:
+  - CreateAddress
+  - GetAddress
+  - ValidateAddress
+  - CreateShipment
+  - GetShipment
+  - ListShipments
+  - GetRate
+  - ListShipmentRates
+  - CreateTransaction
+  - GetTransaction
+  - ListTransactions
+  - CreateRefund
+  - GetRefund
+  - CreateTrack
+  - GetTrack
+  - CreateOrder
+  - GetOrder
+  - ListOrders
+  - ListCarrierAccounts
+
+# One plain sentence for people where the description is written for
+# developers and its first sentence is not plain (connector_gen README).
+summaries:
+  CreateTransaction: "Buy a shipping label using a rate you chose."
+  GetAddress: "Get the details of an address saved in Shippo."
+  GetOrder: "Get the details of an order saved in Shippo."
+  GetRate: "Get the price and service details of a shipping rate."
+  GetRefund: "Get the details of a refund for a shipping label."
+  GetShipment: "Get the details of a shipment, including its rates."
+  GetTransaction: "Get a shipping label you bought, with a fresh link to download it."
+  ValidateAddress: "Check that a saved address is valid for shipping."
+  CreateAddress: "Save an address to ship from or to."
+  CreateOrder: "Create an order to ship with Shippo."
+  CreateRefund: "Ask for a refund of an unused shipping label."
+  CreateShipment: "Create a shipment to get rates for."
+  CreateTrack: "Get told when a parcel's tracking status changes."
+  ListShipmentRates: "List the shipping rates available for a shipment."

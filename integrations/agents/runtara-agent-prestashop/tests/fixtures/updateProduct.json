@@ -1,0 +1,16 @@
+{
+  "defaultCategoryId": 2,
+  "enabled": true,
+  "names": {
+    "en-US": "Sample Widget"
+  },
+  "priceTaxExcluded": 19.99,
+  "priceTaxIncluded": 19.99,
+  "productId": 20,
+  "quantity": 0,
+  "reference": "WIDGET-01",
+  "shopIds": [
+    1
+  ],
+  "type": "standard"
+}

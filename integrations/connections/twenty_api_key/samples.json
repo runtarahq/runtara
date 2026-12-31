@@ -1,0 +1,13 @@
+{
+  "samples": [
+    {"api_key": "key"},
+    {"url": "https://crm.example.com/rest/people?limit=1", "api_key": "key", "webhook_secret": "hook"},
+    {"url": "https://crm.example.com/", "api_key": "key"},
+    {"url": "not a url", "api_key": "key"},
+    {}
+  ],
+  "probes": [
+    {"method": "GET", "path": "/rest/people?limit=1"},
+    {"method": "PATCH", "path": "/rest/companies/c6d5a586-033b-4a10-b4bf-be5226ab8027"}
+  ]
+}

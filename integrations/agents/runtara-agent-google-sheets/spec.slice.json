@@ -1,0 +1,1201 @@
+{
+  "components": {
+    "schemas": {
+      "AppendValuesBody": {
+        "description": "Data within a range of the spreadsheet.",
+        "properties": {
+          "majorDimension": {
+            "description": "The major dimension of the values. For output, if the spreadsheet data is: `A1=1,B1=2,A2=3,B2=4`, then requesting `range=A1:B2,majorDimension=ROWS` will return `[[1,2],[3,4]]`, whereas requesting `range=A1:B2,majorDimension=COLUMNS` will return `[[1,3],[2,4]]`. For input, with `range=A1:B2,majorDimension=ROWS` then `[[1,2],[3,4]]` will set `A1=1,B1=2,A2=3,B2=4`. With `range=A1:B2,majorDimension=COLUMNS` then `[[1,2],[3,4]]` will set `A1=1,B1=3,A2=2,B2=4`. When writing, if this field is not set, it defaults to ROWS.",
+            "enum": [
+              "DIMENSION_UNSPECIFIED",
+              "ROWS",
+              "COLUMNS"
+            ],
+            "type": "string",
+            "x-runtara-label": "Major Dimension"
+          },
+          "values": {
+            "description": "The data that was read or to be written. This is an array of arrays, the outer array representing all the data and each inner array representing a major dimension. Each item in the inner array corresponds with one cell. For output, empty trailing rows and columns will not be included. For input, supported value types are: bool, string, and double. Null values will be skipped. To set a cell to an empty value, set the string value to an empty string.",
+            "items": {
+              "items": {},
+              "type": "array"
+            },
+            "type": "array",
+            "x-runtara-label": "Values"
+          }
+        },
+        "type": "object"
+      },
+      "AppendValuesResponse": {
+        "description": "The response when updating a range of values in a spreadsheet.",
+        "properties": {
+          "spreadsheetId": {
+            "description": "The spreadsheet the updates were applied to.",
+            "type": "string",
+            "x-runtara-label": "Spreadsheet ID"
+          },
+          "tableRange": {
+            "description": "The range (in A1 notation) of the table that values are being appended to (before the values were appended). Empty if no table was found.",
+            "type": "string",
+            "x-runtara-label": "Table Range"
+          },
+          "updates": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/UpdateValuesResponse"
+              }
+            ],
+            "description": "Information about the updates that were applied.",
+            "x-runtara-label": "Updates"
+          }
+        },
+        "type": "object"
+      },
+      "BatchClearValuesRequest": {
+        "description": "The request for clearing more than one range of values in a spreadsheet.",
+        "properties": {
+          "ranges": {
+            "description": "The ranges to clear, in [A1 notation or R1C1 notation](https://developers.google.com/workspace/sheets/api/guides/concepts#cell).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "x-runtara-label": "Ranges"
+          }
+        },
+        "type": "object"
+      },
+      "BatchClearValuesResponse": {
+        "description": "The response when clearing a range of values in a spreadsheet.",
+        "properties": {
+          "clearedRanges": {
+            "description": "The ranges that were cleared, in A1 notation. If the requests are for an unbounded range or a range larger than the bounds of the sheet, this is the actual ranges that were cleared, bounded to the sheet's limits.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "x-runtara-label": "Cleared Ranges"
+          },
+          "spreadsheetId": {
+            "description": "The spreadsheet the updates were applied to.",
+            "type": "string",
+            "x-runtara-label": "Spreadsheet ID"
+          }
+        },
+        "type": "object"
+      },
+      "BatchGetValuesResponse": {
+        "description": "The response when retrieving more than one range of values in a spreadsheet.",
+        "properties": {
+          "spreadsheetId": {
+            "description": "The ID of the spreadsheet the data was retrieved from.",
+            "type": "string",
+            "x-runtara-label": "Spreadsheet ID"
+          },
+          "valueRanges": {
+            "description": "The requested values. The order of the ValueRanges is the same as the order of the requested ranges.",
+            "items": {
+              "$ref": "#/components/schemas/ValueRange"
+            },
+            "type": "array",
+            "x-runtara-label": "Value Ranges"
+          }
+        },
+        "type": "object"
+      },
+      "BatchUpdateSpreadsheetRequest": {
+        "description": "The request for updating any aspect of a spreadsheet.",
+        "properties": {
+          "commentsViewMode": {
+            "description": "The comments view mode to apply to the spreadsheet. This allows viewing the spreadsheet with comments omitted or included. If one is not specified, COMMENTS_VIEW_MODE_OMITTED is used. Meaningful only if include_spreadsheet_in_response is 'true'.",
+            "enum": [
+              "COMMENTS_VIEW_MODE_UNSPECIFIED",
+              "COMMENTS_VIEW_MODE_DEFAULT_FOR_CURRENT_ACCESS",
+              "COMMENTS_VIEW_MODE_OMITTED",
+              "COMMENTS_VIEW_MODE_INCLUDED"
+            ],
+            "type": "string",
+            "x-runtara-label": "Comments View Mode"
+          },
+          "includeSpreadsheetInResponse": {
+            "description": "Determines if the update response should include the spreadsheet resource.",
+            "type": "boolean",
+            "x-runtara-label": "Include Spreadsheet in Response"
+          },
+          "requests": {
+            "description": "A list of updates to apply to the spreadsheet. Requests will be applied in the order they are specified. If any request is not valid, no requests will be applied.",
+            "items": {
+              "additionalProperties": true,
+              "description": "A Request, as Google's Sheets API documents it.",
+              "type": "object"
+            },
+            "type": "array",
+            "x-runtara-label": "Requests"
+          },
+          "responseIncludeGridData": {
+            "description": "True if grid data should be returned. Meaningful only if include_spreadsheet_in_response is 'true'. This parameter is ignored if a field mask was set in the request.",
+            "type": "boolean",
+            "x-runtara-label": "Response Include Grid Data"
+          },
+          "responseRanges": {
+            "description": "Limits the ranges included in the response spreadsheet. Meaningful only if include_spreadsheet_in_response is 'true'.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "x-runtara-label": "Response Ranges"
+          }
+        },
+        "type": "object"
+      },
+      "BatchUpdateSpreadsheetResponse": {
+        "description": "The reply for batch updating a spreadsheet.",
+        "properties": {
+          "commentUpdateState": {
+            "description": "Whether comment updates were applied in the batch request.",
+            "enum": [
+              "COMMENT_UPDATE_STATE_UNSPECIFIED",
+              "NO_UPDATES_REQUESTED",
+              "ALL_SAVED",
+              "ALL_FAILED_UNKNOWN_REASON"
+            ],
+            "type": "string",
+            "x-runtara-label": "Comment Update State"
+          },
+          "replies": {
+            "description": "The reply of the updates. This maps 1:1 with the updates, although replies to some requests may be empty.",
+            "items": {
+              "additionalProperties": true,
+              "description": "A Response, as Google's Sheets API documents it.",
+              "type": "object"
+            },
+            "type": "array",
+            "x-runtara-label": "Replies"
+          },
+          "spreadsheetId": {
+            "description": "The spreadsheet the updates were applied to.",
+            "type": "string",
+            "x-runtara-label": "Spreadsheet ID"
+          },
+          "updatedSpreadsheet": {
+            "additionalProperties": true,
+            "description": "The spreadsheet after updates were applied. This is only set if BatchUpdateSpreadsheetRequest.include_spreadsheet_in_response is `true`.",
+            "type": "object",
+            "x-runtara-label": "Updated Spreadsheet"
+          }
+        },
+        "type": "object"
+      },
+      "BatchUpdateValuesRequest": {
+        "description": "The request for updating more than one range of values in a spreadsheet.",
+        "properties": {
+          "data": {
+            "description": "The new values to apply to the spreadsheet.",
+            "items": {
+              "$ref": "#/components/schemas/ValueRange"
+            },
+            "type": "array",
+            "x-runtara-label": "Data"
+          },
+          "includeValuesInResponse": {
+            "description": "Determines if the update response should include the values of the cells that were updated. By default, responses do not include the updated values. The `updatedData` field within each of the BatchUpdateValuesResponse.responses contains the updated values. If the range to write was larger than the range actually written, the response includes all values in the requested range (excluding trailing empty rows and columns).",
+            "type": "boolean",
+            "x-runtara-label": "Include Values in Response"
+          },
+          "responseDateTimeRenderOption": {
+            "description": "Determines how dates, times, and durations in the response should be rendered. This is ignored if response_value_render_option is FORMATTED_VALUE. The default dateTime render option is SERIAL_NUMBER.",
+            "enum": [
+              "SERIAL_NUMBER",
+              "FORMATTED_STRING"
+            ],
+            "type": "string",
+            "x-runtara-label": "Response Date Time Render Option"
+          },
+          "responseValueRenderOption": {
+            "description": "Determines how values in the response should be rendered. The default render option is FORMATTED_VALUE.",
+            "enum": [
+              "FORMATTED_VALUE",
+              "UNFORMATTED_VALUE",
+              "FORMULA"
+            ],
+            "type": "string",
+            "x-runtara-label": "Response Value Render Option"
+          },
+          "valueInputOption": {
+            "description": "How the input data should be interpreted.",
+            "enum": [
+              "INPUT_VALUE_OPTION_UNSPECIFIED",
+              "RAW",
+              "USER_ENTERED"
+            ],
+            "type": "string",
+            "x-runtara-label": "Value Input Option"
+          }
+        },
+        "type": "object"
+      },
+      "BatchUpdateValuesResponse": {
+        "description": "The response when updating a range of values in a spreadsheet.",
+        "properties": {
+          "responses": {
+            "description": "One UpdateValuesResponse per requested range, in the same order as the requests appeared.",
+            "items": {
+              "$ref": "#/components/schemas/UpdateValuesResponse"
+            },
+            "type": "array",
+            "x-runtara-label": "Responses"
+          },
+          "spreadsheetId": {
+            "description": "The spreadsheet the updates were applied to.",
+            "type": "string",
+            "x-runtara-label": "Spreadsheet ID"
+          },
+          "totalUpdatedCells": {
+            "description": "The total number of cells updated.",
+            "format": "int32",
+            "type": "integer",
+            "x-runtara-label": "Total Updated Cells"
+          },
+          "totalUpdatedColumns": {
+            "description": "The total number of columns where at least one cell in the column was updated.",
+            "format": "int32",
+            "type": "integer",
+            "x-runtara-label": "Total Updated Columns"
+          },
+          "totalUpdatedRows": {
+            "description": "The total number of rows where at least one cell in the row was updated.",
+            "format": "int32",
+            "type": "integer",
+            "x-runtara-label": "Total Updated Rows"
+          },
+          "totalUpdatedSheets": {
+            "description": "The total number of sheets where at least one cell in the sheet was updated.",
+            "format": "int32",
+            "type": "integer",
+            "x-runtara-label": "Total Updated Sheets"
+          }
+        },
+        "type": "object"
+      },
+      "ClearValuesRequest": {
+        "description": "The request for clearing a range of values in a spreadsheet.",
+        "properties": {},
+        "type": "object"
+      },
+      "ClearValuesResponse": {
+        "description": "The response when clearing a range of values in a spreadsheet.",
+        "properties": {
+          "clearedRange": {
+            "description": "The range (in A1 notation) that was cleared. (If the request was for an unbounded range or a range larger than the bounds of the sheet, this will be the actual range that was cleared, bounded to the sheet's limits.)",
+            "type": "string",
+            "x-runtara-label": "Cleared Range"
+          },
+          "spreadsheetId": {
+            "description": "The spreadsheet the updates were applied to.",
+            "type": "string",
+            "x-runtara-label": "Spreadsheet ID"
+          }
+        },
+        "type": "object"
+      },
+      "CopySheetToAnotherSpreadsheetRequest": {
+        "description": "The request to copy a sheet across spreadsheets.",
+        "properties": {
+          "destinationSpreadsheetId": {
+            "description": "The ID of the spreadsheet to copy the sheet to.",
+            "type": "string",
+            "x-runtara-label": "Destination Spreadsheet ID"
+          }
+        },
+        "type": "object"
+      },
+      "GridProperties": {
+        "description": "Properties of a grid.",
+        "properties": {
+          "columnCount": {
+            "description": "The number of columns in the grid.",
+            "format": "int32",
+            "type": "integer",
+            "x-runtara-label": "Column Count"
+          },
+          "columnGroupControlAfter": {
+            "description": "True if the column grouping control toggle is shown after the group.",
+            "type": "boolean",
+            "x-runtara-label": "Column Group Control After"
+          },
+          "frozenColumnCount": {
+            "description": "The number of columns that are frozen in the grid.",
+            "format": "int32",
+            "type": "integer",
+            "x-runtara-label": "Frozen Column Count"
+          },
+          "frozenRowCount": {
+            "description": "The number of rows that are frozen in the grid.",
+            "format": "int32",
+            "type": "integer",
+            "x-runtara-label": "Frozen Row Count"
+          },
+          "hideGridlines": {
+            "description": "True if the grid isn't showing gridlines in the UI.",
+            "type": "boolean",
+            "x-runtara-label": "Hide Gridlines"
+          },
+          "rowCount": {
+            "description": "The number of rows in the grid.",
+            "format": "int32",
+            "type": "integer",
+            "x-runtara-label": "Row Count"
+          },
+          "rowGroupControlAfter": {
+            "description": "True if the row grouping control toggle is shown after the group.",
+            "type": "boolean",
+            "x-runtara-label": "Row Group Control After"
+          }
+        },
+        "type": "object"
+      },
+      "SheetProperties": {
+        "description": "Properties of a sheet.",
+        "properties": {
+          "dataSourceSheetProperties": {
+            "additionalProperties": true,
+            "description": "Output only. If present, the field contains DATA_SOURCE sheet specific properties.",
+            "type": "object",
+            "x-runtara-label": "Data Source Sheet Properties"
+          },
+          "gridProperties": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/GridProperties"
+              }
+            ],
+            "description": "Additional properties of the sheet if this sheet is a grid. (If the sheet is an object sheet, containing a chart or image, then this field will be absent.) When writing it is an error to set any grid properties on non-grid sheets. If this sheet is a DATA_SOURCE sheet, this field is output only but contains the properties that reflect how a data source sheet is rendered in the UI, e.g. row_count.",
+            "x-runtara-label": "Grid Properties"
+          },
+          "hidden": {
+            "description": "True if the sheet is hidden in the UI, false if it's visible.",
+            "type": "boolean",
+            "x-runtara-label": "Hidden"
+          },
+          "index": {
+            "description": "The index of the sheet within the spreadsheet. When adding or updating sheet properties, if this field is excluded then the sheet is added or moved to the end of the sheet list. When updating sheet indices or inserting sheets, movement is considered in \"before the move\" indexes. For example, if there were three sheets (S1, S2, S3) in order to move S1 ahead of S2 the index would have to be set to 2. A sheet index update request is ignored if the requested index is identical to the sheets current index or if the requested new index is equal to the current sheet index + 1.",
+            "format": "int32",
+            "type": "integer",
+            "x-runtara-label": "Index"
+          },
+          "rightToLeft": {
+            "description": "True if the sheet is an RTL sheet instead of an LTR sheet.",
+            "type": "boolean",
+            "x-runtara-label": "Right To Left"
+          },
+          "sheetId": {
+            "description": "The ID of the sheet. Must be non-negative. This field cannot be changed once set.",
+            "format": "int32",
+            "type": "integer",
+            "x-runtara-label": "Sheet ID"
+          },
+          "sheetType": {
+            "description": "The type of sheet. Defaults to GRID. This field cannot be changed once set.",
+            "enum": [
+              "SHEET_TYPE_UNSPECIFIED",
+              "GRID",
+              "OBJECT",
+              "DATA_SOURCE"
+            ],
+            "type": "string",
+            "x-runtara-label": "Sheet Type"
+          },
+          "tabColor": {
+            "additionalProperties": true,
+            "description": "The color of the tab in the UI. Deprecated: Use tab_color_style.",
+            "type": "object",
+            "x-runtara-label": "Tab Color"
+          },
+          "tabColorStyle": {
+            "additionalProperties": true,
+            "description": "The color of the tab in the UI. If tab_color is also set, this field takes precedence.",
+            "type": "object",
+            "x-runtara-label": "Tab Color Style"
+          },
+          "title": {
+            "description": "The name of the sheet.",
+            "type": "string",
+            "x-runtara-label": "Title"
+          }
+        },
+        "type": "object"
+      },
+      "UpdateValuesBody": {
+        "description": "Data within a range of the spreadsheet.",
+        "properties": {
+          "majorDimension": {
+            "description": "The major dimension of the values. For output, if the spreadsheet data is: `A1=1,B1=2,A2=3,B2=4`, then requesting `range=A1:B2,majorDimension=ROWS` will return `[[1,2],[3,4]]`, whereas requesting `range=A1:B2,majorDimension=COLUMNS` will return `[[1,3],[2,4]]`. For input, with `range=A1:B2,majorDimension=ROWS` then `[[1,2],[3,4]]` will set `A1=1,B1=2,A2=3,B2=4`. With `range=A1:B2,majorDimension=COLUMNS` then `[[1,2],[3,4]]` will set `A1=1,B1=3,A2=2,B2=4`. When writing, if this field is not set, it defaults to ROWS.",
+            "enum": [
+              "DIMENSION_UNSPECIFIED",
+              "ROWS",
+              "COLUMNS"
+            ],
+            "type": "string",
+            "x-runtara-label": "Major Dimension"
+          },
+          "values": {
+            "description": "The data that was read or to be written. This is an array of arrays, the outer array representing all the data and each inner array representing a major dimension. Each item in the inner array corresponds with one cell. For output, empty trailing rows and columns will not be included. For input, supported value types are: bool, string, and double. Null values will be skipped. To set a cell to an empty value, set the string value to an empty string.",
+            "items": {
+              "items": {},
+              "type": "array"
+            },
+            "type": "array",
+            "x-runtara-label": "Values"
+          }
+        },
+        "type": "object"
+      },
+      "UpdateValuesResponse": {
+        "description": "The response when updating a range of values in a spreadsheet.",
+        "properties": {
+          "spreadsheetId": {
+            "description": "The spreadsheet the updates were applied to.",
+            "type": "string",
+            "x-runtara-label": "Spreadsheet ID"
+          },
+          "updatedCells": {
+            "description": "The number of cells updated.",
+            "format": "int32",
+            "type": "integer",
+            "x-runtara-label": "Updated Cells"
+          },
+          "updatedColumns": {
+            "description": "The number of columns where at least one cell in the column was updated.",
+            "format": "int32",
+            "type": "integer",
+            "x-runtara-label": "Updated Columns"
+          },
+          "updatedData": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ValueRange"
+              }
+            ],
+            "description": "The values of the cells after updates were applied. This is only included if the request's `includeValuesInResponse` field was `true`.",
+            "x-runtara-label": "Updated Data"
+          },
+          "updatedRange": {
+            "description": "The range (in A1 notation) that updates were applied to.",
+            "type": "string",
+            "x-runtara-label": "Updated Range"
+          },
+          "updatedRows": {
+            "description": "The number of rows where at least one cell in the row was updated.",
+            "format": "int32",
+            "type": "integer",
+            "x-runtara-label": "Updated Rows"
+          }
+        },
+        "type": "object"
+      },
+      "ValueRange": {
+        "description": "Data within a range of the spreadsheet.",
+        "properties": {
+          "majorDimension": {
+            "description": "The major dimension of the values. For output, if the spreadsheet data is: `A1=1,B1=2,A2=3,B2=4`, then requesting `range=A1:B2,majorDimension=ROWS` will return `[[1,2],[3,4]]`, whereas requesting `range=A1:B2,majorDimension=COLUMNS` will return `[[1,3],[2,4]]`. For input, with `range=A1:B2,majorDimension=ROWS` then `[[1,2],[3,4]]` will set `A1=1,B1=2,A2=3,B2=4`. With `range=A1:B2,majorDimension=COLUMNS` then `[[1,2],[3,4]]` will set `A1=1,B1=3,A2=2,B2=4`. When writing, if this field is not set, it defaults to ROWS.",
+            "enum": [
+              "DIMENSION_UNSPECIFIED",
+              "ROWS",
+              "COLUMNS"
+            ],
+            "type": "string",
+            "x-runtara-label": "Major Dimension"
+          },
+          "range": {
+            "description": "The range the values cover, in [A1 notation](https://developers.google.com/workspace/sheets/api/guides/concepts#cell). For output, this range indicates the entire requested range, even though the values will exclude trailing rows and columns. When appending values, this field represents the range to search for a table, after which values will be appended.",
+            "type": "string",
+            "x-runtara-label": "Range"
+          },
+          "values": {
+            "description": "The data that was read or to be written. This is an array of arrays, the outer array representing all the data and each inner array representing a major dimension. Each item in the inner array corresponds with one cell. For output, empty trailing rows and columns will not be included. For input, supported value types are: bool, string, and double. Null values will be skipped. To set a cell to an empty value, set the string value to an empty string.",
+            "items": {
+              "items": {},
+              "type": "array"
+            },
+            "type": "array",
+            "x-runtara-label": "Values"
+          }
+        },
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "description": "Derived by discovery_to_openapi.py from Google's Sheets API Discovery document, revision 20261209: the methods runtara-agent-google-sheets generates.",
+    "title": "Google Sheets API",
+    "version": "v4"
+  },
+  "openapi": "3.0.3",
+  "paths": {
+    "/v4/spreadsheets/{spreadsheetId}/sheets/{sheetId}:copyTo": {
+      "post": {
+        "description": "Copies a single sheet from a spreadsheet to another spreadsheet. Returns the properties of the newly created sheet.",
+        "operationId": "copySheetTo",
+        "parameters": [
+          {
+            "description": "The ID of the spreadsheet containing the sheet to copy.",
+            "in": "path",
+            "name": "spreadsheetId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "x-runtara-label": "Spreadsheet ID"
+          },
+          {
+            "description": "The ID of the sheet to copy.",
+            "in": "path",
+            "name": "sheetId",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            },
+            "x-runtara-label": "Sheet ID"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CopySheetToAnotherSpreadsheetRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SheetProperties"
+                }
+              }
+            },
+            "description": "Successful response"
+          }
+        },
+        "summary": "Copy Sheet to Spreadsheet",
+        "tags": [
+          "sheets"
+        ],
+        "x-runtara-endpoint": "sheets",
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Copy Sheet to Spreadsheet"
+      }
+    },
+    "/v4/spreadsheets/{spreadsheetId}/values/{range}": {
+      "get": {
+        "description": "Returns a range of values from a spreadsheet. The caller must specify the spreadsheet ID and a range.",
+        "operationId": "getValues",
+        "parameters": [
+          {
+            "description": "The ID of the spreadsheet to retrieve data from.",
+            "in": "path",
+            "name": "spreadsheetId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "x-runtara-label": "Spreadsheet ID"
+          },
+          {
+            "description": "The [A1 notation or R1C1 notation](https://developers.google.com/workspace/sheets/api/guides/concepts#cell) of the range to retrieve values from.",
+            "in": "path",
+            "name": "range",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "x-runtara-label": "Range"
+          },
+          {
+            "description": "How dates, times, and durations should be represented in the output. This is ignored if value_render_option is FORMATTED_VALUE. The default dateTime render option is SERIAL_NUMBER.",
+            "in": "query",
+            "name": "dateTimeRenderOption",
+            "schema": {
+              "enum": [
+                "SERIAL_NUMBER",
+                "FORMATTED_STRING"
+              ],
+              "type": "string"
+            },
+            "x-runtara-label": "Date Time Render Option"
+          },
+          {
+            "description": "The major dimension that results should use. For example, if the spreadsheet data in Sheet1 is: `A1=1,B1=2,A2=3,B2=4`, then requesting `range=Sheet1!A1:B2?majorDimension=ROWS` returns `[[1,2],[3,4]]`, whereas requesting `range=Sheet1!A1:B2?majorDimension=COLUMNS` returns `[[1,3],[2,4]]`.",
+            "in": "query",
+            "name": "majorDimension",
+            "schema": {
+              "enum": [
+                "DIMENSION_UNSPECIFIED",
+                "ROWS",
+                "COLUMNS"
+              ],
+              "type": "string"
+            },
+            "x-runtara-label": "Major Dimension"
+          },
+          {
+            "description": "How values should be represented in the output. The default render option is FORMATTED_VALUE.",
+            "in": "query",
+            "name": "valueRenderOption",
+            "schema": {
+              "enum": [
+                "FORMATTED_VALUE",
+                "UNFORMATTED_VALUE",
+                "FORMULA"
+              ],
+              "type": "string"
+            },
+            "x-runtara-label": "Value Render Option"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValueRange"
+                }
+              }
+            },
+            "description": "Successful response"
+          }
+        },
+        "summary": "Get Values",
+        "tags": [
+          "values"
+        ],
+        "x-runtara-endpoint": "sheets",
+        "x-runtara-first": true,
+        "x-runtara-summary": "Get Values"
+      },
+      "put": {
+        "description": "Sets values in a range of a spreadsheet. The caller must specify the spreadsheet ID, range, and a valueInputOption.",
+        "operationId": "updateValues",
+        "parameters": [
+          {
+            "description": "The ID of the spreadsheet to update.",
+            "in": "path",
+            "name": "spreadsheetId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "x-runtara-label": "Spreadsheet ID"
+          },
+          {
+            "description": "The [A1 notation](https://developers.google.com/workspace/sheets/api/guides/concepts#cell) of the values to update.",
+            "in": "path",
+            "name": "range",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "x-runtara-label": "Range"
+          },
+          {
+            "description": "Determines if the update response should include the values of the cells that were updated. By default, responses do not include the updated values. If the range to write was larger than the range actually written, the response includes all values in the requested range (excluding trailing empty rows and columns).",
+            "in": "query",
+            "name": "includeValuesInResponse",
+            "schema": {
+              "type": "boolean"
+            },
+            "x-runtara-label": "Include Values in Response"
+          },
+          {
+            "description": "Determines how dates, times, and durations in the response should be rendered. This is ignored if response_value_render_option is FORMATTED_VALUE. The default dateTime render option is SERIAL_NUMBER.",
+            "in": "query",
+            "name": "responseDateTimeRenderOption",
+            "schema": {
+              "enum": [
+                "SERIAL_NUMBER",
+                "FORMATTED_STRING"
+              ],
+              "type": "string"
+            },
+            "x-runtara-label": "Response Date Time Render Option"
+          },
+          {
+            "description": "Determines how values in the response should be rendered. The default render option is FORMATTED_VALUE.",
+            "in": "query",
+            "name": "responseValueRenderOption",
+            "schema": {
+              "enum": [
+                "FORMATTED_VALUE",
+                "UNFORMATTED_VALUE",
+                "FORMULA"
+              ],
+              "type": "string"
+            },
+            "x-runtara-label": "Response Value Render Option"
+          },
+          {
+            "description": "How the input data should be interpreted.",
+            "in": "query",
+            "name": "valueInputOption",
+            "schema": {
+              "enum": [
+                "INPUT_VALUE_OPTION_UNSPECIFIED",
+                "RAW",
+                "USER_ENTERED"
+              ],
+              "type": "string"
+            },
+            "x-runtara-label": "Value Input Option"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateValuesBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateValuesResponse"
+                }
+              }
+            },
+            "description": "Successful response"
+          }
+        },
+        "summary": "Update Values",
+        "tags": [
+          "values"
+        ],
+        "x-runtara-endpoint": "sheets",
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Update Values"
+      }
+    },
+    "/v4/spreadsheets/{spreadsheetId}/values/{range}:append": {
+      "post": {
+        "description": "Appends values to a spreadsheet. The input range is used to search for existing data and find a \"table\" within that range. Values will be appended to the next row of the table, starting with the first column of the table. See the [guide](https://developers.google.com/workspace/sheets/api/guides/values#appending_values) and [sample code](https://developers.google.com/workspace/sheets/api/samples/writing#append_values) for specific details of how tables are detected and data is appended. The caller must specify the spreadsheet ID, range, and a valueInputOption. The `valueInputOption` only controls how the input data will be added to the sheet (column-wise or row-wise), it does not influence what cell the data starts being written to.",
+        "operationId": "appendValues",
+        "parameters": [
+          {
+            "description": "The ID of the spreadsheet to update.",
+            "in": "path",
+            "name": "spreadsheetId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "x-runtara-label": "Spreadsheet ID"
+          },
+          {
+            "description": "The [A1 notation](https://developers.google.com/workspace/sheets/api/guides/concepts#cell) of a range to search for a logical table of data. Values are appended after the last row of the table.",
+            "in": "path",
+            "name": "range",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "x-runtara-label": "Range"
+          },
+          {
+            "description": "Determines if the update response should include the values of the cells that were appended. By default, responses do not include the updated values.",
+            "in": "query",
+            "name": "includeValuesInResponse",
+            "schema": {
+              "type": "boolean"
+            },
+            "x-runtara-label": "Include Values in Response"
+          },
+          {
+            "description": "How the input data should be inserted.",
+            "in": "query",
+            "name": "insertDataOption",
+            "schema": {
+              "enum": [
+                "OVERWRITE",
+                "INSERT_ROWS"
+              ],
+              "type": "string"
+            },
+            "x-runtara-label": "Insert Data Option"
+          },
+          {
+            "description": "Determines how dates, times, and durations in the response should be rendered. This is ignored if response_value_render_option is FORMATTED_VALUE. The default dateTime render option is SERIAL_NUMBER.",
+            "in": "query",
+            "name": "responseDateTimeRenderOption",
+            "schema": {
+              "enum": [
+                "SERIAL_NUMBER",
+                "FORMATTED_STRING"
+              ],
+              "type": "string"
+            },
+            "x-runtara-label": "Response Date Time Render Option"
+          },
+          {
+            "description": "Determines how values in the response should be rendered. The default render option is FORMATTED_VALUE.",
+            "in": "query",
+            "name": "responseValueRenderOption",
+            "schema": {
+              "enum": [
+                "FORMATTED_VALUE",
+                "UNFORMATTED_VALUE",
+                "FORMULA"
+              ],
+              "type": "string"
+            },
+            "x-runtara-label": "Response Value Render Option"
+          },
+          {
+            "description": "How the input data should be interpreted.",
+            "in": "query",
+            "name": "valueInputOption",
+            "schema": {
+              "enum": [
+                "INPUT_VALUE_OPTION_UNSPECIFIED",
+                "RAW",
+                "USER_ENTERED"
+              ],
+              "type": "string"
+            },
+            "x-runtara-label": "Value Input Option"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AppendValuesBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppendValuesResponse"
+                }
+              }
+            },
+            "description": "Successful response"
+          }
+        },
+        "summary": "Append Values",
+        "tags": [
+          "values"
+        ],
+        "x-runtara-endpoint": "sheets",
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Append Values"
+      }
+    },
+    "/v4/spreadsheets/{spreadsheetId}/values/{range}:clear": {
+      "post": {
+        "description": "Clears values from a spreadsheet. The caller must specify the spreadsheet ID and range. Only values are cleared -- all other properties of the cell (such as formatting, data validation, etc..) are kept.",
+        "operationId": "clearValues",
+        "parameters": [
+          {
+            "description": "The ID of the spreadsheet to update.",
+            "in": "path",
+            "name": "spreadsheetId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "x-runtara-label": "Spreadsheet ID"
+          },
+          {
+            "description": "The [A1 notation or R1C1 notation](https://developers.google.com/workspace/sheets/api/guides/concepts#cell) of the values to clear.",
+            "in": "path",
+            "name": "range",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "x-runtara-label": "Range"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClearValuesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClearValuesResponse"
+                }
+              }
+            },
+            "description": "Successful response"
+          }
+        },
+        "summary": "Clear Values",
+        "tags": [
+          "values"
+        ],
+        "x-runtara-endpoint": "sheets",
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Clear Values"
+      }
+    },
+    "/v4/spreadsheets/{spreadsheetId}/values:batchClear": {
+      "post": {
+        "description": "Clears one or more ranges of values from a spreadsheet. The caller must specify the spreadsheet ID and one or more ranges. Only values are cleared -- all other properties of the cell (such as formatting and data validation) are kept.",
+        "operationId": "batchClearValues",
+        "parameters": [
+          {
+            "description": "The ID of the spreadsheet to update.",
+            "in": "path",
+            "name": "spreadsheetId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "x-runtara-label": "Spreadsheet ID"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchClearValuesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchClearValuesResponse"
+                }
+              }
+            },
+            "description": "Successful response"
+          }
+        },
+        "summary": "Clear Values of Ranges",
+        "tags": [
+          "values"
+        ],
+        "x-runtara-endpoint": "sheets",
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Clear Values of Ranges"
+      }
+    },
+    "/v4/spreadsheets/{spreadsheetId}/values:batchGet": {
+      "get": {
+        "description": "Returns one or more ranges of values from a spreadsheet. The caller must specify the spreadsheet ID and one or more ranges.",
+        "operationId": "batchGetValues",
+        "parameters": [
+          {
+            "description": "The ID of the spreadsheet to retrieve data from.",
+            "in": "path",
+            "name": "spreadsheetId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "x-runtara-label": "Spreadsheet ID"
+          },
+          {
+            "description": "How dates, times, and durations should be represented in the output. This is ignored if value_render_option is FORMATTED_VALUE. The default dateTime render option is SERIAL_NUMBER.",
+            "in": "query",
+            "name": "dateTimeRenderOption",
+            "schema": {
+              "enum": [
+                "SERIAL_NUMBER",
+                "FORMATTED_STRING"
+              ],
+              "type": "string"
+            },
+            "x-runtara-label": "Date Time Render Option"
+          },
+          {
+            "description": "The major dimension that results should use. For example, if the spreadsheet data is: `A1=1,B1=2,A2=3,B2=4`, then requesting `ranges=[\"A1:B2\"],majorDimension=ROWS` returns `[[1,2],[3,4]]`, whereas requesting `ranges=[\"A1:B2\"],majorDimension=COLUMNS` returns `[[1,3],[2,4]]`.",
+            "in": "query",
+            "name": "majorDimension",
+            "schema": {
+              "enum": [
+                "DIMENSION_UNSPECIFIED",
+                "ROWS",
+                "COLUMNS"
+              ],
+              "type": "string"
+            },
+            "x-runtara-label": "Major Dimension"
+          },
+          {
+            "description": "The [A1 notation or R1C1 notation](https://developers.google.com/workspace/sheets/api/guides/concepts#cell) of the range to retrieve values from.",
+            "explode": true,
+            "in": "query",
+            "name": "ranges",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "style": "form",
+            "x-runtara-label": "Ranges"
+          },
+          {
+            "description": "How values should be represented in the output. The default render option is ValueRenderOption.FORMATTED_VALUE.",
+            "in": "query",
+            "name": "valueRenderOption",
+            "schema": {
+              "enum": [
+                "FORMATTED_VALUE",
+                "UNFORMATTED_VALUE",
+                "FORMULA"
+              ],
+              "type": "string"
+            },
+            "x-runtara-label": "Value Render Option"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchGetValuesResponse"
+                }
+              }
+            },
+            "description": "Successful response"
+          }
+        },
+        "summary": "Get Values of Ranges",
+        "tags": [
+          "values"
+        ],
+        "x-runtara-endpoint": "sheets",
+        "x-runtara-summary": "Get Values of Ranges"
+      }
+    },
+    "/v4/spreadsheets/{spreadsheetId}/values:batchUpdate": {
+      "post": {
+        "description": "Sets values in one or more ranges of a spreadsheet. The caller must specify the spreadsheet ID, a valueInputOption, and one or more ValueRanges.",
+        "operationId": "batchUpdateValues",
+        "parameters": [
+          {
+            "description": "The ID of the spreadsheet to update.",
+            "in": "path",
+            "name": "spreadsheetId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "x-runtara-label": "Spreadsheet ID"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchUpdateValuesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchUpdateValuesResponse"
+                }
+              }
+            },
+            "description": "Successful response"
+          }
+        },
+        "summary": "Update Values of Ranges",
+        "tags": [
+          "values"
+        ],
+        "x-runtara-endpoint": "sheets",
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Update Values of Ranges"
+      }
+    },
+    "/v4/spreadsheets/{spreadsheetId}:batchUpdate": {
+      "post": {
+        "description": "Applies one or more updates to the spreadsheet. Each request is validated before being applied. If any request is not valid then the entire request will fail and nothing will be applied. Some requests have replies to give you some information about how they are applied. The replies will mirror the requests. For example, if you applied 4 updates and the 3rd one had a reply, then the response will have 2 empty replies, the actual reply, and another empty reply, in that order. Due to the collaborative nature of spreadsheets, it is not guaranteed that the spreadsheet will reflect exactly your changes after this completes, however it is guaranteed that the updates in the request will be applied together atomically. Your changes may be altered with respect to collaborator changes. If there are no collaborators, the spreadsheet should reflect your changes.",
+        "operationId": "batchUpdateSpreadsheet",
+        "parameters": [
+          {
+            "description": "The spreadsheet to apply the updates to.",
+            "in": "path",
+            "name": "spreadsheetId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "x-runtara-label": "Spreadsheet ID"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchUpdateSpreadsheetRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchUpdateSpreadsheetResponse"
+                }
+              }
+            },
+            "description": "Successful response"
+          }
+        },
+        "summary": "Batch Update Spreadsheet",
+        "tags": [
+          "spreadsheets"
+        ],
+        "x-runtara-endpoint": "sheets",
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Batch Update Spreadsheet"
+      }
+    }
+  },
+  "servers": [
+    {
+      "url": "https://sheets.googleapis.com"
+    }
+  ]
+}

@@ -1,0 +1,65 @@
+{
+  "result": {
+    "jane_doe@example.com": {
+      "contact": {
+        "_metadata": {
+          "self": "<metadata_url>"
+        },
+        "address_line_1": "",
+        "address_line_2": "",
+        "alternate_emails": [
+          "janedoe@example1.com"
+        ],
+        "city": "",
+        "country": "",
+        "created_at": "2021-03-02T15:25:47Z",
+        "custom_fields": {},
+        "email": "jane_doe@example.com",
+        "facebook": "",
+        "first_name": "Jane",
+        "id": "asdf-Jkl-zxCvBNm",
+        "last_name": "Doe",
+        "line": "",
+        "list_ids": [],
+        "phone_number": "",
+        "postal_code": "",
+        "segment_ids": [],
+        "state_province_region": "",
+        "unique_name": "",
+        "updated_at": "2021-03-30T15:26:16Z",
+        "whatsapp": ""
+      }
+    },
+    "joann_doe@example.com": {
+      "error": "contact not found"
+    },
+    "john_doe@example.com": {
+      "contact": {
+        "_metadata": {
+          "self": "<metadata_url>"
+        },
+        "address_line_1": "",
+        "address_line_2": "",
+        "alternate_emails": [],
+        "city": "",
+        "country": "",
+        "created_at": "2020-01-02T15:25:47Z",
+        "custom_fields": {},
+        "email": "john_doe@example.com",
+        "facebook": "",
+        "first_name": "Jane",
+        "id": "asdf-Jkl-qWeRTy",
+        "last_name": "Doe",
+        "line": "",
+        "list_ids": [],
+        "phone_number": "",
+        "postal_code": "",
+        "segment_ids": [],
+        "state_province_region": "",
+        "unique_name": "",
+        "updated_at": "2020-12-20T15:26:16Z",
+        "whatsapp": ""
+      }
+    }
+  }
+}

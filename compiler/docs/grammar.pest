@@ -1,0 +1,481 @@
+// Copyright (C) 2026 SyncMyOrders Sp. z o.o.
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// Formal surface grammar for Runtara Lisp (.rt workflow files and pure expressions).
+//
+// Verified automatically by `crates/runtara-lisp-analysis/tests/grammar_oracle.rs`:
+//   - well-formedness via `pest_meta::validator`,
+//   - reverse recognition of all corpus workflows, plain examples, notes fixtures,
+//     sugar examples, pure language cases, and effect cases via `pest_vm`,
+//   - bidirectional terminal sync with `PureOp`, `SUGAR_HEADS`, `reference.rs`,
+//     and `runtara-lisp-rt`,
+//   - grammar-guided property testing via `proptest`.
+
+WHITESPACE = _{ " " | "\t" | "\r" | "\n" | "," }
+COMMENT    = _{ ";" ~ (!"\n" ~ ANY)* }
+
+// ============================================================================
+// Entry points
+// ============================================================================
+
+/// A complete `.rt` workflow file.
+workflow = { SOI ~ ns_form ~ config_form? ~ helper_form* ~ run_form ~ EOI }
+
+/// A standalone pure expression (as in `cases.tsv` or `-e`).
+expr_only = { SOI ~ expr ~ EOI }
+
+/// A single S-expression value (used for custom embedder header settings).
+sexpr_only = { SOI ~ sexpr ~ EOI }
+
+// ============================================================================
+// Top-level workflow forms
+// ============================================================================
+
+ns_form        = { "(" ~ kw_ns ~ ns_symbol ~ string? ~ require_clause* ~ ")" }
+require_clause = { "(" ~ kw_colon_require ~ require_spec* ~ ")" }
+require_spec   = { "[" ~ ns_symbol ~ (kw_colon_as ~ ident)? ~ "]" | ns_symbol }
+
+config_form  = { "(" ~ kw_def ~ kw_config ~ config_map ~ ")" }
+config_map   = { "{" ~ config_entry* ~ "}" }
+config_entry = {
+    kw_colon_name ~ string
+  | kw_colon_description ~ string
+  | kw_colon_inputs ~ schema_map
+  | kw_colon_outputs ~ schema_map
+  | kw_colon_variables ~ variable_map
+  | keyword ~ sexpr
+}
+
+schema_map   = { "{" ~ (map_key ~ schema_field)* ~ "}" }
+schema_field = { "{" ~ schema_field_entry* ~ "}" }
+schema_field_entry = {
+    kw_colon_type ~ schema_type
+  | (kw_colon_visible_when | kw_colon_required_when) ~ callback
+  | kw_colon_items ~ schema_field
+  | kw_colon_properties ~ schema_map
+  | keyword ~ sexpr
+}
+schema_type = @{
+    ":" ~ ("string" | "number" | "integer" | "boolean" | "array" | "object" | "file" | "connection") ~ !sym_char
+}
+
+variable_map  = { "{" ~ (map_key ~ variable_spec)* ~ "}" }
+variable_spec = { "{" ~ (keyword ~ sexpr)* ~ "}" }
+
+helper_form = { "(" ~ kw_defn_priv ~ ident ~ string? ~ "[" ~ let_pattern* ~ "]" ~ expr+ ~ ")" }
+
+run_form       = { "(" ~ kw_defn ~ kw_run ~ string? ~ "[" ~ run_data_param ~ run_ctx_param? ~ "]" ~ expr+ ~ ")" }
+run_data_param = { keys_pattern | wildcard | ident }
+run_ctx_param  = { keys_pattern | wildcard | ident }
+
+// ============================================================================
+// Destructuring patterns
+// ============================================================================
+
+let_pattern = { keys_pattern | vector_pattern | wildcard | ident }
+
+keys_pattern       = { "{" ~ keys_pattern_entry+ ~ "}" }
+keys_pattern_entry = {
+    kw_colon_keys ~ "[" ~ ident* ~ "]"
+  | kw_colon_or ~ "{" ~ (ident ~ expr)* ~ "}"
+  | kw_colon_as ~ ident
+}
+
+vector_pattern = {
+    "[" ~ (!kw_amp ~ !kw_colon_as ~ let_pattern)*
+        ~ (kw_amp ~ let_pattern)?
+        ~ (kw_colon_as ~ ident)?
+    ~ "]"
+}
+
+// ============================================================================
+// Expressions
+// ============================================================================
+
+expr = {
+    meta_expr
+  | deref_expr
+  | anon_fn
+  | list_expr
+  | map_literal
+  | vector_literal
+  | set_literal
+  | literal
+  | var_ref
+}
+
+/// Reader metadata on effect calls, `mapv`/`pmap`/`map-indexed`, `loop`, and `future`.
+meta_expr = { "^" ~ map_literal ~ expr }
+
+/// Future dereference shorthand `@name`.
+deref_expr = { "@" ~ ident }
+
+/// Anonymous callback shorthand `#(body...)`.
+anon_fn = { "#(" ~ expr+ ~ ")" }
+
+list_expr = {
+    let_form
+  | do_form
+  | if_let_form
+  | if_not_form
+  | if_form
+  | when_let_form
+  | when_not_form
+  | when_form
+  | and_form
+  | or_form
+  | case_form
+  | cond_thread_form
+  | cond_form
+  | try_form
+  | loop_form
+  | recur_form
+  | fn_form
+  | some_thread_form
+  | thread_form
+  | update_in_form
+  | update_form
+  | coll_form
+  | deref_call
+  | keyword_lookup
+  | core_op_call
+  | namespaced_call
+  | helper_call
+}
+
+// --- Special & sugar forms ---
+
+let_form    = { "(" ~ kw_let ~ "[" ~ let_binding* ~ "]" ~ expr+ ~ ")" }
+let_binding = { ident ~ future_form | let_pattern ~ expr }
+future_form = { ("^" ~ map_literal)* ~ "(" ~ kw_future ~ expr+ ~ ")" }
+
+do_form       = { "(" ~ kw_do ~ expr+ ~ ")" }
+if_form       = { "(" ~ kw_if ~ expr ~ expr ~ expr? ~ ")" }
+if_not_form   = { "(" ~ kw_if_not ~ expr ~ expr ~ expr? ~ ")" }
+when_form     = { "(" ~ kw_when ~ expr ~ expr+ ~ ")" }
+when_not_form = { "(" ~ kw_when_not ~ expr ~ expr+ ~ ")" }
+if_let_form   = { "(" ~ kw_if_let ~ "[" ~ let_pattern ~ expr ~ "]" ~ expr ~ expr? ~ ")" }
+when_let_form = { "(" ~ kw_when_let ~ "[" ~ let_pattern ~ expr ~ "]" ~ expr+ ~ ")" }
+
+and_form = { "(" ~ kw_and ~ expr* ~ ")" }
+or_form  = { "(" ~ kw_or ~ expr* ~ ")" }
+
+case_form    = { "(" ~ kw_case ~ expr ~ (case_literal ~ expr)* ~ expr? ~ ")" }
+case_literal = { nil_lit | bool_lit | float_lit | bigint_lit | int_lit | string | keyword }
+
+cond_form = { "(" ~ kw_cond ~ (!kw_colon_else ~ expr ~ expr)* ~ (kw_colon_else ~ expr)? ~ ")" }
+
+try_form = { "(" ~ kw_try ~ (fn_form | anon_fn) ~ (fn_form | anon_fn) ~ ")" }
+
+loop_form  = { "(" ~ kw_loop ~ "[" ~ (let_pattern ~ expr)* ~ "]" ~ expr+ ~ ")" }
+recur_form = { "(" ~ kw_recur ~ expr* ~ ")" }
+
+fn_form = { "(" ~ kw_fn ~ "[" ~ let_pattern* ~ "]" ~ expr+ ~ ")" }
+
+thread_form      = { "(" ~ (kw_thread_last | kw_thread_first) ~ expr ~ expr* ~ ")" }
+some_thread_form = { "(" ~ (kw_some_thread_last | kw_some_thread_first) ~ expr ~ expr* ~ ")" }
+cond_thread_form = { "(" ~ (kw_cond_thread_last | kw_cond_thread_first) ~ expr ~ (expr ~ expr)* ~ ")" }
+
+update_form    = { "(" ~ kw_update ~ expr ~ expr ~ expr+ ~ ")" }
+update_in_form = { "(" ~ kw_update_in ~ expr ~ expr ~ expr+ ~ ")" }
+
+coll_form = { "(" ~ coll_head ~ expr+ ~ ")" }
+coll_head = @{
+    ( "map-indexed"
+    | "merge-with"
+    | "frequencies"
+    | "reduce-kv"
+    | "not-empty"
+    | "group-by"
+    | "identity"
+    | "sort-by"
+    | "mapcat"
+    | "filter"
+    | "remove"
+    | "every?"
+    | "reduce"
+    | "zipmap"
+    | "mapv"
+    | "pmap"
+    | "keep"
+    | "some"
+    | "sort"
+    | "into"
+    | "map"
+    ) ~ !sym_char
+}
+
+deref_call     = { "(" ~ kw_deref ~ expr ~ ")" }
+keyword_lookup = { "(" ~ keyword ~ expr ~ expr? ~ ")" }
+
+/// Direct callback positions (`:visible-when`, `:required-when`, collection ops, etc.).
+callback = { fn_form | anon_fn | set_literal | keyword | namespaced_symbol | core_op_name | ident }
+
+core_op_call    = { "(" ~ core_op_name ~ expr* ~ ")" }
+namespaced_call = { "(" ~ namespaced_symbol ~ expr* ~ ")" }
+helper_call     = { "(" ~ ident ~ expr* ~ ")" }
+
+// ============================================================================
+// Data structures & generic S-expressions (for custom config settings)
+// ============================================================================
+
+map_literal    = { "{" ~ (expr ~ expr)* ~ "}" }
+vector_literal = { "[" ~ expr* ~ "]" }
+set_literal    = { "#{" ~ expr* ~ "}" }
+map_key        = { keyword | string }
+
+sexpr = {
+    "^" ~ sexpr ~ sexpr
+  | "@" ~ sexpr
+  | "'" ~ sexpr
+  | "#(" ~ sexpr* ~ ")"
+  | "(" ~ sexpr* ~ ")"
+  | "[" ~ sexpr* ~ "]"
+  | "{" ~ (sexpr ~ sexpr)* ~ "}"
+  | "#{" ~ sexpr* ~ "}"
+  | literal
+  | symbol
+}
+
+// ============================================================================
+// Built-in operator & form inventories (synced with Rust tables in tests)
+// ============================================================================
+
+/// Pure core functions callable without a namespace (`reference::CORE_FUNCTIONS`).
+core_op_name = @{
+    ( "parse-boolean"
+    | "parse-double"
+    | "select-keys"
+    | "parse-long"
+    | "contains?"
+    | "boolean?"
+    | "integer?"
+    | "string?"
+    | "number?"
+    | "vector?"
+    | "double?"
+    | "keyword"
+    | "distinct"
+    | "assoc-in"
+    | "boolean"
+    | "compare"
+    | "flatten"
+    | "reverse"
+    | "empty?"
+    | "concat"
+    | "dissoc"
+    | "double"
+    | "get-in"
+    | "pr-str"
+    | "second"
+    | "assoc"
+    | "count"
+    | "even?"
+    | "first"
+    | "merge"
+    | "range"
+    | "some?"
+    | "zero?"
+    | "conj"
+    | "drop"
+    | "fail"
+    | "int?"
+    | "keys"
+    | "last"
+    | "map?"
+    | "name"
+    | "neg?"
+    | "nil?"
+    | "not="
+    | "odd?"
+    | "pos?"
+    | "quot"
+    | "rest"
+    | "set?"
+    | "subs"
+    | "take"
+    | "vals"
+    | "coll?"
+    | "abs"
+    | "dec"
+    | "get"
+    | "inc"
+    | "int"
+    | "max"
+    | "min"
+    | "mod"
+    | "not"
+    | "nth"
+    | "rem"
+    | "set"
+    | "str"
+    | "vec"
+    | "<="
+    | ">="
+    | "=="
+    | "="
+    | "<"
+    | ">"
+    | "+"
+    | "-"
+    | "*"
+    | "/"
+    ) ~ !sym_char
+}
+
+/// Built-in `runtara.string` members.
+string_op_member = @{
+    ( "starts-with?"
+    | "ends-with?"
+    | "lower-case"
+    | "upper-case"
+    | "includes?"
+    | "replace"
+    | "blank?"
+    | "chars"
+    | "split"
+    | "join"
+    | "trim"
+    ) ~ !sym_char
+}
+
+/// Built-in `runtara.math` members.
+math_op_member = @{
+    ("round" | "floor" | "ceil" | "pow" | "sqrt") ~ !sym_char
+}
+
+/// Built-in `runtara.time` members.
+time_op_member = @{
+    ("format-iso" | "between" | "format" | "parse" | "round" | "field" | "plus") ~ !sym_char
+}
+
+/// Valid `runtara.time` units, rounding modes, and fields.
+time_unit  = @{ ("millis" | "seconds" | "minutes" | "hours" | "days" | "weeks" | "months" | "years") ~ !sym_char }
+time_mode  = @{ ("floor" | "ceil" | "half-expand") ~ !sym_char }
+time_field = @{
+    ("offset-seconds" | "day-of-week" | "day-of-year" | "year" | "month" | "day" | "hour" | "minute" | "second" | "millis") ~ !sym_char
+}
+
+// ============================================================================
+// Reserved form keywords
+// ============================================================================
+
+kw_ns                = @{ "ns" ~ !sym_char }
+kw_def               = @{ "def" ~ !sym_char }
+kw_config            = @{ "config" ~ !sym_char }
+kw_defn_priv         = @{ "defn-" ~ !sym_char }
+kw_defn              = @{ "defn" ~ !sym_char }
+kw_run               = @{ "run" ~ !sym_char }
+kw_let               = @{ "let" ~ !sym_char }
+kw_future            = @{ "future" ~ !sym_char }
+kw_do                = @{ "do" ~ !sym_char }
+kw_if_let            = @{ "if-let" ~ !sym_char }
+kw_if_not            = @{ "if-not" ~ !sym_char }
+kw_if                = @{ "if" ~ !sym_char }
+kw_when_let          = @{ "when-let" ~ !sym_char }
+kw_when_not          = @{ "when-not" ~ !sym_char }
+kw_when              = @{ "when" ~ !sym_char }
+kw_and               = @{ "and" ~ !sym_char }
+kw_or                = @{ "or" ~ !sym_char }
+kw_case              = @{ "case" ~ !sym_char }
+kw_cond              = @{ "cond" ~ !sym_char }
+kw_try               = @{ "try" ~ !sym_char }
+kw_loop              = @{ "loop" ~ !sym_char }
+kw_recur             = @{ "recur" ~ !sym_char }
+kw_fn                = @{ "fn" ~ !sym_char }
+kw_deref             = @{ "deref" ~ !sym_char }
+kw_update_in         = @{ "update-in" ~ !sym_char }
+kw_update            = @{ "update" ~ !sym_char }
+kw_thread_first      = @{ "->" ~ !sym_char }
+kw_thread_last       = @{ "->>" ~ !sym_char }
+kw_some_thread_first = @{ "some->" ~ !sym_char }
+kw_some_thread_last  = @{ "some->>" ~ !sym_char }
+kw_cond_thread_first = @{ "cond->" ~ !sym_char }
+kw_cond_thread_last  = @{ "cond->>" ~ !sym_char }
+kw_amp               = @{ "&" ~ !sym_char }
+
+kw_colon_require       = @{ ":require" ~ !sym_char }
+kw_colon_as            = @{ ":as" ~ !sym_char }
+kw_colon_name          = @{ ":name" ~ !sym_char }
+kw_colon_description   = @{ ":description" ~ !sym_char }
+kw_colon_inputs        = @{ ":inputs" ~ !sym_char }
+kw_colon_outputs       = @{ ":outputs" ~ !sym_char }
+kw_colon_variables     = @{ ":variables" ~ !sym_char }
+kw_colon_type          = @{ ":type" ~ !sym_char }
+kw_colon_visible_when  = @{ ":visible-when" ~ !sym_char }
+kw_colon_required_when = @{ ":required-when" ~ !sym_char }
+kw_colon_items         = @{ ":items" ~ !sym_char }
+kw_colon_properties    = @{ ":properties" ~ !sym_char }
+kw_colon_keys          = @{ ":keys" ~ !sym_char }
+kw_colon_or            = @{ ":or" ~ !sym_char }
+kw_colon_else          = @{ ":else" ~ !sym_char }
+
+// ============================================================================
+// Lexical tokens
+// ============================================================================
+
+literal = {
+    nil_lit
+  | bool_lit
+  | regex
+  | string
+  | float_lit
+  | bigint_lit
+  | int_lit
+  | keyword
+}
+
+nil_lit  = @{ "nil" ~ !sym_char }
+bool_lit = @{ ("true" | "false") ~ !sym_char }
+
+/// Floating-point literal (no underscores).
+float_lit = @{
+    ("+" | "-")? ~ ASCII_DIGIT+ ~ (("." ~ ASCII_DIGIT+ ~ (^"e" ~ ("+" | "-")? ~ ASCII_DIGIT+)?) | (^"e" ~ ("+" | "-")? ~ ASCII_DIGIT+)) ~ !sym_char
+}
+
+/// Arbitrary-precision integer literal (`1N`, `-42N`).
+bigint_lit = @{ ("+" | "-")? ~ ASCII_DIGIT+ ~ "N" ~ !sym_char }
+
+/// 64-bit integer literal (overflowing integers also become BigInt in the lexer).
+int_lit = @{ ("+" | "-")? ~ ASCII_DIGIT+ ~ !sym_char }
+
+string = @{ "\"" ~ string_char* ~ "\"" }
+string_char = _{
+    "\\" ~ ("\"" | "\\" | "n" | "r" | "t" | ("u" ~ ASCII_HEX_DIGIT{4}))
+  | !("\"" | "\\") ~ ANY
+}
+
+/// Regex literal accepted as the delimiter of `str/split`.
+regex = @{ "#\"" ~ ("\\" ~ ANY | !"\"" ~ ANY)* ~ "\"" }
+
+/// Single-colon keyword (`:status`, `:order-id`). Double-colon `::k` and embedded `:` are rejected.
+keyword = @{ ":" ~ (!":" ~ sym_char)+ }
+
+/// A variable or point-free function reference in value position.
+/// Excludes dotted paths and namespaced symbols except when used as callbacks;
+/// `var_ref` allows namespaced symbols in callback positions (e.g. `str/trim`),
+/// while `parse.rs` restricts them to callback arguments.
+var_ref = { namespaced_symbol | ident }
+
+/// Wildcard binding `_`.
+wildcard = @{ "_" ~ !sym_char }
+
+/// Plain identifier (no `/`, no `.`, not starting with `:`, `__`, or a number).
+ident = @{ !":" ~ !number_start ~ !"__" ~ !("nil" ~ !sym_char) ~ !("true" ~ !sym_char) ~ !("false" ~ !sym_char) ~ ident_char+ }
+
+/// Dot-separated namespace symbol (`orders.process`, `runtara.string`).
+ns_symbol       = @{ ns_symbol_inner ~ !sym_char }
+ns_symbol_inner = _{ !":" ~ !number_start ~ !"__" ~ !("&" ~ !sym_char) ~ !("_" ~ !sym_char) ~ ns_segment ~ ("." ~ ns_segment)* }
+ns_segment      = _{ ident_char+ }
+
+/// Namespaced symbol (`alias/member`, `runtara.string/split`).
+namespaced_symbol = @{ ns_symbol_inner ~ "/" ~ !":" ~ !number_start ~ ident_char+ ~ !sym_char }
+
+/// Generic symbol (inside quoted/uninterpreted custom config settings).
+symbol = @{ !":" ~ !number_start ~ sym_char+ }
+
+number_start = _{ (("+" | "-") ~ ASCII_DIGIT) | ASCII_DIGIT }
+ident_char   = _{ !("/" | ".") ~ sym_char }
+sym_char     = _{
+    !(WHITESPACE | "(" | ")" | "[" | "]" | "{" | "}" | "\"" | ";" | "'" | "^" | "@" | "#" | "`" | "~") ~ ANY
+}

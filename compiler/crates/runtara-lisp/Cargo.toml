@@ -1,0 +1,30 @@
+[package]
+name = "runtara-lisp"
+description = "Runtara Lisp: lexer, parser, surface tree, kernel and the pure IR"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+# Schema derives on the types an embedder publishes in its own API. Off by
+# default: the language does not need them.
+json-schema = ["dep:schemars"]
+utoipa = ["dep:utoipa"]
+
+[dependencies]
+runtara-durable-keys.workspace = true
+runtara-lisp-rt = { path = "../runtara-lisp-rt" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
+# Values: insertion-ordered maps and sets, and exact big integers.
+indexmap = "2"
+num-bigint = "0.4"
+num-traits = "0.2"
+num-integer = "0.1"
+# `runtara.time`: the bundled time-zone data only, never the host's, so every
+# build agrees.
+jiff = { version = "1.0.3", default-features = false, features = ["std", "tzdb-bundle-always"] }
+schemars = { version = "1", optional = true }
+utoipa = { version = "5.3", optional = true }

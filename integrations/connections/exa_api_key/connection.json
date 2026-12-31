@@ -1,0 +1,115 @@
+{
+  "integrationId": "exa_api_key",
+  "displayName": "Exa",
+  "description": "Connect to the Exa API for web search, page contents, cited answers, research agent runs and Websets",
+  "summary": "Search the web and read pages, with cited answers, using Exa.",
+  "category": "api",
+  "authType": "api_key",
+  "fields": [
+    {
+      "name": "api_key",
+      "displayName": "API Key",
+      "description": "An Exa API key from dashboard.exa.ai → API Keys. Usage is billed to the key's team",
+      "required": true,
+      "secret": true,
+      "trim": true,
+      "access": "write"
+    },
+    {
+      "name": "region",
+      "displayName": "Region",
+      "description": "Exa's region: global (api.exa.ai, the default), eu (api.eu.exa.ai), or another region's name, whose API is api.<region>.exa.ai",
+      "default": "global",
+      "optional": true,
+      "placeholder": "global"
+    },
+    {
+      "name": "api_url",
+      "displayName": "API URL",
+      "description": "Another address for the Exa API, used instead of Region: a new region's host or a proxy in front of Exa",
+      "placeholder": "https://api.exa.ai",
+      "url": true,
+      "optional": true
+    }
+  ],
+  "values": [
+    {
+      "name": "region_name",
+      "field": {
+        "from": "region",
+        "steps": [
+          "trim",
+          "lowercase"
+        ],
+        "default": "global",
+        "matches": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$",
+        "error": "Invalid Exa region: use a region's name, such as `global` or `eu`"
+      }
+    },
+    {
+      "name": "global_host",
+      "choose": {
+        "from": "region_name",
+        "cases": {
+          "global": "https://api.exa.ai"
+        },
+        "otherwise": ""
+      }
+    },
+    {
+      "name": "regional_host",
+      "template": "https://api.{region_name}.exa.ai"
+    },
+    {
+      "name": "api_url_given",
+      "field": {
+        "from": "api_url",
+        "steps": [
+          "trim"
+        ]
+      }
+    },
+    {
+      "name": "custom_host",
+      "field": {
+        "from": "api_url_given",
+        "steps": [
+          {
+            "storeOrigin": {}
+          }
+        ],
+        "error": "Invalid Exa API URL: use an address such as https://api.exa.ai"
+      }
+    },
+    {
+      "name": "host",
+      "firstOf": [
+        "custom_host",
+        "global_host",
+        "regional_host"
+      ]
+    }
+  ],
+  "baseUrl": "{host}",
+  "secrets": [
+    {
+      "field": "api_key",
+      "send": {
+        "inject": {
+          "header": {
+            "name": "x-api-key",
+            "format": "{}"
+          }
+        }
+      }
+    }
+  ],
+  "rateLimit": {
+    "requestsPerSecond": 5,
+    "burstSize": 10
+  },
+  "namedEndpoints": [
+    {"name": "test", "url": "{host}/websets/v0/websets"}
+  ],
+  "probe": "test"
+}

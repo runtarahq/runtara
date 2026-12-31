@@ -1,0 +1,50 @@
+; Order statistics (min, p50, p90, p95, max, mean) via iterative Quickselect.
+;
+;   cargo run --release -p runtara-lisp-run -- examples/plain/10_quickselect_percentiles.rt \
+;     --data '{"values": [42, 7, 19, 3, 88, 14, 27, 61, 5, 33]}'
+;
+; gives
+;
+;   {"count": 10, "min": 3, "p50": 19, "p90": 61, "p95": 88, "max": 88, "mean": 29.9}
+;
+; Each percentile rank `k` is found by three-way partitioning the current slice
+; around its middle element (`less`, `equal`, `greater`) and looping on the
+; partition that contains rank `k`. Empty input fails with code `EMPTY`.
+(ns plain.quickselect-percentiles
+  (:require [runtara.math :as math]))
+
+(def config
+  {:name "Quickselect percentiles"
+   :inputs {:values {:type :array :required true}}})
+
+(defn- quickselect [xs target-rank]
+  (loop [arr xs
+         k target-rank]
+    (let [pivot (nth arr (quot (count arr) 2))
+          less (filter #(< % pivot) arr)
+          equal (filter #(= % pivot) arr)
+          greater (filter #(> % pivot) arr)
+          n-less (count less)
+          n-eq (count equal)]
+      (cond
+        (< k n-less) (recur less k)
+        (< k (+ n-less n-eq)) pivot
+        :else (recur greater (- k n-less n-eq))))))
+
+(defn- rank-for [n pct]
+  (let [raw (dec (int (math/ceil (/ (* n pct) 100))))]
+    (max 0 (min (dec n) raw))))
+
+(defn run [data]
+  (let [values (:values data)
+        n (count values)
+        _ (when (zero? n)
+            (fail {:code "EMPTY" :message "values must not be empty"}))
+        total (reduce + 0 values)]
+    {:count n
+     :min (quickselect values 0)
+     :p50 (quickselect values (rank-for n 50))
+     :p90 (quickselect values (rank-for n 90))
+     :p95 (quickselect values (rank-for n 95))
+     :max (quickselect values (dec n))
+     :mean (math/round (/ total n) 4)}))

@@ -1,0 +1,22 @@
+# Standalone upgrade-scenarios demo workspace (outside the repository workspace,
+# mirroring `examples/embedder`). Demonstrates live execution, shadow replay,
+# upgrade verdicts (pass / warn / decision / refused), and decision application
+# (skip / map / run) over real Runtara Lisp `.rt` workflow pairs and a mock
+# effects provider.
+[workspace]
+members = ["runtime-module", "host"]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+version = "0.0.0"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

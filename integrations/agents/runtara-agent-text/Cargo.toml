@@ -1,0 +1,26 @@
+[package]
+name = "runtara-agent-text"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Text agent — regex, base64, encoding detection, hashing — as a WebAssembly component"
+keywords = ["wasm", "component", "agent", "text"]
+categories = ["wasm", "text-processing"]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wit-bindgen = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+base64 = { workspace = true }
+sha2 = { workspace = true }
+regex = "1"
+# `json` enables the `tojson` filter (default features stay on).
+runtara-agent-macro = { workspace = true }
+runtara-dsl = { workspace = true }
+runtara-agent-kit = { workspace = true }
+runtara-agent-encoding = { workspace = true }

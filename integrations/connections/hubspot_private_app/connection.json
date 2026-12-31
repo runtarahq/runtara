@@ -1,0 +1,62 @@
+{
+  "integrationId": "hubspot_private_app",
+  "displayName": "HubSpot",
+  "description": "Connect to HubSpot CRM using OAuth2 authorization",
+  "summary": "Work with your HubSpot CRM through a private app.",
+  "category": "crm",
+  "authType": "oauth2_authorization_code",
+  "fields": [
+    {
+      "description": "Client ID from your HubSpot app settings",
+      "displayName": "Client ID",
+      "name": "client_id",
+      "placeholder": "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
+      "requiresReauthorization": true,
+      "trim": true
+    },
+    {
+      "access": "write",
+      "description": "Client Secret from your HubSpot app settings",
+      "displayName": "Client Secret",
+      "name": "client_secret",
+      "placeholder": "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
+      "requiresReauthorization": true,
+      "secret": true,
+      "trim": true
+    },
+    {
+      "default": "oauth crm.objects.contacts.read crm.objects.contacts.write crm.objects.companies.read crm.objects.companies.write crm.objects.deals.read crm.objects.deals.write crm.objects.quotes.read crm.objects.quotes.write crm.objects.line_items.read crm.objects.line_items.write crm.objects.owners.read",
+      "description": "Space-separated OAuth2 scopes (e.g. 'crm.objects.contacts.read crm.objects.deals.read')",
+      "displayName": "Scopes",
+      "name": "scopes",
+      "optional": true,
+      "requiresReauthorization": true
+    }
+  ],
+  "secrets": [
+    {
+      "field": "client_secret",
+      "clientSecret": null
+    }
+  ],
+  "oauth": {
+    "apiUrl": "https://api.hubapi.com",
+    "authUrl": "https://app.hubspot.com/oauth/authorize",
+    "defaultScopes": "oauth crm.objects.contacts.read crm.objects.contacts.write crm.objects.companies.read crm.objects.companies.write crm.objects.deals.read crm.objects.deals.write crm.objects.quotes.read crm.objects.quotes.write crm.objects.line_items.read crm.objects.line_items.write crm.objects.owners.read",
+    "pkceRequired": false,
+    "refreshTokenRotates": false,
+    "tokenEndpointAuth": "form_body",
+    "tokenUrl": "https://api.hubapi.com/oauth/v1/token"
+  },
+  "rateLimit": {
+    "burstSize": 15,
+    "maxRetries": 3,
+    "maxWaitMs": 60000,
+    "requestsPerSecond": 8,
+    "retryOnLimit": true
+  },
+  "namedEndpoints": [
+    {"name": "test", "url": "https://api.hubapi.com/account-info/v3/details"}
+  ],
+  "probe": "test"
+}

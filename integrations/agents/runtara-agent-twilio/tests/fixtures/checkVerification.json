@@ -1,0 +1,14 @@
+{
+  "account_sid": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "amount": null,
+  "channel": "sms",
+  "date_created": "2015-07-30T20:00:00Z",
+  "date_updated": "2015-07-30T20:00:00Z",
+  "payee": null,
+  "service_sid": "VAaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "sid": "VEaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "sna_attempts_error_codes": [],
+  "status": "approved",
+  "to": "+15017122661",
+  "valid": true
+}

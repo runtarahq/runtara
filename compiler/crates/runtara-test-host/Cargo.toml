@@ -1,0 +1,17 @@
+[package]
+name = "runtara-test-host"
+description = "A fake host for compiled Runtara Lisp workflows: scripted effects, a clock and an in-memory store, in wasmtime"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+runtara-compiler = { path = "../runtara-compiler" }
+runtara-durable-keys.workspace = true
+runtara-lisp = { path = "../runtara-lisp" }
+runtara-lisp-forms = { path = "../runtara-lisp-forms" }
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
+# The version matches Runtara's.
+wasmtime = { version = "50", default-features = false, features = ["cranelift", "runtime"] }

@@ -1,0 +1,1450 @@
+{
+  "samples": [
+    {
+      "baseUrl": "https://acme.zendesk.com",
+      "deferred": {
+        "basicAuth": null,
+        "body": {
+          "json": {
+            "client_id": "cid",
+            "client_secret": "s3cret",
+            "expires_in": 86400,
+            "grant_type": "client_credentials",
+            "scope": "read"
+          }
+        },
+        "defaultTtlSeconds": 86400,
+        "headerName": "Authorization",
+        "headerValuePrefix": "Bearer ",
+        "tokenUrl": "https://acme.zendesk.com/oauth/tokens"
+      },
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://acme.zendesk.com/api/v2/users/me",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "cid",
+        "client_secret": "s3cret",
+        "scope": "read",
+        "subdomain": "acme"
+      },
+      "policies": {
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "acme.zendesk.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "acme.zendesk.com",
+                "path": "/oauth/tokens",
+                "scheme": "https"
+              },
+              "inject": {
+                "json_field": {
+                  "pointer": "/client_secret"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/v2/tickets.json"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/oauth/tokens"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://acme.zendesk.com",
+      "deferred": {
+        "basicAuth": null,
+        "body": {
+          "json": {
+            "client_id": "cid",
+            "client_secret": "s3cret",
+            "expires_in": 86400,
+            "grant_type": "client_credentials",
+            "scope": "read write"
+          }
+        },
+        "defaultTtlSeconds": 86400,
+        "headerName": "Authorization",
+        "headerValuePrefix": "Bearer ",
+        "tokenUrl": "https://acme.zendesk.com/oauth/tokens"
+      },
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://acme.zendesk.com/api/v2/users/me",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "cid",
+        "client_secret": "s3cret",
+        "subdomain": "acme"
+      },
+      "policies": {
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "acme.zendesk.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "acme.zendesk.com",
+                "path": "/oauth/tokens",
+                "scheme": "https"
+              },
+              "inject": {
+                "json_field": {
+                  "pointer": "/client_secret"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/v2/tickets.json"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/oauth/tokens"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://acme.zendesk.com",
+      "deferred": {
+        "basicAuth": null,
+        "body": {
+          "json": {
+            "client_id": "cid",
+            "client_secret": "s3cret",
+            "expires_in": 86400,
+            "grant_type": "client_credentials",
+            "scope": "read write"
+          }
+        },
+        "defaultTtlSeconds": 86400,
+        "headerName": "Authorization",
+        "headerValuePrefix": "Bearer ",
+        "tokenUrl": "https://acme.zendesk.com/oauth/tokens"
+      },
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://acme.zendesk.com/api/v2/users/me",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "cid",
+        "client_secret": "s3cret",
+        "scope": null,
+        "subdomain": "acme"
+      },
+      "policies": {
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "acme.zendesk.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "acme.zendesk.com",
+                "path": "/oauth/tokens",
+                "scheme": "https"
+              },
+              "inject": {
+                "json_field": {
+                  "pointer": "/client_secret"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/v2/tickets.json"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/oauth/tokens"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://acme.zendesk.com",
+      "deferred": {
+        "basicAuth": null,
+        "body": {
+          "json": {
+            "client_id": "cid",
+            "client_secret": "s3cret",
+            "expires_in": 86400,
+            "grant_type": "client_credentials",
+            "scope": "read write"
+          }
+        },
+        "defaultTtlSeconds": 86400,
+        "headerName": "Authorization",
+        "headerValuePrefix": "Bearer ",
+        "tokenUrl": "https://acme.zendesk.com/oauth/tokens"
+      },
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://acme.zendesk.com/api/v2/users/me",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "cid",
+        "client_secret": "s3cret",
+        "scope": "  ",
+        "subdomain": "acme"
+      },
+      "policies": {
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "acme.zendesk.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "acme.zendesk.com",
+                "path": "/oauth/tokens",
+                "scheme": "https"
+              },
+              "inject": {
+                "json_field": {
+                  "pointer": "/client_secret"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/v2/tickets.json"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/oauth/tokens"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://acme.zendesk.com",
+      "deferred": {
+        "basicAuth": null,
+        "body": {
+          "json": {
+            "client_id": "cid",
+            "client_secret": "s3cret",
+            "expires_in": 86400,
+            "grant_type": "client_credentials",
+            "scope": "read write tickets:read"
+          }
+        },
+        "defaultTtlSeconds": 86400,
+        "headerName": "Authorization",
+        "headerValuePrefix": "Bearer ",
+        "tokenUrl": "https://acme.zendesk.com/oauth/tokens"
+      },
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://acme.zendesk.com/api/v2/users/me",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "cid",
+        "client_secret": "s3cret",
+        "scope": " read write tickets:read ",
+        "subdomain": "acme"
+      },
+      "policies": {
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "acme.zendesk.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "acme.zendesk.com",
+                "path": "/oauth/tokens",
+                "scheme": "https"
+              },
+              "inject": {
+                "json_field": {
+                  "pointer": "/client_secret"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/v2/tickets.json"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/oauth/tokens"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://acme.zendesk.com",
+      "deferred": {
+        "basicAuth": null,
+        "body": {
+          "json": {
+            "client_id": "cid",
+            "client_secret": "s3cret",
+            "expires_in": 86400,
+            "grant_type": "client_credentials",
+            "scope": "read write"
+          }
+        },
+        "defaultTtlSeconds": 86400,
+        "headerName": "Authorization",
+        "headerValuePrefix": "Bearer ",
+        "tokenUrl": "https://acme.zendesk.com/oauth/tokens"
+      },
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://acme.zendesk.com/api/v2/users/me",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "cid",
+        "client_secret": "s3cret",
+        "subdomain": " HTTPS://Acme.Zendesk.com/ "
+      },
+      "policies": {
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "acme.zendesk.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "acme.zendesk.com",
+                "path": "/oauth/tokens",
+                "scheme": "https"
+              },
+              "inject": {
+                "json_field": {
+                  "pointer": "/client_secret"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/v2/tickets.json"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/oauth/tokens"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://acme-2.zendesk.com",
+      "deferred": {
+        "basicAuth": null,
+        "body": {
+          "json": {
+            "client_id": "cid",
+            "client_secret": "s3cret",
+            "expires_in": 86400,
+            "grant_type": "client_credentials",
+            "scope": "read write"
+          }
+        },
+        "defaultTtlSeconds": 86400,
+        "headerName": "Authorization",
+        "headerValuePrefix": "Bearer ",
+        "tokenUrl": "https://acme-2.zendesk.com/oauth/tokens"
+      },
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://acme-2.zendesk.com/api/v2/users/me",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "cid",
+        "client_secret": "s3cret",
+        "subdomain": "https://acme-2.zendesk.com//"
+      },
+      "policies": {
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "acme-2.zendesk.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "acme-2.zendesk.com",
+                "path": "/oauth/tokens",
+                "scheme": "https"
+              },
+              "inject": {
+                "json_field": {
+                  "pointer": "/client_secret"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/v2/tickets.json"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/oauth/tokens"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://a.zendesk.com",
+      "deferred": {
+        "basicAuth": null,
+        "body": {
+          "json": {
+            "client_id": "cid",
+            "client_secret": "s3cret",
+            "expires_in": 86400,
+            "grant_type": "client_credentials",
+            "scope": "read write"
+          }
+        },
+        "defaultTtlSeconds": 86400,
+        "headerName": "Authorization",
+        "headerValuePrefix": "Bearer ",
+        "tokenUrl": "https://a.zendesk.com/oauth/tokens"
+      },
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://a.zendesk.com/api/v2/users/me",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "cid",
+        "client_secret": "s3cret",
+        "subdomain": "a"
+      },
+      "policies": {
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "a.zendesk.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "a.zendesk.com",
+                "path": "/oauth/tokens",
+                "scheme": "https"
+              },
+              "inject": {
+                "json_field": {
+                  "pointer": "/client_secret"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/v2/tickets.json"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/oauth/tokens"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "cid",
+        "client_secret": "s3cret",
+        "subdomain": "evil.com/x"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/v2/tickets.json"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/oauth/tokens"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "cid",
+        "client_secret": "s3cret",
+        "subdomain": "-acme"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/v2/tickets.json"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/oauth/tokens"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "cid",
+        "client_secret": "s3cret",
+        "subdomain": "acme.evil.com"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/v2/tickets.json"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/oauth/tokens"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "cid",
+        "client_secret": "s3cret",
+        "subdomain": ""
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/v2/tickets.json"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/oauth/tokens"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "cid",
+        "client_secret": "s3cret",
+        "subdomain": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/v2/tickets.json"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/oauth/tokens"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "cid",
+        "client_secret": "s3cret"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/v2/tickets.json"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/oauth/tokens"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://acme.zendesk.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://acme.zendesk.com/api/v2/users/me",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_secret": "s3cret",
+        "subdomain": "acme"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/v2/tickets.json"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/oauth/tokens"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://acme.zendesk.com",
+      "deferred": {
+        "basicAuth": null,
+        "body": {
+          "json": {
+            "client_id": "",
+            "client_secret": "s3cret",
+            "expires_in": 86400,
+            "grant_type": "client_credentials",
+            "scope": "read write"
+          }
+        },
+        "defaultTtlSeconds": 86400,
+        "headerName": "Authorization",
+        "headerValuePrefix": "Bearer ",
+        "tokenUrl": "https://acme.zendesk.com/oauth/tokens"
+      },
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://acme.zendesk.com/api/v2/users/me",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "",
+        "client_secret": "s3cret",
+        "subdomain": "acme"
+      },
+      "policies": {
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "acme.zendesk.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "acme.zendesk.com",
+                "path": "/oauth/tokens",
+                "scheme": "https"
+              },
+              "inject": {
+                "json_field": {
+                  "pointer": "/client_secret"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/v2/tickets.json"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/oauth/tokens"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://acme.zendesk.com",
+      "deferred": {
+        "basicAuth": null,
+        "body": {
+          "json": {
+            "client_id": " cid ",
+            "client_secret": "(sealed)",
+            "expires_in": 86400,
+            "grant_type": "client_credentials",
+            "scope": "read write"
+          }
+        },
+        "defaultTtlSeconds": 86400,
+        "headerName": "Authorization",
+        "headerValuePrefix": "Bearer ",
+        "tokenUrl": "https://acme.zendesk.com/oauth/tokens"
+      },
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://acme.zendesk.com/api/v2/users/me",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": " cid ",
+        "client_secret": "(sealed)",
+        "subdomain": "acme"
+      },
+      "policies": {
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "acme.zendesk.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "acme.zendesk.com",
+                "path": "/oauth/tokens",
+                "scheme": "https"
+              },
+              "inject": {
+                "json_field": {
+                  "pointer": "/client_secret"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/v2/tickets.json"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/oauth/tokens"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    },
+    {
+      "baseUrl": "https://acme.zendesk.com",
+      "deferred": {
+        "basicAuth": null,
+        "body": {
+          "json": {
+            "client_id": "cid",
+            "client_secret": "s3cret",
+            "expires_in": 86400,
+            "grant_type": "client_credentials",
+            "scope": "read write"
+          }
+        },
+        "defaultTtlSeconds": 86400,
+        "headerName": "Authorization",
+        "headerValuePrefix": "Bearer ",
+        "tokenUrl": "https://acme.zendesk.com/oauth/tokens"
+      },
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://acme.zendesk.com/api/v2/users/me",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "client_id": "cid",
+        "client_secret": "s3cret",
+        "scope": 5,
+        "subdomain": "acme"
+      },
+      "policies": {
+        "client_secret": {
+          "definitions": {
+            "api": {
+              "rules": [
+                {
+                  "destination": {
+                    "host": "acme.zendesk.com",
+                    "scheme": "https"
+                  },
+                  "inject": {
+                    "header": {
+                      "format": "Bearer {}",
+                      "name": "Authorization"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "rules": [
+            {
+              "destination": {
+                "host": "acme.zendesk.com",
+                "path": "/oauth/tokens",
+                "scheme": "https"
+              },
+              "inject": {
+                "json_field": {
+                  "pointer": "/client_secret"
+                }
+              },
+              "seal_response": {
+                "fields": [
+                  {
+                    "as": "access_token",
+                    "at": "/access_token",
+                    "policy": "api"
+                  }
+                ],
+                "format": "json"
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/v2/tickets.json"
+        },
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/oauth/tokens"
+        }
+      ],
+      "readable": [
+        "client_secret"
+      ]
+    }
+  ],
+  "type": {
+    "clientSecretField": "client_secret",
+    "dto": {
+      "category": "crm",
+      "defaultRateLimitConfig": {
+        "burstSize": 10,
+        "maxRetries": 3,
+        "maxWaitMs": 60000,
+        "requestsPerSecond": 3,
+        "retryOnLimit": true
+      },
+      "description": "Connect to the Zendesk Support API with a confidential OAuth client",
+      "displayName": "Zendesk (OAuth Client Credentials)",
+      "fieldBehaviors": {
+        "client_id": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "client_secret": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "scope": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "subdomain": {
+          "clearable": false,
+          "requiresReauthorization": false
+        }
+      },
+      "formDefinition": {
+        "allowUnknownFields": false,
+        "fields": {
+          "client_id": {
+            "access": "read_write",
+            "description": "The Unique identifier of an OAuth client whose Client kind is Confidential: Admin Center → Apps and integrations → APIs → OAuth clients",
+            "label": "Client ID",
+            "order": 1,
+            "required": true,
+            "section": "configuration",
+            "type": "string"
+          },
+          "client_secret": {
+            "access": "write",
+            "control": {
+              "kind": "password"
+            },
+            "description": "The Secret of the same OAuth client",
+            "label": "Client Secret",
+            "order": 2,
+            "required": true,
+            "secret": true,
+            "section": "credentials",
+            "type": "string"
+          },
+          "scope": {
+            "access": "read_write",
+            "default": "read write",
+            "description": "Space-separated scopes, within the OAuth client's allowed scopes if it restricts them. Groups, ticket fields and search need the broad 'read' (and 'write' to change data)",
+            "label": "Scope",
+            "order": 3,
+            "required": false,
+            "section": "configuration",
+            "type": "string"
+          },
+          "subdomain": {
+            "access": "read_write",
+            "description": "Your Zendesk subdomain: 'acme' for acme.zendesk.com",
+            "label": "Subdomain",
+            "order": 0,
+            "placeholder": "acme",
+            "required": true,
+            "section": "configuration",
+            "type": "string"
+          }
+        },
+        "schemaVersion": 1,
+        "sections": [
+          {
+            "id": "configuration",
+            "label": "Connection details",
+            "order": 0
+          },
+          {
+            "id": "credentials",
+            "label": "Credentials",
+            "order": 100
+          }
+        ]
+      },
+      "integrationId": "{id}",
+      "sealedFields": [
+        "client_secret"
+      ],
+      "summary": "Handle tickets and users in Zendesk Support.",
+      "testable": true,
+      "testableBeforeSave": false,
+      "trimmedFields": [
+        "client_secret"
+      ]
+    },
+    "form": {
+      "allowUnknownFields": false,
+      "fields": {
+        "client_id": {
+          "access": "read_write",
+          "description": "The Unique identifier of an OAuth client whose Client kind is Confidential: Admin Center → Apps and integrations → APIs → OAuth clients",
+          "label": "Client ID",
+          "order": 1,
+          "required": true,
+          "section": "configuration",
+          "type": "string"
+        },
+        "client_secret": {
+          "access": "write",
+          "control": {
+            "kind": "password"
+          },
+          "description": "The Secret of the same OAuth client",
+          "label": "Client Secret",
+          "order": 2,
+          "required": true,
+          "secret": true,
+          "section": "credentials",
+          "type": "string"
+        },
+        "scope": {
+          "access": "read_write",
+          "default": "read write",
+          "description": "Space-separated scopes, within the OAuth client's allowed scopes if it restricts them. Groups, ticket fields and search need the broad 'read' (and 'write' to change data)",
+          "label": "Scope",
+          "order": 3,
+          "required": false,
+          "section": "configuration",
+          "type": "string"
+        },
+        "subdomain": {
+          "access": "read_write",
+          "description": "Your Zendesk subdomain: 'acme' for acme.zendesk.com",
+          "label": "Subdomain",
+          "order": 0,
+          "placeholder": "acme",
+          "required": true,
+          "section": "configuration",
+          "type": "string"
+        }
+      },
+      "schemaVersion": 1,
+      "sections": [
+        {
+          "id": "configuration",
+          "label": "Connection details",
+          "order": 0
+        },
+        {
+          "id": "credentials",
+          "label": "Credentials",
+          "order": 100
+        }
+      ]
+    },
+    "namedEndpoints": [
+      "test"
+    ],
+    "oauth": null,
+    "rateLimit": {
+      "burstSize": 10,
+      "maxRetries": 3,
+      "maxWaitMs": 60000,
+      "requestsPerSecond": 3,
+      "retryOnLimit": true
+    },
+    "sealable": true,
+    "synthetic": [],
+    "webhook": null
+  }
+}

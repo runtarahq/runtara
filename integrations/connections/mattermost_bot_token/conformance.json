@@ -1,0 +1,385 @@
+{
+  "samples": [
+    {
+      "baseUrl": "https://chat.example.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://chat.example.com/api/v4/users/me",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "bot_token": "token",
+        "url": "https://chat.example.com"
+      },
+      "policies": {
+        "bot_token": {
+          "rules": [
+            {
+              "destination": {
+                "host": "chat.example.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "chat.example.com",
+                "path_prefix": "/api/v4/users/me",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/v4/posts"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/v4/users/username/approver"
+        }
+      ],
+      "readable": [
+        "bot_token"
+      ]
+    },
+    {
+      "baseUrl": "https://example.com/mattermost",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://example.com/mattermost/api/v4/users/me",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "bot_token": "token",
+        "url": "https://example.com/mattermost"
+      },
+      "policies": {
+        "bot_token": {
+          "rules": [
+            {
+              "destination": {
+                "host": "example.com",
+                "path_prefix": "/mattermost",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "example.com",
+                "path_prefix": "/mattermost/api/v4/users/me",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/v4/posts"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/v4/users/username/approver"
+        }
+      ],
+      "readable": [
+        "bot_token"
+      ]
+    },
+    {
+      "baseUrl": "https://chat.example.com",
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "baseUrl": "https://chat.example.com/api/v4/users/me",
+          "headers": [],
+          "name": "test"
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "bot_token": "token",
+        "url": "https://chat.example.com/api/v4/users/me"
+      },
+      "policies": {
+        "bot_token": {
+          "rules": [
+            {
+              "destination": {
+                "host": "chat.example.com",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            },
+            {
+              "destination": {
+                "host": "chat.example.com",
+                "path_prefix": "/api/v4/users/me",
+                "scheme": "https"
+              },
+              "inject": {
+                "header": {
+                  "format": "Bearer {}",
+                  "name": "Authorization"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/v4/posts"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/v4/users/username/approver"
+        }
+      ],
+      "readable": [
+        "bot_token"
+      ]
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {
+        "bot_token": "token"
+      },
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/v4/posts"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/v4/users/username/approver"
+        }
+      ],
+      "readable": [
+        "bot_token"
+      ]
+    },
+    {
+      "baseUrl": null,
+      "deferred": null,
+      "headers": [],
+      "namedEndpoints": [
+        {
+          "name": "test",
+          "unresolved": true
+        }
+      ],
+      "oauth": null,
+      "params": {},
+      "policies": null,
+      "probes": [
+        {
+          "allowed": true,
+          "method": "POST",
+          "path": "/api/v4/posts"
+        },
+        {
+          "allowed": true,
+          "method": "GET",
+          "path": "/api/v4/users/username/approver"
+        }
+      ],
+      "readable": []
+    }
+  ],
+  "type": {
+    "clientSecretField": null,
+    "dto": {
+      "category": "messaging",
+      "defaultRateLimitConfig": {
+        "burstSize": 20,
+        "maxRetries": 3,
+        "maxWaitMs": 60000,
+        "requestsPerSecond": 10,
+        "retryOnLimit": true
+      },
+      "description": "Connect to a Mattermost server as a bot account",
+      "displayName": "Mattermost",
+      "fieldBehaviors": {
+        "bot_token": {
+          "clearable": false,
+          "requiresReauthorization": false
+        },
+        "url": {
+          "clearable": false,
+          "requiresReauthorization": false
+        }
+      },
+      "formDefinition": {
+        "allowUnknownFields": false,
+        "fields": {
+          "bot_token": {
+            "access": "write",
+            "control": {
+              "kind": "password"
+            },
+            "description": "A bot account's access token (Integrations → Bot Accounts; a System Admin enables bot accounts first). The bot reaches the teams and channels it is added to",
+            "label": "Bot Token",
+            "order": 1,
+            "required": true,
+            "secret": true,
+            "section": "credentials",
+            "type": "string"
+          },
+          "url": {
+            "access": "read_write",
+            "description": "The server's address, with its path if it is served under one (https://example.com/mattermost); not a team's or a channel's address",
+            "format": "url",
+            "label": "Mattermost URL",
+            "order": 0,
+            "placeholder": "https://chat.example.com",
+            "required": true,
+            "section": "configuration",
+            "type": "string"
+          }
+        },
+        "schemaVersion": 1,
+        "sections": [
+          {
+            "id": "configuration",
+            "label": "Connection details",
+            "order": 0
+          },
+          {
+            "id": "credentials",
+            "label": "Credentials",
+            "order": 100
+          }
+        ]
+      },
+      "integrationId": "{id}",
+      "sealedFields": [
+        "bot_token"
+      ],
+      "summary": "Post and read messages in Mattermost as your bot.",
+      "testable": true,
+      "testableBeforeSave": true,
+      "trimmedFields": [
+        "bot_token"
+      ]
+    },
+    "form": {
+      "allowUnknownFields": false,
+      "fields": {
+        "bot_token": {
+          "access": "write",
+          "control": {
+            "kind": "password"
+          },
+          "description": "A bot account's access token (Integrations → Bot Accounts; a System Admin enables bot accounts first). The bot reaches the teams and channels it is added to",
+          "label": "Bot Token",
+          "order": 1,
+          "required": true,
+          "secret": true,
+          "section": "credentials",
+          "type": "string"
+        },
+        "url": {
+          "access": "read_write",
+          "description": "The server's address, with its path if it is served under one (https://example.com/mattermost); not a team's or a channel's address",
+          "format": "url",
+          "label": "Mattermost URL",
+          "order": 0,
+          "placeholder": "https://chat.example.com",
+          "required": true,
+          "section": "configuration",
+          "type": "string"
+        }
+      },
+      "schemaVersion": 1,
+      "sections": [
+        {
+          "id": "configuration",
+          "label": "Connection details",
+          "order": 0
+        },
+        {
+          "id": "credentials",
+          "label": "Credentials",
+          "order": 100
+        }
+      ]
+    },
+    "namedEndpoints": [
+      "test"
+    ],
+    "oauth": null,
+    "rateLimit": {
+      "burstSize": 20,
+      "maxRetries": 3,
+      "maxWaitMs": 60000,
+      "requestsPerSecond": 10,
+      "retryOnLimit": true
+    },
+    "sealable": true,
+    "synthetic": [],
+    "webhook": null
+  }
+}
